@@ -31,9 +31,8 @@ pub struct ReloadOrigin {
     /// Who is asking for a reload at this moment: dux, while it asks for the
     /// reload a write of its own owes, and otherwise somebody.
     asking: Asker,
-    /// Who the reload running now, and the one deferred behind it, are for.
-    /// Asked for by anybody, a reload announces, however many reloads of
-    /// dux's own it was folded into.
+    /// Who the reload running now, and the one deferred behind it, are for:
+    /// anybody's ask makes a reload announce, however many own ones it folded in.
     running: Asker,
     deferred: Asker,
     last: Asker,
@@ -83,9 +82,8 @@ impl ReloadOrigin {
         self.asking = std::mem::replace(&mut self.deferred, Asker::DuxAfterOwnWrite);
     }
 
-    /// The running reload finished. Its origin alone decides: a hand edit
-    /// made but never reloaded is adopted by dux's own quiet reload without
-    /// being announced. It is still applied; that cost is accepted.
+    /// The running reload finished; its origin alone decides whether it is
+    /// announced, even when it adopted a hand edit made but never reloaded.
     pub(crate) fn reload_finished(&mut self) {
         self.last = std::mem::replace(&mut self.running, Asker::DuxAfterOwnWrite);
     }

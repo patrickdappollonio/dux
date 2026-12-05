@@ -62,12 +62,10 @@ fn rows_of(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
-/// The picker painted at 120x40, as text.
 fn screen(app: &mut App) -> String {
     rows_of(&buffer(app, 120, 40)).join("\n")
 }
 
-/// The picker painted at 80x24, as text.
 fn narrow_screen(app: &mut App) -> String {
     rows_of(&buffer(app, 80, 24)).join("\n")
 }
@@ -137,7 +135,6 @@ fn open_with_child(app: &mut App) -> PathBuf {
     dir
 }
 
-/// Open the picker and replace its rows with `rows`.
 fn open_with_rows(app: &mut App, rows: Vec<ProjectShortcut>) {
     app.open_standalone_agent_browser();
     finish_ui_jobs(app);
@@ -147,7 +144,6 @@ fn open_with_rows(app: &mut App, rows: Vec<ProjectShortcut>) {
     });
 }
 
-/// Fill the explorer with `count` child folders, loaded.
 fn fill_explorer(app: &mut App, count: usize) {
     if let PromptState::BrowseProjects {
         entries, loading, ..
@@ -1139,7 +1135,6 @@ fn new_standalone_agent_leads_on_to_the_folder_browser() {
     );
 }
 
-/// The provider the request carries.
 fn planned_provider(app: &App) -> String {
     let (request, _) = app
         .planned_standalone_agent_create()
@@ -1228,8 +1223,6 @@ fn a_standalone_agent_with_an_unconfigured_default_falls_back_to_claude() {
     assert!(!text.contains("my-wrapper"), "{text}");
 }
 
-/// Open the provider question for a standalone agent named `name` in a new
-/// folder.
 fn ask_provider_for_new_folder(app: &mut App, name: &str) {
     app.prompt = PromptState::NameStandaloneAgent {
         folder: super::StandaloneFolder::New,

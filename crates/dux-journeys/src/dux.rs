@@ -1,23 +1,8 @@
-//! One running dux in a container, and the ways a journey reaches it.
+//! One running dux in a container, and the three clients that reach it: the
+//! host through a published port, `curl` inside the container, and the host
+//! again through a relay that arrives as a tailnet peer.
 //!
-//! Three kinds of client exist, and they are the three places a request to dux
-//! can come from:
-//!
-//! - **The network**: the test process on the host, through the port Docker
-//!   published. dux sees the Docker bridge's address, which is neither loopback
-//!   nor a tailnet address. [`Dux::client`].
-//! - **This machine**: `curl` run inside the container against loopback.
-//!   [`Dux::inside`].
-//! - **A tailnet peer**: the host again, through a published port the container
-//!   relays onto the stand-in Tailscale address FROM a peer address of its own
-//!   ([`crate::TAILNET_PEER_IP`]), so the connection arrives on dux's Tailscale
-//!   listener from a tailnet address that is not dux's. [`Dux::client_on`] with
-//!   a relay port.
-//!
-//! Every published port binds the host's loopback only (see
-//! [`crate::container`]). The container is removed when the [`Dux`] drops,
-//! whether the journey passed, panicked or ran out of time, and a journey that
-//! fails prints everything the container said (see [`crate::journey`]).
+//! Every published port binds the host's loopback only (see [`crate::container`]).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -41,12 +26,11 @@ const DUX_HOME: &str = "/data/dux";
 /// Where dux listens inside its container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bind {
-    /// `--bind 0.0.0.0:3890`: reachable through the published port, so the
-    /// host's requests arrive from the network.
+    /// `--bind 0.0.0.0:3890`: the host reaches it through the published port,
+    /// so dux sees the requests from the network.
     Everywhere,
     /// No `--bind`: loopback plus the Tailscale leg when the stand-in reports
-    /// one, exactly as an unconfigured `dux server` listens. Nothing reaches it
-    /// from the host except through a relay.
+    /// one, so nothing reaches it from the host except through a relay.
     Local,
 }
 
@@ -55,9 +39,8 @@ pub enum Bind {
 pub enum Launch {
     /// `dux server`.
     Server,
-    /// The terminal UI in tmux. Serving then needs either
-    /// `[server] serve_while_tui = true` (a seed hook) or the
-    /// `start-web-server` palette command (the flip, sent with [`Dux::tmux_keys`]).
+    /// The terminal UI in tmux: serving needs `[server] serve_while_tui = true`
+    /// (a seed hook) or the `start-web-server` palette command (the flip).
     Tui,
 }
 
@@ -114,12 +97,8 @@ impl DuxOptions {
         self
     }
 
-    /// Let dux check Tailscale (it finds none, unless [`Self::with_tailnet`]
-    /// puts the stand-in there). The image otherwise starts `dux server` with
-    /// `--no-tailscale`, and a dux that cannot check whether a Funnel or
-    /// forward relays the internet onto its port counts loopback as the
-    /// network, so a journey that needs this machine to BE this machine asks
-    /// for the check.
+    /// Let dux check Tailscale (it finds none unless [`Self::with_tailnet`] adds
+    /// the stand-in): without the check it counts loopback as the network.
     #[must_use]
     pub fn with_tailscale_checks(self) -> Self {
         self.with_env("DUX_NO_TAILSCALE", "0")
@@ -214,8 +193,7 @@ impl DuxOptions {
 }
 
 /// The `dux config set <path> --stdin` command line, fed `secret` through a
-/// pipe. Base64 on the way in so no quoting can change a byte of it, and never
-/// on the command line of dux itself.
+/// pipe. Base64 on the way in so no quoting can change a byte of it.
 fn secret_command(path: &str, secret: &str) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(secret.as_bytes());
     format!(
@@ -228,7 +206,6 @@ fn secret_command(path: &str, secret: &str) -> String {
 /// What a command run inside the container did.
 #[derive(Debug, Clone)]
 pub struct Exec {
-    /// The exit code.
     pub code: i64,
     /// Everything it printed on stdout, decoded lossily.
     pub stdout: String,
@@ -267,10 +244,8 @@ impl Dux {
     /// answers `/healthz` or dux does not answer within 60 seconds.
     pub async fn start(options: DuxOptions) -> Dux {
         let (image_name, tag) = journey_image().await;
-        // A network of its own unless the journey shares one, so no journey
-        // container ever sits on Docker's default bridge beside unrelated
-        // containers. Made before the reaper, so a cancelled start drops the
-        // reaper (removing the container) first and the network after it.
+        // A network of its own unless the journey shares one, made before the
+        // reaper so a cancelled start drops the reaper (and its container) first.
         let own_network = match options.network {
             Some(_) => None,
             None => Some(JourneyNetwork::create()),
@@ -409,7 +384,7 @@ impl Dux {
         Client::new(&self.url_on(container_port).await)
     }
 
-    /// A client on THIS machine: curl inside the container against loopback,
+    /// A client on this machine: curl inside the container against loopback,
     /// with a cookie jar of its own.
     pub fn inside(&self) -> Inside<'_> {
         Inside {
@@ -433,9 +408,8 @@ impl Dux {
             .exec(ExecCommand::new([
                 "sh",
                 "-c",
-                // The entrypoint exports DUX_HOME for dux and its seed hooks, but
-                // an exec is a fresh shell: without it `dux config set` would
-                // find a different config than the running dux reads.
+                // The entrypoint exports DUX_HOME, but an exec is a fresh shell:
+                // without it `dux config set` would find another config.
                 &format!("export DUX_HOME={DUX_HOME}; {script}"),
             ]))
             .await
@@ -595,8 +569,7 @@ impl Dux {
 
     /// Stop the dux process, keep it down for `down`, then let the restart loop
     /// bring up a new run and wait until it answers. Needs
-    /// [`DuxOptions::with_restart_loop`]; the loop holds while `/tmp/dux-hold`
-    /// exists.
+    /// [`DuxOptions::with_restart_loop`]; the loop holds while `/tmp/dux-hold` exists.
     ///
     /// # Panics
     ///
@@ -641,10 +614,9 @@ impl Dux {
             .to_string()
     }
 
-    /// The connections dux has accepted on its port right now, as the kernel
-    /// sees them: `(dux's local address, the peer's address)`, ports dropped.
-    /// This is the peer address dux itself is handed for each connection, so a
-    /// journey can prove which class of client it really was.
+    /// The connections dux has accepted on its port right now, as
+    /// `(dux's local address, the peer's address)` with ports dropped: the peer
+    /// address dux itself is handed, so a journey can prove the client's class.
     pub async fn observed_peers(&self) -> Vec<(String, String)> {
         let listed = self
             .exec_ok(&format!(
@@ -675,9 +647,9 @@ impl Dux {
         crate::container::published_bindings(self.id()).await
     }
 
-    /// This container's address on its Docker network, for a browser or proxy
-    /// container on the same network. An IP literal, because dux's Host guard
-    /// admits one for a wildcard bind and refuses a name nobody configured.
+    /// This container's address on its Docker network, an IP literal because
+    /// dux's Host guard admits one for a wildcard bind and refuses an
+    /// unconfigured name.
     pub async fn address(&self) -> String {
         self.exec_ok("ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head -1")
             .await
@@ -798,7 +770,6 @@ impl Inside<'_> {
         self.request("POST", path, None).await
     }
 
-    /// `POST /api/v1/auth/login` with `password`.
     pub async fn login(&self, password: &str) -> Response {
         self.post_json(
             "/api/v1/auth/login",
@@ -807,7 +778,7 @@ impl Inside<'_> {
         .await
     }
 
-    /// `GET /api/v1/auth/status` as JSON.
+    /// `GET /api/v1/auth/status` as JSON; it answers without a session.
     ///
     /// # Panics
     ///

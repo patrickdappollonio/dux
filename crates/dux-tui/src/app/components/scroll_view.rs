@@ -1,18 +1,5 @@
-//! The scroll style the welcome and What's new screens wear, shared by every
-//! surface that should look the same when it scrolls.
-//!
-//! Two pieces:
-//!
-//! - the scroll INDICATOR: the shared one-cell direction marker from
-//!   [`super::scroll_marker`] in the modal's right border column, painted in
-//!   [`scroll_indicator_color`], the accent those two screens give it;
-//! - the scroll VIEW: a content pane showing a window of pre-built lines,
-//!   clamped so the offset can never run past the last page, with that
-//!   indicator beside it.
-//!
-//! A list surface (a picker's rows, driven by a `ListState`) has no lines to
-//! slice, so it takes the indicator alone, in ITEM units; see
-//! [`super::picker_list`].
+//! The scroll style the welcome and What's new screens wear: the shared direction
+//! marker in the modal's border column, and a view clamped to its last page.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -29,12 +16,9 @@ pub(crate) fn scroll_indicator_color(theme: &Theme) -> Color {
     theme.title_focused
 }
 
-/// Draw the scroll indicator for `content` inside `outer`'s border ring, if
-/// there is more to see.
-///
-/// `offset`, `viewport` and `total` share one unit, as
-/// [`render_scroll_marker`] documents: wrapped rows for a paragraph, whole
-/// items for a list.
+/// Draw the scroll indicator for `content` inside `outer`'s border ring, if there
+/// is more to see. `offset`, `viewport` and `total` share one unit, as
+/// [`render_scroll_marker`] documents.
 pub(crate) fn render_scroll_indicator(
     frame: &mut Frame<'_>,
     outer: Rect,
@@ -79,10 +63,8 @@ impl ScrollViewRender {
 }
 
 /// Show `lines` from `scroll` in `content`, clamped so the last page is the
-/// furthest it can go, with the indicator in `outer`'s border column.
-///
-/// `lines` must already be wrapped to `content`'s width: the clamp counts them,
-/// and a wrapping paragraph would draw more rows than it was given.
+/// furthest it can go, with the indicator in `outer`'s border column. `lines`
+/// must already be wrapped to `content`'s width, since the clamp counts them.
 pub(crate) fn render_scroll_view(
     frame: &mut Frame<'_>,
     outer: Rect,

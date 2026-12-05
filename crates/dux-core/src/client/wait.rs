@@ -218,9 +218,8 @@ impl Client {
         }
     }
 
-    /// Read `record` again by its id until it has an outcome or `timeout` passes. A read
-    /// that drops or meets a server error is retried by the same id; an outcome that arrived
-    /// is reported, however late.
+    /// Read `record` again by its id until it has an outcome or `timeout` passes, retrying a read
+    /// that drops or meets a server error; an outcome that arrived is reported, however late.
     ///
     /// # Errors
     ///
@@ -233,9 +232,8 @@ impl Client {
         self.wait_loop(record, Instant::now(), deadline_after(timeout), Whose::Own)
     }
 
-    /// Wait for somebody else's operation `id`, until `deadline`, as [`Self::wait`] does, except
-    /// that an id the dux no longer knows has finished and been forgotten (it counts as an
-    /// outcome).
+    /// Wait for somebody else's operation `id` until `deadline`, as [`Self::wait`] does, except
+    /// that an id the dux no longer knows counts as an outcome: it finished and was forgotten.
     pub(crate) fn wait_for_other(&self, id: &str, deadline: Instant) -> Result<(), CliError> {
         let stand_in = OperationRecord {
             id: id.to_string(),
@@ -394,9 +392,8 @@ fn still_running(id: &str) -> CliError {
 /// The longest any wait lasts: a day.
 pub(crate) const MAX_WAIT_TIMEOUT: Duration = Duration::from_hours(24);
 
-/// How long a change waits: `--wait-timeout` when given, else `[cli]
-/// wait_timeout_seconds` from this machine's config file, or its default when
-/// the file cannot be read; never more than [`MAX_WAIT_TIMEOUT`].
+/// How long a change waits: `--wait-timeout` when given, else `[cli] wait_timeout_seconds` from
+/// this machine's config file (its default when unreadable), never over [`MAX_WAIT_TIMEOUT`].
 pub fn wait_timeout(flag: Option<u64>, config_path: &Path) -> Duration {
     let seconds = flag.unwrap_or_else(|| {
         crate::config::load_config_file(config_path)

@@ -1,26 +1,8 @@
-//! Config-to-SQLite project reconciliation, the core-owned application of the
-//! rule that config wins for explicit project preferences. Runs at every
-//! entrypoint's startup (the TUI bootstrap AND the headless `dux serve`
-//! bootstrap) and on config reload, so config-only `[[projects]]`, config-edited
-//! preferences, and identity-conflict validation are honored regardless of
-//! surface.
+//! Config-to-SQLite project reconciliation: config wins for explicit project preferences.
+//! Runs at every entrypoint's startup (the TUI and `dux serve`) and on config reload.
 //!
-//! Split of responsibility: the DECISION (validate identity, merge per field,
-//! adopt config-only projects, write store-only projects back as portable
-//! config) lives here; PERSISTING the reconciled config to disk is a surface
-//! concern (the TUI renders the full commented template, the web a plain one),
-//! so the driver takes a `persist` hook rather than hardcoding a renderer.
-//!
-//! The rules it applies (the configuration rules in `AGENTS.md`):
-//! - Config wins for the safe explicit preference fields (`name`,
-//!   `default_provider`, `auto_reopen_agents`, `startup_command`, `env`); a
-//!   missing config field is filled from SQLite instead.
-//! - Runtime-derived git/agent state is never written into config; in
-//!   particular saved config OMITS `leading_branch` (it may be parsed from an
-//!   older config to repair SQLite, but reconciled config drops it).
-//! - Hard conflicts are reserved for identity ambiguity: duplicate ids/paths
-//!   within one store, the same id pointing at different expanded paths, or the
-//!   same expanded path under different ids.
+//! Persisting the reconciled config is each surface's concern (the TUI writes the full
+//! commented template, the web a plain one), so the driver takes a `persist` hook.
 
 use anyhow::Result;
 
@@ -29,14 +11,10 @@ use crate::storage::SessionStore;
 
 /// Reconcile the config's `[[projects]]` with the SQLite store, in place.
 ///
-/// Config wins: for each project present in BOTH stores the
-/// safe preference fields are merged (config value wins, else SQLite fills the
-/// gap); a config-only project is adopted into SQLite; a store-only project is
-/// written back into config in portable form. `persist(config)` is called to
-/// save the config to disk whenever the reconciled config changed (or the store
-/// was repaired from config-only projects, to keep the on-disk config
-/// normalized). Identity conflicts within either store, or across the two, abort
-/// with a descriptive error and no writes.
+/// A project in both stores merges its safe preference fields (config wins, SQLite fills
+/// gaps); a config-only project is adopted into SQLite, a store-only one is written back
+/// to config in portable form. `persist(config)` is called when the reconciled config or
+/// the store changed. Identity conflicts abort with an error and no writes.
 ///
 /// # Errors
 ///
@@ -120,18 +98,16 @@ where
     }
 
     if changed_config || changed_store {
-        // Keep the on-disk config normalized after adopting config-only projects
-        // into the store OR editing a config-authoritative field.
+        // Persist so the on-disk config stays normalized.
         config.projects = merged;
         persist(config)?;
     }
     Ok(())
 }
 
-/// Reject identity-ambiguous project records within one store BEFORE
-/// reconciliation touches anything: two entries with the same id, or two entries
-/// whose expanded paths collide. `source` names the store ("config.toml" or
-/// "SQLite") for the error.
+/// Reject project records within one store that share an id or collide on expanded
+/// path, before reconciliation touches anything. `source` names the store
+/// ("config.toml" or "SQLite") for the error.
 ///
 /// # Errors
 ///
@@ -201,14 +177,10 @@ pub(crate) fn duplicate_project(projects: &[ProjectConfig]) -> Option<DuplicateP
     None
 }
 
-/// Merge a config project with its matching stored project, returning the
-/// reconciled (config, stored) pair. Config wins for the safe preference fields
-/// (a present config value overwrites the stored one; a missing config value is
-/// filled from the store); `leading_branch` is repaired INTO SQLite from config
-/// but DROPPED from the reconciled config (runtime-derived state never persists
-/// back into portable config); `env` is config-authoritative wholesale. A
-/// same-id/different-path or same-path/different-id mismatch is an identity
-/// conflict and aborts.
+/// Merge a config project with its matching stored project into the reconciled
+/// (config, stored) pair: config wins for the safe preference fields and the store
+/// fills missing ones, `env` is config's wholesale, and `leading_branch` is repaired
+/// into SQLite but dropped from config.
 ///
 /// # Errors
 ///
@@ -246,7 +218,7 @@ pub fn merge_project_records(
     if merged_stored.leading_branch.is_none() {
         merged_stored.leading_branch = merged_config.leading_branch.clone();
     }
-    // Runtime-derived: never persist a leading branch back into portable config.
+    // `leading_branch` is runtime-derived, so it never reaches portable config.
     merged_config.leading_branch = None;
     sync_config_authoritative_project_field(
         &mut merged_config.startup_command,
@@ -261,8 +233,7 @@ pub fn merge_project_records(
     Ok((merged_config, merged_stored))
 }
 
-/// Config wins: a present config value is copied into the store; a missing
-/// config value is filled from the store (so SQLite fills MISSING config fields).
+/// A present config value wins; a missing one is filled from the store.
 fn sync_config_authoritative_project_field<T>(
     config_value: &mut Option<T>,
     stored_value: &mut Option<T>,
@@ -292,9 +263,8 @@ pub fn expanded_project_path(project: &ProjectConfig) -> Option<String> {
     expand_path(&project.path)
 }
 
-/// Re-portabilize an absolute path under `$HOME` so a store-only project written
-/// back into config stays portable across machines. Falls back to the literal
-/// path when it is not under the home directory (or home cannot be resolved).
+/// Rewrites an absolute path under `$HOME` as `$HOME/…` so a project written back into
+/// config stays portable across machines; any other path is returned as is.
 pub fn portable_project_path(path: &str) -> String {
     let Some(home) = home::home_dir() else {
         return path.to_string();
@@ -447,7 +417,6 @@ mod tests {
         let err = reconcile_config_projects(&mut config, &store, |_| Ok(()))
             .unwrap_err()
             .to_string();
-        // Named by position, never by the id itself.
         assert!(
             err.contains("project 1 (counting from 1) and project 2 have the same id"),
             "{err}"

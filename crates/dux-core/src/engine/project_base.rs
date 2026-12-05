@@ -17,23 +17,14 @@ use crate::model::{Project, ProjectBranchStatus};
 use crate::worker::WorkerEvent;
 
 impl Engine {
-    /// Start changing the base branch of project `project_id` to `branch`.
-    ///
-    /// Returns the status to show now: the op's keyed busy, or an ordinary
-    /// warning when another operation already holds the project folder (see
-    /// [`ProjectFolderAction`]), in which case nothing started. The outcome
-    /// arrives later as the same op's final, through
-    /// `WorkerEvent::ProjectBaseBranchChanged`.
-    ///
-    /// `Err` only for what can be answered without git: an unknown project, a
-    /// folder already known to be missing, an empty branch. Whether `branch`
-    /// exists, is a valid branch name and is free is decided in the worker,
-    /// because git must not run on a surface's thread.
+    /// Starts changing the base branch of project `project_id` to `branch`,
+    /// returning its keyed busy or a warning when the folder is held.
     ///
     /// # Errors
     ///
     /// Returns an error for an unknown project, a project whose folder is known
-    /// to be missing, or an empty branch name.
+    /// to be missing, or an empty branch name. Otherwise the outcome arrives as
+    /// the op's final through `WorkerEvent::ProjectBaseBranchChanged`.
     pub fn change_project_base_branch(
         &mut self,
         project_id: &str,
@@ -121,10 +112,8 @@ impl Engine {
         Ok(pending)
     }
 
-    /// What the change worker needs to say who holds a branch: every agent's
-    /// directory with its row label and kind, and the project's managed
-    /// worktree area. Only gathered here; the canonical comparison runs in the
-    /// worker.
+    /// What the change worker needs to name a branch's holders: every agent's
+    /// directory with its label and kind, and the project's managed worktree area.
     fn holder_context_for_base_switch(
         &self,
         project: &Project,
@@ -200,9 +189,8 @@ impl Engine {
     }
 }
 
-/// Run the change worker's switch, answering a panic as a failed switch so the
-/// op still gets its final and the folder is released, and logging what the
-/// panic said.
+/// Runs the change worker's switch, answering a panic as a failed switch so the
+/// op still gets its final and the folder is released.
 fn switch_reporting_panics(
     switch: impl FnOnce() -> Result<
         crate::base_branch::BaseBranchSwitched,

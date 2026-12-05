@@ -19,33 +19,21 @@ if (!fs.existsSync(journeyPath)) fail("the journey script is not mounted at /jou
 const journey = require(journeyPath)
 if (typeof journey !== "function") fail("journey.js must export an async function", 64)
 const fixture = journey.fixture || "steady"
-// A journey's `expectText` is read by the rasterizer rather than here: what the
-// picture must say is a question about the cells the CROP keeps, and the crop is
-// computed on the other side of this container.
-// An optional last word on the seeded config, so a journey that needs a setting
-// (a serving port, a set of macros, a theme) does not have to type it into a
-// dialog first. Takes the rendered config text and returns the text to write.
+// An optional last word on the seeded config, for a setting no dialog can reach.
 const patchConfig = journey.config || ((text) => text)
-// What runs in the captured terminal: the terminal UI (the default),
-// `dux server`, whose console is what a journey shooting the server's own
-// output wants on screen, or a plain shell, for a journey that types a dux
-// command (`dux config set`) and shoots what it prints.
+// What runs in the captured terminal: the terminal UI, `dux server`, or a plain
+// shell for a journey that types a dux command and shoots what it prints.
 const launch = journey.launch || "tui"
 if (!["tui", "server", "shell"].includes(launch)) {
   fail(`journey.launch must be "tui", "server" or "shell", not ${launch}`, 64)
 }
-// Where the shell's user lives. A dux command typed there finds its config
-// through the platform default under this home, so what it prints names the
-// path a reader has rather than the capture's own DUX_HOME.
+// The shell user's home. A dux command there finds its config under the platform
+// default, so its output names a path a reader has.
 const shellHome = "/home/you"
-// An optional stand-in for the Tailscale CLI, so a journey can show dux on a
-// tailnet in a container that has none. See standInTailscale below.
+// An optional stand-in for the Tailscale CLI; see standInTailscale below.
 const tailscale = journey.tailscale || null
-// Whether the journey shows GitHub: the integration stays on and the screenshot
-// fixtures' stand-in gh answers from its canned table. Off, the integration is
-// off and no gh is on the PATH, so nothing a journey shows depends on one. The
-// journey points a repository's origin at GitHub itself, once its agents exist:
-// dux pulls a project before creating an agent, and nothing answers that URL.
+// Whether the journey shows GitHub: the integration stays on and the fixtures' gh
+// answers from its table. Origin is pointed at GitHub after the agents exist.
 const github = journey.github === true
 // Not under /capture: that is a tmpfs, which Docker mounts noexec, so a script
 // written there cannot run. The container's own layer is disposable too.
@@ -122,7 +110,7 @@ args = []
   fs.writeFileSync(configPath, patchConfig(config))
 }
 
-/// Put the screenshot fixtures' stand-in gh on the PATH dux is started with.
+// Put the screenshot fixtures' stand-in gh on the PATH dux is started with.
 function standInGitHub() {
   if (!github) return
   fs.mkdirSync(standInBin, { recursive: true })
@@ -130,23 +118,20 @@ function standInGitHub() {
   fs.chmodSync(path.join(standInBin, "gh"), 0o755)
 }
 
-/// The fixture the fake provider reads is an environment variable, and the
-/// global `[env]` table is what dux hands a provider it spawns. Rewriting that
-/// table and reloading the config therefore changes what the NEXT agent comes up
-/// as, which is how one journey stages agents in different states.
+// The fixture the fake provider reads is the global `[env]` table, so rewriting
+// it and reloading changes what the next agent is born as.
 async function setFixture(name) {
   const configPath = path.join(duxHome, "config.toml")
   const text = fs.readFileSync(configPath, "utf8").replace(/\n\[env\][\s\S]*?(?=\n\[|$)/, "")
   fs.writeFileSync(configPath, `${text}\n[env]\nDUX_FAKE_FIXTURE = "${name}"\n`)
   await palette("reload-config")
-  // Status infos are queued and each holds the line for its full window
-  // (six seconds by default), so the confirmation can sit behind several
-  // earlier ones before it is shown.
+  // Status infos are queued and each holds the line for its window, so the
+  // confirmation can sit behind several earlier ones.
   await waitFor("Configuration reloaded", 60000)
 }
 
-/// Seed a worktree no agent holds, with something uncommitted in it, so the
-/// worktree manager has a removable row to show.
+// Seed a worktree no agent holds, with something uncommitted, for the manager's
+// removable row.
 function seedLooseWorktree(project, branch) {
   const repo = path.join(repos, project)
   const at = path.join(duxHome, "worktrees", project, branch)
@@ -155,14 +140,8 @@ function seedLooseWorktree(project, branch) {
   fs.appendFileSync(path.join(at, "README.md"), "\nA note left in this worktree.\n")
 }
 
-/// Put a stand-in `tailscale` on the PATH dux is started with, answering the
-/// three questions dux asks (`ip`, `status --json --peers=false` and
-/// `serve status --json`) with the journey's answers and failing anything else,
-/// and give the container's loopback interface the address it reports, so the
-/// Tailscale listener really binds. The capture container is disposable and has
-/// its own network namespace, which is the only reason that second step is
-/// acceptable; it needs the NET_ADMIN capability compose grants the capture
-/// service.
+// Put a stand-in `tailscale` on dux's PATH answering the three questions dux asks,
+// and give loopback the reported address so the listener binds; NET_ADMIN is needed.
 function standInTailscale() {
   if (!tailscale) return
   const { ip, status, serve } = tailscale
@@ -200,12 +179,8 @@ function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
-/// Whether the screen says `needle`, read the way a person reads it: every run
-/// of spaces on either side counts as one. A name in a dialog renders as a chip,
-/// padded by one cell each side, so a title such as
-/// `Add Project: /root` reads `Add Project:  /root ` and an exact match
-/// fails on spacing alone. Only spaces are folded, never line breaks, so a
-/// needle still has to sit on one row of the screen.
+// Whether the screen says `needle`, folding runs of spaces on both sides: a chip
+// pads a name by a cell each side, and only spaces are folded, never line breaks.
 function screenSays(text, needle) {
   const fold = (value) => value.replace(/ {2,}/g, " ")
   return fold(text).includes(fold(needle))
@@ -220,8 +195,8 @@ async function waitFor(needle, timeoutMs = 10000) {
   throw new Error(`timed out waiting for ${JSON.stringify(needle)}\n\n${captureText()}`)
 }
 
-/// Wait until a predicate over the whole screen holds. `what` names the
-/// condition for the timeout message.
+// Wait until a predicate over the whole screen holds; `what` names it in the
+// timeout message.
 async function waitUntil(predicate, what, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -242,34 +217,29 @@ function sendText(text) {
 async function addProject(absolutePath, label) {
   await focusSidebar()
   sendKeys("a")
-  // The folder browser's title names the directory it opened on (the home
-  // directory, as a chip), so this proves the browser is up and showing an
-  // absolute path without pinning which one.
+  // The folder browser's title names the directory it opened on as a chip, so this
+  // proves an absolute path is shown without pinning which one.
   await waitFor("Add Project: /")
   await browseTo(absolutePath)
   await waitFor(`Added project "${label}" to workspace`, 20000)
 }
 
-/// Open the command palette, type one command's exact name, and run it. Every
-/// journey that reaches a screen with no key of its own goes through here, which
-/// is also what the docs tell a user to do.
+// Open the command palette, type one command's exact name, and run it; every
+// journey that reaches a screen with no key of its own goes through here.
 async function palette(command) {
   sendKeys("C-p")
   await waitFor("Command Palette")
   sendText(command)
-  // The typed text lands in the input a frame before the list is filtered, so
-  // waiting for the command's own name can match the input line and run
-  // whatever was still highlighted underneath. Settle first, then confirm the
-  // match is on the list, then run it.
+  // The typed text lands a frame before the list filters, so settle first, confirm
+  // the match is on the list, then run it.
   await sleep(800)
   await waitFor(command)
   sendKeys("Enter")
   await sleep(800)
 }
 
-/// Put the focus on the agent pane without engaging it, which is where the
-/// pane's own chords (the macro bar) are answered and Enter still means "start
-/// typing". Only the center pane's footer offers Reconnect.
+// Put focus on the agent pane without engaging it, where the pane's chords are
+// answered and Enter still means typing; only the center pane's footer offers Reconnect.
 async function focusPane() {
   for (let i = 0; i < 4; i++) {
     if (captureText().includes("Reconnect")) return
@@ -279,15 +249,8 @@ async function focusPane() {
   throw new Error(`the agent pane never took focus\n\n${captureText()}`)
 }
 
-/// Add one provider tab to the selected agent and wait for it to be there.
-///
-/// Two confirmations, each waited for by name rather than slept over: the
-/// palette command opens the provider chooser, and the chooser's own Enter is
-/// what creates the tab, which is seen as the new tab's ordinal in the tab
-/// strip. Not the sidebar row's "N tabs": a narrow sidebar gives the tab count
-/// up first, so it is not on screen at every grid. The pane is then focused
-/// AND interactive, so the focus is aimed back at dux before the caller's next
-/// chord.
+// Add one provider tab and wait for the new tab's ordinal; the sidebar's tab count
+// is not on screen at every grid, and focus returns to the sidebar.
 async function addTab(expectedCount) {
   await palette("new-agent-tab")
   await waitFor("New Tab Provider", 15000)
@@ -306,12 +269,8 @@ async function addTab(expectedCount) {
   await focusSidebar()
 }
 
-/// Put the focus back on the sidebar. Some actions (adding a tab) leave the
-/// agent pane focused AND interactive, where every key is forwarded to the child
-/// and a journey's next chord would be typed at the agent instead of acted on.
-/// Tab cycles the panes, and only the sidebar's footer offers Add project (the
-/// changes pane's footer opens with the same Move that a looser test would have
-/// matched).
+// Put focus back on the sidebar: adding a tab leaves the agent pane focused and
+// interactive, where the next chord would be typed at the agent.
 async function focusSidebar() {
   for (let i = 0; i < 4; i++) {
     if (captureText().includes("Add project")) return
@@ -321,9 +280,8 @@ async function focusSidebar() {
   throw new Error(`the sidebar never took focus\n\n${captureText()}`)
 }
 
-/// Type an absolute path into whichever folder browser is open. The browser's
-/// "go" field starts on the last directory it was in, so the existing text is
-/// cleared before the path is typed.
+// Type an absolute path into the open folder browser; its "go" field starts on the
+// last directory, so the existing text is cleared first.
 async function browseTo(absolutePath) {
   sendKeys("g")
   await waitFor("go: ")
@@ -332,29 +290,26 @@ async function browseTo(absolutePath) {
   sendKeys("Enter")
 }
 
-/// Open the folder picker for a standalone agent: the key asks for a name for a
-/// folder dux creates, and the button under the name leads on to the picker.
+// Open the folder picker for a standalone agent: the key asks for a name for a
+// folder dux creates, and the button under it leads on to the picker.
 async function openStandaloneFolderPicker() {
   await waitFor("New standalone agent")
-  // The focus key moves from the name past the pet name box to the button,
-  // which the confirm key presses.
+  // The focus key moves from the name past the pet name box to the button.
   sendKeys("Tab", "Tab")
   await waitFor("choose a folder")
   sendKeys("Enter")
   await waitFor("Standalone Agent In")
 }
 
-/// Create a standalone agent in a plain folder. An empty name means the folder's
-/// own name and the provider stays the default, which is what the screenshots
-/// show.
+// Create a standalone agent in a plain folder; an empty name means the folder's
+// own name and the default provider stays.
 async function createStandaloneAgent(absolutePath, label) {
   fs.mkdirSync(absolutePath, { recursive: true })
   await focusSidebar()
   sendKeys("s")
   await openStandaloneFolderPicker()
-  // With projects in the workspace (the driver always adds some) the picker
-  // opens with its project list holding the keys, so the folder browser is
-  // one focus key away: its footer names its own keys once it has them.
+  // With projects in the workspace the picker opens on its project list, so the
+  // folder browser is one focus key away.
   if (captureText().includes("Start In A Project's Folder")) {
     sendKeys("Tab")
     await waitFor("run agent here")
@@ -362,16 +317,15 @@ async function createStandaloneAgent(absolutePath, label) {
   await browseTo(absolutePath)
   await waitFor("Name standalone agent", 20000)
   sendKeys("Enter")
-  // The name is followed by the provider question, which opens on the global
-  // default; confirming it keeps the default.
+  // The provider question opens on the global default; confirming it keeps that.
   await waitFor("New Standalone Agent Provider", 20000)
   sendKeys("Enter")
   await waitFor(`agent "${label}" running`, 60000)
   await sleep(600)
 }
 
-/// The projects the driver adds before every journey, in the order it adds
-/// them. A journey's project index means this list, never the chooser's rows.
+// The projects the driver adds before every journey, in order; a journey's project
+// index means this list, never the chooser's rows.
 const PROJECTS = ["demo-api", "demo-web"]
 
 async function createAgent(projectIndex, name) {
@@ -382,10 +336,8 @@ async function createAgent(projectIndex, name) {
   await focusSidebar()
   sendKeys("n")
   await waitFor("New agent in project")
-  // Picked by NAME through the chooser's own search, not by counting rows: the
-  // chooser lists the selected project first, and which project is selected
-  // after the setup's two adds is the app's call, not something to predict.
-  // Searching the full name leaves exactly one row, and Enter picks it.
+  // Picked by name through the chooser's own search, not by counting rows: the
+  // selected project is the app's call, and the full name leaves exactly one row.
   sendKeys("/")
   await sleep(300)
   sendText(project)
@@ -394,20 +346,8 @@ async function createAgent(projectIndex, name) {
   await waitFor("Name New Agent", 20000)
   sendText(name)
   sendKeys("Enter")
-  // Wait for the creation to FINISH, not merely for the row to appear. The row
-  // shows up while the worktree is still being made, and dux focuses the new
-  // agent's pane when it finishes: a journey that carried on at the row would
-  // have its next keystrokes stolen by that focus change.
-  //
-  // A plain create is deliberately silent on the status line (the new row and
-  // its streaming pane already say it), so the finish is read off the screen
-  // itself: the header's crumb names the new agent AND the focus has moved to
-  // its pane, whose footer is the only one offering Reconnect. The sidebar held
-  // the focus until then (focusSidebar above), so that footer cannot be stale.
-  //
-  // An agent born on a fixture that exits at once (which is how a journey
-  // stages the Inactive tail) may never take the focus, and its exit error is
-  // the other report that ends the wait.
+  // Wait for creation to finish, not just the row: dux focuses the new agent's pane
+  // then, so a journey that carried on would lose its next keys. An early exit ends the wait.
   await waitUntil(
     (text) =>
       (screenSays(text, `agent: ${name}`) && text.includes("Reconnect")) ||
@@ -416,15 +356,13 @@ async function createAgent(projectIndex, name) {
     60000,
   )
   await sleep(600)
-  // dux focuses the new agent's pane, and it is interactive there: leave every
-  // journey on the sidebar so the next key is a dux key, whatever it is.
+  // dux leaves the new agent's pane focused and interactive, so every journey ends
+  // on the sidebar where the next key is a dux key.
   await focusSidebar()
 }
 
-/// Select an agent by name rather than by counting rows. Which row an agent
-/// lands on is the sidebar's sort talking (working agents float, and the order
-/// within a group is not something a journey should be predicting), so the
-/// header's own crumb is what this walks the list against.
+// Select an agent by name rather than row: the sidebar's sort decides the row, so
+// the header crumb is what the list is walked against.
 async function selectAgent(name, maxRows = 24) {
   await focusSidebar()
   sendKeys(...Array(maxRows).fill("Up"))

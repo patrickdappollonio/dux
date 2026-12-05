@@ -60,9 +60,8 @@ fn get_macros_does_not_print_a_name_inside_an_unknown_macro_field() {
     }
 }
 
-/// When no surface starts with the file, `get` prints what the file says:
-/// the unknown key's own name is a marker, but every name inside its table
-/// is printed as written.
+/// When no surface starts with the file, `get` still prints no name inside
+/// an unknown key's table.
 #[test]
 fn get_ui_on_a_file_no_surface_starts_does_not_print_a_name_inside_an_unknown_key() {
     crate::config::install_canonical_renderer();

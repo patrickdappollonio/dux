@@ -1,23 +1,5 @@
-//! The one-cell scroll-direction marker, shared by every scrollable surface.
-//!
-//! The semantics (whether a surface can scroll, and which way there is more to
-//! see) live in [`dux_core::scroll_hint`]. This module owns only the
-//! presentation: the glyph table, the theme color, and where the cell goes.
-//!
-//! The marker goes in the surface's right border column, never in the content
-//! pane: a word too long to break makes a paragraph fill its pane's full width,
-//! so a marker drawn in the pane's own last column silently eats a character of
-//! real content. A border column is chrome by construction and nothing can
-//! collide with it.
-//!
-//! # The caller chooses the unit, and must choose the right one
-//!
-//! `offset`/`viewport`/`total` are passed straight to
-//! [`dux_core::scroll_hint::scroll_hint`], so the caller's unit is the one that
-//! matters: **wrapped visual rows** for a paragraph surface (the count after
-//! wrapping, not the number of logical lines), **whole items** for a list
-//! surface driven by a `ListState`. A marker fed mismatched units lies about
-//! whether there is more to read, which is worse than no marker at all.
+//! The one-cell scroll-direction marker, shared by every scrollable surface: its
+//! glyph in the right border column, its unit chosen by the caller.
 
 use dux_core::scroll_hint::{ScrollHint, scroll_hint};
 use ratatui::Frame;
@@ -26,12 +8,10 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-/// Which way there is more to see. Up and down arrows rather than a scrollbar:
-/// one cell of chrome, legible in any terminal, and it never has to be sized.
+/// Which way there is more to see, in one cell of chrome that never needs sizing.
 pub(crate) const MARKER_GLYPHS: [&str; 3] = ["↓", "↑", "↕"];
 
-/// The glyph for a classification, or `None` when the surface cannot scroll (a
-/// surface that cannot scroll must not suggest that it can).
+/// The glyph for a classification, or `None` when the surface cannot scroll.
 pub(crate) fn scroll_marker_glyph(hint: ScrollHint) -> Option<&'static str> {
     match hint {
         ScrollHint::NotScrollable => None,
@@ -41,26 +21,17 @@ pub(crate) fn scroll_marker_glyph(hint: ScrollHint) -> Option<&'static str> {
     }
 }
 
-/// Where the marker goes: the surface's right BORDER column, on the content
-/// pane's last row.
-///
-/// `content` must be inside `area`'s border ring (derive it from
-/// `Block::inner`), which is what puts the border column to the right of it.
-/// Sitting on the content pane's last row keeps the marker next to the edge the
-/// reader is scrolling toward, and clear of anything laid out below the content
-/// (a hint bar with its own top border, for instance).
+/// Where the marker goes: the surface's right border column, on the content
+/// pane's last row. `content` must be inside `area`'s border ring.
 pub(crate) fn scroll_marker_rect(area: Rect, content: Rect) -> Rect {
     let x = area.x + area.width.saturating_sub(1);
     let y = content.y + content.height.saturating_sub(1);
     Rect::new(x, y, 1, 1)
 }
 
-/// Draw the marker for `content` inside `area`, if there is anything to
-/// indicate.
-///
-/// `offset`, `viewport`, and `total` must share one unit; see the module docs.
-/// Nothing is drawn when the content fits, when the pane has no room, or when
-/// the cell would fall outside the frame.
+/// Draw the marker for `content` inside `area`, if there is anything to indicate.
+/// `offset`, `viewport` and `total` share one unit: wrapped rows for a paragraph,
+/// whole items for a list.
 pub(crate) fn render_scroll_marker(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -101,8 +72,7 @@ mod tests {
 
     #[test]
     fn the_marker_cell_is_the_border_column_beside_the_content() {
-        // Every glyph the table can produce must be findable by a test that
-        // scans the border column, so keep the table and the classifier in step.
+        // Every glyph the classifier produces is in the table the border tests scan.
         for hint in [
             ScrollHint::MoreBelow,
             ScrollHint::AtBottom,
@@ -113,7 +83,6 @@ mod tests {
         }
 
         let area = Rect::new(4, 2, 30, 12);
-        // A content pane derived from a bordered block, with a hint strip below.
         let content = Rect::new(area.x + 1, area.y + 1, area.width - 2, 8);
         let cell = scroll_marker_rect(area, content);
         assert_eq!(cell.x, area.x + area.width - 1, "right border column");
@@ -130,8 +99,7 @@ mod tests {
 
     #[test]
     fn degenerate_geometry_does_not_wrap_around() {
-        // Zero-sized panes are laid out on tiny terminals; the arithmetic must
-        // saturate rather than underflow into the far corner of the screen.
+        // Zero-sized panes are laid out on tiny terminals, so the arithmetic must saturate.
         let cell = scroll_marker_rect(Rect::new(0, 0, 0, 0), Rect::new(0, 0, 0, 0));
         assert_eq!((cell.x, cell.y), (0, 0));
     }

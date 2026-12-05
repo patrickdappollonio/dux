@@ -1,11 +1,7 @@
-//! What an open WebSocket holds so the login can reach it after the upgrade.
-//!
-//! A socket passes the auth layer once, at its upgrade, and never again, so
-//! every events and PTY loop holds a [`SocketAuth`] and closes the moment it
-//! resolves: on a sign-out, a password change or removal, a tighter `require`,
-//! the client's address being blocked, or the exposure changing what its client
-//! counts as. It also holds the session's lease, which keeps a signed-in tab
-//! from going idle for as long as the socket lives.
+//! What an open WebSocket holds so the login can reach it after the upgrade: a
+//! socket passes the auth layer once, at its upgrade, so every events and PTY loop
+//! holds a [`SocketAuth`] and closes the moment it resolves. It also keeps the
+//! session's lease, so a signed-in tab does not go idle while the socket lives.
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;

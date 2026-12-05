@@ -4,15 +4,8 @@ on:
   push:
 
 jobs:
-  # `cargo test` compiles dux-web, whose build script builds the React frontend and
-  # embeds it in the binary. DUX_DISABLE_UI_BUILD makes that build script skip the
-  # frontend entirely, and a skipped frontend also makes the static-serving tests
-  # SKIP rather than assert. So with the hatch set this whole workflow can report
-  # green while proving nothing about the web UI. Refuse it outright.
-  #
-  # This mirrors the guard in pr.yml. It has to exist separately because that
-  # workflow runs only on pull_request, so a direct push to a branch never reaches
-  # it and would otherwise be unguarded.
+  # Rejects the frontend-build escape hatch: a skipped build makes the static-serving
+  # tests skip. Separate from pr.yml's guard because that workflow runs only on pull requests.
   no-ui-build-hatch:
     name: Reject DUX_DISABLE_UI_BUILD
     runs-on: ubuntu-latest
@@ -34,11 +27,8 @@ jobs:
           [ -z "$failed" ] || exit 1
           echo "OK: no frontend-build escape hatch or state marker is set; the frontend will be built."
 
-  # `cargo fmt` parses sources and never runs a build script, so it cannot build
-  # the frontend and the hatch cannot fool it. It is gated anyway so every job in
-  # this workflow shares the guard. pr.yml runs it for a pull request, and that
-  # workflow never runs for a direct push: without this job a branch taking
-  # direct pushes could carry a formatting failure with every check green.
+  # `cargo fmt` parses sources and never runs a build script, so the hatch cannot
+  # fool it; gated anyway so every job shares the guard, and direct pushes are covered.
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -55,12 +45,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
-  # `cargo clippy` COMPILES the crate, so it runs crates/dux-web/build.rs and
-  # builds the frontend exactly as `cargo test` does; without the guard edge it
-  # would happily lint a hatched build and report green. pr.yml runs it for a
-  # pull request, and that workflow never runs for a direct push: without this
-  # job a branch taking direct pushes could carry a lint failure with every
-  # check green.
+  # `cargo clippy` compiles the crate and builds the frontend, so without the guard
+  # edge it could lint a hatched build; this covers direct pushes, which pr.yml does not.
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -72,11 +58,8 @@ jobs:
         with:
           components: clippy
 
-      # Node is REQUIRED here for the same reason it is in the test jobs: this job
-      # builds the frontend, and a failed frontend build is a hard build failure.
-      # The runner image happens to ship Node, which is why this worked while
-      # undeclared; relying on that turns an image update into a confusing
-      # build-script failure. Same version as every other job so they cannot drift.
+      # Node is required because this job builds the frontend, and a failed build is a
+      # hard failure; the same version every other job uses, so they cannot drift.
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -98,12 +81,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
 
-      # Node is REQUIRED here, not incidental. `cargo test` builds dux-web, and a
-      # failed frontend build is now a hard build failure rather than a warning, so
-      # this job cannot pass without a working npm. The runner image happens to ship
-      # Node, which meant this worked before it was declared; relying on that is how
-      # an image update turns into a confusing build-script failure. Pin it to the
-      # same version pr.yml uses so the two cannot drift.
+      # Node is required, not incidental: `cargo test` builds dux-web and its frontend,
+      # at the same version pr.yml uses so the two cannot drift.
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -112,10 +91,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
-      # dux's own bootstrap commit (adopting a plain folder with init_repo) runs
-      # under whatever identity git can see, exactly as it does for a user. A
-      # hosted runner has no identity to see, so the test that adopts a plain
-      # folder gets git's "unable to auto-detect email" and a deferred 202.
+      # dux's bootstrap commit adopts a plain folder under whatever git identity it
+      # can see; a hosted runner has none, so the adoption test needs this one.
       - name: Give git the identity a developer's machine has
         run: |
           git config --global user.name "dux ci"
@@ -123,12 +100,8 @@ jobs:
       - name: Run tests
         run: cargo test
 
-  # The browser UI's lint and unit tests, in a job of their own so they run
-  # beside the Rust jobs rather than after them. pr.yml runs both for a pull
-  # request, and that workflow never runs for a direct push: without this job a
-  # branch taking direct pushes could carry a lint error or failing vitest
-  # tests with every check green. No build step here: `cargo test` in the test
-  # job already builds the frontend and fails on a tsc or Vite error.
+  # The browser UI's lint and unit tests, in their own job so they run beside the
+  # Rust jobs; this covers direct pushes, which pr.yml does not.
   web:
     name: Web lint and unit tests
     runs-on: ubuntu-latest
@@ -154,14 +127,8 @@ jobs:
       - name: Run unit tests
         run: npm run test
 
-  # The macOS half of the platform-split code (file drops read /proc on Linux
-  # and different plumbing on macOS; the process-scan tests are Linux-gated) is
-  # INVISIBLE to the Ubuntu jobs: cfg(target_os) hides it from their compile
-  # entirely, so macOS-only warnings and test-compile breaks pass them. This job
-  # catches both: clippy with --all-targets compiles the test code too, so both
-  # classes fail here, and cargo test then actually EXERCISES the macOS arms
-  # that otherwise run only on a macOS machine. One job, two steps, so the
-  # compile cache is warmed once on the slower runner.
+  # The macOS half of the platform-split code is invisible to the Ubuntu jobs:
+  # cfg(target_os) hides it, so clippy --all-targets and cargo test run it here.
   clippy-test-macos:
     name: Clippy and test (macOS)
     runs-on: macos-latest
@@ -192,10 +159,8 @@ jobs:
         run: |
           git config --global user.name "dux ci"
           git config --global user.email "ci@getdux.app"
-      # macOS has one machine-wide table of pseudo-terminals; when it fills,
-      # openpty fails with "Device not configured". The sampler records the
-      # slots in use and which processes hold a master, so a failure shows
-      # whether this test binary or another process filled the table.
+      # macOS has one machine-wide pty table; when it fills, openpty fails with
+      # "Device not configured". The sampler records the slots and their holders.
       - name: Run tests
         run: |
           diag="$RUNNER_TEMP/pty-diag"

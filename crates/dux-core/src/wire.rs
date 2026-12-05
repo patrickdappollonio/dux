@@ -1,18 +1,9 @@
-//! Transport-agnostic command intake. A web client sends `{command, args}` JSON;
-//! it deserializes into `WireCommand`, is reconstructed into the engine's
-//! `Command` (looking up domain objects by id server-side), and dispatched
-//! through the same `Engine::apply` the TUI uses. The result is downsampled to a
-//! wire-safe `WireCommandOutcome` (the full `EventReaction` is engine-internal
-//! and view-coupled; web clients re-fetch `view_model()` for fresh state).
+//! Transport-agnostic command intake: `{command, args}` JSON becomes a `WireCommand`, is
+//! rebuilt into `Command` and applied; the answer is a wire-safe `WireCommandOutcome`.
 
-/// Stable string keys for correlated status pairs (busy → final). The TUI and
-/// the web actor MUST use the SAME string so a final status replaces the busy
-/// on the same key slot rather than opening a second slot.
-///
-/// Keys are per-OPERATION-TYPE where the operation is globally unique (e.g.
-/// config reload), and per-OPERATION-INSTANCE (including the entity id) where
-/// multiple operations of the same type can be in flight concurrently (e.g.
-/// per-session launch or delete).
+/// Stable keys for correlated status pairs (busy → final): both surfaces must use the
+/// same string, so a final replaces the busy rather than opening a second slot. Keys
+/// are per operation type, or per instance (with the entity id) when operations overlap.
 pub mod status_keys {
     /// Config-reload failure key. Singleton: only one reload can run at a time.
     pub const CONFIG_RELOAD: &str = "config-reload";
@@ -50,8 +41,6 @@ use crate::worker::{
 };
 
 /// A command as received from a generic transport (e.g. the web WebSocket).
-/// `#[serde(tag = "command", content = "args")]` matches the `{ "command": "...",
-/// "args": { ... } }` envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "command", content = "args", rename_all = "snake_case")]
 pub enum WireCommand {
@@ -69,11 +58,8 @@ pub enum WireCommand {
         /// The file's path, relative to the worktree.
         path: String,
     },
-    /// Discard a single file's working-tree changes. The wire layer derives the
-    /// destructive distinction (tracked → restore from HEAD vs untracked →
-    /// delete the file) SERVER-SIDE from the worktree's live git status, and
-    /// rejects the command when the file is currently staged, mirroring the
-    /// TUI, which only allows discarding unstaged files.
+    /// Discard a single file's working-tree changes: a tracked file is restored from HEAD and
+    /// an untracked one deleted, from live git status; a staged file is refused.
     DiscardFile {
         /// The agent whose worktree holds the file.
         session_id: String,
@@ -97,12 +83,8 @@ pub enum WireCommand {
         /// The agent whose worktree is pulled.
         session_id: String,
     },
-    /// Pull (refresh) a PROJECT's source checkout from remote, mirroring the
-    /// TUI's `refresh_selected_project`. Unlike [`WireCommand::Pull`] (which
-    /// targets a session's worktree), this resolves the project by id and runs
-    /// `Command::Pull` against the project's source checkout path with
-    /// `PullTarget::Project`. The busy/already-running copy and the leading
-    /// branch source match the TUI byte-for-byte.
+    /// Pull (refresh) a project's source checkout from remote: the project is resolved by id
+    /// and `Command::Pull` runs with `PullTarget::Project`, unlike a session's worktree pull.
     PullProject {
         /// The project whose source checkout is pulled.
         project_id: String,
@@ -114,12 +96,8 @@ pub enum WireCommand {
         /// Whether dux brings the agent back at startup.
         enabled: bool,
     },
-    /// Re-run the agent's project startup command in that agent's worktree,
-    /// mirroring the TUI's `rerun-startup-command-on-agent` palette command. The
-    /// wire layer resolves the session and its project server-side, merges the
-    /// global + project env, and runs the command off-thread (a keyed Busy →
-    /// final status pair flows back through `spawn_status_op`). Rejected when the
-    /// session/project is unknown or the project has no startup command.
+    /// Re-run the agent's project startup command in its worktree, off-thread under a keyed
+    /// busy; refused when the session or project is unknown or the project has no command.
     RerunStartupCommand {
         /// The agent whose startup command runs again.
         session_id: String,
@@ -141,9 +119,8 @@ pub enum WireCommand {
         session_id: String,
         /// Whether the agent's worktree is removed from disk too.
         delete_worktree: bool,
-        /// The delete dialog's "also delete the branch" answer. ABSENT means
-        /// nobody was asked, which keeps the provenance default and is what a
-        /// caller that only knows about `delete_worktree` gets. See
+        /// The delete dialog's "also delete the branch" answer; absent means nobody was asked,
+        /// so the provenance default applies. See
         /// [`crate::branch_history::BranchDeleteRequest::from_legacy`].
         #[serde(default)]
         delete_branch: Option<bool>,
@@ -151,10 +128,8 @@ pub enum WireCommand {
         /// Absent means the caller predates them and `delete_branch` speaks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branches: Option<crate::branch_history::BranchAnswersWire>,
-        /// Whether a standalone agent's folder is deleted too. Only a folder
-        /// dux created can be: asking for any other refuses the whole delete.
-        /// Absent means nobody was asked, and who made the folder decides: a
-        /// folder dux created goes, a folder the user chose stays.
+        /// Whether a standalone agent's folder is deleted too; only a folder dux created can
+        /// be, and absent leaves it to who made the folder: dux's goes, the user's stays.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delete_folder: Option<bool>,
     },
@@ -196,79 +171,47 @@ pub enum WireCommand {
         /// Every project environment variable, by name.
         env: BTreeMap<String, String>,
     },
-    /// Re-read `config.toml` from disk and apply it to the running engine.
-    ///
-    /// Modeled as an empty struct variant, not a unit variant, so it deserializes
-    /// from both `{"command":"reload_config"}` and `{"command":"reload_config",
-    /// "args":{}}`: the frontend's envelope always carries an `args` object, and
-    /// serde's `content="args"` tagging rejects a map for a true unit variant.
+    /// Re-read `config.toml` from disk and apply it. An empty struct variant, not a unit one,
+    /// so it deserializes from both the bare command and one carrying an `args` object.
     ReloadConfig {},
     /// Overwrite `config.toml` from the current in-memory config. Empty struct
     /// variant for the same reason as [`WireCommand::ReloadConfig`].
     RecoverConfig {},
-    /// Persist the Changes (git) pane's visibility to `config.toml`
-    /// (`ui.show_changes_pane`). Sent by the web's hide/show toggle so the
-    /// choice sticks across restarts; the next `ViewModel` broadcast carries the
-    /// new value, and the client reconciles its optimistic override against it.
+    /// Persist the Changes (git) pane's visibility (`ui.show_changes_pane`) so the choice
+    /// sticks across restarts; the next `ViewModel` carries the new value.
     SetChangesPaneVisible {
         /// Whether the Changes pane is shown.
         visible: bool,
     },
-    /// Persist this dux instance's identity to `config.toml`: the browser tab
-    /// `<title>` (`config.server.title`) and the favicon color
-    /// (`config.server.favicon`). Each field is optional, so a single-field body
-    /// touches only that field and an empty body is a no-op. The title is
-    /// normalized (control and bidi/format characters neutralized, whitespace
-    /// collapsed, capped, empty resetting to "dux"); the favicon must be a
-    /// curated color name, or empty to reset, or the command is rejected. The
-    /// write is eager so the endpoint can report a synchronous success or
-    /// failure, and a non-empty body mutates config-static state, so the web
-    /// fires `config.changed`.
+    /// Persist the browser tab title (`config.server.title`) and favicon color
+    /// (`config.server.favicon`); each is optional, an empty body is a no-op, and a bad favicon
+    /// is rejected. The title is normalized, and an empty one resets it to "dux".
     SetInstanceIdentity {
         /// The browser tab title, or `None` to leave it unchanged.
         title: Option<String>,
         /// The favicon color name, or `None` to leave it unchanged.
         favicon: Option<String>,
     },
-    /// Flip `defaults.enable_randomized_pet_name_by_default` and persist it,
-    /// mirroring the TUI's `toggle-randomized-pet-name-default` palette command.
-    /// The server is the source of truth, so this is a parameterless toggle: the
-    /// engine reads the current value and flips it (two rapid clicks cancel out,
-    /// matching the TUI). A low-stakes preference, so the write is lazy.
+    /// Flip `defaults.enable_randomized_pet_name_by_default` and persist it; the server reads
+    /// the current value, so two rapid clicks cancel out. A low-stakes preference, written lazily.
     ToggleRandomizedPetNameDefault {},
-    /// Flip `ui.pr_banner_position` between "top" and "bottom" and persist it,
-    /// mirroring the TUI's `toggle-pr-banner-position` palette command. The next
-    /// `config.changed` refetch carries the new value so the web moves the PR
-    /// banner lane. Low-stakes preference, lazy write.
+    /// Flip `ui.pr_banner_position` between "top" and "bottom" and persist it; a low-stakes
+    /// preference, written lazily.
     TogglePrBannerPosition {},
-    /// Set `ui.agent_sort` to an explicit mode ("active" | "updated" | "created"
-    /// | "name" | "`name_desc`" | "manual") and persist it. Unlike the toggles, this carries a
-    /// value: the web sidebar's sort control sets it directly, and a drag-reorder
-    /// sets it to "manual". The next `config.changed` refetch carries the new value
-    /// so every client's sort control agrees. Unknown values are rejected. Low-stakes
-    /// preference, lazy write.
+    /// Set `ui.agent_sort` to an explicit mode and persist it, rejecting an unknown one; a drag
+    /// reorder sets "manual". A low-stakes preference, written lazily.
     SetAgentSort {
         /// The sort mode's name.
         sort: String,
     },
-    /// Flip `ui.github_integration` and persist it, mirroring the TUI's
-    /// `toggle-github-integration` palette command. Beyond the config flag this
-    /// drives the engine's PR-sync side effects (start/stop background PR refresh,
-    /// clear cached PR statuses) so the running server actually starts or stops
-    /// talking to `gh`. The write is eager because the user wants to know if
-    /// persisting the toggle failed.
+    /// Flip `ui.github_integration` and persist it; the flag also starts or stops background
+    /// PR sync and clears cached statuses. Written eagerly so a failed save is reported.
     ToggleGithubIntegration {},
-    /// Ask `gh` again right now, mirroring the TUI's `recheck-github` palette
-    /// command. Writes no config: it is the way out of a `gh` that failed for a
-    /// reason that has since passed, for a user who cannot restart dux without
-    /// taking every running agent down with it.
+    /// Ask `gh` again right now and write no config: the way out of a `gh` that failed for a
+    /// reason since passed, without restarting dux and its agents.
     RecheckGithub {},
-    /// Attach an already-RESOLVED pull request to a session, beside the ones
-    /// it already has. The fields carry what `gh pr view` answered; parsing
-    /// and resolution of the raw reference happen earlier (the attach lookup
-    /// worker), so applying this is a synchronous row + map mutation and mints
-    /// no busy of its own; the resolve→attach flow's single keyed op carries
-    /// the busy and the final.
+    /// Attach an already-resolved pull request to a session; the fields carry what `gh pr view`
+    /// answered, and applying it is a synchronous mutation that mints no busy of its own.
     AttachPullRequest {
         /// The agent the pull request is attached to.
         session_id: String,
@@ -332,74 +275,33 @@ pub enum WireCommand {
         /// Every shown pull request, in the order wanted.
         order: Vec<crate::viewmodel::PrKeyView>,
     },
-    /// Flip `ui.copy_on_select` and persist it, mirroring the web
-    /// `toggle-copy-on-select` palette command. The next `config.changed` refetch
-    /// carries the new value so the web terminal enables or disables
-    /// highlight-to-copy. Low-stakes preference, lazy write.
+    /// Flip `ui.copy_on_select` and persist it. A low-stakes preference, written lazily.
     ToggleCopyOnSelect {},
-    /// Flip `ui.always_show_tab_strip` and persist it, mirroring the TUI's
-    /// `toggle-always-show-tabs` palette command. The next `config.changed`
-    /// refetch carries the new value so the web shows (or stops showing) the
-    /// agent tab strip at a single tab. Low-stakes preference, lazy write.
+    /// Flip `ui.always_show_tab_strip` and persist it. A low-stakes preference, written lazily.
     ToggleAlwaysShowTabStrip {},
-    /// Flip `ui.hide_finished_pull_requests` and persist it, mirroring the
-    /// TUI's `toggle-hide-finished-prs` palette command; the answer says what
-    /// the setting now does.
+    /// Flip `ui.hide_finished_pull_requests` and persist it.
     ToggleHideFinishedPullRequests {},
-    /// Flip `ui.tab_reaches_agent` and persist it, mirroring the TUI's
-    /// `toggle-tab-to-agent` palette command. Only the TUI acts on the value; the
-    /// web carries the toggle so the setting can be changed from a browser.
-    /// Low-stakes preference, lazy write.
+    /// Flip `ui.tab_reaches_agent` and persist it; only the TUI acts on the value. A low-stakes
+    /// preference, written lazily.
     ToggleTabReachesAgent {},
-    /// Save `[server] tailscale` as one of the three modes, mirroring the TUI's
-    /// `set-tailscale-mode` palette command and the web Preferences row.
-    ///
-    /// The CONFIG write only. Moving the running listener is the serve layer's
-    /// job and happens after this, because only the serve loop owns the leg; the
-    /// engine has no idea whether anything is serving. An unrecognized value is
-    /// refused rather than degraded, because this arrives from a picker and a
-    /// value outside the tri-state is a bug, not a typo in a file.
+    /// Save `[server] tailscale` as `auto`, `yes` or `no`, refusing anything else. The config
+    /// write only: moving the running listener is the serve layer's job.
     SetTailscaleMode {
         /// The mode's name: `auto`, `yes` or `no`.
         mode: String,
     },
-    /// Set explicit values for the Preferences dialog's `[ui]`/`[capabilities]`
-    /// knobs in one request. The payload and the field-by-field semantics live on
-    /// [`SettingsPatch`]; `server.title` and `server.favicon` are deliberately
-    /// not among them and stay on `SetInstanceIdentity`.
-    ///
-    /// The newtype does not change the wire format: under this enum's adjacent
-    /// tagging a newtype variant flattens its inner struct straight into `args`,
-    /// so `{"command":"set_settings","args":{...}}` parses as it always did.
+    /// Set explicit `[ui]`/`[capabilities]` values in one request; the fields live on
+    /// [`SettingsPatch`]. A newtype variant, so its struct flattens straight into `args`.
     SetSettings(SettingsPatch),
-    /// Force-kill a running agent's PTY WITHOUT deleting its session or
-    /// worktree, the web counterpart to the TUI's kill-running modal for one
-    /// agent: the provider is dropped (SIGKILL on Drop), resume state is cleared,
-    /// and the session is marked Detached so it can be reconnected later.
-    /// Companion terminals are killed through `DeleteTerminal`. Unknown session
-    /// is an `Err`; killing an agent that is not running is an idempotent no-op.
+    /// Force-kill a running agent's PTY without deleting its session or worktree; it is marked
+    /// detached and can reconnect. Unknown session is an error; a stopped one is a no-op.
     KillSessionPty {
         /// The agent whose processes are killed.
         session_id: String,
     },
-    /// Detach an agent WHOLE: ask every one of its tabs' provider processes to
-    /// shut down, mark the session Detached, and clear `desired_running` so
-    /// startup auto-reopen does not relaunch it. This is the agent-level "Detach
-    /// agent" action (the row menu), DISTINCT from closing a single tab (which
-    /// stops only that tab and detaches the agent only when it was the last live
-    /// one). The row and worktree are kept, so the agent can be reconnected.
-    /// Unknown session is an `Err`; an agent with no live tabs is an idempotent
-    /// no-op.
-    ///
-    /// Answers with a keyed BUSY: the shutdown is the polite path, so the
-    /// outcome only exists once the child is gone or the grace has run out.
-    ///
-    /// `force` drops the grace and ends the processes at once, answering with a
-    /// plain final instead of a spinner. It exists for the Task Manager's "Stop
-    /// everything", which is the panic button: somebody pressing it wants the
-    /// machine quiet NOW, and a polite wait per agent is the opposite of what
-    /// they asked for. Everything else (the row menu, the palette, a single
-    /// row's Stop) leaves it false and gets the polite path.
+    /// Detach an agent whole: ask every tab's provider to shut down and mark the session
+    /// detached, keeping the row and worktree. It answers with a keyed busy; `force` (the Task
+    /// Manager's panic button) ends the processes at once and answers with a plain final.
     DetachAgent {
         /// The agent to detach.
         session_id: String,
@@ -407,21 +309,9 @@ pub enum WireCommand {
         #[serde(default)]
         force: bool,
     },
-    /// Check the agent's branch out again at the path its working copy used to
-    /// occupy, for a MANAGED agent whose directory is gone from disk.
-    ///
-    /// The SAME path, deliberately: the coding CLIs key their conversation
-    /// history by directory path, so anywhere else and the conversation the
-    /// user is trying to get back to is unreachable. Refused for any other
-    /// agent, and for one whose working copy is there.
-    ///
-    /// Answers with a keyed BUSY: git runs off the engine thread and the final
-    /// names what happened to the branch.
-    ///
-    /// `restart_tabs` is the confirmation's restart checkbox: once the checkout
-    /// succeeds, the running tabs whose CLI cannot follow the folder and can
-    /// pick its conversation back up are stopped politely and started again.
-    /// Absent is false, so a client that predates it keeps the old behaviour.
+    /// Check the agent's branch out again at the path its working copy used to occupy, for a
+    /// managed agent whose directory is gone; the same path is deliberate, since coding CLIs key
+    /// history by it. Answers with a keyed busy; `restart_tabs` restarts tabs that cannot follow.
     RecreateWorkingCopy {
         /// The agent whose working copy is recreated.
         session_id: String,
@@ -441,17 +331,9 @@ pub enum WireCommand {
         #[serde(skip)]
         checked: Option<crate::route_checks::AddProjectChecked>,
     },
-    /// Check the repo's default branch out FIRST, then register it as a project,
-    /// mirroring the TUI's "Check Out & Add" button. Only valid when the repo's
-    /// `origin/HEAD` resolves to a known default that differs from the current
-    /// branch: the wire layer re-runs `branch_warning_kind` server-side and
-    /// rejects the command otherwise, so a stale or forged path cannot get in.
-    ///
-    /// `git switch` rewrites the working tree, so this follows the worker chain
-    /// rather than running inline: it spawns `run_add_project_checkout_job` and
-    /// returns a busy status, whose completion posts
-    /// `NonDefaultBranchCheckoutCompleted` for `drive_add_project_followup` on
-    /// the web, or the TUI's own drain, to finish the add.
+    /// Check the repo's default branch out first, then register it as a project. Only valid
+    /// when `origin/HEAD` resolves to a known default that differs from the current branch;
+    /// the `git switch` runs on a worker and answers with a busy.
     AddProjectCheckoutDefault {
         /// The repository's path on the server.
         path: String,
@@ -462,14 +344,9 @@ pub enum WireCommand {
         #[serde(skip)]
         checked: Option<crate::route_checks::CheckoutDefaultChecked>,
     },
-    /// Create an empty initial commit for a fresh (unborn) repo, THEN register
-    /// it as a project. Used when the client's inspect reported `has_commits:
-    /// false`. Mirrors the L4 worker chain of `AddProjectCheckoutDefault`:
-    /// validates the path, serializes per repo path via
-    /// `InFlightKey::InitialCommit`, spawns `run_create_initial_commit_job`, and
-    /// returns a busy status. Worker completion posts `InitialCommitCreated`,
-    /// whose `AddProjectAfterInitialCommit` reaction is driven to the actual add
-    /// by `drive_add_project_followup` (web) or the TUI's `workers.rs` drain.
+    /// Create an empty initial commit for an unborn repo, then register it as a project; per-repo
+    /// serialization and a worker keep it from racing. A commit that landed meanwhile takes the
+    /// plain add path.
     AddProjectCreateInitialCommit {
         /// The repository's path on the server.
         path: String,
@@ -480,24 +357,16 @@ pub enum WireCommand {
         #[serde(skip)]
         checked: Option<crate::route_checks::InitialCommitChecked>,
     },
-    /// Initialize a brand-new git repository in a plain folder, seed a starter
-    /// `.gitignore`, create an empty initial commit, THEN register it as a
-    /// project (the adopt-a-folder flow). Mirrors the worker chain of
-    /// `AddProjectCreateInitialCommit`: validates via
-    /// `validate_project_init_path`, serializes per path via the shared
-    /// `InFlightKey::InitialCommit`, spawns `run_init_repo_job`, and returns a
-    /// busy status resolved by `drive_add_project_followup`.
+    /// Initialize a plain folder as a git repo, seed a starter `.gitignore`, create an initial
+    /// commit, then register it as a project. Serialized per path like the initial-commit add.
     AddProjectInitRepo {
         /// The folder's path on the server.
         path: String,
         /// The project's display name; empty derives it from the path.
         name: String,
     },
-    /// Clone `url` into `path` as a new project, then start an agent named
-    /// `agent_name` there, or a random name when it is blank (`random_name` is
-    /// the New agent dialog's checkbox). The same request as `Command::CloneProject`: the checks that
-    /// need no git refuse it at once, and the rest runs on a worker under the
-    /// returned busy (see [`crate::clone_project`]).
+    /// Clone `url` into `path` as a project, then start an agent there; `random_name` is the New
+    /// agent dialog's checkbox. Cheap checks refuse at once, the rest runs on a worker under a busy.
     CloneProject {
         /// The address to clone from.
         url: String,
@@ -527,9 +396,8 @@ pub enum WireCommand {
         /// The project to remove.
         project_id: String,
     },
-    /// Delete a project by id AND remove its agents' worktrees from disk (the
-    /// destructive counterpart to `RemoveProject`). Guarded and sequenced by
-    /// `Command::DeleteProject`.
+    /// Delete a project by id and remove its agents' worktrees from disk, the destructive
+    /// counterpart to `RemoveProject`. Guarded and sequenced by `Command::DeleteProject`.
     DeleteProject {
         /// The project to delete.
         project_id: String,
@@ -541,53 +409,37 @@ pub enum WireCommand {
         project_id: String,
         /// The agent and branch name; empty generates one.
         name: String,
-        /// Per-agent override for copying the project checkout's uncommitted
-        /// changes into the new worktree. `None` falls back to the config
-        /// default (`defaults.copy_uncommitted_changes_by_default`).
+        /// Per-agent override for copying the project checkout's uncommitted changes into the
+        /// new worktree; `None` falls back to `defaults.copy_uncommitted_changes_by_default`.
         #[serde(default)]
         copy_uncommitted_changes: Option<bool>,
-        /// Whether the client has CONFIRMED attaching to an existing branch of
-        /// the same name. `false`/absent means "not confirmed": the create runs
-        /// the branch preflight and, if the name matches an existing branch,
-        /// REFUSES with an existing-branch signal so the client can confirm
-        /// (closing the web silent-attach bug). `true` means the client
-        /// confirmed, so the create proceeds and adopts that branch's history.
+        /// Whether the client confirmed attaching to an existing branch of the same name. False
+        /// or absent runs the preflight and refuses with an existing-branch signal so the client
+        /// can confirm; true adopts that branch's history.
         #[serde(default)]
         use_existing_branch: bool,
-        /// The name the route already asked git about and found no branch
-        /// for, so the engine thread does not ask again; never sent by a
-        /// client.
+        /// The name the route already found free in git, so the engine does not ask again;
+        /// never sent by a client.
         #[serde(skip)]
         name_checked: Option<String>,
     },
-    /// Create a STANDALONE agent: point a provider at a folder the user already
-    /// has and run it there. No project, no branch, no worktree.
-    ///
-    /// Deliberately its own command rather than a `project_id: Option<String>`
-    /// on [`WireCommand::CreateAgent`]: every field of that one is about a
-    /// project's branch machinery, and an optional project id would make each
-    /// of them separately meaningless.
+    /// Create a standalone agent: run a provider in a folder the user already has, with no
+    /// project, branch or worktree. Its own command rather than an optional project id.
     CreateStandaloneAgent {
-        /// The folder to run in, as an absolute path on the SERVER's
-        /// filesystem. Accepted whatever it contains; it does not have to be a
+        /// The folder to run in, an absolute path on the server's filesystem; it need not be a
         /// repository.
         folder: String,
-        /// The agent's display name. May be empty, in which case a sanitized
-        /// form of the folder's own name is used. Folder names legally contain
-        /// characters a branch name cannot, so the branch validator explicitly
-        /// does NOT apply here.
+        /// The agent's display name. May be empty, in which case a sanitized form of the folder's
+        /// own name is used; folder names may contain characters a branch name cannot, so the
+        /// branch validator does not apply here.
         #[serde(default)]
         name: String,
-        /// Which provider to launch. `None` uses the global default, the same
-        /// source the config's own default uses. Retargetable afterward like
-        /// any agent.
+        /// Which provider to launch; `None` uses the global default. Retargetable afterward.
         #[serde(default)]
         provider: Option<String>,
     },
-    /// Create a STANDALONE agent in a new folder dux creates for it, named
-    /// after the agent, in the standalone agents folder
-    /// (`[defaults] standalone_agents_directory`). A name whose folder is
-    /// already there is refused and nothing is created.
+    /// Create a standalone agent in a new folder dux creates, named after it, under
+    /// `[defaults] standalone_agents_directory`; an existing folder is refused.
     CreateStandaloneAgentInNewFolder {
         /// The agent's name, which also names its folder. Required, and held
         /// to the agent-name rules.
@@ -596,23 +448,17 @@ pub enum WireCommand {
         #[serde(default)]
         provider: Option<String>,
     },
-    /// Fork an existing agent session into a fresh worktree branched from the
-    /// source session's branch. `name` follows the same rules as `CreateAgent`:
-    /// empty auto-generates a branch name (server pet-name path), a non-empty
-    /// name becomes the custom branch/agent name. Mirrors the TUI's
-    /// `fork_selected_session`, which builds a `CreateAgentRequest::ForkSession`.
+    /// Fork an existing agent session into a fresh worktree branched from the source session's
+    /// branch; `name` follows the same rules as `CreateAgent`. Builds a `CreateAgentRequest::ForkSession`.
     ForkSession {
         /// The agent to fork.
         session_id: String,
         /// The new agent and branch name; empty generates one.
         name: String,
     },
-    /// Rename an agent, the same act as the terminal UI's rename dialog. `title`
-    /// is trimmed; an empty title clears the custom name, so the row shows the
-    /// branch name again (a standalone agent's folder name). For an agent with a
-    /// branch a non-empty title is held to the agent-name rules. With
-    /// `rename_branch` the git branch is renamed to `title` as well, on a
-    /// background worker; it is refused with an empty title. Absent means false.
+    /// Rename an agent; an empty title clears the custom name, so the row shows the branch or
+    /// folder name. A non-empty title is held to the agent-name rules, and `rename_branch` also
+    /// renames the git branch on a worker.
     RenameSession {
         /// The agent to rename.
         session_id: String,
@@ -622,21 +468,16 @@ pub enum WireCommand {
         #[serde(default)]
         rename_branch: bool,
     },
-    /// Reconnect (relaunch) an agent session's provider. `force == false`
-    /// resumes the prior conversation when the provider supports it (the
-    /// TUI's `reconnect_selected_session`); `force == true` always starts a
-    /// fresh session with no resume args and first tears down any running
-    /// provider (the TUI's `force_reconnect_agent`).
+    /// Reconnect an agent's provider; `force` starts a fresh session with no resume args and
+    /// first tears down any running provider, while the normal path resumes when it can.
     ReconnectSession {
         /// The agent whose provider is relaunched.
         session_id: String,
         /// Whether a fresh conversation starts, tearing down any running provider first.
         force: bool,
     },
-    /// Persist a GLOBAL custom order for every agent (the flat model). `session_ids`
-    /// must list exactly the full set of all sessions, in the desired order (the
-    /// engine validates strictly). This is the web flat list's drag: agents reorder
-    /// as one independent list, so a drop can land anywhere regardless of project.
+    /// Persist a global custom order for every agent; `session_ids` must list exactly the full
+    /// set, in the desired order, and the engine validates strictly.
     ReorderAgents {
         /// Every agent, in the new order.
         session_ids: Vec<String>,
@@ -647,18 +488,14 @@ pub enum WireCommand {
         /// Every project, in the new order.
         project_ids: Vec<String>,
     },
-    /// Persist a GLOBAL runtime order for every companion terminal, whatever its
-    /// owner.
-    /// `terminal_ids` must list exactly the current set of terminals, in the
-    /// desired order (the engine validates strictly). Runtime-only: terminals
-    /// have no SQLite row, so this order resets to creation order on restart.
+    /// Persist a global runtime order for every companion terminal, whatever its owner;
+    /// `terminal_ids` must list exactly the current set. Runtime-only, so it resets on restart.
     ReorderTerminals {
         /// Every terminal, in the new order.
         terminal_ids: Vec<String>,
     },
-    /// Put a project or standalone terminal's row right after an agent in the
-    /// agents list's manual order, or first when `after_agent` is absent.
-    /// Runtime-only, like the terminal.
+    /// Put a project or standalone terminal's row right after an agent in the agents list's
+    /// manual order, or first when `after_agent` is absent. Runtime-only, like the terminal.
     PlaceTerminalInList {
         /// The terminal whose row moves.
         terminal_id: String,
@@ -666,43 +503,33 @@ pub enum WireCommand {
         #[serde(default)]
         after_agent: Option<String>,
     },
-    /// Put the tabs of one row of project or standalone terminals in a new
-    /// order. `terminal_ids` must list exactly the row's tabs (the engine
-    /// validates strictly); the first is the one the row is named after. The
-    /// row keeps its place in the list. Runtime-only, like the terminals.
+    /// Put one terminal row's tabs in a new order; `terminal_ids` must list exactly the row's
+    /// tabs, the first naming the row. Runtime-only, like the terminals.
     ReorderTerminalRowTabs {
         /// The row whose tabs move.
         row_id: String,
         /// Every tab of the row, in the new order.
         terminal_ids: Vec<String>,
     },
-    /// Persist a new left-to-right order for one agent's provider tabs, the slot
-    /// tab included. `tab_ids` must list exactly the agent's tabs (the engine
-    /// validates strictly). Persisted, so the order survives a restart.
+    /// Persist a new left-to-right order for one agent's provider tabs, the slot tab included;
+    /// `tab_ids` must list exactly the agent's tabs. Persisted, so the order survives a restart.
     ReorderAgentTabs {
         /// The agent whose strip reorders.
         session_id: String,
         /// Every tab of the agent, in the new order.
         tab_ids: Vec<String>,
     },
-    /// Swap which CLI a session uses, mirroring the TUI palette's
-    /// `change-agent-provider`. `provider` is validated server-side against the
-    /// engine's configured provider list; the client's choice is never trusted.
-    ///
-    /// Like the TUI, this does NOT kill or relaunch a running agent: it persists
-    /// the new provider for the NEXT launch and, while a provider still runs on
-    /// the session's PTY, pins the previously-running one so labels stay truthful
-    /// until the user reconnects. Selecting the current provider is a no-op.
+    /// Swap which CLI a session uses, validated against the configured provider list. It does
+    /// not relaunch a running agent: the new provider applies on the next launch, and the current
+    /// one stays pinned so labels remain truthful until a reconnect.
     ChangeAgentProvider {
         /// The agent whose provider changes.
         session_id: String,
         /// The provider's name.
         provider: String,
     },
-    /// Close an extra tab (a non-Main provider tab): tear down its PTY and delete
-    /// its `agent_tabs` row. Destructive and unrecoverable (extra tabs are
-    /// ephemeral). The session-slot tab is never closed through here: a Main "close" is a
-    /// detach via `KillSessionPty`. `tab_id` must belong to `session_id`.
+    /// Close an extra tab: tear down its PTY and delete its row, unrecoverable. The session-slot
+    /// tab is never closed here; a Main close is a detach through `KillSessionPty`.
     CloseAgentTab {
         /// The agent the tab belongs to.
         session_id: String,
@@ -717,10 +544,8 @@ pub enum WireCommand {
         /// The tab to stop.
         tab_id: String,
     },
-    /// Retarget one tab's provider (effective on its next launch), mirroring
-    /// `ChangeAgentProvider` but scoped to a single tab. For the session-slot tab
-    /// this delegates to the session-level change; for a
-    /// extra tab it updates only that tab. `provider` is validated server-side.
+    /// Retarget one tab's provider, effective on its next launch, validated server-side. The
+    /// session-slot tab delegates to the session-level change; an extra tab updates alone.
     ChangeAgentTabProvider {
         /// The agent the tab belongs to.
         session_id: String,
@@ -729,72 +554,39 @@ pub enum WireCommand {
         /// The provider's name.
         provider: String,
     },
-    /// Make one tab the agent's first tab: the one that starts and resumes the
-    /// agent, whose provider becomes the agent's. Only the pin moves; the strip's
-    /// order, every tab's process and every connection stay. Naming the tab that
-    /// already is first changes nothing and says so.
+    /// Make one tab the agent's first: the one that starts and resumes it, whose provider
+    /// becomes the agent's. Only the pin moves; asking for the tab already first changes nothing.
     MakeAgentTabFirst {
         /// The agent the tab belongs to.
         session_id: String,
         /// The tab to make first.
         tab_id: String,
     },
-    /// Remember the tab the user last focused on this agent, so switching away
-    /// and back (either surface, and across restarts) restores it. `tab_id` of
-    /// `None` (or equal to `session_id`, or naming a tab that doesn't belong to
-    /// the session) clears the memory, resolving to the session-slot tab. High
-    /// frequency and user-paced: dispatched with no status/toast (`status: None`)
-    /// and the TUI/web writers treat it as fire-and-forget.
+    /// Remember the last focused tab so returning to the agent restores it; an absent or
+    /// foreign tab clears the memory. Dispatched with no toast, as a fire-and-forget write.
     SetLastFocusedTab {
         /// The agent the tab belongs to.
         session_id: String,
         /// The tab to remember, or `None` to clear the memory.
         tab_id: Option<String>,
     },
-    /// Switch a project's SOURCE checkout back to its default branch, mirroring
-    /// the TUI's `checkout-project-default-branch` and its four inspection
-    /// outcomes byte-for-byte:
-    ///   - default branch known and differs -> `git switch`, then info.
-    ///   - heuristic (origin/HEAD missing, on a non-main/master branch) -> error.
-    ///   - already on the leading branch -> info, no checkout.
-    ///   - inspection failed -> error.
-    ///
-    /// The TUI does not confirm, since it is a deliberate palette action; the web
-    /// confirms in the frontend dialog before sending this, because a menu click
-    /// is a lighter gesture and the checkout moves HEAD.
+    /// Switch a project's source checkout back to its default branch, through the same
+    /// inspection and outcomes as the TUI. The web confirms first because the checkout moves HEAD.
     CheckoutProjectDefaultBranch {
         /// The project whose source checkout switches.
         project_id: String,
     },
-    /// Switch a project's SOURCE checkout to `branch` and make it the base new
-    /// worktrees branch from: "Change base branch", generalising
-    /// [`WireCommand::CheckoutProjectDefaultBranch`] to a branch the user
-    /// picked from `GET /api/v1/projects/{id}/branches`. A branch only origin
-    /// has is created locally, tracking it, before the switch.
-    ///
-    /// Runs through [`Engine::change_project_base_branch`], the one entry
-    /// point both surfaces use. The synchronous status is the op's busy (or an
-    /// ordinary warning when another folder-switching operation holds the
-    /// folder); the outcome is the same op's final. Whether `branch` is still
-    /// listed, a valid branch name, and not checked out in another worktree is
-    /// checked in the worker, never here.
+    /// Switch a project's source checkout to `branch` and make it the base new worktrees branch
+    /// from; a branch only origin has is created locally, tracking it. Checks run in the worker.
     ChangeProjectBaseBranch {
         /// The project whose source checkout switches.
         project_id: String,
         /// The branch to switch to and branch new worktrees from.
         branch: String,
     },
-    /// Adopt an orphaned managed worktree (created by dux, no live session) as a
-    /// new agent, mirroring the TUI's `new-agent-from-worktree`. `worktree_path`
-    /// is the canonical path the listing returned; `name` is a DISPLAY name,
-    /// because the branch already exists and this never becomes one.
-    ///
-    /// The path is NEVER trusted from the client: `wire_to_command` re-runs
-    /// `classify_project_worktrees` for the project and rejects a path that is
-    /// not a currently-adoptable managed worktree (stale, foreign, or already
-    /// attached). Classification is a `git worktree list` plus branch lookups,
-    /// bounded plumbing reads with no working-tree writes, so it runs inline
-    /// rather than through a worker.
+    /// Adopt an orphaned managed worktree as a new agent, with `name` as a display name since
+    /// the branch already exists. The path is never trusted: the wire layer re-runs the
+    /// classification and rejects anything not currently adoptable.
     CreateAgentFromWorktree {
         /// The project the worktree belongs to.
         project_id: String,
@@ -807,19 +599,9 @@ pub enum WireCommand {
         #[serde(skip)]
         checked: Option<crate::route_checks::AdoptChecked>,
     },
-    /// Create a new agent checked out on a GitHub PR's head branch, mirroring
-    /// the TUI's `new-agent-from-pr` palette command. `pr` is the user-typed
-    /// reference (a full PR URL, `#123`, or a bare `123`), parsed server-side
-    /// against the project's GitHub remote. `name` is the agent and branch name;
-    /// empty falls back to the PR head branch.
-    ///
-    /// The lookup shells out to `gh pr view`, so this does NOT run inline:
-    /// `apply_wire` validates the synchronous guards, spawns
-    /// `gh::run_pull_request_lookup_job` off-thread, and returns a busy status.
-    /// On success `drive_pr_lookup_followup` turns the worker's
-    /// `OpenNewAgentPromptForPr` reaction into the create dispatch, where the TUI
-    /// would open a name prompt instead. A lookup failure surfaces on the async
-    /// status stream.
+    /// Create an agent checked out on a GitHub PR's head branch; `pr` is the user-typed
+    /// reference, parsed server-side, and `name` falls back to the head branch. The lookup runs
+    /// `gh` on a worker and returns a busy, unlike the TUI's name prompt.
     CreateAgentFromPr {
         /// The project the agent is created in.
         project_id: String,
@@ -827,14 +609,12 @@ pub enum WireCommand {
         pr: String,
         /// The agent and branch name; empty uses the pull request's head branch.
         name: String,
-        /// The user agreed to a review copy of the pull request, in case the
-        /// branch cannot be used as it is. Without it such a create is refused
-        /// and nothing is made.
+        /// The user agreed to a review copy of the pull request, in case the branch cannot be
+        /// used as it is; without it such a create is refused and nothing is made.
         #[serde(default)]
         review_copy: bool,
-        /// Which warning the agreement answers, as the refusal sent it. Absent
-        /// from a caller that never saw one (the command line), whose
-        /// agreement then covers any copy.
+        /// Which warning the agreement answers, as the refusal sent it; absent from a caller
+        /// that never saw one (the command line), whose agreement then covers any copy.
         #[serde(default)]
         review_copy_warned: Option<String>,
         /// The caller agrees with a flag rather than a box (the command line),
@@ -846,13 +626,8 @@ pub enum WireCommand {
         #[serde(default)]
         ask_id: Option<String>,
     },
-    /// Wholesale-replace the `[macros]` config, mirroring the TUI macro editor's
-    /// save semantics. `entries` is an ORDERED list of `(name, {text, surface})`
-    /// and the order is preserved into the config map and the `ViewModel`'s
-    /// `macros`. Persisted through the engine's config writer, so user comments
-    /// survive the in-place patch. Validated server-side, never trusting the
-    /// client: empty names, duplicate names, empty text and unknown surface
-    /// strings are all rejected.
+    /// Replace the whole `[macros]` config in order. Empty or duplicate names, empty text and
+    /// unknown surfaces are rejected server-side; the engine's writer preserves file comments.
     UpdateMacros {
         /// Every macro, in order.
         entries: Vec<WireMacroEntry>,
@@ -903,15 +678,8 @@ pub enum WireCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
     },
-    /// Point the changed-files watch at a session's worktree, mirroring the TUI's
-    /// selection-driven `reload_changed_files`. `session_id` is nullable: `null`
-    /// or absent clears the watch so the global poller reads no worktree, while a
-    /// real id has the server resolve the session and watch its worktree. The web
-    /// sends it on every session selection, because the global engine state is
-    /// otherwise never set for a browser client and the pane stays empty.
-    ///
-    /// `#[serde(default)]` so the absent form is accepted as well as an explicit
-    /// `null`, matching the frontend's clear path.
+    /// Point the changed-files watch at a session's worktree; a null or absent id clears it. The
+    /// web sends this on every selection, since a browser otherwise has no engine selection.
     WatchChangedFiles {
         /// The agent whose worktree is watched, or `None` to clear the watch.
         #[serde(default)]
@@ -919,59 +687,31 @@ pub enum WireCommand {
     },
 }
 
-/// Clamp a numeric settings-PATCH field to `[0, max]`, preserving `0`
-/// unclamped: several of these fields document `0` as a distinct "disable"/
-/// "never" meaning (`status_clear_seconds`, `attention_grace_seconds`), not
-/// the bottom of a numeric range, so the ceiling only applies to nonzero
-/// input.
+/// Clamp a settings-patch number to `[0, max]`, leaving `0` alone: several fields give it a
+/// distinct "disable" meaning rather than treating it as the bottom of a range.
 fn clamp_nonzero<T: PartialOrd + Copy>(value: T, max: T) -> T {
     if value > max { max } else { value }
 }
 
-/// The present/absent fields for [`WireCommand::SetSettings`], the SINGLE
-/// field list for the settings path, and the payload the variant carries.
-///
-/// Every field is optional; an absent field is left untouched, and a patch with
-/// every field absent is a no-op (no write, no `config.changed`). Numeric fields
-/// are clamped to a documented ceiling, with 0 preserved where the config
-/// documents a zero meaning; `pr_banner_position` and `default_provider` are
-/// validated against a fixed accepted set and an unrecognized present value
-/// REJECTS the whole command, with no partial apply. `server.title` and
-/// `server.favicon` are deliberately NOT here; they stay on
-/// `SetInstanceIdentity`. The write is eager so the endpoint can report a
-/// synchronous success or failure, and a non-empty patch mutates config-static
-/// state, so the web fires `config.changed`.
+/// The present/absent fields for [`WireCommand::SetSettings`], the settings path's single
+/// field list. An absent field is untouched and an all-absent patch is a no-op; numbers are
+/// clamped and the enum-like strings reject an unknown value. Written eagerly.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SettingsPatch {
     /// `ui.copy_on_select`: whether selecting text in the web terminal copies it.
     pub copy_on_select: Option<bool>,
-    /// `ui.compose_bar`: WHEN the web's touch terminal puts up the compose bar
-    /// (the buffered phone typing surface). One of `"auto"`, `"always"` or
-    /// `"never"`; validated against that set like `pr_banner_position`, so an
-    /// unrecognized value REJECTS the whole command rather than being coerced.
-    /// A plain field write with no side effects otherwise.
+    /// `ui.compose_bar`: when the web's touch terminal shows the compose bar, one of `"auto"`,
+    /// `"always"` or `"never"`; an unknown value rejects the whole command.
     pub compose_bar: Option<String>,
-    /// `ui.mobile_accessory_bar`: the web mobile terminal screens' accessory
-    /// key bar (Esc/Tab/Ctrl/Alt/arrows). A plain field write with no side
-    /// effects (a pure render gate), so it rides the generic settings path
-    /// like `compose_bar`.
+    /// `ui.mobile_accessory_bar`: whether the web mobile terminal shows the accessory key bar.
     pub mobile_accessory_bar: Option<bool>,
-    /// `ui.upload_write_gitignore`: whether the agent upload directory keeps a
-    /// self-ignoring `.gitignore`. A plain field write with no side effects
-    /// (the next upload reads it), so it rides the generic settings path. Its
-    /// companion `ui.upload_directory` is deliberately absent: it is a PATH,
-    /// and the web has no directory picker to edit one with.
+    /// `ui.upload_write_gitignore`: whether the agent upload directory keeps a self-ignoring
+    /// `.gitignore`. Its path companion is deliberately absent, as the web has no directory picker.
     pub upload_write_gitignore: Option<bool>,
-    /// `ui.upload_pasted_text_chars`: how many characters a text paste onto an
-    /// AGENT pane may run to before the web saves it as a file and pastes the
-    /// path. A plain field write (the next paste reads it), so it rides the
-    /// generic settings path. Out-of-range values are CLAMPED here rather than
-    /// rejected, the same treatment `load_config` gives the on-disk value, so
-    /// the two ways in cannot disagree about what a bad number means.
+    /// `ui.upload_pasted_text_chars`: how many characters a pasted text may run before the web
+    /// saves it as a file. Out-of-range values are clamped, as `load_config` does for the file.
     pub upload_pasted_text_chars: Option<usize>,
-    /// `ui.auto_reopen_agents`: the global startup auto-reopen switch. A plain
-    /// field write with no side effects (the reopen pass reads it at the NEXT
-    /// startup), so it rides the generic settings path.
+    /// `ui.auto_reopen_agents`: the global startup auto-reopen switch, read at the next startup.
     pub auto_reopen_agents: Option<bool>,
     /// `ui.show_changes_pane`: whether the Changes pane is shown.
     pub show_changes_pane: Option<bool>,
@@ -983,19 +723,13 @@ pub struct SettingsPatch {
     /// `ui.hide_finished_pull_requests`: whether finished pull requests step
     /// aside while their agent shows a live one.
     pub hide_finished_pull_requests: Option<bool>,
-    /// `ui.tab_reaches_agent`: whether the TUI's typeable center pane hands Tab
-    /// and Shift-Tab to the agent. A plain field write the TUI reads live, so it
-    /// rides the generic settings path even though nothing in the web reads it.
+    /// `ui.tab_reaches_agent`: whether the TUI's center pane hands Tab and Shift-Tab to the
+    /// agent. A plain field write the TUI reads live; nothing in the web reads it.
     pub tab_reaches_agent: Option<bool>,
-    /// `ui.extended_keys`: whether the TUI asks its host terminal for extended
-    /// keys. One of `"auto"`, `"on"` or `"off"`; an unrecognized value REJECTS
-    /// the whole command, like `compose_bar`. A plain field write: the TUI reads
-    /// it the next time it starts, so it rides the generic settings path even
-    /// though nothing in the web reads it.
+    /// `ui.extended_keys`: whether the TUI asks its host terminal for extended keys, one of
+    /// `"auto"`, `"on"` or `"off"`; an unknown value rejects the whole command.
     pub extended_keys: Option<String>,
     /// `ui.nerd_font_icons`: whether the TUI draws its icons from a Nerd Font.
-    /// A plain field write the TUI reads on every frame, so it rides the
-    /// generic settings path even though the web draws its own icons.
     pub nerd_font_icons: Option<bool>,
     /// `ui.status_clear_seconds`: the base window a status stays up for; 0 disables auto-clear.
     pub status_clear_seconds: Option<u16>,
@@ -1010,66 +744,37 @@ pub struct SettingsPatch {
     pub pr_banner_position: Option<String>,
     /// `ui.hyperlinks`: whether OSC 8 hyperlinks in a terminal are clickable.
     pub hyperlinks: Option<bool>,
-    /// `defaults.enable_randomized_pet_name_by_default`. It rides the generic
-    /// settings path (rather than its dedicated toggle endpoint) because
-    /// flipping it is a plain field write with no side effects, unlike
-    /// `ui.github_integration`, which arms/disarms PR sync and therefore keeps
-    /// its own endpoint.
+    /// `defaults.enable_randomized_pet_name_by_default`: a plain field write, so it rides the
+    /// generic settings path; `ui.github_integration` needs its own endpoint because it has effects.
     pub enable_randomized_pet_name_by_default: Option<bool>,
-    /// `defaults.provider`: the GLOBAL default provider for new agents in
-    /// projects without a project-specific override, mirroring the TUI's
-    /// `change-default-provider` palette command. Distinct from the per-project
-    /// `ProjectConfig::default_provider` override, which has its own dedicated
-    /// wire path and is out of scope here. Validated against the configured
-    /// provider list (same source as `BootstrapView::available_providers`); an
-    /// unrecognized name rejects the WHOLE patch, matching
-    /// `pr_banner_position`.
+    /// `defaults.provider`: the global default provider for new agents, distinct from a project's
+    /// own override. Validated against the configured provider list; an unknown name rejects the
+    /// whole patch.
     pub default_provider: Option<String>,
-    /// `ui.disable_automated_welcome_screen`: suppresses the AUTOMATIC first-run
-    /// welcome screen. A plain field write with no side effects (the gate reads
-    /// it at the NEXT launch), so it rides the generic settings path. It does NOT
-    /// disable the app menu's on-demand "Welcome screen…" entry, which bypasses
-    /// the gate entirely.
+    /// `ui.disable_automated_welcome_screen`: suppresses the automatic first-run welcome screen,
+    /// but not the app menu's on-demand entry.
     pub disable_automated_welcome_screen: Option<bool>,
-    /// `ui.disable_release_notes`: suppresses the AUTOMATIC what's-new screen
-    /// after a version change. Same plain-write reasoning as
-    /// `disable_automated_welcome_screen`, and likewise leaves the on-demand
-    /// "What's new…" menu entry working.
+    /// `ui.disable_release_notes`: suppresses the automatic what's-new screen after a version
+    /// change, but not the menu's on-demand entry.
     pub disable_release_notes: Option<bool>,
-    /// `ui.terminal_font_family`: a font name installed on the viewing device,
-    /// placed ahead of the bundled web terminal font stack. Sanitized by
-    /// [`crate::config_effective::effective_terminal_font_family`] before being stored, and
-    /// degrades quietly rather than rejecting the patch. An empty string is a
-    /// valid value and means "use the bundled stack only".
+    /// `ui.terminal_font_family`: a font installed on the viewing device, ahead of the bundled
+    /// stack. Sanitized rather than rejected; empty means the bundled stack only.
     pub terminal_font_family: Option<String>,
-    /// `ui.terminal_font_size`: the web terminal's font size in pixels.
-    /// Normalized through [`crate::config::normalized_terminal_font_size`]
-    /// (pure: no warning here, since a value corrected here is a live PATCH
-    /// from the Preferences dialog, not a value read off disk; see that
-    /// function's doc comment), which resets an out-of-range value to the
-    /// default rather than clamping to the nearer bound.
+    /// `ui.terminal_font_size`: the web terminal's font size in pixels. Normalized to the default
+    /// when out of range, not clamped to the nearer bound.
     pub terminal_font_size: Option<u16>,
-    /// Presentation-only, NOT a settings field: when true, and the patch is
-    /// confined to the accessory-bar field, the engine emits no info status for
-    /// this request, because that field gates chrome the user is looking straight
-    /// at and the bar visibly moving is the whole feedback. Honored per request
-    /// and only for that field (`is_accessory_bar_only`), so it can never silence
-    /// any other settings write; validation and save errors still fail loudly.
+    /// Presentation only, not a settings field: when true and the patch changes only the
+    /// accessory bar, no info status is raised, since the bar visibly moving is the feedback.
     #[serde(default)]
     pub quiet: bool,
 }
 
 impl SettingsPatch {
-    /// True when the client sent at least one field.
-    ///
-    /// Every field is an `Option`, so "every field absent" is exactly
-    /// `Self::default()`. Keep it a whole-struct compare rather than a per-field
-    /// list: a field added to this struct then CANNOT make the check stale and
-    /// silently read a patch carrying only that field as empty.
+    /// True when the client sent at least one settings field; a whole-struct compare, so a new
+    /// field cannot make this check stale.
     pub(crate) fn any_present(&self) -> bool {
-        // `quiet` is a presentation flag, not a settings field: neutralize it
-        // in the compare so a patch carrying only `quiet` still reads as
-        // empty (nothing to write, no `config.changed`).
+        // `quiet` is a presentation flag, not a settings field: neutralize it in the compare,
+        // so a patch carrying only `quiet` still reads as empty (nothing to write).
         *self
             != Self {
                 quiet: self.quiet,
@@ -1077,10 +782,8 @@ impl SettingsPatch {
             }
     }
 
-    /// True when the patch carries the accessory-bar field and no other
-    /// settings field. This is the gate that scopes `quiet`: the whole-struct
-    /// compare (every field its own default except that one and the flag)
-    /// cannot go stale when a field is added, mirroring `any_present`.
+    /// True when the patch carries the accessory-bar field and no other settings field; a
+    /// whole-struct compare, mirroring [`Self::any_present`].
     pub(crate) fn is_accessory_bar_only(&self) -> bool {
         self.mobile_accessory_bar.is_some()
             && *self
@@ -1147,20 +850,10 @@ impl From<PullRequestMove> for crate::pr_list::MoveTo {
 }
 
 impl WireCommand {
-    /// True for the commands that mutate config-static state surfaced in the
-    /// bootstrap document: the macro set, the workspace-wide env map, the
-    /// Changes-pane visibility flag, and the preference toggles. They save to
-    /// `config.toml` and adopt the change into the running config in place, with
-    /// no disk reload, so the web layer must fire a `config.changed` event after
-    /// one succeeds; without it the change persists while the UI keeps reseeding
-    /// dialogs from a stale snapshot. `ReloadConfig` is intentionally NOT listed:
-    /// it re-reads the whole file and already signals through the engine actor's
-    /// reload path.
+    /// True for the commands that save config-static state, so the web fires `config.changed`
+    /// after one succeeds. `ReloadConfig` is excluded because its reload path already signals.
     pub fn mutates_config_static(&self) -> bool {
-        // An empty-body `SetInstanceIdentity` (both fields absent) never touches
-        // config, so it must NOT trigger a `config.changed` fan-out. A body that
-        // carries at least one field may mutate config (the handler still skips the
-        // write when the values are unchanged, matching the sibling toggles).
+        // An empty-body `SetInstanceIdentity` never touches config, so no fan-out.
         if let WireCommand::SetInstanceIdentity { title, favicon } = self {
             return title.is_some() || favicon.is_some();
         }
@@ -1315,18 +1008,16 @@ pub struct WireProviderEntry {
     /// Previous name when renaming a user-defined provider in this save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_from: Option<String>,
-    /// A provider added in this save. It never continues a configured
-    /// provider of the same name: that one is removed, and what used it moves
-    /// as for any removal.
+    /// A provider added in this save. It never continues a configured provider of the same
+    /// name: that one is removed, and what used it moves as for any removal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_new: bool,
     /// Provider settings.
     pub settings: WireProviderSettings,
 }
 
-/// A single macro in a [`WireCommand::UpdateMacros`] payload. `surface` is the
-/// canonical lowercase string ("agent" | "terminal" | "both"), matching the
-/// `MacroSurface` serde casing and the `ViewModel`'s `MacroView::surface`.
+/// A single macro in a [`WireCommand::UpdateMacros`] payload. `surface` is the canonical
+/// lowercase string ("agent" | "terminal" | "both"), matching the `MacroSurface` serde casing.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct WireMacroEntry {
     /// The macro's name.
@@ -1337,68 +1028,37 @@ pub struct WireMacroEntry {
     pub surface: String,
 }
 
-/// A status-line update in wire-safe form.
-///
-/// Now also `Deserialize` so the serde `scope` default can be exercised (and so
-/// a peer/older client's status JSON without a `scope` field round-trips to
-/// [`StatusScope::All`]).
+/// A status-line update in wire-safe form. It also deserializes, so a peer's JSON without a
+/// `scope` field round-trips to [`StatusScope::All`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireStatus {
     /// "info" | "busy" | "warning" | "error"
     pub tone: String,
     /// The sentence shown to the user.
     pub message: String,
-    /// The parts `message` was built from, in the browser's `Prose` shape
-    /// (words as strings, names as `{ name, quoted }`), so a toast draws each
-    /// name as a chip. Absent for a plain sentence, and an older peer that never
-    /// sends it reads as plain.
+    /// The parts `message` was built from, so a toast draws each name as a chip. Absent for a
+    /// plain sentence, which an older peer always sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<ProseSegment>>,
-    /// The question this status puts to the user, when it is one, so the
-    /// browser can offer the answer where the user is instead of toasting a
-    /// sentence. Absent for every other status.
+    /// The question this status puts to the user, when it is one, so the browser can offer the
+    /// answer where the user is instead of toasting a sentence. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<crate::status_text::StatusAsk>,
     /// `None` = an unkeyed transient (anonymous slot). `Some` = a keyed op whose
     /// later success/error/clear carries the same key so the surfaces correlate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// Delivery audience for per-connection status filtering. Defaults to
-    /// [`StatusScope::All`] (broadcast) when absent from the wire, so older
-    /// peers / the TUI stay unaffected. The web's per-connection status
-    /// forwarder delivers a status only when its scope is `All` or matches the
-    /// connection's own id.
+    /// Delivery audience for per-connection status filtering; absent from the wire it defaults to
+    /// [`StatusScope::All`], so older peers and the TUI stay unaffected.
     #[serde(default)]
     pub scope: StatusScope,
-    /// Whether the client must hold this toast until the user dismisses it,
-    /// instead of retiring it on the usual timer. Defaults to `false` when
-    /// absent from the wire. See
-    /// [`dux_core::statusline::KeyedWireStatus::sticky`] for the rule.
-    ///
-    /// [`dux_core::statusline::KeyedWireStatus::sticky`]: crate::statusline::KeyedWireStatus::sticky
+    /// Whether the client must keep this toast until the user dismisses it instead of retiring it
+    /// on the usual timer; absent means false. See [`crate::statusline::KeyedWireStatus::sticky`].
     #[serde(default)]
     pub sticky: bool,
-    /// Presentation-only: which surfaces withhold this status. It still rides
-    /// back to the caller in [`WireCommandOutcome::status`], so an API client
-    /// keeps the sentence; a surface that quiets it raises no notification for
-    /// it. Marking rather than dropping is what keeps the wire answer intact.
-    ///
-    /// The two surfaces decide separately, so this is a per-surface flag rather
-    /// than a boolean, and the web half is the only one that crosses the wire
-    /// (the browser is the only thing that reads a `WireStatus`, so it
-    /// serializes as the `quiet` boolean it has always been). A status minted
-    /// here is web-facing; the terminal half travels on
-    /// [`crate::engine::StatusUpdate`], which both surfaces read.
-    ///
-    /// Reserve it for an INFO whose outcome the user is already looking straight
-    /// at, and say at the site which unmistakable change makes the message
-    /// redundant: a pane that relaunches and streams, a whole list reordering,
-    /// a whole screen recolouring, a full-screen view opening or closing. A
-    /// destructive act, a
-    /// change landing on a small indicator, an action that did nothing because
-    /// the state already held, and an action whose effect can look like a no-op
-    /// are always confirmed. Only an INFO is ever withheld: a warning, an error
-    /// and a spinner stay loud whatever this says.
+    /// Presentation only: which surfaces withhold this status. It still rides back to the
+    /// caller, so an API client keeps the sentence. Only an INFO may be withheld, and only when
+    /// the outcome is unmistakable on screen; warnings, errors and spinners stay loud.
     #[serde(
         default,
         rename = "quiet",
@@ -1408,9 +1068,8 @@ pub struct WireStatus {
     pub quiet_on: QuietSurfaces,
 }
 
-/// The wire projection of [`QuietSurfaces`]: the web half alone, as the `quiet`
-/// boolean the browser has always read. The terminal half never crosses this
-/// wire, because the TUI renders engine statuses and never a `WireStatus`.
+/// The wire projection of [`QuietSurfaces`]: the web half alone, as the `quiet` boolean the
+/// browser reads. The terminal half never crosses this wire.
 mod quiet_web_wire {
     use super::QuietSurfaces;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -1431,14 +1090,6 @@ mod quiet_web_wire {
     }
 }
 
-/// Mark `status` quiet on the WEB only on the arms where the outcome is already
-/// on screen there.
-///
-/// A preference flip is usually two sentences that are not symmetric: the arm
-/// that puts something on screen needs no toast, while the arm that takes
-/// something away is often the only place the way back is named. Written as one
-/// helper so a flip's two arms are decided together at the site rather than by
-/// remembering to append `.quiet_web()` to one branch of an `if`.
 /// The one status a pull-request change answers with.
 fn pull_request_change_answer(update: &crate::engine::StatusUpdate) -> WireDispatch {
     WireDispatch::handled(WireCommandOutcome::with_status(WireStatus::from_update(
@@ -1519,19 +1170,16 @@ impl WireStatus {
         }
     }
 
-    /// Builder that marks a status as one that waits for the user. See
-    /// [`dux_core::statusline::KeyedWireStatus::sticky`] for when to use it.
-    ///
-    /// [`dux_core::statusline::KeyedWireStatus::sticky`]: crate::statusline::KeyedWireStatus::sticky
+    /// Builder marking a status as one that waits for the user. See
+    /// [`crate::statusline::KeyedWireStatus::sticky`] for when to use it.
     #[must_use]
     pub fn sticky(mut self) -> Self {
         self.sticky = true;
         self
     }
 
-    /// Builder that keeps this status as the command's answer while raising no
-    /// notification for it on the WEB. See [`WireStatus::quiet_on`] for when
-    /// that is right.
+    /// Builder that keeps this status as the command's answer while raising no notification
+    /// for it on the web. See [`WireStatus::quiet_on`] for when that is right.
     #[must_use]
     pub fn quiet_web(mut self) -> Self {
         self.quiet_on.web = true;
@@ -1552,9 +1200,8 @@ impl WireStatus {
         self
     }
 
-    /// Carry an engine status onto the wire unchanged, key, scope and all. What
-    /// a web-side producer uses when the sentence is authored in `dux-core` so
-    /// both surfaces read the same words.
+    /// Carry an engine status onto the wire unchanged, key, scope and all, for a web-side
+    /// producer whose sentence is authored in `dux-core` so both surfaces read the same words.
     pub fn from_update(update: &StatusUpdate) -> Self {
         Self {
             tone: update.tone.as_wire().to_string(),
@@ -1591,29 +1238,16 @@ impl WireDispatch {
 pub struct WireCommandOutcome {
     /// The status the command raised at once, if any.
     pub status: Option<WireStatus>,
-    /// Whether a tab-close command (`KillSessionPty` for the session-slot tab,
-    /// `CloseAgentTab` for an extra tab) DETACHED the agent. Computed in core
-    /// with the in-flight-aware `any_tab_active`, so the web reads it directly
-    /// instead of re-deriving detachment from `has_live_process` (a `providers`
-    /// lookup that misses a sibling's in-flight launch). `None` for every other
-    /// command.
+    /// Whether a tab-close command detached the agent, computed with the in-flight-aware
+    /// `any_tab_active`; `None` for every other command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached: Option<bool>,
-    /// The tab that took the session slot, set only when a `CloseAgentTab`
-    /// closed the tab that HELD it. Nothing about the promoted tab changes but
-    /// its role, so the browser uses this to land the user on it and to say
-    /// which tab is the agent's first now, rather than resolving the slot
-    /// against a spine that has not caught up with the close yet. `None` for an
-    /// ordinary extra tab's close and for every other command.
+    /// The tab that took the session slot when a `CloseAgentTab` closed the tab holding it, so
+    /// the browser can land on it; `None` for an extra tab's close and every other command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub promoted: Option<String>,
-    /// The opaque create-op id, set ONLY for a synchronous create dispatch
-    /// (`CreateAgent` / `ForkSession` / `CreateAgentFromWorktree`). A REST create
-    /// handler resolves its exact new session by polling
-    /// [`Engine::created_session_for_op`] with this id, instead of a racy
-    /// "first id not in the pre-snapshot" set-difference that could return a
-    /// concurrent create's session. `None` for every other command and for the
-    /// from-PR create (its op is minted later, inside the PR-lookup followup).
+    /// The opaque create-op id, set only for a synchronous create dispatch so a REST handler can
+    /// resolve its exact new session; `None` otherwise, and for the from-PR create.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_op_id: Option<String>,
     /// The operation record that follows this command, set only when it was
@@ -1666,11 +1300,8 @@ impl WireCommandOutcome {
     }
 }
 
-/// Statuses produced by a web `drive_*_followup`, plus any keyed busies the
-/// followup resolved to a `Final::Clear`. A `WireStatus` cannot represent a
-/// clear (it has no "clear" tone; clearing is a separate `StatusEmitter::clear`
-/// operation), so the followup hands the clear KEYS back for the web actor to
-/// dismiss. The `statuses` are broadcast as usual.
+/// Statuses produced by a web followup, plus the keys of the busies it resolved to a clear,
+/// which the web actor dismisses; `WireStatus` cannot represent a clear.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WebFollowupStatuses {
     /// The statuses to broadcast.
@@ -1755,9 +1386,8 @@ fn launch_report(reaction: &EventReaction) -> Option<LaunchReport> {
     }
 }
 
-/// Named-field args for `finish_web_project_add`, so the two adjacent branch
-/// strings (`current_branch`, `leading_branch`) can't be silently transposed at
-/// a call site.
+/// Named-field args for `finish_web_project_add`, so the adjacent `current_branch` and
+/// `leading_branch` strings cannot be silently transposed at a call site.
 struct WebProjectAdd<'a> {
     path: &'a str,
     display_name: String,
@@ -1803,9 +1433,8 @@ impl ProjectAddResult {
     }
 }
 
-/// The authoritative "added" status message from a `PersistProject::Add`
-/// reaction (the engine's real outcome: an honest dedup message when a race
-/// hit that path, or the normal success text), or `None` for any other reaction.
+/// The authoritative "added" status message from a `PersistProject::Add` reaction, or `None`
+/// for any other reaction. It is the engine's real outcome, dedup message included.
 pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusText> {
     if let EventReaction::ProjectPersistenceOutcome(outcome) = reaction
         && let ProjectPersistenceView::Added { status_message, .. } = &outcome.view
@@ -1830,29 +1459,21 @@ pub(crate) fn display_project_name(name: &str, path: &str) -> String {
     }
 }
 
-/// Map an `EventReaction` to the user-facing status events it should emit on the
-/// async status stream. Unlike `wire_status_from_reaction` (single value, for a
-/// command's synchronous result), this flattens `Multi` and surfaces launch
-/// failures, so background completions and failures reach web clients. The
-/// messages mirror the TUI's `apply_agent_launch_failed_view` wording.
+/// Map a reaction to the user-facing statuses the async stream emits, flattening `Multi` so
+/// background completions and failures reach web clients; the singular form is synchronous.
 pub fn wire_statuses_from_reaction(reaction: &EventReaction) -> Vec<WireStatus> {
     match reaction {
         EventReaction::Status(update) => vec![WireStatus::from_update(update)],
         EventReaction::Multi(items) => items.iter().flat_map(wire_statuses_from_reaction).collect(),
-        // Create-kind launch finals are resolved ENGINE-SIDE against the shared
-        // `Engine::pending_create_ops` op and ride alongside the launch View as a
-        // sibling `Status` in the same `Multi`. Reconnect, force-restart,
-        // resume-fallback and startup-auto-reopen finals are resolved per-surface
-        // in `drive_web_launch_followup`. So both launch View reactions emit
-        // nothing here, avoiding a double status.
+        // Launch finals are resolved elsewhere (create engine-side, the rest in
+        // `drive_web_launch_followup`), so both views emit nothing here to avoid a double status.
         #[expect(
             clippy::match_same_arms,
             reason = "named apart from the catch-all so the reason they emit nothing stays with them"
         )]
         EventReaction::AgentLaunchFailedView(_) | EventReaction::AgentLaunchReadyView(_) => vec![],
-        // DeleteTerminal is a one-shot info; no busy precedes it, so it stays
-        // unkeyed (anonymous slot). Loud for the same reason as its sibling in
-        // `wire_status_from_reaction`: the act is destructive.
+        // DeleteTerminal is a one-shot info; no busy precedes it, so it stays unkeyed. Loud,
+        // like its sibling above, because the act is destructive.
         EventReaction::DeleteTerminalView(view) => view
             .label
             .as_ref()
@@ -1887,11 +1508,8 @@ fn cleared_keys(reaction: &EventReaction) -> Vec<String> {
     }
 }
 
-/// Everything a delete report names about the agent it is about.
-///
-/// An explicit input rather than the session record, because the web vanishes
-/// that record when it dispatches the removal and authors the report later: the
-/// facts are read while they exist and carried to the completion.
+/// Everything a delete report names about the agent it is about. An explicit input because the
+/// web vanishes the session record before it authors the report.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DeleteReportFacts {
     /// What every surface calls the agent.
@@ -1938,9 +1556,8 @@ impl DeleteReportFacts {
         )
     }
 
-    /// How every delete report opens: what went, with the facts that tell one
-    /// agent from another. Either half is dropped when it is not known rather
-    /// than printed as a gap.
+    /// How every delete report opens: what went, with the facts that tell one agent from
+    /// another. Either half is dropped when unknown rather than printed as a gap.
     fn agent_phrase(&self) -> StatusText {
         let agent = crate::status_text!["Deleted ", self.agent_noun()];
         match &self.project_name {
@@ -1999,11 +1616,8 @@ fn branch_outcomes_message(
     message
 }
 
-/// User-facing message for a completed session deletion, varying by what
-/// happened to the worktree.
-///
-/// The one author of this sentence: both surfaces call it, so a delete cannot
-/// be reported one way in the browser and another in the terminal.
+/// User-facing message for a completed session deletion, varying by what happened to the
+/// worktree. The one author of the sentence, so both surfaces say it the same way.
 pub fn delete_session_status_message(
     facts: &DeleteReportFacts,
     removal: &WorktreeRemoval,
@@ -2011,10 +1625,8 @@ pub fn delete_session_status_message(
     let opening = facts.agent_phrase();
     let branch = facts.branch_name.as_str();
     match removal {
-        // A standalone agent: dux's record of it is gone and the user's folder
-        // is exactly as it was. Said explicitly rather than left implied,
-        // because "Deleted agent X." on its own reads as though something on
-        // disk went with it.
+        // A standalone agent: dux's record is gone and the user's folder is exactly as it was,
+        // said explicitly because "Deleted agent X." alone reads as though something on disk went.
         WorktreeRemoval::NothingToRemove {
             folder_label,
             folder,
@@ -2039,10 +1651,8 @@ pub fn delete_session_status_message(
                 ", which dux created for it, is deleted once the agent has stopped."
             ],
         },
-        // The worktree went and the branches stayed, because they were not dux's
-        // to delete. The wording names every kept branch with its own reason and
-        // how to remove one by hand: once the worktree is gone, no dux surface
-        // can reach the branch any more.
+        // The worktree went and the branches stayed because they were not dux's to delete; name
+        // each kept branch with its reason and how to remove it, since no dux surface can reach it.
         WorktreeRemoval::Performed {
             branches: crate::engine::RemovedBranches::Kept(reason),
         } => {
@@ -2071,9 +1681,8 @@ pub fn delete_session_status_message(
                     q(branch),
                     " was already gone."
                 ],
-                // A branch git REFUSED to delete is still there, so the line
-                // must not claim otherwise: it names the branch, gives git's
-                // reason, and says what the user can do about it.
+                // A branch git refused to delete is still there, so the line says so: it names
+                // the branch, gives git's reason, and says what the user can do about it.
                 crate::git::BranchDeletion::Refused { reason } => crate::status_text![
                     opening,
                     " and removed its worktree, but its branch ",
@@ -2082,9 +1691,8 @@ pub fn delete_session_status_message(
                     crate::git::branch_refusal_note(branch, reason)
                 ],
             };
-            // Said only when the agent DRIFTED off the branch it was born on,
-            // so the ordinary case still reads as one branch and the drifted
-            // case never leaves the user guessing what became of the other.
+            // Said only when the agent drifted off the branch it was born on, so the ordinary
+            // case reads as one branch and the drifted case never leaves the other unexplained.
             if let Some(note) = branches.initial_branch_note(&facts.initial_branch) {
                 message.push(" ");
                 message.push(note);
@@ -2117,12 +1725,8 @@ pub fn delete_session_status_message(
     }
 }
 
-/// User-facing message for a delete whose worktree removal FAILED.
-///
-/// The other half of the delete report, and the one author of this sentence for
-/// both surfaces. It names the agent whenever the facts are known, because the
-/// row is already gone from the browser by then and a worktree is still on disk;
-/// with nothing to name it falls back to the bare line.
+/// User-facing message for a delete whose worktree removal failed. The other half of the
+/// report, naming the agent when the facts are known because its row is already gone.
 pub fn delete_session_failure_message(
     facts: Option<&DeleteReportFacts>,
     error: &str,
@@ -2322,9 +1926,8 @@ fn checkout_default_branch_final(
 ) -> crate::engine::Final {
     use crate::engine::{Final, WebCheckoutOutcome};
     match o {
-        // STICKY on a failed save: the base did not move, and
-        // the fix (a full disk, a locked database) is outside the
-        // toast, followed by running the checkout again.
+        // STICKY on a failed save: the base did not move, and the fix (a full disk, a locked
+        // database) is outside the toast, followed by running the checkout again.
         WebCheckoutOutcome::Ok {
             target_branch,
             base,
@@ -2336,10 +1939,8 @@ fn checkout_default_branch_final(
                 base,
             )),
         },
-        // STICKY: the checkout stopped part-way and the repository
-        // is left on whatever branch it landed on. The message says
-        // outright that the fix is in the user's terminal, which is
-        // as far outside the toast as recovery gets.
+        // STICKY: the checkout stopped part-way, so the repository is on whatever branch it
+        // landed on and the fix is in the user's terminal.
         WebCheckoutOutcome::Failed {
             target_branch,
             repo_path,
@@ -2351,9 +1952,8 @@ fn checkout_default_branch_final(
             ". Resolve in your terminal and retry."
         ])
         .sticky(),
-        // STICKY on a failed save: the base did not move, and
-        // the fix (a full disk, a locked database) is outside the
-        // toast, followed by running the checkout again.
+        // STICKY on a failed save: the base did not move, and the fix (a full disk, a locked
+        // database) is outside the toast, followed by running the checkout again.
         WebCheckoutOutcome::AlreadyLeading {
             current_branch,
             base,
@@ -2365,9 +1965,8 @@ fn checkout_default_branch_final(
                 base,
             )),
         },
-        // STICKY: same shape, same instruction. dux cannot proceed
-        // and is asking the user to go and settle the repository's
-        // default branch by hand before retrying.
+        // STICKY: dux cannot proceed and asks the user to settle the repository's default
+        // branch by hand before retrying.
         WebCheckoutOutcome::Heuristic { current_branch } => Final::error(crate::status_text![
             "Can't determine the default branch for project ",
             q(project_name),
@@ -2389,10 +1988,8 @@ fn add_project_final(o: &crate::engine::WebAddProjectOutcome) -> crate::engine::
     use crate::engine::{Final, WebAddProjectOutcome};
     match o {
         WebAddProjectOutcome::Added { status_message } => Final::info(status_message.clone()),
-        // STICKY: the project was added but the branch switch it
-        // was supposed to make did not happen, so the checkout is
-        // not where the user asked for it and the message sends
-        // them to their terminal to finish the job.
+        // STICKY: the project was added but the branch switch did not happen, so the checkout
+        // is not where the user asked and the message sends them to their terminal.
         WebAddProjectOutcome::SwitchFailed {
             target_branch,
             repo_path,
@@ -2408,13 +2005,13 @@ fn add_project_final(o: &crate::engine::WebAddProjectOutcome) -> crate::engine::
     }
 }
 
-/// The default branch a check-out-and-add of the repository at `validated` switches to,
-/// with HEAD on `branch` (`None` when detached).
+/// The default branch a check-out-and-add of the repository at `validated` switches to, with
+/// HEAD on `branch` (`None` when detached).
 ///
 /// # Errors
 ///
-/// Fails when no default branch is known for certain: a heuristic guess on a branch, or a
-/// detached HEAD with no `origin/HEAD`.
+/// Fails when no default branch is known for certain: a heuristic guess, or a detached HEAD
+/// with no `origin/HEAD`.
 pub(crate) fn checkout_default_target(
     validated: &Path,
     branch: Option<&str>,
@@ -2443,27 +2040,20 @@ pub(crate) fn checkout_default_target(
 fn delete_final(o: &crate::engine::WebDeleteOutcome) -> crate::engine::Final {
     use crate::engine::{Final, WebDeleteOutcome};
     match o {
-        // STICKY: a branch git refused to delete is
-        // still on disk and only the user can clear
-        // it, and the worktree that named it is gone,
-        // so a toast that timed out would take the
-        // last mention of it with it.
+        // STICKY: a branch git refused to delete is still on disk and only the user can clear
+        // it, and the worktree that named it is gone, so a timed-out toast would lose the
+        // last mention of it.
         WebDeleteOutcome::Succeeded {
             message,
             refused: true,
         } => Final::warning(message.clone()).sticky(),
         WebDeleteOutcome::Succeeded { message, .. } => Final::info(message.clone()),
         WebDeleteOutcome::SucceededGone => Final::info("Agent and worktree removed."),
-        // STICKY: the agent row is already gone from
-        // the UI but its worktree is still on disk, so
-        // the user is left with an orphaned directory
-        // only `git worktree remove` will clear. The
-        // sentence is authored at the call site, which
-        // is the side that still holds the snapshot.
+        // STICKY: the agent row is gone but its worktree is still on disk, leaving an orphaned
+        // directory only `git worktree remove` clears; the sentence is authored at the call site.
         WebDeleteOutcome::Failed { message } => Final::error(message.clone()).sticky(),
-        // STICKY: same half-done delete from the other
-        // side, the worktree went but the records did
-        // not, so the agent can come back on restart.
+        // STICKY: same half-done delete from the other side, the worktree went but the records
+        // did not, so the agent can come back on restart.
         WebDeleteOutcome::CleanupFailed { message } => {
             Final::error(format!("Session cleanup failed: {message}")).sticky()
         }
@@ -2478,11 +2068,9 @@ impl Engine {
     /// Fails when the command is refused, would change a row another device drives, is in the
     /// way of a running operation, would end somebody else's terminal, or fails to apply.
     pub fn apply_wire(&mut self, command: WireCommand) -> anyhow::Result<WireCommandOutcome> {
-        // Stamp the synchronous command-result status with the current command
-        // origin. Deferred busies and finals capture `current_origin` at their
-        // own mint sites, so they are not re-stamped here.
-        // Clear the create-op correlation slot before dispatch, so the value read
-        // back reflects only THIS command's create.
+        // Stamp the synchronous result with the current command origin; deferred busies and
+        // finals capture their own when minted. Clear the create-op slot first, so the value
+        // read back is only this command's create.
         self.last_created_op_id = None;
         if let WireCommand::SaveProviders {
             providers,
@@ -2501,9 +2089,8 @@ impl Engine {
         // The changes this dispatches to an engine method directly; the ones
         // it turns into a `Command` are guarded in `Engine::apply`.
         let reservation = self.guard_wire(&command)?;
-        // A recreate stops the tabs it restarts only once its checkout lands,
-        // under the same key its busy runs on, so what it reserved stays
-        // reserved until that key's final.
+        // A recreate stops the tabs it restarts only once its checkout lands, under the same
+        // key its busy runs on, so what it reserved stays reserved until that key's final.
         let holds_until_final = matches!(
             command,
             WireCommand::RecreateWorkingCopy {
@@ -2549,9 +2136,8 @@ impl Engine {
     }
 
     fn apply_wire_inner(&mut self, command: WireCommand) -> anyhow::Result<WireCommandOutcome> {
-        // The groups own disjoint sets of variants, so the order they are
-        // offered in does not matter; what no group claims uses the shared
-        // `wire_to_command`/`apply` tail below.
+        // The groups own disjoint sets of variants, so the order they are offered in does not
+        // matter; what no group claims uses the shared tail below.
         let mut pending = command;
         for dispatch in [
             Self::dispatch_project_command,
@@ -2581,9 +2167,9 @@ impl Engine {
     /// Answer the commands that add a project or prepare its checkout.
     fn dispatch_project_command(&mut self, command: WireCommand) -> anyhow::Result<WireDispatch> {
         match command {
-            // Saved on the project-persistence worker, so the generic tail
-            // would answer success before anything was written. Refused here,
-            // so no caller can be told a setting was saved that was not.
+            // Saved on the project-persistence worker, so the generic tail would answer success
+            // before anything was written. Refused here, so no caller is told a setting was saved
+            // that was not.
             WireCommand::UpdateProjectProvider { .. }
             | WireCommand::UpdateProjectAutoReopen { .. }
             | WireCommand::UpdateProjectStartupCommand { .. }
@@ -2982,13 +2568,8 @@ impl Engine {
         }
     }
 
-    /// Persist the Changes (git) pane's visibility to `config.toml`
-    /// (`ui.show_changes_pane`) so the choice survives a restart, mirroring the
-    /// TUI's persist-on-toggle. The field is the single persisted source of
-    /// truth: the next `ViewModel` broadcast carries it, and the web clears its
-    /// optimistic override once they match. Visibility is a low-stakes
-    /// preference, so the write is lazy: the queue coalesces concurrent toggles
-    /// and logs any disk failure; no rollback is needed.
+    /// Persist the Changes pane's visibility (`ui.show_changes_pane`) so it survives a restart.
+    /// Written lazily: the queue coalesces toggles and logs a disk failure, with no rollback.
     fn set_changes_pane_visible(&mut self, visibility: PaneVisibility) -> WireStatus {
         let visible = visibility == PaneVisibility::Shown;
         // Idempotent: skip the disk write when nothing changes (also blunts a
@@ -2997,14 +2578,12 @@ impl Engine {
             let message = if visible {
                 "Changes pane is already shown."
             } else {
-                // The pane (and its actions menu) is already gone from the
-                // screen, so this answer carries the same reopen directions as
-                // the hide itself.
+                // The pane (and its actions menu) is already gone from the screen, so this
+                // answer carries the same reopen directions as the hide itself.
                 "Changes pane is already hidden. Reopen it from the show button in the header, or set it permanently in Preferences."
             };
-            // Quiet only when the pane is (or already was) SHOWN: the pane is
-            // right there. Both hidden answers stay loud, because they name the
-            // way back to something that has just left the screen.
+            // Quiet only when the pane is (or already was) shown: the pane is right there. Both
+            // hidden answers stay loud, because they name the way back to something just gone.
             return quiet_web_when(
                 WireStatus::new("info", message.to_string()),
                 if visible {
@@ -3031,27 +2610,16 @@ impl Engine {
         )
     }
 
-    /// Persist this dux instance's identity, the browser tab title
-    /// (`config.server.title`) and favicon color (`config.server.favicon`), to
-    /// `config.toml`, persisting a candidate first so the endpoint has a
-    /// synchronous success or failure before it replies `200`.
-    ///
-    /// Each field is optional and an empty body is a no-op, with no write and no
-    /// `config.changed`. A `Some` title is normalized (see
-    /// [`crate::config_effective::effective_server_title`]); a `Some` favicon must
-    /// be a curated color name or empty (see
-    /// [`crate::config_effective::parse_server_favicon`]) or the command is
-    /// rejected, which the dispatch layer turns into a plain-text `400`. The
-    /// write is eager and idempotent, and mutates config-static state, so the web
-    /// fires `config.changed`.
+    /// Persist the browser tab title and favicon color, writing a candidate first so the
+    /// endpoint answers success or failure synchronously. An empty body is a no-op; a bad
+    /// favicon is rejected.
     fn set_instance_identity(
         &mut self,
         title: Option<String>,
         favicon: Option<String>,
     ) -> anyhow::Result<WireStatus> {
-        // Empty body: nothing to touch. Skip the disk write and the fan-out.
-        // Loud: nothing happened because there was nothing to do, and silence
-        // there is indistinguishable from a silent error.
+        // Empty body: nothing to do, so skip the write and the fan-out. Loud, because silence
+        // here is indistinguishable from a silent error.
         if title.is_none() && favicon.is_none() {
             return Ok(WireStatus::new("info", "Nothing to update."));
         }
@@ -3085,28 +2653,16 @@ impl Engine {
         ))
     }
 
-    /// Persist an explicit set of `[ui]`/`[capabilities]` settings-modal fields
-    /// to `config.toml`, persisting a candidate first as `set_instance_identity`
-    /// does. Every field in [`SettingsPatch`] is optional and an absent one is
-    /// left untouched. Numeric fields are clamped into a documented ceiling, with
-    /// 0 preserved where the config documents a zero meaning;
-    /// `pr_banner_position` is validated against a fixed accepted set and
-    /// `default_provider` against the configured provider list, with the WHOLE
-    /// command rejected and nothing written on an unrecognized value. The write
-    /// is eager and idempotent, and a non-empty patch mutates config-static
-    /// state, so the web fires `config.changed`.
+    /// Persist an explicit set of `[ui]`/`[capabilities]` settings, writing a candidate first as
+    /// `set_instance_identity` does. Absent fields are untouched, numbers are clamped, and an
+    /// unknown enum value or provider rejects the whole command.
     fn set_settings(&mut self, patch: SettingsPatch) -> anyhow::Result<Option<WireStatus>> {
-        // Resolve the quiet flag before the destructure moves the patch
-        // apart. Quiet drops the INFO statuses only, and only for a patch
-        // confined to the accessory-bar field (see the field's doc); errors
-        // below still bail loudly. `None` here means "succeeded, say
-        // nothing": the bar visibly moving is the feedback.
+        // Quiet drops INFO statuses only, and only for an accessory-bar-only patch; errors
+        // still bail loudly. `None` means "succeeded, say nothing": the bar moving is the feedback.
         let quiet = patch.quiet && patch.is_accessory_bar_only();
         let info = |status: WireStatus| if quiet { None } else { Some(status) };
-        // Ask before the destructure moves the patch apart. This message is
-        // deliberately distinct from "Settings unchanged." below: "you sent me
-        // no fields" and "you sent values that already match" are different
-        // statements, and both are pinned by tests.
+        // This answer is deliberately distinct from "Settings unchanged." below: "no fields"
+        // and "values that already match" are different statements, and both are pinned by tests.
         if !patch.any_present() {
             return Ok(info(WireStatus::new("info", "Nothing to update.")));
         }
@@ -3182,13 +2738,9 @@ impl Engine {
         }
         .apply_to(&mut candidate);
 
-        // Idempotent: skip the write, and the fan-out, when nothing changed after
-        // clamping and normalization. `candidate` is a clone of `self.config`
-        // with only the patched fields touched, so every other field compares
-        // equal by construction. Keep it a whole-struct compare: a field-by-field
-        // chain goes stale the moment a field is added.
-        // Config equality ignores a default that load replaced, so settling one
-        // (choosing `claude` over it) is compared on its own.
+        // Idempotent: skip the write and fan-out when nothing changed after clamping; the
+        // whole-struct compare cannot go stale as fields are added. Config equality ignores a
+        // load-replaced default, so settling one is compared on its own.
         if candidate == self.config
             && candidate.missing_default_provider.as_deref()
                 == self.config.missing_default_provider.as_deref()
@@ -3199,19 +2751,8 @@ impl Engine {
             || candidate.missing_default_provider.as_deref()
                 != self.config.missing_default_provider.as_deref();
 
-        // Persist eagerly so a disk failure is surfaced before the endpoint
-        // replies; only commit to the running config once the write succeeds.
-        //
-        // INVARIANT: `candidate` is a clone of `self.config` with only patched
-        // fields mutated, so adopting it wholesale is a no-op for every unpatched
-        // field. Keep the clone and this assign adjacent: a `&mut self` call
-        // mutating `self.config` between them would be silently discarded here,
-        // and adjacency is the only thing enforcing that, since a discarded write
-        // cannot be observed from outside.
-        //
-        // The whole-struct assign is also what keeps memory in step with disk:
-        // `save_eager` persists all of `candidate`, so a field-by-field copy-back
-        // could only make the running config adopt LESS than what was written.
+        // Persist eagerly so a disk failure is reported before the endpoint replies, then adopt
+        // the candidate whole: it differs from `self.config` only in the patched fields.
         self.config_writer
             .save_eager(candidate.clone())
             .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
@@ -3231,10 +2772,8 @@ impl Engine {
         ))
     }
 
-    /// Flip `defaults.enable_randomized_pet_name_by_default` and persist it,
-    /// mirroring the TUI's `toggle-randomized-pet-name-default` handler. The
-    /// server owns the value, so this reads-and-flips (no client-supplied bool);
-    /// the write is lazy because it is a low-stakes preference.
+    /// Flip `defaults.enable_randomized_pet_name_by_default` and persist it; the server reads
+    /// and flips the value, so two rapid clicks cancel out. Written lazily.
     fn toggle_randomized_pet_name_default(&mut self) -> WireStatus {
         let next = !self.config.defaults.enable_randomized_pet_name_by_default;
         self.config.defaults.enable_randomized_pet_name_by_default = next;
@@ -3247,10 +2786,8 @@ impl Engine {
         WireStatus::new("info", message.to_string())
     }
 
-    /// Flip `ui.pr_banner_position` between "top" and "bottom" and persist it,
-    /// mirroring the TUI's `toggle-pr-banner-position` handler. It flips the
-    /// position dux shows (an unknown value shows at the default, the bottom),
-    /// so the banner always visibly moves. Low-stakes preference, lazy write.
+    /// Flip `ui.pr_banner_position` between "top" and "bottom" and persist it; an unknown value
+    /// shows at the default, so the banner always visibly moves. Written lazily.
     fn toggle_pr_banner_position(&mut self) -> WireStatus {
         let next = crate::config_effective::effective_pr_banner_position(
             &self.config.ui.pr_banner_position,
@@ -3267,16 +2804,8 @@ impl Engine {
         )
     }
 
-    /// Set `ui.agent_sort` to an explicit, validated mode and persist it. Unknown
-    /// values are rejected, because the wire is a trust boundary. Low-stakes
-    /// preference, lazy write.
-    ///
-    /// The shared value set is "active" (default), "updated", "created", "name"
-    /// (ascending), "`name_desc`" (descending) and "manual" (the hand-placed order,
-    /// which a drag on the web or a `move-agent-*` / `move-terminal-*` command in
-    /// the TUI stamps). Each surface OFFERS its own subset in its picker but
-    /// DISPLAYS any value the other one sets. `pub` so the TUI's `sort-agents`
-    /// palette command can drive it too.
+    /// Set `ui.agent_sort` to an explicit validated mode and persist it; an unknown value is
+    /// rejected because the wire is a trust boundary. `pub` so the TUI's palette can drive it.
     pub fn set_agent_sort(&mut self, sort: &str) -> WireStatus {
         if crate::config_effective::parse_agent_sort(sort).is_none() {
             let known: Vec<&str> = crate::config_effective::AGENT_SORTS
@@ -3311,13 +2840,8 @@ impl Engine {
         .quiet_web()
     }
 
-    /// Save `[server] tailscale` as `mode`, refusing anything outside the
-    /// tri-state. The write only: the running listener is moved by the serve
-    /// layer, which is the only thing that owns the Tailscale leg.
-    ///
-    /// Lazy rather than eager, matching the sibling preferences: the serve has
-    /// already acted by the time the file lands, and the saved value only decides
-    /// what the NEXT run does.
+    /// Save `[server] tailscale` as `auto`, `yes` or `no`, refusing anything else. Written
+    /// lazily: the serve layer has already acted and the saved value only decides the next run.
     ///
     /// # Errors
     ///
@@ -3347,9 +2871,8 @@ impl Engine {
         } else {
             "Copy-on-select disabled. Use Ctrl-Shift-c, the right-click menu, or Ctrl-Insert to copy."
         };
-        // Turning it OFF takes a behavior away with nothing on screen to show
-        // for it, and the sentence is where the other three ways to copy are
-        // named, so that arm stays loud.
+        // Turning it off takes a behavior away with nothing on screen to show for it, and the
+        // sentence names the other ways to copy, so that arm stays loud.
         quiet_web_when(
             WireStatus::new("info", message.to_string()),
             if next {
@@ -3397,13 +2920,9 @@ impl Engine {
         WireStatus::new("info", message.to_string())
     }
 
-    /// Flip `ui.github_integration` and persist it, mirroring the TUI's
-    /// `toggle-github-integration` handler. Besides the config flag it drives the
-    /// engine's PR-sync side effects. Disabling clears cached PR statuses and
-    /// disarms the sync; ENABLING launches the `gh` host probe and does nothing
-    /// else, because the status it holds predates that probe by definition and
-    /// the probe's completion is what arms the work, exactly once. The eager save
-    /// runs FIRST, so a failed write leaves nothing mutated.
+    /// Flip `ui.github_integration` and persist it. Disabling clears cached statuses and disarms
+    /// sync; enabling launches the `gh` host probe and nothing else, whose completion arms the
+    /// work. The eager save runs first, so a failed write leaves nothing mutated.
     fn toggle_github_integration(&mut self) -> WireStatus {
         let next = !self.github_integration_enabled;
         let state = if next { "enabled" } else { "disabled" };
@@ -3421,12 +2940,8 @@ impl Engine {
         self.github_integration_enabled = next;
         self.config.ui.github_integration = next;
         if next {
-            // Off-to-on: re-ask `gh` which hosts it can serve, and do NOTHING
-            // else. Without the re-ask the host policy stays whatever it was at
-            // boot, so a user who logs in to their enterprise host and then
-            // enables the integration gets an empty eligible set and no
-            // explanation. Acting on `self.gh_status` here would act on the very
-            // answer this probe is about to replace, and doubles the API traffic.
+            // Off-to-on: re-ask `gh` which hosts it can serve and do nothing else, or the host
+            // policy stays as it was at boot and a newly logged-in enterprise host is invisible.
             self.spawn_gh_status_check();
         } else {
             self.clear_agent_prs();
@@ -3440,12 +2955,9 @@ impl Engine {
         WireStatus::new("info", format!("GitHub integration {state}. {detail}"))
     }
 
-    /// Force-kill one running agent's PTY without deleting its session or
-    /// worktree: drop the provider (SIGKILL on Drop), clear resume state, and
-    /// mark the session Detached so it can be reconnected later. The per-tick
-    /// spine diff notices the status change and pushes it, so connected clients
-    /// show the agent as detached. Unknown session is an `Err`, which the REST
-    /// handler maps to 400; an agent that is not running is an idempotent no-op.
+    /// Force-kill one running agent's PTY without deleting its session or worktree: drop the
+    /// provider, clear resume state, and mark it detached. Unknown session is an error; not
+    /// running is an idempotent no-op.
     fn kill_session_pty(&mut self, session_id: &str) -> anyhow::Result<(WireStatus, bool)> {
         let session = self
             .sessions
@@ -3453,16 +2965,12 @@ impl Engine {
             .find(|s| s.id == session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
-        // The teardown decision (SIGKILL the provider, clear every runtime map
-        // including the in-flight `AgentLaunch` key, detach-if-last, and clear
-        // `desired_running` on detach so startup auto-reopen does not relaunch a
-        // deliberately-killed agent) is the single-source `kill_tab_runtime`,
-        // shared with the TUI kill overlay so both surfaces agree.
+        // The teardown (kill the provider, clear every runtime map, detach if last, and stop
+        // auto-reopen) is `kill_tab_runtime`, shared with the TUI kill overlay.
         let outcome = self.kill_tab_runtime(session.slot_tab_id().as_str());
         if !outcome.killed {
-            // No live PTY -> nothing to kill. Idempotent success so a
-            // double-click or a kill racing a natural exit is not an error. The
-            // agent is detached iff nothing of it is live now.
+            // No live PTY, nothing to kill: an idempotent success, so a double-click or a kill
+            // racing a natural exit is not an error. The agent is detached iff nothing is live.
             let detached = !self.any_tab_active(&session.id);
             // Loud: the kill did nothing because the state already held, and a
             // row that looks the same cannot tell that from a silent failure.
@@ -3502,32 +3010,16 @@ impl Engine {
         ))
     }
 
-    /// Detach an agent WHOLE: ask every one of its tabs' provider processes to
-    /// shut down and mark the session Detached. Unlike `kill_session_pty` (which
-    /// stops a single tab and detaches only when it was the last live one), this
-    /// is the explicit agent-level "Detach agent" action and always tears down
-    /// every tab. The row and worktree are kept so the agent can be reconnected;
-    /// `desired_running` is cleared so startup auto-reopen does not relaunch it.
-    /// Unknown session is an `Err`; an agent with no live tabs is an idempotent
-    /// no-op.
-    ///
-    /// The teardown itself is [`Engine::begin_detach_session`], the polite path
-    /// both surfaces share: SIGTERM, then the configured grace, then a force-kill
-    /// by the background reaper. So the status this returns is a keyed BUSY, and
-    /// the reaper's own final replaces it once the last tab is actually gone.
-    ///
-    /// [`Self::force_detach_agent`] takes the immediate path instead
-    /// ([`Engine::kill_session_runtime`]), for the panic button. It answers
-    /// with a plain final, because there is nothing left to wait for by the
-    /// time it returns.
+    /// Detach an agent whole: ask every tab's provider to shut down and mark the session
+    /// detached, keeping the row and worktree. Answers with a keyed busy from
+    /// `begin_detach_session`, whose reaper final replaces it; unknown session is an error.
     fn detach_agent(&mut self, session_id: &str) -> anyhow::Result<WireStatus> {
         match self.begin_detach_session(session_id) {
             crate::engine::DetachSessionOutcome::UnknownSession => {
                 Err(anyhow::anyhow!("unknown session: {session_id}"))
             }
-            // Loud, for the same reason as the kill's own no-op arm: nothing
-            // happened because the state already held, and an unchanged row
-            // cannot be told from a silent failure.
+            // Loud, like the kill's own no-op arm: nothing happened because the state already
+            // held, and an unchanged row cannot be told from a silent failure.
             crate::engine::DetachSessionOutcome::NotRunning { label } => Ok(WireStatus::new(
                 "info",
                 crate::engine::detach_not_running_message(&label),
@@ -3538,20 +3030,15 @@ impl Engine {
         }
     }
 
-    /// Put a managed agent's working copy back at the path it already had.
-    ///
-    /// Refusals are errors rather than a quiet no-op: this is also an HTTP route
-    /// and a palette command, so an id that should never have reached here has
-    /// to be answered in a sentence.
+    /// Put a managed agent's working copy back at the path it already had. Refusals are errors
+    /// rather than a quiet no-op, because this is also an HTTP route and a palette command.
     fn recreate_working_copy_wire(
         &mut self,
         session_id: &str,
         tabs: crate::engine::TabsAfterRecreate,
     ) -> anyhow::Result<WireStatus> {
-        // An id nobody has is a 404, not a refusal about an agent: without this
-        // bail every unknown id fell through to "dux only recreates a working
-        // copy it manages", which is a sentence about an agent that is not
-        // there, and the route's own 404 arm was unreachable.
+        // An unknown id is a 404, not a refusal about an agent: without this bail it fell
+        // through to "dux only recreates a working copy it manages", about an agent not there.
         if !self.sessions.iter().any(|s| s.id == session_id) {
             anyhow::bail!("unknown session: {session_id}");
         }
@@ -3560,10 +3047,8 @@ impl Engine {
             .ok_or_else(|| anyhow::anyhow!("recreating the working copy raised no status"))
     }
 
-    /// Rename an agent through [`Engine::rename_agent`], the implementation the
-    /// terminal UI's dialog calls too, so the rules, the refusals and the
-    /// statuses are one set. The answer is the final of a rename that is done,
-    /// or the keyed busy of a branch rename now running.
+    /// Rename an agent through `rename_agent`, the implementation the TUI's dialog calls too, so
+    /// the rules, refusals and statuses are one set. The answer is a done final or a keyed busy.
     fn rename_session(
         &mut self,
         session_id: &str,
@@ -3575,10 +3060,8 @@ impl Engine {
             .ok_or_else(|| anyhow::anyhow!("renaming the agent raised no status"))
     }
 
-    /// The panic button's arm of [`Self::detach_agent`]: end the agent's
-    /// processes at once and answer with a final, since nothing is pending by
-    /// the time this returns. Keyed to whatever spinner it overtook, so a polite
-    /// detach already in flight is replaced rather than left running forever.
+    /// The panic button's arm of [`Self::detach_agent`]: end the agent's processes at once and
+    /// answer with a final, keyed to whatever spinner it overtook.
     fn force_detach_agent(&mut self, session_id: &str) -> anyhow::Result<WireStatus> {
         match self.force_detach_session(session_id) {
             crate::engine::ForceDetachOutcome::UnknownSession => {
@@ -3611,15 +3094,8 @@ impl Engine {
         }
     }
 
-    /// Swap which provider a session uses, mirroring the TUI's
-    /// `apply_change_agent_provider`. The engine half, persist plus pin, is
-    /// [`Engine::change_agent_provider`]; this wrapper validates the provider
-    /// against the configured provider list, never trusting the client, handles
-    /// the "already uses this provider" no-op, and formats the status message.
-    ///
-    /// Deliberate substitution: the TUI's message names the rebindable
-    /// `reconnect-agent` binding, and the web has no keybindings, so it points at
-    /// the agent's Reconnect action while keeping the rest byte-identical.
+    /// Swap which provider a session uses, validated server-side; the engine half is
+    /// `change_agent_provider`. The message names the agent's Reconnect action, as the web has no keys.
     fn change_agent_provider_wire(
         &mut self,
         session_id: &str,
@@ -3633,9 +3109,8 @@ impl Engine {
         let label = session.display_label();
         let current = session.provider.clone();
 
-        // Validate against the configured provider list (the same source the
-        // ViewModel's `available_providers` is built from), so a forged or
-        // stale provider name from the client is rejected with actionable copy.
+        // Validate against the configured provider list, the source `available_providers` is
+        // built from, so a forged or stale provider name is rejected with actionable copy.
         if !self.config.providers.commands.contains_key(provider) {
             anyhow::bail!("{}", crate::provider::provider_not_configured(provider));
         }
@@ -3697,13 +3172,9 @@ impl Engine {
         }
     }
 
-    /// Close a tab and produce a confirming status, handing the caller the whole
-    /// [`CloseTabOutcome`] so the route can report both halves of it.
-    ///
-    /// Both names are read BEFORE the close, from the strip the user was looking
-    /// at when they asked. That is the strip the confirmation named its
-    /// successor from, so the answer cannot contradict the dialog that raised
-    /// it, and the closed tab's own row is still there to be named.
+    /// Close a tab and confirm it, handing back the whole [`CloseTabOutcome`] so the route can
+    /// report both halves. Both names are read before the close, from the strip the user was
+    /// looking at, so the answer cannot contradict the dialog that raised it.
     fn close_agent_tab_wire(
         &mut self,
         session_id: &str,
@@ -3739,9 +3210,8 @@ impl Engine {
             (_, Some(closed), _) => crate::status_text!["Closed the ", n(closed), " tab."],
             (_, None, _) => "Closed the tab.".into(),
         };
-        // Loud: closing a tab deletes the tab, and a pill leaving a strip is
-        // too small to stand in for a destructive act's confirmation. The slot
-        // handover it may also report is invisible either way.
+        // Loud: closing a tab deletes it, and a pill leaving a strip is too small to stand in
+        // for a destructive act's confirmation. The slot handover is invisible either way.
         Ok((WireStatus::new("info", message), outcome))
     }
 
@@ -3785,9 +3255,8 @@ impl Engine {
         Ok((WireStatus::new("info", message), detached))
     }
 
-    /// Make one tab the agent's first tab and confirm it, naming the tab. A
-    /// small pin moving is easy to miss, so the move is always said, and so is
-    /// asking for the tab that already was first.
+    /// Make one tab the agent's first tab and confirm it, naming the tab. A small pin moving
+    /// is easy to miss, so the move is always said, and so is asking for the tab already first.
     fn make_tab_first_wire(
         &mut self,
         session_id: &str,
@@ -3820,9 +3289,8 @@ impl Engine {
         Ok(WireStatus::new("info", message))
     }
 
-    /// Retarget one tab's provider, validating the choice server-side. The
-    /// session-slot tab delegates to the session-level change (identical UX); an
-    /// extra tab updates only that tab.
+    /// Retarget one tab's provider, validating the choice server-side. The session-slot tab
+    /// delegates to the session-level change; an extra tab updates only that tab.
     fn change_tab_provider_wire(
         &mut self,
         session_id: &str,
@@ -3864,42 +3332,22 @@ impl Engine {
         }
     }
 
-    /// Reconnect (relaunch) an agent session's provider, mirroring the TUI's
-    /// `reconnect_selected_session` (`force == false`) and `force_reconnect_agent`
-    /// (`force == true`):
-    ///
-    /// - Both require the session to exist and its worktree to still be present.
-    /// - Normal reconnect REFUSES while a provider is already connected; force
-    ///   reconnect first tears down any running provider, pins, activity and
-    ///   resume candidate, then starts fresh with no resume args.
-    /// - Normal reconnect resumes the prior conversation per
-    ///   `tab_resume_decision`, the same per-provider liveness check every other
-    ///   launch path uses; force never resumes.
-    ///
-    /// Deliberate substitution: the web sources no PTY size, so it uses the same
-    /// default `(24, 80)` the subscribe-launch path uses, and the focused pane
-    /// re-attaches through the subscribe machinery once the provider comes up.
-    ///
-    /// Returns the busy status to surface synchronously, or the launch view's
-    /// status when the dispatch was refused.
+    /// Reconnect an agent's provider. Normal resumes per `tab_resume_decision` and refuses while
+    /// one is connected; force tears the running provider down and starts fresh with no resume
+    /// args. The web sources no PTY size, so it uses `(24, 80)` and reattaches through subscribe.
     fn reconnect_session(
         &mut self,
         session_id: &str,
         mode: crate::engine::ReconnectMode,
     ) -> anyhow::Result<Option<WireStatus>> {
-        // The guards, the collision-aware resume decision, the status message,
-        // and the pre-dispatch mutations (force teardown + conflicting-worktree
-        // detach) are the single-source `Engine::reconnect_plan`, shared with the
-        // TUI. The web sources no PTY size, so it uses the subscribe-launch
-        // default `(24, 80)` (rows, cols); the focused pane re-attaches via the
-        // subscribe machinery once the new provider comes up.
+        // The guards, resume decision, message and pre-dispatch mutations are `reconnect_plan`,
+        // shared with the TUI; the web uses the subscribe-launch default size `(24, 80)`.
         let (request, busy) = match self.reconnect_plan(session_id, mode, (24, 80))? {
             crate::engine::ReconnectPlan::AlreadyConnected { message } => {
                 return Ok(Some(WireStatus::new("info", message)));
             }
-            // The TUI surfaces this as a status error; the web surfaces it as a
-            // 400 (its route maps `Err` to a bad-request body), preserving today's
-            // behavior and message.
+            // The TUI surfaces this as a status error; the web surfaces it as a 400, since its
+            // route maps `Err` to a bad-request body.
             crate::engine::ReconnectPlan::WorktreeMissing { message } => {
                 anyhow::bail!(message);
             }
@@ -3910,18 +3358,13 @@ impl Engine {
             } => (request, busy_message),
         };
         let reaction = self.apply(Command::DispatchAgentLaunch { request })?;
-        // `DispatchAgentLaunch` returns a `DispatchAgentLaunchView`, which
-        // `wire_status_from_reaction` doesn't surface. Mirror the TUI: on a
-        // successful dispatch (`launched`) show the busy status; otherwise
-        // surface the view's own status (e.g. "already launching").
+        // `DispatchAgentLaunch` returns a view `wire_status_from_reaction` does not surface: show
+        // the busy when launched, else the view's own status (e.g. "already launching").
         match reaction {
             EventReaction::DispatchAgentLaunchView(view) => {
                 if view.launched {
-                    // Mint the web reconnect/force-restart op: its opaque id
-                    // correlates this busy to the final resolved when the launch
-                    // reports back (in `drive_web_launch_followup`). The web
-                    // counterpart to the TUI's `App.pending_reconnect_ops`. Stashed
-                    // by session id (the launch completion carries the session).
+                    // Mint the web reconnect op whose id correlates this busy to the final
+                    // resolved in `drive_web_launch_followup`, stashed by session id.
                     let op = crate::engine::status_op(busy)
                         .resolve_in_handler(|o: &crate::engine::LaunchOutcome| {
                             crate::engine::launch_outcome_final(o)
@@ -3939,14 +3382,9 @@ impl Engine {
         }
     }
 
-    /// Re-run the agent's project startup command in that agent's worktree.
-    /// Mirrors the TUI's `rerun_startup_command_on_agent`: resolve the session and
-    /// its project, require a non-empty project startup command, merge global +
-    /// project env, then dispatch the blocking run off-thread via `spawn_status_op`
-    /// so a keyed Busy is shown now and replaced by the same-key success/failure
-    /// final when the command finishes. Returns the pending Busy as the wire
-    /// outcome; unknown session/project or a missing startup command is an `Err`
-    /// (surfaced by the REST handler as a 400 with the message).
+    /// Re-run the agent's project startup command in its worktree, off-thread under a keyed busy
+    /// replaced by the same-key final. An unknown session or project, or no startup command, is
+    /// an error.
     fn rerun_startup_command(&mut self, session_id: &str) -> anyhow::Result<WireStatus> {
         let session = self
             .sessions
@@ -3954,11 +3392,8 @@ impl Engine {
             .find(|s| s.id == session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
-        // A startup command is a project's worktree-provisioning step, so a
-        // standalone agent has neither a project to take one from nor a
-        // worktree to provision. Refused with the shape of the thing rather
-        // than "could not find the project", which would suggest a missing
-        // record instead of a feature that does not apply.
+        // A startup command is a project's worktree-provisioning step, so a standalone agent has
+        // neither; refused with that shape rather than "could not find the project".
         let managed = self
             .branch_git_workspace(
                 session_id,
@@ -4015,9 +3450,8 @@ impl Engine {
             ])
         })
         .on_failure(move |err: &String| {
-            // STICKY, for the same reason as the agent-side startup failure in
-            // `command.rs`: provisioning stopped part-way, so the worktree is in
-            // an unknown state, and the message sends the user to the logs.
+            // STICKY: provisioning stopped part-way, so the worktree is in an unknown state and
+            // the message sends the user to the logs.
             crate::engine::Final::error(crate::status_text![
                 "Startup command failed for project ",
                 q(failure_name),
@@ -4041,9 +3475,8 @@ impl Engine {
             let _hold = hold;
             crate::startup::run_claimed_startup_command(&paths, run, run_claim).status
         });
-        // `spawn_status_op` returns the pending Busy as an `EventReaction::Status`;
-        // surface it as the wire outcome so the originating client shows the spinner
-        // (the same-key final follows over the status stream when the run ends).
+        // `spawn_status_op` returns the pending busy as a status; surface it so the originating
+        // client shows the spinner, which the same-key final replaces when the run ends.
         Ok(wire_status_from_reaction(&reaction).unwrap_or_else(|| {
             WireStatus::new(
                 "info",
@@ -4052,23 +3485,9 @@ impl Engine {
         }))
     }
 
-    /// Switch a project's source checkout back to its default branch, mirroring
-    /// the TUI's `checkout_selected_project_default_branch`.
-    ///
-    /// It kicks off the TUI's two-worker chain rather than working inline:
-    /// `git switch` rewrites the working tree and blocks indefinitely on a held
-    /// `index.lock`, and the web engine loop thread also drives every `ViewModel`
-    /// push and PTY route, so a synchronous checkout would freeze every connected
-    /// browser.
-    ///
-    /// Worker 1 inspects the branch off-thread; `process_worker_event` turns its
-    /// report into either a `Status` (heuristic, already-leading, or inspection
-    /// error) or a `DispatchProjectDefaultBranchCheckout` reaction for the Known
-    /// case, which `drive_checkout_followup` picks up to spawn worker 2.
-    ///
-    /// Returns the busy status to surface synchronously. `Err` is reserved for
-    /// the cheap project lookup and missing-path guards, so every real outcome
-    /// comes back later as an async status.
+    /// Switch a project's source checkout back to its default branch, through the TUI's two-worker
+    /// chain rather than inline: `git switch` can block on `index.lock`, and this thread also
+    /// drives every push and PTY route. Returns the busy; the real outcome arrives as an async status.
     fn checkout_project_default_branch(&mut self, project_id: &str) -> anyhow::Result<WireStatus> {
         // Mirror the TUI's `checkout_selected_project_default_branch` guards:
         // resolve the project and refuse when its checkout path is missing.
@@ -4099,10 +3518,8 @@ impl Engine {
             q(project.name),
             "..."
         ];
-        // Mint a HandlerStatusOp whose opaque id correlates the busy to its final.
-        // The resolver captures the project name and re-emits the byte-identical
-        // message for every terminal outcome of the two-worker chain (resolved in
-        // `process_worker_event` for the short-circuit cases and the switch result).
+        // Mint a status op whose id correlates the busy to its final; the resolver re-emits the
+        // same message for every terminal outcome of the chain.
         let project_name = project.name.clone();
         let op = crate::engine::status_op(busy).resolve_in_handler(
             move |o: &crate::engine::WebCheckoutOutcome| {
@@ -4116,9 +3533,8 @@ impl Engine {
         let worker_tx = self.worker_tx.clone();
         std::thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
-            // Guarantee the op resolves even if the job panics: the busy is
-            // already on screen, and a panic here would otherwise leave a
-            // spinner nothing will ever answer.
+            // Guarantee the op resolves even if the job panics: the busy is already on screen,
+            // and a panic would otherwise leave a spinner nothing will ever answer.
             let tx_panic = worker_tx.clone();
             let project_panic = project.clone();
             let op_id_panic = op_id.clone();
@@ -4143,17 +3559,9 @@ impl Engine {
         Ok(pending)
     }
 
-    /// Check out the repo's default branch first, then add it as a project,
-    /// mirroring the TUI's "Check Out & Add" path.
-    ///
-    /// Re-validates server-side rather than trusting the client: the path must be
-    /// a git repo whose `branch_warning_kind` is `Known`, a confidently-resolved
-    /// default branch that differs from the current one. The heuristic case never
-    /// offers this option and an already-on-default repo has no warning at all,
-    /// so both are rejected here.
-    ///
-    /// `git switch` rewrites the working tree, so the work runs off-thread in
-    /// `run_add_project_checkout_job`; this returns the busy status.
+    /// Check out the repo's default branch first, then add it as a project. The path is
+    /// re-validated server-side: it must be a repo whose default is known and differs from the
+    /// current branch. The `git switch` runs off-thread, so this returns the busy.
     fn add_project_checkout_default(
         &mut self,
         path: &str,
@@ -4196,10 +3604,8 @@ impl Engine {
             n(path_str),
             " before adding the project..."
         ];
-        // Mint a HandlerStatusOp: the SUCCESS final is resolved in
-        // `drive_add_project_followup` (after the inline add yields its combined
-        // message) and the switch FAILURE in `process_worker_event`; both share
-        // this op's opaque id so the busy is replaced, not stranded.
+        // The success final is resolved in `drive_add_project_followup` and the switch failure in
+        // `process_worker_event`; both share this op id, so the busy is replaced, not stranded.
         let op = crate::engine::status_op(busy).resolve_in_handler(
             move |o: &crate::engine::WebAddProjectOutcome| add_project_final(o),
         );
@@ -4241,13 +3647,9 @@ impl Engine {
         Ok(pending)
     }
 
-    /// Create an empty initial commit for an unborn repo, then register it.
-    /// Borrows the worker-chain SHAPE of [`Self::add_project_checkout_default`]
-    /// (validate → busy status → worker → followup), but ADDITIONALLY serializes
-    /// per repo path via `InFlightKey::InitialCommit`, a gate the checkout-add
-    /// flow doesn't need, since a `git switch` can't silently double-append the
-    /// way an empty-commit bootstrap could. Worker completion drives
-    /// `AddProjectAfterInitialCommit`.
+    /// Create an empty initial commit for an unborn repo, then register it. Borrows the
+    /// checkout-add worker chain but serializes per repo path through `InFlightKey::InitialCommit`,
+    /// since an empty-commit bootstrap could otherwise double-append.
     fn add_project_create_initial_commit(
         &mut self,
         path: &str,
@@ -4271,13 +3673,8 @@ impl Engine {
                 leading_branch,
             } => (validated, branch, leading_branch),
             crate::route_checks::InitialCommitChecked::Born(plain) => {
-                // A commit has landed since the client looked, so there is
-                // nothing to bootstrap: register it through the normal add path
-                // so the request still succeeds. Map the reaction to a status
-                // EXACTLY as the plain `AddProject` handler does: only a
-                // confirmed `Added` outcome is info, a rolled-back add relays its
-                // error tone, and a deferred `Nothing` yields no toast rather
-                // than a fabricated success.
+                // A commit has landed since the client looked, so register through the normal add
+                // path, mapping the reaction as the plain `AddProject` handler does.
                 let path_str = plain.validated.to_string_lossy().to_string();
                 let cmd = self.wire_to_command(WireCommand::AddProject {
                     path: path_str,
@@ -4293,9 +3690,8 @@ impl Engine {
             }
         };
         let path_str = validated.to_string_lossy().to_string();
-        // Serialize per repo path: reject a second concurrent request rather than
-        // let two workers both bootstrap. Cleared on completion in
-        // `process_worker_event` (and on a worker panic, below).
+        // Serialize per repo path: reject a second concurrent request rather than let two
+        // workers both bootstrap. Cleared on completion (and on a worker panic, below).
         if let Some(refused) = self.clone_running_refusal(std::path::Path::new(&path_str)) {
             anyhow::bail!(refused);
         }
@@ -4318,9 +3714,8 @@ impl Engine {
             n(path_str),
             " before adding the project..."
         ];
-        // Mint a HandlerStatusOp: SUCCESS resolved in `drive_add_project_followup`
-        // after the inline add; FAILURE resolved in `process_worker_event`. Both
-        // share this op id so the busy is replaced, not stranded.
+        // Success resolves in `drive_add_project_followup` after the inline add; failure in
+        // `process_worker_event`. Both share this op id, so the busy is replaced, not stranded.
         let op = crate::engine::status_op(busy).resolve_in_handler(
             move |o: &crate::engine::WebAddProjectOutcome| {
                 use crate::engine::{Final, WebAddProjectOutcome};
@@ -4329,9 +3724,8 @@ impl Engine {
                         Final::info(status_message.clone())
                     }
                     WebAddProjectOutcome::AddFailed { message } => Final::error(message.clone()),
-                    // This flow never switches branches, so `SwitchFailed` can't be
-                    // produced for it, but the op type is shared with the
-                    // checkout-add flow, so the match must stay total.
+                    // This flow never switches branches, so `SwitchFailed` cannot be produced
+                    // for it, but the shared op type keeps the match total.
                     WebAddProjectOutcome::SwitchFailed { repo_path, .. } => {
                         Final::error(crate::status_text![
                             "Couldn't add the project at ",
@@ -4369,22 +3763,16 @@ impl Engine {
         Ok(Some(pending))
     }
 
-    /// Initialize a plain folder as a brand-new git repository, seed a starter
-    /// `.gitignore`, create the empty initial commit, then register it. A
-    /// near-copy of [`Self::add_project_create_initial_commit`] with these
-    /// deltas: validation goes through `validate_project_init_path` (fail-closed,
-    /// it front-runs `git init`), there is no Born fast-path (the worker's
-    /// re-classification owns all races), and the worker is `run_init_repo_job`.
-    /// It reuses `InFlightKey::InitialCommit` so init-and-commit and commit-only
-    /// on the same path are mutually exclusive for free.
+    /// Initialize a plain folder as a git repo, seed a starter `.gitignore`, create an initial
+    /// commit, then register it. Reuses `InFlightKey::InitialCommit`, so init-and-commit and
+    /// commit-only on one path cannot race.
     fn add_project_init_repo(&mut self, path: &str, name: String) -> anyhow::Result<WireStatus> {
         let validated = self
             .validate_project_init_path(path)
             .map_err(|e| anyhow::anyhow!(e))?;
         let path_str = validated.to_string_lossy().to_string();
-        // Serialize per path: reject a second concurrent bootstrap (init or
-        // commit-only) rather than let two workers race. Cleared on completion
-        // in `process_worker_event` (and on a worker panic, below).
+        // Serialize per path, init or commit-only: reject a second concurrent bootstrap rather
+        // than let two workers race. Cleared on completion (and on a worker panic, below).
         if let Some(refused) = self.clone_running_refusal(std::path::Path::new(&path_str)) {
             anyhow::bail!(refused);
         }
@@ -4456,18 +3844,9 @@ impl Engine {
         Ok(pending)
     }
 
-    /// Resolve a GitHub PR and create an agent on its head branch, mirroring the
-    /// TUI's `open_new_agent_from_pr_prompt` plus `dispatch_pull_request_lookup`.
-    ///
-    /// The TUI looks the PR up and then prompts for a name; the web sends the
-    /// name UPFRONT, so this validates the synchronous guards, carries the name
-    /// through the SAME shared lookup worker, and returns a busy status. On
-    /// resolution `drive_pr_lookup_followup` turns the worker's
-    /// `OpenNewAgentPromptForPr` reaction into the create dispatch.
-    ///
-    /// The `git fetch` and `worktree add` happen later in the create worker, so
-    /// nothing here touches the working tree; the only inline work is cheap
-    /// validation.
+    /// Resolve a GitHub PR and create an agent on its head branch. The web sends the name upfront,
+    /// so it travels through the shared lookup worker and this returns a busy; the create worker
+    /// does the `git fetch` and `worktree add` later, so nothing here touches the working tree.
     fn create_agent_from_pr(
         &mut self,
         project_id: &str,
@@ -4476,10 +3855,8 @@ impl Engine {
         review_copy: crate::worker::ReviewCopyConsent,
         ask_id: Option<String>,
     ) -> anyhow::Result<WireStatus> {
-        // Mirror the TUI's `open_new_agent_from_pr_prompt` gating: the PR flow is
-        // unavailable unless GitHub integration is on AND `gh` is installed and
-        // authenticated. The web dialog already hides the mode via the ViewModel's
-        // `gh_available`, but a raw/stale client must still be rejected.
+        // Mirror the TUI's gate: the PR flow needs GitHub integration and an installed,
+        // authenticated `gh`. The dialog hides it, but a raw or stale client must still be refused.
         if !self.pr_agent_command_available() {
             anyhow::bail!(
                 "GitHub PR agent creation requires GitHub integration and an authenticated gh CLI."
@@ -4499,20 +3876,15 @@ impl Engine {
             );
         }
 
-        // Parse the PR reference up front so a garbage input fails synchronously
-        // with an actionable message (the TUI's lookup worker would otherwise
-        // surface it asynchronously, but the web has the project remote available
-        // here only via the worker, so we validate the NAME synchronously and let
-        // the shared worker re-parse the PR against the live remote, which is the
-        // single source of host/owner_repo truth). An empty `pr` is caught here.
+        // Parse the PR reference up front so garbage fails synchronously; the shared worker
+        // re-parses it against the live remote, which owns host and owner/repo. An empty `pr` is
+        // caught here.
         if pr.trim().is_empty() {
             anyhow::bail!("Enter a GitHub PR URL or PR number.");
         }
 
-        // Validate the name with the SAME backstop as `CreateAgent`/`ForkSession`:
-        // a non-empty name must be a valid agent/branch ref. An empty name is
-        // allowed and falls back to the PR head branch (the TUI prompt seeds the
-        // head branch as its default), so it travels as `None`.
+        // Validate the name with the same backstop as a plain create; an empty name is allowed
+        // and falls back to the PR head branch, so it travels as `None`.
         let trimmed = name.trim();
         let custom_name = if trimmed.is_empty() {
             None
@@ -4523,15 +3895,11 @@ impl Engine {
             Some(trimmed.to_string())
         };
 
-        // Spawn the shared lookup worker (the TUI's `dispatch_pull_request_lookup`
-        // does the same with `None` for the name). Busy copy mirrors the TUI's
-        // `set_busy` in `dispatch_pull_request_lookup`.
+        // Spawn the shared lookup worker, with `None` for the name as the TUI does, and the
+        // same busy copy.
         let busy = crate::status_text!["Resolving PR for project ", q(project.name), "..."];
-        // Mint a HandlerStatusOp: on SUCCESS the lookup hands off to the create
-        // dispatch (whose busy, keyed by the shared create op's opaque id, takes
-        // over), so this op's busy is cleared with no message (resolved in
-        // `drive_pr_lookup_followup`); on FAILURE it resolves to the keyed error
-        // (in `process_worker_event`).
+        // On success the lookup hands off to the create dispatch, whose busy takes over, so this
+        // op clears with no message; on failure it resolves to the keyed error.
         let op = crate::engine::status_op(busy).resolve_in_handler(
             move |o: &crate::engine::WebPrLookupOutcome| {
                 use crate::engine::{Final, WebPrLookupOutcome};
@@ -4615,30 +3983,16 @@ impl Engine {
         }
     }
 
-    /// Drive a PR-lookup follow-up to completion, returning user-facing statuses.
-    /// When `gh::run_pull_request_lookup_job` resolves a PR,
-    /// `process_worker_event` produces `OpenNewAgentPromptForPr`, for which the
-    /// TUI opens a name prompt. The web already has the name, carried through the
-    /// lookup as `ResolvedPullRequest::custom_name`, so this builds the
-    /// `CreateAgentRequest::PullRequest` and dispatches the create directly.
-    ///
-    /// `use_existing_branch` is `false`, exactly as the TUI's PR path sets it:
-    /// the create worker does its own last-mile
-    /// `use_existing_branch || local_branch_exists(...)` check, so a head branch
-    /// that already exists locally and contains the pull request's head commit
-    /// is attached rather than re-fetched, with no pre-computation here. A
-    /// lookup FAILURE instead produces an error `Status`; other reactions
-    /// return `[]`.
+    /// Drive a PR-lookup follow-up: when the shared lookup resolves a PR, build the create request
+    /// from the name the web already sent and dispatch it, where the TUI would open a name prompt.
+    /// A lookup failure produces an error status; other reactions return `[]`.
     pub fn drive_pr_lookup_followup(&mut self, reaction: &EventReaction) -> WebFollowupStatuses {
         match reaction {
             EventReaction::OpenNewAgentPromptForPr { pr, status_op_id } => {
                 let pr = pr.as_ref();
-                // Seed the head branch as the name when no custom name was sent,
-                // matching the TUI prompt's default. An explicit name was already
-                // validated where the request was built; this fallback is the
-                // remote's string, so it gets the same validator. Refuse rather
-                // than sanitise: a name dux invented is one the user cannot
-                // predict, and it becomes a branch and a directory on disk.
+                // Seed the head branch as the name when no custom name was sent. Refuse a head
+                // branch that is not a valid name rather than sanitise: a name dux invented
+                // cannot be predicted, and it becomes a branch and a directory on disk.
                 let custom_name = match &pr.custom_name {
                     Some(name) => Some(name.clone()),
                     None if crate::git::is_valid_agent_name(&pr.head_ref_name) => {
@@ -4675,11 +4029,8 @@ impl Engine {
                     agents: Vec::new(),
                     cloned: None,
                 };
-                // The nested create dispatch mints its own busy from
-                // `current_origin`, but by now (a worker-completion tick) it has
-                // been reset to `All`. Re-set it to the PR-lookup op's captured
-                // scope so the handed-off create busy/final stay scoped to the
-                // originating connection, then restore `All` (mirroring ApplyWire).
+                // The nested create mints its busy from `current_origin`, reset to `All` by now,
+                // so restore the PR-lookup op's captured scope and then set it back.
                 let origin = status_op_id
                     .as_ref()
                     .and_then(|id| self.pending_web_pr_lookup_ops.get(id))
@@ -4710,12 +4061,8 @@ impl Engine {
                         None => self.finish_pr_lookup_operation(lookup, statuses.first()),
                     }
                 }
-                // The lookup busy hands off to the create dispatch's busy (emitted
-                // above, keyed by the shared create op's opaque id), so resolve the
-                // PR-lookup op to a CLEAR so the `Resolving PR…` spinner is
-                // dismissed rather than stranded.
-                // Done even when the create dispatch Errs (no create busy opened),
-                // so the spinner never survives to the timeout.
+                // Resolve the PR-lookup op to a clear so the `Resolving PR…` spinner is
+                // dismissed, not stranded, even when the create dispatch errors and opened no busy.
                 let mut clear_keys = Vec::new();
                 if let Some(id) = status_op_id
                     && let Some(op) = self.pending_web_pr_lookup_ops.remove(id)
@@ -4734,10 +4081,8 @@ impl Engine {
         }
     }
 
-    /// Drive a clone that is ready to become a project: add it and dispatch
-    /// its agent create ([`Engine::finish_clone`]), returning the statuses to
+    /// Drive a clone that is ready to become a project: finish it, returning the statuses to
     /// broadcast and the clone's key to dismiss once the create took over.
-    /// Other reactions return nothing.
     pub fn drive_clone_followup(&mut self, reaction: &EventReaction) -> WebFollowupStatuses {
         let EventReaction::AddProjectAfterClone(done) = reaction else {
             return WebFollowupStatuses::default();
@@ -4749,18 +4094,9 @@ impl Engine {
         }
     }
 
-    /// Drive an add-project follow-up to completion, returning user-facing
-    /// statuses. When worker 2's `git switch` completes successfully,
-    /// `process_worker_event` produces `AddProjectAfterBranchCheckout` and this
-    /// applies the project-add INLINE (SQLite plus a config.toml write through
-    /// the eager queue, with SQLite rollback on failure), so the new project is
-    /// in the engine's in-memory list by the time this returns and appears in the
-    /// same `ViewModel` push.
-    ///
-    /// On success it returns the combined "checked out X and added project Y"
-    /// status; on a rolled-back add it relays the engine's error `Status`. A
-    /// switch FAILURE produces an error `Status` reaction instead, and other
-    /// reactions return `[]`.
+    /// Drive an add-project follow-up: on a completed `git switch`, apply the add inline so the
+    /// project is in memory for the same `ViewModel` push, returning the combined status. A switch
+    /// failure is an error status; other reactions return `[]`.
     pub fn drive_add_project_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
         match reaction {
             EventReaction::AddProjectAfterBranchCheckout {
@@ -4848,12 +4184,8 @@ impl Engine {
         }
     }
 
-    /// Shared tail of the "do git work, then register the project" web
-    /// followups: add the project ([`Self::add_project_without_op`]) and
-    /// resolve the keyed add-project op. Used by both the checkout-default and
-    /// initial-commit flows so the delicate status-op correlation lives in one
-    /// place. Args are a named-field struct so the two adjacent branch strings
-    /// can't be silently transposed.
+    /// Shared tail of the add-project followups: add the project and resolve the keyed op, with a
+    /// named-field struct so the two adjacent branch strings cannot be transposed.
     fn finish_web_project_add(&mut self, args: WebProjectAdd<'_>) -> Vec<WireStatus> {
         let WebProjectAdd {
             path,
@@ -4883,12 +4215,8 @@ impl Engine {
             status_op_id.as_deref(),
         );
 
-        // Resolve the add-project op against the same outcome the
-        // `statuses` carry, keying the final to the op's id so it replaces
-        // the busy. The op's resolver re-emits the SAME message: a clean
-        // add → `Added` (info), any failure → `AddFailed` (the relayed
-        // error text). When no op is registered (id None, or already
-        // consumed by a switch-failure path), fall back to `statuses`.
+        // Resolve the add-project op against the same outcome the statuses carry, so the final
+        // replaces the busy; with no op registered, fall back to the statuses.
         if let Some(id) = status_op_id
             && let Some(op) = self.pending_web_add_project_ops.remove(id)
         {
@@ -4896,26 +4224,22 @@ impl Engine {
                 Some((_, success_message)) => crate::engine::WebAddProjectOutcome::Added {
                     status_message: success_message.clone(),
                 },
-                // Surface the same failure text the unkeyed `statuses` would
-                // have shown (the engine's rolled-back error or the apply
-                // error), now keyed so it replaces the busy.
+                // Surface the same failure text the unkeyed statuses would have shown (the
+                // engine's rolled-back error or the apply error), now keyed to replace the busy.
                 None => crate::engine::WebAddProjectOutcome::AddFailed {
                     message: added.failure(&status_message),
                 },
             };
-            // The add-project op always resolves to a Message (never a
-            // Clear), so `into_reaction()` is a keyed `Status` that
-            // `wire_statuses_from_reaction` renders directly.
+            // The add-project op always resolves to a message, never a clear, so its reaction is
+            // a keyed status that `wire_statuses_from_reaction` renders directly.
             return wire_statuses_from_reaction(&op.resolve(&outcome).into_reaction());
         }
         added.statuses
     }
 
-    /// Register a repository that git work has just prepared as a project,
-    /// with no operation of its own to resolve: build the `Project` and apply
-    /// the INLINE add (config write with SQLite rollback) under `origin`. A
-    /// project it created is noted on the operation record waiting on
-    /// `note_key`.
+    /// Register a repository git work has prepared as a project, with no operation of its own:
+    /// build the `Project` and apply the inline add under `origin`. A created project is noted on
+    /// the operation record waiting on `note_key`.
     pub(crate) fn add_project_without_op(
         &mut self,
         args: ProjectAdd<'_>,
@@ -4945,18 +4269,14 @@ impl Engine {
             path_missing: false,
             created_at: Some(chrono::Utc::now()),
         };
-        // The add is INLINE: the handler writes config.toml, with SQLite
-        // rollback on failure, and returns the real outcome now. A
-        // config-write or DB failure returns an error-toned `Status` that is
-        // still a Rust `Ok`, so inspect the reaction and report a rolled-back
-        // add as the failure it was rather than an optimistic success.
+        // The add is inline: it writes config.toml with SQLite rollback and returns the real
+        // outcome now, so inspect the reaction rather than reporting an optimistic success.
         self.current_origin = origin;
         // What was there before, so an add that found its project already
         // registered (a race into the dedup) is not reported as creating it.
         let existing: Vec<String> = self.projects.iter().map(|p| p.id.clone()).collect();
-        // The engine's Added outcome carries the AUTHORITATIVE message, which is
-        // the dedup chokepoint's honest "already in the workspace" text when a
-        // race hit that path, not this caller's optimistic narrative.
+        // The engine's added outcome carries the authoritative message, which is the dedup
+        // chokepoint's honest "already in the workspace" text, not this caller's narrative.
         let mut added = None;
         let statuses = match self.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::Add {
@@ -5001,14 +4321,9 @@ impl Engine {
         ProjectAddResult { statuses, added }
     }
 
-    /// Drive a checkout-related reaction to completion, returning user-facing
-    /// statuses. When worker 1's inspection produces a
-    /// `DispatchProjectDefaultBranchCheckout`, spawn worker 2
-    /// (`run_add_project_checkout_job`) to run `git switch` off-thread, mirroring
-    /// the TUI's `dispatch_non_default_branch_checkout`. Worker 2's completion
-    /// posts `NonDefaultBranchCheckoutCompleted`, whose success or failure
-    /// `Status` the actor's existing drain broadcasts. Other reactions return
-    /// `[]`.
+    /// Drive a checkout reaction: on a `DispatchProjectDefaultBranchCheckout`, spawn worker 2 to
+    /// run `git switch` off-thread, mirroring the TUI. Its completion's status is broadcast by the
+    /// actor's drain; other reactions return `[]`.
     pub fn drive_checkout_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
         match reaction {
             EventReaction::DispatchProjectDefaultBranchCheckout {
@@ -5053,21 +4368,16 @@ impl Engine {
         session_id: &str,
         busy_message: &crate::status_text::StatusText,
     ) -> Vec<WireStatus> {
-        // Mint a keyed HandlerStatusOp whose opaque id correlates
-        // this busy to the final resolved when the git-removal
-        // worker reports back, and stash it keyed by session id.
-        // The resolver picks the tone for every terminal
-        // `WebDeleteOutcome`; the words come from the core formatter.
+        // Mint a keyed op whose id correlates this busy to the final resolved when the
+        // git-removal worker reports back, stashed by session id.
         let op = crate::engine::status_op(busy_message.clone())
             .resolve_in_handler(|o: &crate::engine::WebDeleteOutcome| delete_final(o));
         let op = op.with_scope(self.current_origin.clone());
         let pending = WireStatus::from_update(&self.begin_status_op(&op));
         self.pending_delete_ops_web
             .insert(session_id.to_string(), op);
-        // Snapshot the agent BEFORE it is vanished below: the
-        // completion authors the report from these facts, and by
-        // then there is no record left to read. The project is
-        // resolved here for the same reason.
+        // Snapshot the agent before it is vanished below: the completion authors the report from
+        // these facts, and resolves the project here for the same reason.
         if let Some(session) = self.sessions.iter().find(|s| s.id == session_id) {
             let project_name = session
                 .project_id()
@@ -5078,22 +4388,14 @@ impl Engine {
                 DeleteReportFacts::from_session(session, project_name),
             );
         }
-        // Vanish the session now: its PTY and terminals are
-        // already SIGTERMed and held for a background reap.
-        //
-        // The engine method, not `Command::FinishDeleteSession`,
-        // because that command carries a `WorktreeRemoval`
-        // describing what happened to the branches and nothing
-        // has happened to them yet; the real report arrives with
-        // the deferred removal, which authors the final message.
+        // Vanish the session now: its PTY and terminals are already SIGTERMed and held for a reap.
+        // Use the engine method, not `Command::FinishDeleteSession`, whose removal describes nothing yet.
         let _ = self.finish_delete_session(session_id);
         vec![pending]
     }
 
-    /// Drive a delete-related reaction to completion, returning user-facing
-    /// statuses. Used by `apply_wire` (synchronous Begin/Inline) and by the web
-    /// engine actor's worker-event drain (async worktree-removal completion), so
-    /// deletions finish without a view layer. Non-delete reactions return `[]`.
+    /// Drive a delete reaction to completion, used by `apply_wire` and the web actor's worker
+    /// drain, so deletions finish without a view layer. Non-delete reactions return `[]`.
     pub fn drive_delete_followup(&mut self, reaction: &EventReaction) -> Vec<WireStatus> {
         match reaction {
             EventReaction::BeginDeleteSessionView(view) => {
@@ -5107,10 +4409,8 @@ impl Engine {
                         "A tab is still launching for this agent. Try again in a moment.",
                     )],
                     BeginDeleteSessionOutcome::NotFound => vec![],
-                    // The delete did not happen: the caller asked dux to remove
-                    // a standalone agent's folder, which it never does. An
-                    // error, not an info, because the request was refused
-                    // rather than quietly reinterpreted.
+                    // Refused, not reinterpreted: dux never removes a standalone folder the user
+                    // chose, so this is an error rather than a quiet info.
                     BeginDeleteSessionOutcome::Refused { message } => {
                         vec![WireStatus::new("error", message.clone())]
                     }
@@ -5136,15 +4436,9 @@ impl Engine {
                         },
                     )
                 } else {
-                    // The session record is gone. Either the web's own deferred
-                    // delete vanished it when it dispatched this removal, in
-                    // which case its snapshot is stashed and the report is the
-                    // same sentence every other surface says, or another path
-                    // removed it (a project delete taking its sessions with it)
-                    // and there is nothing left to name. Either way the keyed
-                    // busy is resolved rather than left to the busy timeout. If
-                    // no op is stashed (the TUI path, or a synthetic event),
-                    // emit nothing.
+                    // The session record is gone: use the stashed snapshot when the web's own
+                    // deferred delete vanished it; otherwise nothing is left to name. Either way
+                    // resolve the keyed busy.
                     let outcome = match self.pending_delete_reports_web.remove(session_id) {
                         Some(facts) => {
                             let removal = WorktreeRemoval::Performed {
@@ -5238,9 +4532,8 @@ impl Engine {
         );
     }
 
-    /// Pop the web delete op for `session_id` and resolve it into its keyed final
-    /// `WireStatus`. Returns `[]` when no op is stashed (the TUI path, or a
-    /// synthetic completion event with no preceding `AsyncStarted`).
+    /// Pop the web delete op for `session_id` and resolve it into its keyed final. Returns `[]`
+    /// when no op is stashed (the TUI path, or a synthetic completion with no `AsyncStarted`).
     fn resolve_web_delete_op(
         &mut self,
         session_id: &str,
@@ -5253,9 +4546,8 @@ impl Engine {
         }
     }
 
-    /// Resolve a launch report into the web launch op's final (unkeyed when none
-    /// is stashed), and finish the records of a tab a route created or started.
-    /// Slot-ness comes from the outcome's session snapshot, not the live session.
+    /// Resolve a launch report into the web launch op's final (unkeyed when none is stashed), and
+    /// finish the records of a tab a route created or started. Slot-ness comes from the snapshot.
     pub fn drive_web_launch_followup(&mut self, reaction: &EventReaction) -> WebFollowupStatuses {
         if let EventReaction::Multi(items) = reaction {
             let mut combined = WebFollowupStatuses::default();
@@ -5290,9 +4582,8 @@ impl Engine {
                 AgentLaunchReadyView::Reconnect { status_message }
                 | AgentLaunchReadyView::ResumeFallback { status_message, .. } => {
                     if self.is_slot_tab(&outcome.session, TabIdRef::new(&outcome.tab_id)) {
-                        // The session-slot tab: resolve its pending reconnect
-                        // op, which `reconnect_session` stashed under the
-                        // SESSION id, not the tab id.
+                        // The session-slot tab: its reconnect op is stashed under the session id,
+                        // not the tab id.
                         self.resolve_web_launch_op_or(
                             &outcome.session.id,
                             &crate::engine::LaunchOutcome::Ready {
@@ -5301,10 +4592,9 @@ impl Engine {
                             },
                         )
                     } else {
-                        // Support-tab launch success: no op is stashed under a tab
-                        // id, so emit a status KEYED `tab-launch-<tab_id>` (matching
-                        // the failure path) rather than an unkeyed one; otherwise an
-                        // unrelated unkeyed toast could clobber this confirmation.
+                        // A support tab has no op stashed under its id, so emit a status keyed by
+                        // the tab, as the failure path does; an unkeyed toast could be clobbered by
+                        // an unrelated one.
                         WebFollowupStatuses {
                             statuses: vec![WireStatus {
                                 quiet_on: outcome.status_quiet,
@@ -5350,9 +4640,8 @@ impl Engine {
                         message: message.clone(),
                     },
                 ),
-                // Startup-auto-reopen failure is an unkeyed warning (no web busy
-                // precedes it, as it never goes through `reconnect_session`), and
-                // resume-fallback failure is silent. Both mirror the TUI.
+                // Startup-auto-reopen failure is an unkeyed warning, since no web busy precedes
+                // it; resume-fallback failure is silent. Both mirror the TUI.
                 AgentLaunchFailedOutcome::StartupAutoReopen {
                     agent_label,
                     message,
@@ -5368,19 +4657,16 @@ impl Engine {
                     )],
                     clear_keys: Vec::new(),
                 },
-                // Support-tab launch failure: surface the real error as a warning
-                // keyed to the tab, so a failed fresh-create / dormant relaunch
-                // tells the user why nothing came up (never a "can't resume" note).
+                // Support-tab launch failure: surface the real error as a warning keyed to the
+                // tab, so a failed relaunch says why nothing came up, never a "can't resume" note.
                 AgentLaunchFailedOutcome::Tab {
                     tab_id,
                     agent_label,
                     message,
                     ..
                 } => WebFollowupStatuses {
-                    // Keyed by the tab (`tab-launch-<tab_id>`) so this warning is not
-                    // clobbered by an unrelated unkeyed toast, and so the web client
-                    // can clear its "started" latch for this tab (re-showing the
-                    // dormant retry card and stopping the reconnect loop).
+                    // Keyed by the tab so an unrelated unkeyed toast cannot clobber this warning,
+                    // and so the web client can clear its "started" latch for the tab.
                     statuses: vec![
                         WireStatus::new(
                             "warning",
@@ -5394,10 +4680,8 @@ impl Engine {
                     ],
                     clear_keys: Vec::new(),
                 },
-                // A create-kind launch failure is resolved engine-side, not here.
-                // `Silent` is a ghost-tab launch failure: the row is already
-                // gone from the user's perspective, so there is nothing to
-                // surface, mirroring the ready-path `SessionMissing` view.
+                // A create-kind failure is resolved engine-side. `Silent` is a ghost-tab failure:
+                // the row is already gone, so there is nothing to surface.
                 AgentLaunchFailedOutcome::ResumeFallback
                 | AgentLaunchFailedOutcome::Create { .. }
                 | AgentLaunchFailedOutcome::Silent => WebFollowupStatuses::default(),
@@ -5406,11 +4690,8 @@ impl Engine {
         }
     }
 
-    /// Resolve the web launch op for `session_id` against `outcome`, or apply the
-    /// SAME final UNKEYED when no op is stashed (mirroring the TUI's
-    /// `resolve_reconnect_op_or` fallback). A `Final::Clear` becomes a `clear_keys`
-    /// entry (the op path) or a no-op (the keyless fallback path, where there is no
-    /// busy to clear).
+    /// Resolve the web launch op for `session_id`, or apply the same final unkeyed when none is
+    /// stashed. A clear becomes a `clear_keys` entry, or a no-op on the keyless path.
     fn resolve_web_launch_op_or(
         &mut self,
         session_id: &str,
@@ -5459,14 +4740,9 @@ impl Engine {
         session_id: &str,
         removal: WorktreeRemoval,
     ) -> Vec<WireStatus> {
-        // If a keyed op is stashed for this session (the async path emitted its
-        // busy), the success message must resolve THAT op so the spinner is
-        // replaced by its same-key final. The synchronous inline path has no op
-        // stashed, so it falls back to an unkeyed info status (its busy, if any,
-        // is the legacy `delete:{id}` key only on the async path, gone now).
-        //
-        // The session is still here, so the cascade below authors the report and
-        // the snapshot the deferred path leaves behind is not needed.
+        // A stashed keyed op means the async path emitted the busy, so its success message must
+        // resolve that op; the inline path has none and falls back to an unkeyed status. The
+        // session is still here, so the cascade authors the report itself.
         self.pending_delete_reports_web.remove(session_id);
         let refused = removal.refused_a_branch();
         match self.apply(Command::FinishDeleteSession {
@@ -5528,21 +4804,16 @@ impl Engine {
             },
             WireCommand::DiscardFile { session_id, path } => {
                 let worktree_path = self.changes_worktree(&session_id)?;
-                // Refused here, with no git: a path that is not plain inside
-                // the worktree (`node_modules/..` is the whole worktree) never
-                // becomes a discard.
+                // Refused here, with no git: a path not plain inside the worktree
+                // (`node_modules/..` is the whole worktree) never becomes a discard.
                 if !crate::model::is_lexically_normal_path(&path) {
                     anyhow::bail!(
                         "refusing to discard {path:?}: it is not a plain path inside the worktree"
                     );
                 }
-                // The wire names no kind, so it is a file's discard: a plain
-                // file is deleted or restored as it always was, and a folder
-                // (which only the confirmed routes may delete) is refused.
-                // Tracked or untracked is decided against live git status on
-                // the discard's worker, and its refusals ("unstage the file
-                // first", "nothing to discard") are the final, before anything
-                // is touched.
+                // The wire names no kind, so this is a file's discard: a plain file is deleted or
+                // restored as it always was, and a folder is refused since only the confirmed
+                // routes may delete one; tracked versus untracked is decided on the worker.
                 Command::DiscardFileLive {
                     worktree_path,
                     path,
@@ -5557,11 +4828,9 @@ impl Engine {
                 success_message: "Changes committed successfully.".to_string(),
             },
             WireCommand::Push { session_id } => Command::Push {
-                // Push publishes a BRANCH, which is the half that does not
-                // exist for a standalone agent. Refused on the server, not
-                // merely hidden in the client: this is an HTTP route, and a
-                // client that skipped the UI could otherwise reach a real push
-                // in the user's folder.
+                // Push publishes a branch, which a standalone agent does not have. Refused on
+                // the server, not merely hidden: this is an HTTP route, and a skipped UI could
+                // otherwise reach a real push in the user's folder.
                 worktree_path: PathBuf::from(
                     &self
                         .branch_git_workspace(
@@ -5682,13 +4951,9 @@ impl Engine {
         })
     }
 
-    /// Hand one project setting a client asked for (a default provider, an
-    /// auto-reopen choice, a startup command or an environment) to the
-    /// project-persistence worker the terminal UI saves the same settings
-    /// through, and answer the id its `ProjectPersistenceCompleted` will
-    /// carry, so the caller can wait for the write and answer with how it went.
-    /// A change a config reload holds back keeps that id and is saved when the
-    /// reload lands.
+    /// Hand one project setting to the project-persistence worker the TUI saves through, and
+    /// answer the id its `ProjectPersistenceCompleted` will carry, so the caller can wait. A change
+    /// a config reload holds back keeps that id and is saved when the reload lands.
     ///
     /// # Errors
     ///
@@ -5849,10 +5114,9 @@ impl Engine {
             }
             Some(trimmed.to_string())
         };
-        // The route asks git about the name on the blocking pool and says which
-        // name it found free; only a name nobody asked about is asked here.
-        // A branch made between that answer and the create is the same race
-        // as one made between this check and the worker that creates it.
+        // The route asks git about the name on the blocking pool and says which name it found
+        // free; only a name nobody asked about is asked here. A branch made either side of the
+        // check is the same race as one made before the create worker runs.
         if !use_existing_branch
             && let Some(name) = &custom_name
             && name_checked != Some(name.as_str())
@@ -5946,10 +5210,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
         let entry = match checked {
-            // The route listed the worktrees on the blocking pool; what can
-            // have changed since is an agent taking the worktree, a standalone
-            // one pointed at it included, which the sessions in memory say,
-            // each by the real location the listing remembered.
+            // The route listed the worktrees on the blocking pool; what can have changed is an
+            // agent taking the worktree, which the sessions in memory say by their real location.
             Some(checked) => {
                 if self.sessions.iter().any(|session| {
                     crate::project_browser::known_path_key(session.directory()) == checked.path
@@ -6066,9 +5328,8 @@ impl Engine {
         Ok(Command::UpdateMacros { macros })
     }
 
-    /// The commands that reload or recover the config, reorder the sidebar, point
-    /// the changed-files watch, run a macro, or change the macro list or the
-    /// global environment.
+    /// The commands that reload or recover the config, reorder the sidebar, point the
+    /// changed-files watch, run a macro, or change the macro list or the global environment.
     fn map_config_set_command(command: WireCommand) -> anyhow::Result<WireCommandMapping> {
         Ok(WireCommandMapping::Mapped(match command {
             WireCommand::PersistGlobalEnv { env, version } => {

@@ -1,5 +1,5 @@
-//! Who has to sign in depends on where the request comes from: journeys 6 and
-//! 9 of the login plan, and the headerless forward onto loopback.
+//! Who has to sign in depends on where the request comes from, including the
+//! headerless forward onto loopback.
 
 use std::time::Duration;
 

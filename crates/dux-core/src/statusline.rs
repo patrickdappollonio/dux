@@ -10,17 +10,9 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Audience for a status update. `All` (the default) broadcasts to every
-/// connected client; `Connection(id)` restricts delivery to the single web
-/// connection whose command originated the operation, so one client's operation
-/// toasts (push, commit, launch) stay off every other client.
-///
-/// Carried from a status's creation all the way to the wire ([`WireStatus`]).
-/// The TUI ignores it entirely (it has one status line and one user); only the
-/// web's per-connection status forwarder filters on it. Spontaneous engine
-/// statuses and TUI-minted ones default to `All`.
-///
-/// [`WireStatus`]: crate::wire::WireStatus
+/// Audience for a status update. `All` broadcasts to every connected client;
+/// `Connection(id)` restricts delivery to the web connection whose command
+/// originated the operation, so one client's operation toasts stay off others.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusScope {
@@ -31,21 +23,10 @@ pub enum StatusScope {
     Connection(String),
 }
 
-/// Which surfaces withhold a status from the user.
-///
-/// A confirmation is owed wherever the screen cannot vouch for the outcome, and
-/// the two surfaces answer that separately: the web can quiet a message the
-/// terminal still needs, because a browser has affordances a status line has
-/// not. Every quieted status still rides back to its caller as the command's
-/// answer, so the sentence survives for an API client and for the log.
-///
-/// Only an INFO is ever withheld. A warning, an error and a spinner all report
-/// something the screen cannot be standing in for, so both gates ignore this on
-/// them. A quieted INFO that carries a KEY still retires the operation behind
-/// it: the spinner goes away and only the sentence is withheld, and when the
-/// busy refuses to go (a sticky one waits for the user) the sentence is shown
-/// instead, because a spinner nothing retires is worse than a message nobody
-/// needed.
+/// Which surfaces withhold a status from the user. Only an INFO is ever
+/// withheld: a warning, an error and a spinner all report something the screen
+/// cannot stand in for. A quieted INFO still rides back to its caller and still
+/// retires the operation behind it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuietSurfaces {
     /// Withheld from the web's toasts.
@@ -77,14 +58,12 @@ impl QuietSurfaces {
         tui: true,
     };
 
-    /// Whether this status is shown everywhere.
     pub fn is_loud(&self) -> bool {
         !self.web && !self.tui
     }
 
-    /// Whether the web shows this status. The wire omits the `quiet` field
-    /// entirely when it does, so the shape a browser reads is what it was
-    /// before the flag grew a second half.
+    /// Whether the web shows this status; the wire omits the `quiet` field when
+    /// it does.
     #[expect(
         clippy::trivially_copy_pass_by_ref,
         reason = "serde's skip_serializing_if hands the predicate a reference to the field"
@@ -94,40 +73,19 @@ impl QuietSurfaces {
     }
 }
 
-/// Shared timeout for upgrading stale `Busy` entries to `Warning`. Used by
-/// both the TUI tick and the web engine actor so the behaviour is identical on
-/// both surfaces and the value only lives in one place.
+/// Shared by the TUI tick and the web engine actor, so both surfaces time a
+/// busy out the same way.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Absolute ceiling on how long liveness may keep a `Busy` on screen.
-///
-/// [`LiveStatusKeys`] is a registry, and a registry can leak: an operation whose
-/// final never lands would otherwise hold a spinner on screen for the life of
-/// the process, so past this age a `Busy` is upgraded whatever liveness says.
-///
-/// It is a backstop for a bug, not a timeout, so it sits far above anything a
-/// slow clone or a long fetch could cross.
+/// Absolute ceiling on how long liveness may keep a `Busy` on screen: a leaked
+/// registration would otherwise hold a spinner for the life of the process.
+/// A backstop for a bug, not a timeout, so it sits far above any real operation.
 pub(crate) const BUSY_LIVE_CEILING: Duration = Duration::from_mins(30);
 
-/// The keys of status operations the engine is still running.
-///
-/// The busy timeout exists to stop a leaked spinner claiming forever that work
-/// is happening, and from inside [`KeyedStatusController`] it can only ever be a
-/// guess about silence: nothing there knows whether a clone on a slow network is
-/// thirty seconds into its work or was abandoned, and guessing wrong replaces a
-/// truthful spinner with "timed out".
-///
-/// So liveness is recorded rather than inferred, in one set rather than per
-/// registry. A cheaply cloned handle is shared between the engine, which
-/// registers a key when it starts the operation behind it, and the surface's
-/// controller, which retires it at the one place a final lands. A final of any
-/// origin therefore retires liveness through the same door, and no op registry
-/// has to be enumerated anywhere.
-///
-/// Both halves fail safely if a future path forgets one:
-/// - forgetting to register gets the old behavior back for that operation (a
-///   false "timed out" after [`BUSY_TIMEOUT`]), and
-/// - forgetting to retire is bounded by [`BUSY_LIVE_CEILING`].
+/// The keys of status operations the engine is still running: registered when
+/// an operation starts and retired where its final lands, so a slow operation
+/// keeps its spinner. A forgotten registration falls back to [`BUSY_TIMEOUT`];
+/// a forgotten retirement is bounded by [`BUSY_LIVE_CEILING`].
 #[derive(Clone, Default)]
 pub struct LiveStatusKeys(Arc<Mutex<HashSet<String>>>);
 
@@ -140,8 +98,7 @@ impl LiveStatusKeys {
     }
 
     /// Record that nothing is running behind `key` any more. Idempotent, and
-    /// deliberately tolerant of a key that was never registered: the controller
-    /// calls it on every keyed final, most of which never had an op.
+    /// tolerant of a key never registered: every keyed final calls it.
     pub fn retire(&self, key: &str) {
         self.with(|set| {
             set.remove(key);
@@ -164,9 +121,8 @@ impl LiveStatusKeys {
         self.len() == 0
     }
 
-    /// A poisoned lock is recovered rather than propagated: this set is an
-    /// optimisation over guessing, and a panic in an unrelated thread must not
-    /// take the status line down with it.
+    /// A poisoned lock is recovered rather than propagated, so a panic elsewhere
+    /// cannot take the status line down.
     fn with<T>(&self, f: impl FnOnce(&mut HashSet<String>) -> T) -> T {
         let mut guard = self
             .0
@@ -188,49 +144,24 @@ impl std::fmt::Debug for LiveStatusKeys {
     }
 }
 
-/// How long a final stays replayable under [`StatusRetention::Emit`].
-///
-/// A reconnect is the same user who watched the spinner start, so it must be
-/// told how the operation ended; a page load an hour later is a different
-/// session and must not be. This window separates the two.
-///
-/// A fixed constant and not `ui.status_clear_seconds`: how long a
-/// final stays replayable and how long a toast stays on screen are different
-/// questions, and a user who sets that setting to `0` would get unbounded
-/// retention.
-///
-/// The value covers the browser's whole reconnect budget in
-/// `crates/dux-web/web/src/lib/reconnectingSocket.ts`, whose last attempt starts
-/// a few seconds after a drop, with an order of magnitude to spare. A brand-new
-/// tab opened inside the window also sees the final, which is accepted: a
-/// thirty-second-old outcome is current.
+/// How long a final stays replayable under [`StatusRetention::Emit`]: long
+/// enough to cover a browser reconnect, short enough that an hour-old outcome
+/// is not replayed to a new page.
 pub const FINAL_REPLAY_WINDOW: Duration = Duration::from_secs(30);
 
-/// How many `ui.status_clear_seconds` windows a `Warning` stays up, relative to
-/// the single window an `Info` gets.
-///
-/// Must stay equal to `WARNING_DURATION_FACTOR` in
-/// `crates/dux-web/web/src/lib/notify.ts` so the status line and the browser
-/// toast agree; `the_web_mirrors_the_warning_clear_factor` reads that file and
-/// fails if they drift.
+/// How many `ui.status_clear_seconds` windows a `Warning` stays up, against the
+/// single window an `Info` gets. `the_web_mirrors_the_warning_clear_factor`
+/// keeps the web toast's factor equal to this one.
 pub(crate) const WARNING_CLEAR_FACTOR: u32 = 3;
 
-/// How many statuses may wait behind the one on the TUI's status line.
-///
-/// The line is a queue, not a transcript: a user who looked away for a minute
-/// must not come back to a backlog of news that is no longer true, and a runaway
-/// producer must not take unbounded memory through the status line.
-///
-/// When the queue is full the oldest waiting `Info` is dropped, not the newest
+/// How many statuses may wait behind the one on the TUI's status line. When
+/// the queue is full the oldest waiting `Info` is dropped, not the newest
 /// arrival, because the newer message is the more current fact.
 pub(crate) const MAX_QUEUED_STATUSES: usize = 5;
 
-/// The storage key of the `n`th anonymous entry under [`StatusRetention::Retain`].
-///
-/// The TUI queues unkeyed messages instead of overwriting a single slot, so each
-/// one needs an identity of its own to hold a queue position. The prefix is a
-/// control character no engine status key contains, so a synthetic id can never
-/// collide with a real one.
+/// The storage key of the `n`th anonymous entry under
+/// [`StatusRetention::Retain`]. The prefix is a control character no engine
+/// status key contains, so a synthetic id cannot collide with a real one.
 fn anon_storage_key(n: u64) -> String {
     format!("\u{1}anon:{n}")
 }
@@ -270,10 +201,8 @@ impl StatusTone {
         }
     }
 
-    /// How long a status of this tone stays up, as a multiple of the
-    /// auto-clear window. `None` means it stays until something replaces it:
-    /// `Busy` waits for its final, and an `Error` is the one outcome the user
-    /// must not be able to miss by looking away.
+    /// How long a status of this tone stays up, in auto-clear windows; `None`
+    /// for `Busy` and `Error`, which stay until something replaces them.
     fn clear_windows(self) -> Option<u32> {
         match self {
             StatusTone::Info => Some(1),
@@ -287,19 +216,14 @@ impl StatusTone {
 /// controller's `most_recent()` result.
 const SPINNER_FRAMES: &[&str] = &["◜", "◠", "◝", "◞", "◡", "◟"];
 
-/// Return the arc spinner frame appropriate for the given wall-clock
-/// `since` instant (advances every 100 ms). Used by the TUI's `render_footer`
-/// when displaying a `Busy` status from the keyed controller.
+/// The arc spinner frame for `since`, advancing every 100 ms: wall-clock based,
+/// not tick-count based.
 pub(crate) fn spinner_frame_for(since: Instant) -> &'static str {
     let frames = u128::from(crate::numeric::usize_to_u64(SPINNER_FRAMES.len()));
     let index = usize::try_from((since.elapsed().as_millis() / 100) % frames)
         .expect("a remainder of the frame count fits in a usize");
     SPINNER_FRAMES[index]
 }
-
-// ---------------------------------------------------------------------------
-// Keyed multi-status controller
-// ---------------------------------------------------------------------------
 
 /// The TUI status line's countdown; see
 /// [`KeyedStatusController::showing_countdown`].
@@ -324,10 +248,8 @@ fn ceil_secs(duration: Duration) -> u64 {
     duration.as_secs() + u64::from(duration.subsec_nanos() > 0)
 }
 
-/// A monotonic per-key generation token. A producer that re-emits on the same
-/// key bumps the token; a clear/success only removes the entry when the token it
-/// carries MATCHES the stored one, so a stale success can never dismiss a newer
-/// status that a concurrent retry placed on the same key.
+/// A monotonic per-key generation token. A clear only removes the entry whose
+/// token matches, so a stale success cannot dismiss a newer status on the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Generation(pub u64);
 
@@ -357,35 +279,26 @@ pub(crate) struct KeyedStatus {
     pub key: Option<String>,
     pub tone: StatusTone,
     pub message: String,
-    /// The parts `message` was built from, when it was built from parts; see
-    /// [`crate::status_text`]. The web draws the names in them as chips; the
-    /// terminal UI never reads them.
+    /// The parts `message` was built from, when it was built from parts; the web
+    /// draws the names as chips, and the terminal UI never reads them.
     pub segments: Option<Vec<ProseSegment>>,
-    /// Delivery audience for this status. Defaults to [`StatusScope::All`]; the
-    /// web actor sets it from the originating connection so per-connection
-    /// filtering can suppress other clients' operation toasts.
+    /// Delivery audience for this status; the web actor sets it from the
+    /// originating connection so other clients' operation toasts are suppressed.
     pub scope: StatusScope,
-    /// Whether this status waits for the user instead of leaving on its own.
-    /// See the field of the same name on [`KeyedWireStatus`].
+    /// Whether this status waits for the user instead of leaving on its own; see
+    /// [`KeyedWireStatus::sticky`].
     pub sticky: bool,
-    /// Whether this status was raised while NOBODY was watching this surface.
-    /// Set by [`KeyedStatusController::mark_unwatched`], because only the
-    /// surface knows how many clients are connected. It is what decides whether
-    /// a bad final is held for the next arrival; see
-    /// [`KeyedStatusController::take_late_finals`].
+    /// Whether this status was raised while nobody was watching this surface,
+    /// set by [`KeyedStatusController::mark_unwatched`]: it decides whether a bad
+    /// final is held for the next arrival; see [`KeyedStatusController::take_late_finals`].
     unwatched: bool,
     pub generation: Generation,
-    /// Wall-clock time when this status was last set. Used for auto-clear and
+    /// Wall-clock time when this status was last set, for auto-clear and
     /// busy-timeout decisions in `tick`.
     since: Instant,
-    /// When this entry was last heard from: either its `set`, or the most recent
-    /// liveness heartbeat from [`tick`](KeyedStatusController::tick).
-    ///
-    /// Deliberately SEPARATE from `since`, which orders the entries for
-    /// `most_recent()` and drives the spinner animation. The busy timeout asks
-    /// "how long has this operation been silent", not "how old is this message",
-    /// and folding the two would let a heartbeat on a background operation steal
-    /// the TUI's single status line from a status the user just triggered.
+    /// When this entry was last heard from, separate from `since` on purpose:
+    /// the busy timeout asks how long the operation has been silent, and a
+    /// background heartbeat must not steal the line from a newer status.
     heartbeat: Instant,
     /// Monotonic insertion counter for `most_recent()` disambiguation when two
     /// entries share the same `since` timestamp.
@@ -398,26 +311,18 @@ pub struct KeyedWireStatus {
     /// The status's key, or `None` for the anonymous slot.
     pub key: Option<String>,
     /// The tone, as the wire spells it.
-    pub tone: String, // StatusTone::as_wire()
+    pub tone: String,
     /// The sentence shown.
     pub message: String,
     /// The parts `message` was built from, carried so a replayed status still
-    /// draws its names as chips. `None` for a plain sentence.
+    /// draws its names as chips; `None` for a plain sentence.
     pub segments: Option<Vec<ProseSegment>>,
-    /// Delivery audience, carried so the on-connect status snapshot can be
-    /// filtered per connection (a mid-operation joiner must not receive another
-    /// connection's in-progress `Busy`). Defaults to [`StatusScope::All`].
+    /// Delivery audience, carried so the on-connect snapshot can be filtered per
+    /// connection (a mid-operation joiner must not receive another connection's
+    /// in-progress `Busy`).
     pub scope: StatusScope,
-    /// Whether the surface must keep this message up until the user dismisses
-    /// it, rather than retiring it on a timer.
-    ///
-    /// Deliberately orthogonal to tone: a catastrophic error is still visually an
-    /// error, so this answers one crisp question instead, does the message wait
-    /// for the user or leave on its own.
-    ///
-    /// The rule for setting it, and it is meant to stay rare: the user must act
-    /// outside the toast to recover, or something may have been lost or left
-    /// half-done. Everything else self-dismisses.
+    /// Whether the surface keeps this message up until the user dismisses it.
+    /// Set only when the user must act outside the toast to recover.
     pub sticky: bool,
 }
 
@@ -426,77 +331,48 @@ pub struct KeyedWireStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusTickChanges {
     /// The keys whose statuses cleared; `None` for the anonymous slot.
-    pub cleared_keys: Vec<Option<String>>, // None = the anonymous slot cleared
+    pub cleared_keys: Vec<Option<String>>,
     /// The busy statuses replaced by a warning.
-    pub upgraded: Vec<KeyedWireStatus>, // busy→warning replacements
-    /// Busy entries whose operation is still registered as running, re-stamped
-    /// instead of upgraded. The caller must re-broadcast each one as a live
-    /// `busy` status.
-    ///
-    /// The re-broadcast is required: a browser holds its own leak guard on every
-    /// spinner (`BUSY_TOAST_MAX_MS` in `crates/dux-web/web/src/lib/notify.ts`),
-    /// and only another frame on the same key re-arms it.
+    pub upgraded: Vec<KeyedWireStatus>,
+    /// Busy entries whose operation is still registered, re-stamped instead of
+    /// upgraded. The caller must re-broadcast each one, which re-arms the
+    /// browser's spinner leak guard on that key.
     pub refreshed: Vec<KeyedWireStatus>,
-    /// How many finals aged out of the replay window under
-    /// [`StatusRetention::Emit`]. Deliberately a count and not a key list: the
-    /// caller must refresh its published snapshot but send no frame for them,
-    /// because a `status_cleared` would dismiss the toast on every screen showing
-    /// it, `sticky` ones included.
+    /// How many finals aged out of the replay window. A count, not a key list:
+    /// the caller refreshes its snapshot but sends no frame, because a
+    /// `status_cleared` would dismiss toasts still on screen.
     pub purged: usize,
 }
 
 /// What the controller does with a final status (anything that is not
-/// [`StatusTone::Busy`]: info/success, warning, error).
-///
-/// A `Busy` is live state while a final is an event. A surface that can be
-/// joined late (the web, where every page load and every reconnect replays the
-/// snapshot) must be told about work still in flight, and must not still be
-/// told, an hour on, about an outcome that is long over.
+/// [`StatusTone::Busy`]): keep it for the TUI's line, or broadcast it and keep
+/// it replayable briefly for the web.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusRetention {
     /// Store a final and keep it until its turn on the line is over. The TUI's
-    /// single status line has no other way to show an outcome, and it is never
-    /// "reconnected", so a message stays on screen rather than being broadcast
-    /// and forgotten. Because there is only one line, the entries queue under
-    /// this policy instead of overwriting each other; the rules are on
-    /// [`KeyedStatusController`].
+    /// single status line queues entries under this policy instead of
+    /// overwriting them; the rules are on [`KeyedStatusController`].
     Retain,
-    /// Treat a final as an event with a short tail: it is broadcast live by the
-    /// caller (the web emitter sends the `WireStatus` it was given), kept
-    /// replayable for [`FINAL_REPLAY_WINDOW`], and then dropped by
-    /// [`tick`](KeyedStatusController::tick).
-    ///
-    /// The window is the point: without it, a socket that drops while an
-    /// operation is running comes back to a snapshot holding nothing, because the
-    /// busy was retired by its own final and that final was broadcast to nobody.
-    ///
-    /// The expiry is silent: no cleared key is reported, because the on-screen
-    /// lifetime belongs to the client, which retires each toast on its own timer
-    /// and never retires a `sticky` one.
+    /// Treat a final as an event with a short tail: broadcast live, kept
+    /// replayable for [`FINAL_REPLAY_WINDOW`], then dropped by
+    /// [`tick`](KeyedStatusController::tick). Without the window a socket that
+    /// drops mid-operation comes back to an empty snapshot; the expiry is silent.
     Emit,
 }
 
-/// A keyed multi-status controller.
+/// A keyed multi-status controller: one anonymous slot for unkeyed transients
+/// and a map of keyed statuses, each emit bumping the key's generation so a
+/// stale clear cannot dismiss a newer status.
 ///
-/// Holds one anonymous slot (for unkeyed transient messages) and a
-/// `String → KeyedStatus` map for named operations. Each emit bumps a
-/// generation token on its key so that a stale-success clear from a prior
-/// attempt can never silently dismiss a newer, live status.
-///
-/// The two retention policies render differently. Under
-/// [`StatusRetention::Emit`] the web stacks every open status as its own toast
-/// and dismisses them independently. Under [`StatusRetention::Retain`] the TUI
-/// has one line, so the entries form a short queue: infos take the line in
-/// arrival order, each for its full `ui.status_clear_seconds` window from the
-/// moment it is shown; a warning or an error pre-empts and drops the infos still
-/// waiting behind it; a busy takes the line at once and drops nothing. See
-/// [`Self::store_queued`] and [`Self::advance`].
+/// Under [`StatusRetention::Emit`] the web stacks every status as its own toast.
+/// Under [`StatusRetention::Retain`] the TUI's one line is a queue: infos take
+/// turns, a warning or error pre-empts and drops waiting infos, and a busy takes
+/// the line at once and drops nothing.
 #[derive(Debug)]
 pub struct KeyedStatusController {
-    /// The anonymous slot; most-recent-wins. Written under
-    /// [`StatusRetention::Emit`] only: the TUI's queue needs a per-message
-    /// identity, so under `Retain` an unkeyed message goes into
-    /// [`Self::entries`] under a synthetic [`anon_storage_key`] instead.
+    /// The anonymous slot, most-recent-wins, written under
+    /// [`StatusRetention::Emit`] only; under `Retain` an unkeyed message goes
+    /// into [`Self::entries`] under a synthetic [`anon_storage_key`] instead.
     anon: Option<KeyedStatus>,
     /// Named entries in insertion order.
     entries: IndexMap<String, KeyedStatus>,
@@ -506,43 +382,30 @@ pub struct KeyedStatusController {
     next_seq: u64,
     /// Monotonic generation counter incremented for every `set` call.
     next_gen: u64,
-    /// When `true` the anonymous slot is exempt from auto-clear even if its
-    /// tone would normally expire. Used for the TUI's first-run hint so it
-    /// persists until the user's first action replaces it. Any later `set` on
-    /// the anonymous slot clears the pin.
+    /// When `true` the anonymous slot is exempt from auto-clear until a later
+    /// `set` clears the pin; used for the TUI's first-run hint.
     anon_pinned: bool,
     /// What happens to a final (non-`Busy`) status. See [`StatusRetention`].
     retention: StatusRetention,
-    /// Which keys still have an operation running behind them. The controller
-    /// reads it to decide whether a timed-out busy is stranded or merely slow,
-    /// and retires a key whenever a final lands on it, which is the one place
-    /// every final of every origin passes through.
-    ///
-    /// Default-empty, so a controller nobody handed a shared set to falls back
-    /// to timing a busy out after [`BUSY_TIMEOUT`].
+    /// Which keys still have an operation running behind them: a busy that times
+    /// out while its key is live is merely slow, not stranded. Default-empty, so
+    /// a controller without a shared set falls back to the busy timeout.
     live: LiveStatusKeys,
-    /// The TUI's status queue: storage keys of [`Self::entries`] in the order
-    /// they take the single line, front first. Populated only under
-    /// [`StatusRetention::Retain`]; the web stacks every open status as a toast
-    /// and has nothing to queue, so under `Emit` this stays empty and every
-    /// queue-aware path is skipped.
+    /// The TUI's status queue: storage keys of [`Self::entries`] in line order,
+    /// front first. Populated only under [`StatusRetention::Retain`]; under
+    /// `Emit` it stays empty and every queue-aware path is skipped.
     queue: VecDeque<String>,
     /// Bad news raised while nobody was connected, waiting for the first client
-    /// to arrive. Held under [`StatusRetention::Emit`] alone; see
-    /// [`Self::take_late_finals`] for the rule and why the replay window is not
-    /// simply longer. At most two entries: one `Warning`, one `Error`.
+    /// to arrive under [`StatusRetention::Emit`] alone. At most one `Warning`
+    /// and one `Error`, plus the standing missing-provider warning.
     late_finals: Vec<KeyedStatus>,
-    /// Which entry is on the line and when it went there.
-    ///
-    /// The instant gives an `Info` its full window from the moment it is shown
-    /// rather than from the moment it was posted, so a message that waited its
-    /// turn still gets read. The key travels with it so [`Self::advance`] can
-    /// notice the front changed underneath it and re-stamp, rather than relying
-    /// on every mutation remembering to reset a bare instant.
+    /// Which entry is on the line and when it went there: an `Info` gets its
+    /// full window from that moment, and the key lets [`Self::advance`] notice a
+    /// changed front rather than relying on every mutation to reset an instant.
     shown: Option<(String, Instant)>,
     /// Storage key of the newest anonymous entry under `Retain`, so [`Self::pin`],
-    /// [`Self::anon_generation`] and [`Self::anon_busy_matches`] can still name
-    /// "the unkeyed message" now that there may be several queued at once.
+    /// [`Self::anon_generation`] and [`Self::anon_busy_matches`] can name "the
+    /// unkeyed message" when several are queued.
     anon_key: Option<String>,
     /// Monotonic counter behind [`anon_storage_key`].
     next_anon: u64,
@@ -561,10 +424,9 @@ enum StatusTickAction {
     Heartbeat,
 }
 
-/// Why a `Busy` is being replaced by a warning, which decides what the warning
-/// says. The two cases are genuinely different facts and must not share wording:
-/// one is silence from an operation nobody is waiting on, the other is an
-/// operation dux IS still waiting on that has said nothing for half an hour.
+/// Why a `Busy` is being replaced by a warning: silence from an operation nobody
+/// is waiting on, or dux still waiting on one that has said nothing for half an
+/// hour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyUpgrade {
     TimedOut,
@@ -599,23 +461,16 @@ struct KeyedTickActions {
 }
 
 impl KeyedStatusController {
-    /// A controller that RETAINS finals: the historical behaviour, and what the
-    /// TUI wants. Its single status line shows the last message until something
-    /// replaces it.
+    /// A controller that retains finals, for the TUI: its single line shows the
+    /// last message until something replaces it.
     pub fn with_clear_after(clear_after: Duration) -> Self {
         Self::with_retention(clear_after, StatusRetention::Retain)
     }
 
     /// A controller that treats a final as an event with a short tail: broadcast
-    /// live, replayable for [`FINAL_REPLAY_WINDOW`], then dropped. This is what
-    /// the web engine actor uses.
-    ///
-    /// It takes no `clear_after`, and that is deliberate rather than an
-    /// oversight: `ui.status_clear_seconds` sets how long a toast stays ON
-    /// SCREEN, which under this policy is the client's business, and the only
-    /// server-side lifetime left is the replay window, which is a fixed constant
-    /// for the reasons on [`FINAL_REPLAY_WINDOW`]. Passing a setting that could
-    /// not affect anything would have been a lie in the signature.
+    /// live, replayable for [`FINAL_REPLAY_WINDOW`], then dropped; the web engine
+    /// actor uses it. It takes no clear window: a toast's on-screen life belongs
+    /// to the client.
     pub fn emitting_finals() -> Self {
         Self::with_retention(Duration::ZERO, StatusRetention::Emit)
     }
@@ -640,32 +495,24 @@ impl KeyedStatusController {
         }
     }
 
-    /// Share the engine's [`LiveStatusKeys`] with this controller (builder
-    /// form). Every surface that renders engine statuses must call it: without
-    /// it the controller is back to guessing that a silent operation is a
-    /// stranded one.
+    /// Share the engine's [`LiveStatusKeys`] with this controller. Without it
+    /// the controller guesses that a silent operation is stranded.
     #[must_use]
     pub fn with_live_keys(mut self, live: LiveStatusKeys) -> Self {
         self.live = live;
         self
     }
 
-    /// Exempt the CURRENT anonymous-slot message from auto-clear. Used for the
-    /// TUI's first-run help hint so it persists until the user's first action
-    /// replaces it. A subsequent anonymous `set` clears the pin.
+    /// Exempt the current anonymous message from auto-clear; a later anonymous
+    /// `set` clears the pin. Used for the TUI's first-run help hint.
     pub fn pin(&mut self) {
         self.anon_pinned = true;
     }
 
-    /// The generation of the NEWEST unkeyed message, or `None` when there is
-    /// none.
-    ///
-    /// The unkeyed producers all share one identity here and none of them can
-    /// tell the others apart, so "is my message still the one on the line" cannot be
-    /// answered by tone (several producers write warnings) or by text
-    /// (comparing strings would match a second producer's identical message).
-    /// A producer that wants to retire its own message keeps the generation its
-    /// `set` returned and clears only while this still equals it.
+    /// The generation of the newest unkeyed message, or `None` when there is
+    /// none. Unkeyed producers share one identity, so a producer that must retire
+    /// its own message keeps the generation its `set` returned and clears only
+    /// while it still matches.
     pub fn anon_generation(&self) -> Option<Generation> {
         self.newest_anonymous().map(|a| a.generation)
     }
@@ -680,21 +527,14 @@ impl KeyedStatusController {
         self.anon.as_ref()
     }
 
-    /// Sets the base window statuses clear after.
     pub fn set_clear_after(&mut self, clear_after: Duration) {
         self.clear_after = clear_after;
     }
 
-    /// Set/replace a status.
-    ///
-    /// - `key == None` writes an unkeyed message: the anonymous slot under
-    ///   `Emit` (most-recent-wins), a queue position of its own under `Retain`.
-    ///   An EMPTY unkeyed message is the TUI's "clear the line" gesture and
-    ///   takes the unkeyed entries off the queue instead of joining it.
-    /// - `key == Some(_)` upserts the named entry and bumps its generation.
-    ///
-    /// Returns the stored entry's generation so a producer can correlate a
-    /// later explicit clear.
+    /// Set or replace a status. `None` writes an unkeyed message (most-recent-wins
+    /// under `Emit`, its own queue position under `Retain`; an empty one clears
+    /// the line). `Some` upserts the named entry and bumps its generation.
+    /// Returns the generation so a producer can correlate a later explicit clear.
     pub fn set(
         &mut self,
         now: Instant,
@@ -712,12 +552,9 @@ impl KeyedStatusController {
         )
     }
 
-    /// Like [`set`](Self::set) but records the status's delivery [`StatusScope`].
-    /// `set` delegates here with [`StatusScope::All`], so TUI call sites (which
-    /// ignore scope) need no change; the web actor calls this with the
-    /// originating connection's scope so the snapshot can be filtered, and its
-    /// `sticky` flag so a status that must wait for the user survives the
-    /// surface's own auto-dismiss timer.
+    /// Like [`set`](Self::set) but records the status's delivery scope and
+    /// stickiness. `set` delegates here with [`StatusScope::All`] and
+    /// [`Stickiness::Dismisses`], so TUI call sites need no change.
     pub fn set_scoped(
         &mut self,
         now: Instant,
@@ -741,8 +578,8 @@ impl KeyedStatusController {
             segments,
             scope,
             sticky,
-            // Nobody has said otherwise yet; `mark_unwatched` is called by the
-            // surface right after this, where the client count is known.
+            // Nobody has said otherwise yet; `mark_unwatched` runs right after,
+            // where the client count is known.
             unwatched: false,
             generation,
             since: now,
@@ -750,10 +587,9 @@ impl KeyedStatusController {
             seq,
         };
 
-        // Whatever this KEY is saying now supersedes any bad news held under it
-        // from a previous run, so a joining page is never handed both. Only a
-        // real key speaks for an operation: an unkeyed message is a transient
-        // from some unrelated producer and says nothing about the held one.
+        // Whatever this KEY is saying now supersedes bad news held under it, so a
+        // joining page is never handed both; an unkeyed message says nothing
+        // about the held one.
         if let Some(k) = key.as_deref() {
             self.drop_late_final_for_key(k);
         }
@@ -770,13 +606,12 @@ impl KeyedStatusController {
         match key {
             None => {
                 self.anon = Some(entry);
-                // A new anonymous set always clears the pin so the new message
-                // follows normal auto-clear rules (the pin was for the old one).
+                // A new anonymous set always clears the pin; it belonged to the
+                // old message.
                 self.anon_pinned = false;
             }
             Some(k) => {
-                // A final is the one moment every finished operation passes
-                // through, so liveness is retired here; a `Busy` leaves the
+                // A final is where liveness is retired; a `Busy` leaves the
                 // registration alone, because `progress` re-emits one mid-run.
                 if tone != StatusTone::Busy {
                     self.live.retire(&k);
@@ -789,23 +624,10 @@ impl KeyedStatusController {
     }
 
     /// Store an entry under [`StatusRetention::Retain`] and give it a place in
-    /// the TUI's queue.
-    ///
-    /// The tone rules the single line follows live here:
-    /// - an `Info` joins the back of the queue and waits its turn;
-    /// - a `Warning` or an `Error` pre-empts, taking the line at once and
-    ///   dropping every `Info` behind it, which has been overtaken and is stale;
-    /// - a `Busy` also takes the line at once but drops nothing, because it is
-    ///   live state rather than an outcome: the waiting infos resume after its
-    ///   final.
-    ///
-    /// An `Error` on the line is retired by the arrival of any newer message,
-    /// whatever its tone (see [`Self::retire_showing_error`]), which is what
-    /// "until it is replaced" means on a queued line.
-    ///
-    /// A replacement on a key already in the queue keeps its position, whatever
-    /// its tone: the queue orders news, and a producer restating itself on the
-    /// key it already holds has produced none.
+    /// the TUI's queue: an `Info` joins the back, a `Warning` or `Error`
+    /// pre-empts and drops every waiting `Info`, and a `Busy` takes the line but
+    /// drops nothing. A replacement on a queued key keeps its position, and an
+    /// `Error` on the line is retired by the next arrival.
     fn store_queued(&mut self, now: Instant, key: Option<String>, entry: KeyedStatus) {
         let tone = entry.tone;
         let storage = if let Some(k) = key {
@@ -852,15 +674,10 @@ impl KeyedStatusController {
         }
     }
 
-    /// The storage key an anonymous message should be written to, or `None` when
-    /// the message is the empty "clear the line" one every TUI producer uses to
-    /// say it has nothing left to report.
-    ///
-    /// A repeat of a message already in the queue reuses that entry's key rather
-    /// than minting a new one: producers that restate a standing condition on
-    /// every selection move (the missing-project warning) would otherwise fill
-    /// the queue with copies of one sentence, and a second copy of a message is
-    /// not a second thing to read.
+    /// The storage key an anonymous message should be written to, or `None` for
+    /// the empty "clear the line" message. A repeat of a queued message reuses
+    /// that entry's key, so restating a standing condition does not fill the
+    /// queue with copies.
     fn anon_storage_for(&mut self, message: &str) -> Option<String> {
         if message.is_empty() {
             return None;
@@ -885,25 +702,10 @@ impl KeyedStatusController {
         Some(key)
     }
 
-    /// Retire the entry on the line that this arrival replaces.
-    ///
-    /// Two entries wait to be replaced rather than for a clock, and on a queued
-    /// line nothing would ever replace them unless the arrival itself did:
-    ///
-    /// - An `Error`, always. It has no dwell clock, so on a queue an unkeyed
-    ///   error would hold the line for the rest of the session with everything
-    ///   behind it unreadable.
-    /// - Every tone but `Busy` when `clear_after` is zero. That setting means
-    ///   "never auto-clear", so there is no window to wait out and the line is
-    ///   most-recent-wins.
-    ///
-    /// A `Busy` is the deliberate exception at a zero window: a spinner is live
-    /// state, and what replaces it is its own final on its own key. An arrival
-    /// queues behind it, and if that final never comes the busy timeout upgrades
-    /// the spinner to a warning, which the next arrival may replace.
-    ///
-    /// A `sticky` entry and a pinned one are never retired here whatever the
-    /// window: both flags mean the message waits for a person.
+    /// Retire the entry on the line that this arrival replaces: an `Error`
+    /// always, and any tone but `Busy` when `clear_after` is zero, where the line
+    /// is most-recent-wins. A `Busy` waits for its own final; a sticky or pinned
+    /// entry waits for a person.
     fn retire_replaced_by_arrival(&mut self, incoming: &str) {
         let Some(front) = self.queue.front().cloned() else {
             return;
@@ -925,10 +727,9 @@ impl KeyedStatusController {
         }
     }
 
-    /// Take the newest unkeyed entry off the queue: the TUI's empty-message set
-    /// is one producer saying it has nothing left to report, which is a claim
-    /// about its own message alone. A producer holding a generation should use
-    /// [`Self::clear_anonymous_generation`], which names its message exactly.
+    /// Take the newest unkeyed entry off the queue: the empty-message set is one
+    /// producer saying it has nothing left to report, a claim about its own
+    /// message alone.
     fn drop_newest_anonymous(&mut self) {
         let Some(key) = self.anon_key.clone() else {
             return;
@@ -937,14 +738,9 @@ impl KeyedStatusController {
     }
 
     /// Remove the unkeyed entry with this exact generation, wherever it is.
-    ///
-    /// The unkeyed producers share one identity and cannot tell each other's
-    /// messages apart by tone or by text, so a producer that must retire its own
-    /// message keeps the generation its [`set`](Self::set) returned and names it
-    /// here. The blunt alternative, clearing the unkeyed line, takes somebody
-    /// else's standing warning with it.
-    ///
-    /// Returns `true` when something was removed.
+    /// Unkeyed producers cannot tell each other's messages apart, so a producer
+    /// clears its own by the generation [`set`](Self::set) returned. Returns
+    /// whether something was removed.
     pub fn clear_anonymous_generation(&mut self, generation: Generation) -> bool {
         if self.retention == StatusRetention::Retain {
             let doomed = self
@@ -975,21 +771,11 @@ impl KeyedStatusController {
         false
     }
 
-    /// Retire the newest open `Busy`, wherever it sits in the queue.
-    ///
-    /// A worker that ends with nothing to say has to take its own spinner down,
-    /// and against a keyed busy an empty message is a no-op, so the spinner would
-    /// sit there until the busy timeout called it a false "timed out".
-    ///
-    /// Deliberately not limited to the entry on the line: a spinner is pushed off
-    /// the front by any warning or error arriving while the work runs, which is
-    /// exactly the case where the operation ends quietly and nothing else takes
-    /// its spinner down.
-    ///
-    /// This is the fallback, for paths that hold no key. A caller that knows its
-    /// key must use [`Self::clear`] with it; the newest busy is a guess.
-    ///
-    /// Returns `true` when a spinner was taken down.
+    /// Retire the newest open `Busy`, wherever it sits in the queue. A worker
+    /// that ends with nothing to say needs a way to take its spinner down, and
+    /// against a keyed busy an empty message is a no-op. This is the fallback for
+    /// paths that hold no key; a caller that knows its key uses [`Self::clear`].
+    /// Returns whether a spinner was taken down.
     pub fn retire_newest_busy(&mut self) -> bool {
         if self.retention == StatusRetention::Retain {
             let Some(newest) = self
@@ -1059,13 +845,9 @@ impl KeyedStatusController {
         }
     }
 
-    /// The waiter that has been queued longest, optionally restricted to
-    /// `Info`s.
-    ///
-    /// Ordered by `seq`, the arrival counter, and never by queue position: the
-    /// pre-empting tones are pushed to the front, so position 1 is the second
-    /// newest of them, and evicting it would drop the freshest news while
-    /// keeping a backlog of older warnings nobody can reach.
+    /// The waiter queued longest, optionally restricted to `Info`s. Ordered by
+    /// arrival, never by queue position: pre-empting tones are pushed to the
+    /// front, so position 1 is the second newest of them.
     fn oldest_waiter(&self, waiters: Waiters) -> Option<String> {
         let only_infos = waiters == Waiters::InfosOnly;
         self.queue
@@ -1086,10 +868,8 @@ impl KeyedStatusController {
         }
     }
 
-    /// Whichever unkeyed entry is left with the highest arrival counter.
-    ///
-    /// Nulling [`Self::anon_key`] on a removal instead would tell the next
-    /// producer that no unkeyed message exists while several are still queued.
+    /// Whichever unkeyed entry is left with the highest arrival counter; nulling
+    /// the key instead would hide unkeyed messages still queued.
     fn newest_anonymous_key(&self) -> Option<String> {
         self.queue
             .iter()
@@ -1099,11 +879,9 @@ impl KeyedStatusController {
             .map(|(key, _)| key.clone())
     }
 
-    /// Move the TUI's queue on: stamp whatever is on the line, and retire it
-    /// once its dwell is up so the next entry can be read.
-    ///
-    /// Pure in `now`. The only clock is the instant handed in, so neither a slow
-    /// tick cadence nor a fast one can change how long a message is readable.
+    /// Move the TUI's queue on: stamp whatever is on the line and retire it once
+    /// its dwell is up so the next entry can be read. Pure in `now`, so tick
+    /// cadence cannot change how long a message is readable.
     fn advance(&mut self, now: Instant, changes: &mut StatusTickChanges) {
         loop {
             // A position whose entry has gone (a clear, an eviction) is not a
@@ -1140,15 +918,9 @@ impl KeyedStatusController {
         }
     }
 
-    /// Whether the entry on the line has had its time.
-    ///
-    /// An `Info`'s window runs from when it was shown, so one that waited its
-    /// turn is still readable for a full window. A `Warning`'s runs from when it
-    /// was posted, so one that waited behind a newer warning shows only the
-    /// retention it has left. A `Busy` and an `Error` have no dwell clock: a busy
-    /// leaves when its final replaces it or the busy timeout upgrades it, and an
-    /// error when the next message arrives, which
-    /// [`Self::retire_showing_error`] handles.
+    /// Whether the entry on the line has had its time. An `Info`'s window runs
+    /// from when it was shown; a `Warning`'s from when it was posted; `Busy` and
+    /// `Error` have no dwell clock.
     fn front_dwell_elapsed(&self, key: &str, shown_at: Instant, now: Instant) -> bool {
         let Some(entry) = self.entries.get(key) else {
             return true;
@@ -1184,13 +956,9 @@ impl KeyedStatusController {
         }
     }
 
-    /// The countdown for the message on the TUI's line: whole seconds until it
-    /// clears itself, rounded up, and the most it can ever show, which is its
-    /// whole retention. `None` when it will not clear on a timer or has no time
-    /// left.
-    ///
-    /// Read from the same deadline [`Self::advance`] retires the entry on, so a
-    /// countdown can never disagree with the moment the message actually goes.
+    /// The countdown for the message on the TUI's line: whole seconds left,
+    /// rounded up, and the longest it can show. `None` when it will not clear on
+    /// a timer; read from the same deadline [`Self::advance`] uses.
     pub fn showing_countdown(&self, now: Instant) -> Option<StatusCountdown> {
         if self.retention != StatusRetention::Retain || self.clear_after.is_zero() {
             return None;
@@ -1217,8 +985,7 @@ impl KeyedStatusController {
     }
 
     /// Which message is on the TUI's line right now, so a later
-    /// [`Self::clear_shown`] can take down exactly that one and nothing that
-    /// arrived after it.
+    /// [`Self::clear_shown`] can take down exactly that one.
     pub fn showing(&self) -> Option<ShownStatus> {
         if self.retention != StatusRetention::Retain {
             return None;
@@ -1230,17 +997,10 @@ impl KeyedStatusController {
         })
     }
 
-    /// Take down the message [`Self::showing`] named, at the user's request,
-    /// wherever it now sits; the next one on the line gets a full window from
-    /// now. Nothing happens when that message has already gone or been
-    /// replaced, because what replaced it is something the user has not read.
-    ///
-    /// The user is the person a sticky or pinned message waits for, so neither
-    /// survives this. A `Busy` loses only its spinner: liveness is left alone
-    /// because the operation is still running, and its final lands on a key no
-    /// longer in the queue, so it takes the line like any new message.
-    ///
-    /// Returns `true` when something was taken down.
+    /// Take down the message [`Self::showing`] named, wherever it now sits; the
+    /// next one gets a full window from now. Nothing happens when it has gone or
+    /// been replaced. A sticky or pinned message waits for this user action, and
+    /// a `Busy` loses only its spinner. Returns whether something was taken down.
     pub fn clear_shown(&mut self, shown: &ShownStatus, now: Instant) -> bool {
         if self.retention != StatusRetention::Retain
             || self
@@ -1259,28 +1019,13 @@ impl KeyedStatusController {
     }
 
     /// Remove a keyed entry only if the carried generation matches the stored one
-    /// (the clear-race guard) and the entry is not [`sticky`].
-    ///
-    /// `generation == None` skips the generation check, but not the sticky one.
-    ///
-    /// A sticky entry is never removed by a clear, whichever form is used: a
-    /// clear says the operation ended with nothing to say, while a sticky final
-    /// says something is half-done and waiting for the user, and the sticky final
-    /// is the newer, more specific fact. An operation that supersedes it must say
-    /// so with a new [`set`](Self::set) on the key, which still replaces it.
-    ///
-    /// This strands nothing: under [`StatusRetention::Emit`] the replay window in
-    /// [`tick`](Self::tick) still retires a sticky entry, silently, so the
-    /// snapshot does not grow and the toast is left for the user to dismiss.
-    ///
-    /// Returns `true` if anything was removed, so a caller that broadcasts a
-    /// dismissal only does it when one actually happened.
-    ///
-    /// [`sticky`]: KeyedWireStatus::sticky
+    /// (the clear-race guard) and the entry is not sticky; `None` skips only the
+    /// generation check. A clear says the operation ended with nothing to say,
+    /// while a sticky final says something is half-done, so a clear never removes
+    /// it; a later `set` still replaces it. Returns whether anything was removed.
     pub fn clear(&mut self, key: &str, generation: Option<Generation>) -> bool {
         // A clear is a final that had nothing to say, so it retires liveness
-        // before the sticky and generation guards, which decide only what stays
-        // on screen.
+        // before the guards that decide only what stays on screen.
         self.live.retire(key);
         if let Some(entry) = self.entries.get(key) {
             if entry.sticky {
@@ -1296,7 +1041,7 @@ impl KeyedStatusController {
                 self.drop_late_final_for_key(key);
                 if self.retention == StatusRetention::Retain {
                     // The queue must let go of the position too, wherever the
-                    // entry was in it: on the line, the line moves on.
+                    // entry was in it.
                     self.remove_queued(key);
                 } else {
                     self.entries.shift_remove(key);
@@ -1307,13 +1052,10 @@ impl KeyedStatusController {
         false
     }
 
-    /// Take back what a withdrawal on `key` still has to take down once its
-    /// entry has left the replay snapshot: under [`StatusRetention::Emit`] a
-    /// final older than [`FINAL_REPLAY_WINDOW`] is gone from `entries` yet may
-    /// still be on a page's screen, or held for the next page to connect.
-    /// Drops any held late final under `key` and answers whether a dismissal
-    /// is owed: under `Emit`, whenever `key` has no entry; a key that still has
-    /// one is [`clear`](Self::clear)'s to take down.
+    /// Take back what a withdrawal on `key` still has to take down once its entry
+    /// has left the replay snapshot, and answer whether a dismissal is owed:
+    /// under `Emit`, whenever `key` has no entry; a key that still has one is
+    /// [`clear`](Self::clear)'s to take down.
     pub fn withdraw_unlisted(&mut self, key: &str) -> bool {
         if self.entries.contains_key(key) {
             return false;
@@ -1323,30 +1065,15 @@ impl KeyedStatusController {
         self.retention == StatusRetention::Emit
     }
 
-    /// Expire timed-out entries.
+    /// Expire timed-out entries. Under [`StatusRetention::Retain`] a final older
+    /// than its tone's window is removed and reported, unless sticky or pinned.
+    /// Under [`StatusRetention::Emit`] every final older than
+    /// [`FINAL_REPLAY_WINDOW`] is removed silently. Under both, a `Busy` silent
+    /// past `busy_timeout` is upgraded to a warning unless [`LiveStatusKeys`]
+    /// says its operation is still running, in which case it is re-stamped and
+    /// returned in `refreshed`; past [`BUSY_LIVE_CEILING`] it is upgraded anyway.
     ///
-    /// Under [`StatusRetention::Retain`]:
-    /// - A final older than its tone's window ([`StatusTone::clear_windows`]:
-    ///   one `clear_after` for `Info`, [`WARNING_CLEAR_FACTOR`] of them for
-    ///   `Warning`, never for `Error`) is removed and reported in
-    ///   `cleared_keys`. A `sticky` final and the pinned anonymous slot are
-    ///   exempt, because both wait for the user rather than for a timer.
-    ///
-    /// Under [`StatusRetention::Emit`]:
-    /// - Every final older than [`FINAL_REPLAY_WINDOW`] is removed silently,
-    ///   with nothing reported: it is leaving the replay snapshot, not the
-    ///   user's screen, and `clear_after` plays no part.
-    ///
-    /// Under both:
-    /// - A `Busy` silent for longer than `busy_timeout` is upgraded in place to
-    ///   a "timed out" `Warning`, restamping `since` so it gets a full replay
-    ///   window, unless [`LiveStatusKeys`] says an operation is still registered
-    ///   behind the key, in which case it is re-stamped and handed back in
-    ///   `refreshed` for re-broadcast. A slow clone therefore keeps its spinner
-    ///   for as long as it takes. Past [`BUSY_LIVE_CEILING`] the upgrade happens
-    ///   whatever liveness says.
-    ///
-    /// Returns the set of changes the caller must broadcast.
+    /// Returns the changes the caller must broadcast.
     pub fn tick(&mut self, now: Instant, busy_timeout: Duration) -> StatusTickChanges {
         let mut changes = StatusTickChanges::default();
         self.tick_anonymous(now, busy_timeout, &mut changes);
@@ -1363,16 +1090,15 @@ impl KeyedStatusController {
         self.heartbeat_keyed_busys(actions.heartbeat, now, &mut changes);
         if self.retention == StatusRetention::Retain {
             // A busy upgraded into a warning is a warning taking the line, so the
-            // infos behind it are stale; only when it is the front, though, since
-            // one timing out down the queue says nothing about what is on screen.
+            // infos behind it are stale; only when it is the front, since one
+            // timing out down the queue says nothing about what is on screen.
             if let Some(front) = self.queue.front().cloned()
                 && upgraded_keys.contains(&front)
             {
                 self.drop_waiting_infos(&front);
             }
-            // Last, so a busy the steps above upgraded into a warning is on the
-            // line with its own fresh retention rather than being judged on the
-            // instant the busy started.
+            // Last, so a busy the steps above upgraded is on the line with its own
+            // fresh retention rather than being judged on when the busy started.
             self.advance(now, &mut changes);
         }
 
@@ -1396,9 +1122,8 @@ impl KeyedStatusController {
         }
     }
 
-    /// Whether the anonymous slot's final has left the replay window. The slot
-    /// is used under [`StatusRetention::Emit`] alone; `Retain` queues an
-    /// unkeyed message in `entries` like any other.
+    /// Whether the anonymous slot's final has left the replay window; the slot is
+    /// used under [`StatusRetention::Emit`] alone.
     fn anonymous_final_expired(&self, now: Instant) -> bool {
         self.anon.as_ref().is_some_and(|entry| {
             entry.tone != StatusTone::Busy && now.duration_since(entry.since) >= FINAL_REPLAY_WINDOW
@@ -1504,27 +1229,12 @@ impl KeyedStatusController {
     }
 
     /// Record that the status just written under `key` was raised while nobody
-    /// was watching this surface, and hold it if it is bad news.
+    /// was watching this surface, and hold it if it is bad news. The surface
+    /// calls this right after its `set`, from the one place it emits.
     ///
-    /// The controller cannot answer "was anybody watching": it knows about
-    /// statuses, not about sockets. The surface calls this immediately after its
-    /// `set`, from the ONE place it emits, so the flag and the entry cannot come
-    /// apart.
-    ///
-    /// Holding happens HERE, at emit, rather than when the replay window lapses,
-    /// because "this was broadcast to nobody" is known now. Waiting would also
-    /// lose the news entirely whenever dux exits inside the window.
-    ///
-    /// Three conditions, all required. `Emit` only, because the terminal's
-    /// single line has already shown it and there is nobody to catch up. A bad
-    /// tone only: a page that missed a confirmation of something that worked has
-    /// missed nothing it must act on. And an empty room, which is what the
-    /// caller is asserting by calling this at all.
-    ///
-    /// One slot per tone, so the newer bad news replaces the older and the pair
-    /// cannot grow into a transcript. The missing-provider warning is the one
-    /// exception: it states a condition that stands until it is withdrawn under
-    /// its key, so it keeps a slot of its own.
+    /// Holding happens at emit, because "broadcast to nobody" is known now and
+    /// dux may exit inside the replay window. `Emit` only, a bad tone only, one
+    /// slot per tone, with the standing missing-provider warning kept apart.
     pub fn mark_unwatched(&mut self, key: Option<&str>) {
         let entry = match key {
             Some(key) => self.entries.get_mut(key),
@@ -1558,8 +1268,7 @@ impl KeyedStatusController {
 
     /// Drain every unwatched bad final held for the first client, including
     /// entries still inside [`FINAL_REPLAY_WINDOW`], so a replacement server can
-    /// carry them across a hand-over without waiting for its predecessor's
-    /// replay snapshot to expire.
+    /// carry them across a hand-over.
     pub fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
         std::mem::take(&mut self.late_finals)
             .into_iter()
@@ -1613,46 +1322,27 @@ impl KeyedStatusController {
         }
     }
 
-    /// Drop any held late final under `key`, because the key has been written
-    /// again: whatever the operation is saying now is the current truth, and a
-    /// joining page must not be handed both.
+    /// Drop any held late final under `key`: the key has been written again, so
+    /// its current truth supersedes the held one for a joining page.
     fn drop_late_final_for_key(&mut self, key: &str) {
         self.late_finals
             .retain(|held| held.key.as_deref() != Some(key));
     }
 
-    /// Hand over the bad news raised while nobody was watching, and forget it.
-    /// Newest of each tone, oldest first; empty when there is none.
+    /// Hand over the bad news raised while nobody was watching, and forget it;
+    /// newest of each tone, oldest first, empty when there is none.
     ///
-    /// THE RULE, stated where it lives. Under [`StatusRetention::Emit`] a final
-    /// is broadcast live and replayable for [`FINAL_REPLAY_WINDOW`], after which
-    /// it is dropped. The one exception: a `Warning` or an `Error` raised while
-    /// NO client was connected was broadcast to nobody, so it is also held here
-    /// and handed to the FIRST client that connects afterwards. Taking it is
-    /// what removes it. So a client learns it exactly once, a reconnecting tab
-    /// never sees it twice, and nothing is held for the life of the process: at
-    /// most one warning and one error wait, and only until somebody arrives to
-    /// be told (and the standing missing-provider warning beside them, see
-    /// [`Self::mark_unwatched`]). A client that arrives inside the replay window is handed it by
-    /// the snapshot instead, and this filters it out rather than duplicating it.
-    ///
-    /// While one waits, the same replacement rules apply as anywhere else: newer
-    /// bad news of the same tone replaces it, a newer status on the same key
-    /// supersedes it, and an explicit clear on that key takes it back.
-    ///
-    /// Deliberately not a longer replay window. The window answers "did the tab
-    /// I already had miss the outcome it was watching", and stretching it to
-    /// cover a browser opened hours later would replay every stale success along
-    /// with the failures. This answers a different question: what went wrong
-    /// while nobody was looking. In the mode where the terminal UI serves in its
-    /// background, a warning or an error can be raised with no browser open at
-    /// all, and the terminal keeps showing it until something replaces it; a
-    /// browser that then opens learned nothing about it, ever.
+    /// Under [`StatusRetention::Emit`] a `Warning` or `Error` raised with no
+    /// client connected was broadcast to nobody, so it is also held here and
+    /// handed to the first client that connects; taking it removes it. A status
+    /// inside its replay window is already in the snapshot and is filtered out.
+    /// Newer news of the same tone, a newer status on the key, or a clear
+    /// supersedes it.
     pub fn take_late_finals(&mut self) -> Vec<KeyedWireStatus> {
         std::mem::take(&mut self.late_finals)
             .into_iter()
             // Still inside its replay window, so the joiner is being handed it
-            // by the snapshot already and must not be told twice.
+            // by the snapshot already.
             .filter(|entry| match entry.key.as_deref() {
                 Some(key) => !self.entries.contains_key(key),
                 None => self
@@ -1671,8 +1361,8 @@ impl KeyedStatusController {
             .collect()
     }
 
-    /// How many bad finals are waiting for the next arrival. For tests and for
-    /// a caller that wants to know without consuming them.
+    /// How many bad finals are waiting for the next arrival. For tests and for a
+    /// caller that wants to know without consuming them.
     pub fn late_finals_waiting(&self) -> usize {
         self.late_finals.len()
     }
@@ -1690,12 +1380,9 @@ impl KeyedStatusController {
         }
     }
 
-    /// Upgrade the busy entries that crossed [`BUSY_LIVE_CEILING`].
-    ///
-    /// Reaching here means liveness leaked: something registered a key and no
-    /// final ever retired it. The message says what is actually known (nothing
-    /// has been heard for that long) rather than claiming a timeout, and points
-    /// at the log, because the leak itself is the thing worth reporting.
+    /// Upgrade the busy entries past [`BUSY_LIVE_CEILING`]: liveness leaked, so
+    /// the message says nothing has been heard for that long rather than claiming
+    /// a timeout.
     fn stall_keyed_busys(
         &mut self,
         keys: Vec<String>,
@@ -1710,11 +1397,8 @@ impl KeyedStatusController {
     }
 
     /// Re-stamp the busy entries whose operation is still running and hand each
-    /// one back for re-broadcast.
-    ///
-    /// `since` is deliberately left alone: the operation started when it started,
-    /// and the spinner animation and the web's most-recent-wins ordering both
-    /// read it. Only `heartbeat` moves, which is the field the timeout measures.
+    /// back for re-broadcast. `since` stays put, since the spinner and ordering
+    /// read it; only `heartbeat` moves.
     fn heartbeat_keyed_busys(
         &mut self,
         keys: Vec<String>,
@@ -1744,8 +1428,8 @@ impl KeyedStatusController {
         reason: BusyUpgrade,
     ) -> Option<KeyedWireStatus> {
         // Whichever way a busy is upgraded, the operation behind it is no longer
-        // being waited on, so its registration goes with it. Without this the
-        // ceiling would fire again on every tick for the rest of the process.
+        // being waited on, so its registration goes too; otherwise the ceiling
+        // fires on every tick for the rest of the process.
         self.live.retire(key);
         let entry = self.entries.get_mut(key)?;
         // Named by the producer's key, never the storage key: an unkeyed
@@ -1781,8 +1465,8 @@ impl KeyedStatusController {
         })
     }
 
-    /// All open statuses (anonymous slot first if present, then keyed entries
-    /// in insertion order), for the reconnect snapshot.
+    /// All open statuses (anonymous slot first if present, then keyed entries in
+    /// insertion order), for the reconnect snapshot.
     pub fn snapshot(&self) -> Vec<KeyedWireStatus> {
         let mut out = Vec::new();
         if let Some(ref anon) = self.anon {
@@ -1811,8 +1495,8 @@ impl KeyedStatusController {
     }
 
     /// The status on the line: the front of the queue under `Retain`, and the
-    /// most-recently-set open status under `Emit`, where sequence numbers break
-    /// ties between entries written at the same instant.
+    /// most-recently-set open status under `Emit`, with sequence numbers breaking
+    /// ties.
     fn most_recent_entry(&self) -> Option<&KeyedStatus> {
         // Under `Retain` the TUI's single line is a QUEUE, so what is on it is
         // the front of that queue, never simply the newest thing set.
@@ -1836,10 +1520,9 @@ impl KeyedStatusController {
         }
     }
 
-    /// The one status on the line (keyed or anonymous), or `None` when nothing
-    /// is open. Under `Retain` that is the front of the queue; under `Emit` it
-    /// is the most-recently-set entry, and when two share the same `since`
-    /// timestamp the one with the higher sequence number wins.
+    /// The one status on the line (keyed or anonymous), or `None` when nothing is
+    /// open. Under `Retain` that is the front of the queue; under `Emit` the
+    /// most-recently-set entry, with the higher sequence number breaking ties.
     pub fn most_recent(&self) -> Option<KeyedWireStatus> {
         let winner = self.most_recent_entry()?;
 
@@ -1853,19 +1536,17 @@ impl KeyedStatusController {
         })
     }
 
-    /// Whether the anonymous (unkeyed) slot currently holds a `Busy` entry
-    /// with the exact given message. Used by deletion workers to guard against
-    /// clobbering a newer status that replaced their Busy while they ran.
+    /// Whether the anonymous (unkeyed) slot currently holds a `Busy` entry with
+    /// exactly the given message, so a deletion worker does not clobber a newer
+    /// status that replaced its Busy.
     pub fn anon_busy_matches(&self, message: &str) -> bool {
         self.newest_anonymous()
             .is_some_and(|a| a.tone == StatusTone::Busy && a.message == message)
     }
 
-    /// TUI projection: the status on the line as a `(tone, text)`
-    /// pair suitable for direct rendering. For `Busy` entries the braille
-    /// spinner is prepended exactly as [`StatusLine::text()`] does, using the
-    /// entry's `since` instant so the animation stays wall-clock based.
-    /// Returns `None` when no status is open.
+    /// TUI projection: the status on the line as a `(tone, text)` pair ready to
+    /// render, with the spinner prepended for `Busy` from the entry's `since`.
+    /// `None` when no status is open.
     pub fn most_recent_tui(&self) -> Option<(StatusTone, String)> {
         let winner = self.most_recent_entry()?;
 
@@ -1878,34 +1559,25 @@ impl KeyedStatusController {
         Some((winner.tone, text))
     }
 
-    // -----------------------------------------------------------------------
-    // Single-status compatibility surface: thin wrappers over the most-recent
-    // projection used by TUI tests and existing call sites.
-    // -----------------------------------------------------------------------
-
-    /// The tone of the status on the line, or `Info` when nothing
-    /// is open (mirrors the previous `StatusLine::tone()` API).
+    /// The tone of the status on the line, or `Info` when nothing is open.
     pub fn tone(&self) -> StatusTone {
         self.most_recent_tui().map_or(StatusTone::Info, |(t, _)| t)
     }
 
-    /// The rendered text of the status on the line (spinner
-    /// prepended for `Busy`), or an empty string when nothing is open.
-    /// Mirrors the previous `StatusLine::text()` API.
+    /// The rendered text of the status on the line, spinner prepended for `Busy`,
+    /// or empty when nothing is open.
     pub fn text(&self) -> String {
         self.most_recent_tui().map_or_default(|(_, t)| t)
     }
 
-    /// The raw message of the status on the line without any
-    /// spinner prefix, or an empty string when nothing is open. Mirrors the
-    /// previous `StatusLine::message()` API.
+    /// The raw message of the status on the line, without any spinner prefix, or
+    /// empty when nothing is open.
     pub fn message(&self) -> String {
         self.most_recent_entry()
             .map_or_default(|winner| winner.message.clone())
     }
 
-    /// Whether no status is currently open. Mirrors the previous
-    /// `StatusLine::is_empty()` API.
+    /// Whether no status is currently open.
     pub fn is_empty(&self) -> bool {
         self.anon.is_none() && self.entries.is_empty()
     }
@@ -1929,7 +1601,6 @@ mod tests {
         ] {
             assert_eq!(StatusTone::from_wire(tone.as_wire()), tone);
         }
-        // Unknown tones fall back to Info.
         assert_eq!(StatusTone::from_wire("nonsense"), StatusTone::Info);
     }
 

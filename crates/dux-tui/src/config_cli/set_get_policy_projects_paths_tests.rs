@@ -188,9 +188,8 @@ impl SecretSource for Stdin {
 }
 
 /// The file asks for 40-character passwords but spells the setting with
-/// dashes. `set server.auth.password` takes a 16-character one against the
-/// default minimum; once the spelling is fixed, dux starts with a password
-/// shorter than the minimum the file sets.
+/// dashes. `set server.auth.password` must refuse a 16-character one rather
+/// than apply it against the default minimum.
 #[test]
 fn set_password_with_a_misspelled_minimum_is_refused() {
     crate::config::install_canonical_renderer();
@@ -222,7 +221,7 @@ fn set_password_with_a_misspelled_minimum_is_refused() {
 }
 
 /// A project's path and name live below `projects`, which `get` prints only
-/// with `--show`; `set` and `get` of an unrelated key print them anyway.
+/// with `--show`; `set` and `get` of an unrelated key must not print them.
 #[test]
 fn project_values_never_printed_without_show() {
     crate::config::install_canonical_renderer();

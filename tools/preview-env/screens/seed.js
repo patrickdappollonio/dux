@@ -1,13 +1,5 @@
-// One idempotent seed for the whole screenshot scene: the project, the six
-// agents and their tabs, the two terminals, the macros, the pull requests, and
-// the changed files each pane shows. Run it against a fresh container or an
-// already-seeded one; it converges to the same workspace either way.
-//
-//   node seed.js
-//
-// reshoot.sh runs this before shooting anything. Every scene file is written
-// against the workspace this leaves behind, so a scene that needs something
-// else stages it for itself and puts it back.
+// One idempotent seed for the whole screenshot scene: project, agents, tabs,
+// terminals, macros, pull requests and changed files; reshoot.sh runs it first.
 const {
   agents,
   api,
@@ -22,8 +14,7 @@ const {
 const PROJECT_PATH = "/repos/demo-api"
 const STANDALONE_FOLDER = "/root/design-notes"
 
-// Creation order, which is what the sidebar's own ordering is pinned relative
-// to, and the fixture each agent is born on.
+// Creation order, which the sidebar's ordering is pinned to, and each agent's fixture.
 const MANAGED_AGENTS = [
   ["review-billing", "attention"],
   ["refactor-cache", "working"],
@@ -42,9 +33,8 @@ const MACROS = [
   { name: "Lint", text: "Run the linter and fix what it reports.", surface: "agent" },
 ]
 
-// The changed files the panes show. Written straight into each worktree, so the
-// counts in the Changes pane are git's own answer rather than a fixture.
-// Four added lines, which is what the Changes pane counts beside README.md.
+// Written straight into each worktree, so the Changes pane counts are git's own:
+// four added lines beside README.md.
 const README_ADDENDUM = `
 Seeded by the dux screenshot tool; this worktree is disposable.
 Reshooting the docs rewrites it from scratch.
@@ -75,9 +65,8 @@ function writeFile(path, body) {
   return `cat > ${shellQuote(path)} <<'DUXSEEDEOF'\n${body}DUXSEEDEOF\n`
 }
 
-// Agent creation is a worker chain (a branch check, a worktree, a provider
-// spawn) and the engine refuses a second one while it runs, so each creation is
-// waited out rather than slept over.
+// Agent creation is a worker chain and the engine refuses a second while it runs,
+// so each creation is waited out rather than slept over.
 async function waitForAgent(name, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -145,8 +134,7 @@ async function seedStandaloneAgent() {
   const existing = list.find((s) => s.title === "design-notes")
   if (existing && existing.workspace.folder_path === STANDALONE_FOLDER) return
   if (existing) {
-    // A folder agent from an older seed: dux removes its own record only, which
-    // is exactly what is wanted here.
+    // A folder agent from an older seed: dux removes only its own record.
     await api("DELETE", `/api/v1/sessions/${existing.id}`)
     await sleep(1000)
   }
@@ -166,9 +154,8 @@ async function seedStandaloneAgent() {
 async function seedTabs() {
   const by = await agents()
   const session = by["refactor-cache"]
-  // Converges in both directions: an earlier run (or an experiment) that left a
-  // fourth tab has to lose it, or the strip shot grows a pill the docs do not
-  // describe. The first tab is never closable, and never in this range.
+  // Converges in both directions: an extra tab must go, or the strip shot grows a
+  // pill the docs do not describe. The first tab is never closable, never in range.
   for (const extra of session.tabs.slice(TAB_PROVIDERS.length)) {
     await api("DELETE", `/api/v1/sessions/${session.id}/tabs/${extra.id}`)
     await sleep(800)
@@ -204,11 +191,8 @@ async function seedTerminals(projectId) {
   console.log("terminals:", (after.terminals || []).map((t) => t.id).join(", "))
 }
 
-// fix-login-redirect carries three pull requests: the open one on its own
-// branch, a merged one on a branch its worktree was on before, both found by
-// the sync from the stand-in gh's table, and a draft from another repository
-// attached by hand. The earlier branch only has to reach the worktree's HEAD
-// reflog; dux's branch sync reads it from there.
+// fix-login-redirect carries three pull requests: an open one, a merged one from
+// an earlier branch, and a draft attached by hand; that branch need only reach HEAD's reflog.
 const EARLIER_BRANCH = "login-session-cookie"
 const ATTACHED_PULL_REQUEST = "acme/infra#77"
 const PULL_REQUESTS_SHOWN = ["acme/demo-api#123", "acme/infra#77", "acme/demo-api#118"]
@@ -238,8 +222,8 @@ async function seedPullRequests() {
   if (session.pr_sort !== "automatic") {
     await api("PUT", `/api/v1/sessions/${session.id}/pull-requests/sort`, { mode: "automatic" })
   }
-  // The sync finds the other two on its own poll, every three minutes by
-  // default, so this waits out two of them rather than guessing.
+  // The sync finds the other two on its own poll, every three minutes by default,
+  // so this waits out two of them rather than guessing.
   const deadline = Date.now() + 420000
   for (;;) {
     const now = (await get("/api/v1/sessions")).find((s) => s.id === session.id)
@@ -255,17 +239,12 @@ async function seedPullRequests() {
   }
 }
 
-// Changed files, written into two worktrees: the login fix's four-file set that
-// the Changes pane and its bulk bar are shot against, and the rate-limit rewrite
-// the editor's diff view shows. The worktree is reset to HEAD first and every
-// file is then written whole, so a second seed run leaves the same counts and
-// anything an earlier experiment left behind cannot join the picture. The
-// gitignored upload directory survives `git clean` and is meant to.
+// Changed files written into two worktrees, reset to HEAD then written whole so a
+// second run leaves the same counts; the gitignored upload directory survives `git clean`.
 function seedChangedFiles() {
   const worktree = (branch) => `/data/dux/worktrees/demo-api/${branch}`
-  // Reset to HEAD, then write: the order is what makes the counts the same on a
-  // second run and keeps a file some earlier experiment left behind out of the
-  // Changes pane.
+  // Reset to HEAD, then write: the order keeps a second run's counts the same and
+  // an earlier file out of the Changes pane.
   const reset = "git checkout -- .\n     git clean -qfd"
   const readme = `git show HEAD:README.md > README.md
      printf '%s' ${shellQuote(README_ADDENDUM)} >> README.md`
@@ -287,9 +266,8 @@ function seedChangedFiles() {
   console.log("changed files written into both worktrees")
 }
 
-// `pullRequests: false` is the check suite's seed: everything but the pull
-// requests, whose sync can take minutes to find them on a fresh workspace and
-// which no check is about.
+// `pullRequests: false` seeds everything but the pull requests, whose sync can take
+// minutes on a fresh workspace and which no check is about.
 async function seed({ pullRequests = true } = {}) {
   // A fresh workspace opens on the welcome screen, which would otherwise sit
   // over the first scene that happened to be shot before anything dismissed it.
@@ -298,10 +276,8 @@ async function seed({ pullRequests = true } = {}) {
   seedStandaloneFolder()
   await seedManagedAgents(demoApi.id)
   await seedStandaloneAgent()
-  // Deliberately after the agents: dux pulls the project before creating one,
-  // and the fixture remote is a URL nothing answers. Adding it now keeps the
-  // pull local while the worktrees are made and still gives the pull-request
-  // fixture the GitHub-looking remote it resolves against.
+  // Deliberately after the agents: dux pulls a project before creating one and
+  // nothing answers the fixture URL, so adding the remote now keeps that pull local.
   seedRemote()
   await seedTabs()
   await seedTerminals(demoApi.id)

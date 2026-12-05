@@ -1,12 +1,10 @@
 //! What every container a journey starts has in common: its labels, its name
 //! reaper, and how its ports are published.
 //!
-//! PORTS ARE PUBLISHED ON THE HOST'S LOOPBACK ONLY. testcontainers' default
-//! publishes every exposed port on every host interface, and Docker's own
-//! firewall rules sit in front of the host's, so for the length of a run an
-//! unauthenticated dux, the relays and chromedriver would be reachable from the
-//! local network. Every published port here binds `127.0.0.1` on an ephemeral
-//! host port instead, and [`loopback_publish`] is the one place that says so.
+//! Every published port binds `127.0.0.1` on an ephemeral host port, and
+//! [`loopback_publish`] is the one place that says so: testcontainers would
+//! otherwise put an unauthenticated dux, the relays and chromedriver on every
+//! host interface for the length of a run.
 
 use std::collections::HashMap;
 
@@ -81,7 +79,7 @@ pub(crate) fn share_namespace_of(
 }
 
 /// The host side of every port binding of a container, as Docker reports it:
-/// `(container port, host ip, host port)`. For the test that proves nothing is
+/// `(container port, host ip, host port)`, for the test that nothing is
 /// published beyond loopback.
 ///
 /// # Panics

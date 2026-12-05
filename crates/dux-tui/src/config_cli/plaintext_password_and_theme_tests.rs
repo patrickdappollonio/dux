@@ -83,7 +83,7 @@ fn get_never_prints_a_plaintext_password_without_show() {
     );
 }
 
-/// `get server.auth.password` on a file that has one says it is in the file.
+/// `get server.auth.password` does not deny that the file has the line.
 #[test]
 fn get_the_password_does_not_deny_the_line_the_file_has() {
     crate::config::install_canonical_renderer();

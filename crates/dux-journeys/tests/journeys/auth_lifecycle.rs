@@ -1,5 +1,5 @@
-//! How long a session lives, what keeps it alive, and what ends it: journeys 4
-//! and 5 of the login plan, and the live revocation of open sockets.
+//! How long a session lives, what keeps it alive, and what ends it, including
+//! the live revocation of open sockets.
 
 use std::time::Duration;
 

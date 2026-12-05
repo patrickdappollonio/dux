@@ -76,7 +76,6 @@ else
 fi
 
 # Run verify_checksum in a subshell so an `err` (which exits) is contained.
-# Prints combined output; returns the function's exit status.
 run_verify() {
   local archive="$1" sums="$2"
   (

@@ -149,7 +149,7 @@ fn a_project_added_between_the_discard_check_and_the_delete_is_not_deleted() {
 }
 
 /// An agent delete announced while an editor's destructive claim on the very
-/// same folder is held (the editor's delete of it is about to be REFUSED,
+/// same folder is held (the editor's delete of it is about to be refused,
 /// because the agent lives there) does not take the refused claim's outcome
 /// as its own: once the claim is dropped, the worktree is removed.
 #[test]

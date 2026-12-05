@@ -51,12 +51,9 @@ impl ConversationStart {
     }
 }
 
-/// GitHub CLI availability status.
-///
-/// First probed at startup, and RE-probed whenever the GitHub integration is
-/// switched from off to on and on every config reload, on both surfaces. It is
-/// last-known-good rather than a once-per-process value: a decisive probe
-/// replaces it, and a transient failure leaves the previous value standing.
+/// GitHub CLI availability, last-known-good: a decisive probe replaces it and a
+/// transient failure leaves the previous value. Probed at startup, on switching
+/// the integration on, and on every config reload, on both surfaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GhStatus {
     /// Not yet checked.
@@ -64,19 +61,13 @@ pub enum GhStatus {
     Unknown,
     /// `gh` binary not found on PATH.
     NotInstalled,
-    /// `gh` found, and it said plainly that nobody is logged in. Authoritative
-    /// about what `gh` reported, so it never overwrites a working state on a
-    /// guess; dux still re-checks on its timer, because `gh auth login` in
-    /// another terminal is exactly how this state ends.
+    /// `gh` found, and it said plainly that nobody is logged in. Authoritative,
+    /// but dux still re-checks on its timer, since `gh auth login` ends this state.
     NotAuthenticated,
-    /// `gh` found, but it could not be consulted: it timed out, failed to
-    /// launch, or answered with a rate limit, an API error or a network fault.
-    ///
-    /// NOT authoritative. It is the honest name for "dux does not know yet",
-    /// and it exists because recording it as [`Self::NotAuthenticated`] latched
-    /// a momentary HTTP 403 into "you are logged out" for the whole run, hiding
-    /// every pull-request affordance on both surfaces until dux restarted. dux
-    /// re-probes on a timer while the status sits here.
+    /// `gh` found, but it could not be consulted: a timeout, a failure to launch,
+    /// a rate limit or a network fault. NOT authoritative, and re-probed on a
+    /// timer; recording it as [`Self::NotAuthenticated`] once latched a momentary
+    /// HTTP 403 into "logged out" for the whole run.
     Unreachable,
     /// `gh` installed and authenticated.
     Available,
@@ -109,9 +100,8 @@ impl PrState {
         }
     }
 
-    /// The state text the database and GitHub use, which has no draft: a
-    /// draft is stored as `OPEN` with a separate flag, so an older dux reading
-    /// the row decodes it as open instead of dropping it.
+    /// The state text the database and GitHub use, which has no draft: a draft is
+    /// stored as `OPEN` with a separate flag, so an older dux reads it as open.
     #[must_use]
     pub fn stored_text(&self) -> &'static str {
         match self {
@@ -154,9 +144,8 @@ pub struct PrInfo {
     pub gh_merged_at: Option<DateTime<Utc>>,
 }
 
-/// Which pull request a row is: its host, repository and number. Two keys are
-/// equal when the host and the repository match ignoring ASCII case, because
-/// GitHub treats both case-insensitively.
+/// Which pull request a row is: host, repository and number. Two keys are equal
+/// when host and repository match ignoring ASCII case, as GitHub treats them.
 #[derive(Clone, Debug)]
 pub struct PrKey {
     /// The GitHub host.
@@ -407,10 +396,8 @@ pub struct Project {
     pub branch_status: ProjectBranchStatus,
     /// Whether the project's path is gone from disk.
     pub path_missing: bool,
-    /// When this project was first added, as persisted in the SQLite `projects`
-    /// table. This is derived/runtime state (not portable config), surfaced so
-    /// clients can show an "added" date. `None` for projects constructed
-    /// in-memory before a store row exists (e.g. during creation/migration).
+    /// When this project was first added, from the SQLite `projects` row; `None`
+    /// for a project built in memory before a store row exists.
     pub created_at: Option<DateTime<Utc>>,
 }
 
@@ -461,30 +448,13 @@ impl SessionStatus {
 }
 
 /// Where an agent's branch came from, and therefore whether deleting the agent
-/// may delete the branch.
-///
-/// A worktree-removing delete force-deletes only branches dux minted for the
-/// agent: one that existed before it, or came with an adopted worktree, must
-/// survive. Recorded once at creation and never updated afterwards.
-///
-/// What counts as "existed before" is per create arm. A plain create attaches to
-/// a branch the user typed and confirmed against a preflight naming its
-/// location, so a remote-only branch is still the branch they chose and keeps
-/// `AttachedExisting`. The PR arm's name comes from the pull request rather than
-/// the user, so it asks only whether `refs/heads/<name>` existed before dux ran:
-/// against a remote-only ref, `git worktree add` DWIMs the local branch into
-/// existence, which makes it dux's own work. Only local refs are ever in play.
-///
-/// There is deliberately no `Default`: a struct-update literal silently filling
-/// in `CreatedByDux` would be a force-delete of a user's branch decided by
-/// nobody.
+/// may delete the branch: only branches dux minted go. Recorded once at creation
+/// and never updated. There is deliberately no `Default`, because a struct-update
+/// literal filling in `CreatedByDux` would force-delete a user's branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchProvenance {
-    /// dux created the branch for this agent: a fresh create, a fork, or a PR
-    /// arm that put `refs/heads/<name>` there itself, whether by fetching the
-    /// pull request head or by checking out a remote-tracking ref that had no
-    /// local branch yet. Deleting the agent may delete the branch: no local
-    /// branch existed before dux made it.
+    /// dux created the branch for this agent, by a fresh create, a fork, or a PR
+    /// arm that made the local ref itself; deleting the agent may delete it.
     CreatedByDux,
     /// The agent was attached to a branch that already existed. The branch is
     /// the user's; deleting the agent keeps it.
@@ -492,12 +462,8 @@ pub enum BranchProvenance {
     /// The agent was adopted from a worktree that already existed, branch and
     /// all. The branch is the user's; deleting the agent keeps it.
     Adopted,
-    /// The stored value is one this binary has never heard of, written by a
-    /// newer dux. Treated exactly like a user's branch for every DECISION
-    /// (nothing is deleted on a guess), and given its own copy, because
-    /// folding it into `AttachedExisting` made the delete dialog assert
-    /// "existed before this agent" about a branch nobody here can say
-    /// anything about.
+    /// A value this binary has never heard of, written by a newer dux: treated
+    /// like a user's branch for every decision, since nothing is deleted on a guess.
     Unknown,
 }
 
@@ -508,21 +474,15 @@ impl BranchProvenance {
             Self::CreatedByDux => "created",
             Self::AttachedExisting => "attached",
             Self::Adopted => "adopted",
-            // Round-tripping this would rewrite a newer dux's value with a
-            // word it does not know either. It never happens: provenance is
-            // written on INSERT only, and an INSERT is a session this binary
-            // just created, which always has a real variant.
+            // Only an INSERT writes provenance, and this binary's inserts always
+            // carry a known variant, so `Unknown` is never written back out.
             Self::Unknown => "unknown",
         }
     }
 
-    /// Parse the stored text. **An unrecognized value is NOT treated as
-    /// created**: a future binary may write a variant this one has never heard
-    /// of, and guessing "dux made it" would force-delete a branch on that
-    /// guess. Losing a cleanup is recoverable; losing a branch is not. This is
-    /// distinct from the MIGRATION default (`'created'`, which preserves
-    /// today's behavior for rows written before the column existed and whose
-    /// true provenance is unknowable).
+    /// Parse the stored text; an unrecognized value is NOT treated as created,
+    /// because guessing would force-delete a branch written by a newer dux.
+    /// Losing a cleanup is recoverable; losing a branch is not.
     #[expect(
         clippy::should_implement_trait,
         reason = "an infallible parse with its own fallback, which FromStr (a fallible parse) would not express"
@@ -536,27 +496,18 @@ impl BranchProvenance {
         }
     }
 
-    /// Whether deleting this agent may delete its branches **unasked**: the
-    /// answer for a caller with no dialog in front of it, and the state the
-    /// delete dialogs' "also delete the branch" checkbox starts in.
-    ///
-    /// It is no longer the last word: a ticked or unticked box answers the
-    /// question for the branches it names (see [`crate::branch_history`]).
+    /// Whether deleting this agent may delete its branches unasked: the answer for
+    /// a caller with no dialog, and the delete checkbox's starting state.
     pub fn dux_may_delete_branch(&self) -> bool {
         matches!(self, Self::CreatedByDux)
     }
 
-    /// Why this agent's pre-existing branch is not dux's to delete, as a
-    /// sentence fragment following the branch name.
-    ///
-    /// Public because every surface that has to write that sentence must write
-    /// THIS one: the TUI's delete-agent dialog hand-rolled a second, shorter
-    /// wording of it and drifted on the adopted case.
+    /// Why this agent's pre-existing branch is not dux's to delete, as a sentence
+    /// fragment after the branch name; every surface writes this one wording.
     pub fn kept_reason(&self) -> &'static str {
         match self {
-            // Never rendered: a created-by-dux agent's branches are deleted, so
-            // no keep sentence is written for it. Answered anyway so the match
-            // stays exhaustive and a future caller cannot get a panic.
+            // Never rendered: a created-by-dux agent's branches are deleted. Answered
+            // anyway so the match stays exhaustive.
             Self::CreatedByDux => "was created by dux",
             Self::AttachedExisting => "existed before this agent",
             Self::Adopted => "came with the worktree this agent adopted",
@@ -567,14 +518,10 @@ impl BranchProvenance {
         }
     }
 
-    /// The sentence(s) naming every branch a worktree-removing delete kept, with
-    /// a per-branch reason.
-    ///
-    /// When the agent drifted off the branch it was born on, two branches
-    /// survive and only the birth one predates the agent, so each is named for
-    /// what it is. Names `git branch -D`, because once the worktree is gone no
-    /// dux surface can reach the branch. Shared by the TUI status line and the
-    /// web toast.
+    /// The sentence naming every branch a worktree-removing delete kept, with a
+    /// per-branch reason. A drifted agent keeps two branches, so each is named for
+    /// what it is; the note names `git branch -D`, since no dux surface can reach
+    /// the branch afterwards.
     pub(crate) fn kept_branches_note(
         self,
         branch_name: &str,
@@ -611,12 +558,8 @@ impl BranchProvenance {
     }
 }
 
-/// Why a worktree-removing delete left the agent's branches on disk.
-///
-/// Two genuinely different sentences, which is why this is not a bool: "that
-/// branch was never dux's to delete" and "you asked dux not to" are different
-/// facts, and only the first of them tells the user something they did not
-/// already know.
+/// Why a worktree-removing delete left the agent's branches on disk: not dux's to
+/// delete, or the user asked to keep them. Two different sentences, hence an enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchKeptReason {
     /// The branch predates the agent and nobody overrode that, so the
@@ -695,9 +638,9 @@ pub enum SessionSurface {
     Terminal,
 }
 
-/// Which of the two shapes an [`AgentWorkspace`] is, as a bare tag. Persisted
-/// in its own additive SQLite column and carried on the wire, so a reader can
-/// decide how to read the rest of the row BEFORE believing any git field.
+/// Which shape an [`AgentWorkspace`] is, persisted in its own SQLite column and
+/// carried on the wire, so a reader can decide how to read the row before believing
+/// any git field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentWorkspaceKind {
     /// A working copy dux created and owns.
@@ -715,18 +658,9 @@ impl AgentWorkspaceKind {
         }
     }
 
-    /// Parse the stored kind. **An unrecognized value reads as managed**, which
-    /// is the opposite of the safety direction [`BranchProvenance::from_str`]
-    /// takes, and deliberately so. The danger here is the reverse one: reading
-    /// an unknown kind as a folder would hand a path dux does not understand to
-    /// the folder rules, where the delete flow believes the directory is the
-    /// user's and every git question answers "none". Reading it as managed
-    /// keeps every guard that protects a directory dux might own, which is the
-    /// side to be wrong on for a row this binary cannot classify. What such a
-    /// row's git columns actually contain is unknown, so the surfaces render
-    /// whatever is there rather than anything trustworthy; that is the accepted
-    /// cost. The arm is reachable only from a row written by a newer dux, or one
-    /// edited by hand.
+    /// Parse the stored kind; an unrecognized value reads as managed, the safe
+    /// direction: reading it as a folder would hand a path the binary cannot
+    /// classify to the folder rules, where every git question answers "none".
     #[expect(
         clippy::should_implement_trait,
         reason = "an infallible parse with its own fallback, which FromStr (a fallible parse) would not express"
@@ -751,15 +685,12 @@ pub struct ManagedWorkspace {
     pub source_branch: String,
     /// The branch the working copy is on now.
     pub branch_name: String,
-    /// The branch this agent was created on. Immutable identity: unlike
-    /// `branch_name` (which the branch-sync poller and intentional renames keep
-    /// in step with the worktree's actual current branch), `initial_branch` is
-    /// set once at creation and never mutated afterward. Surfaced so the UI can
-    /// show branch lineage and flag drift when `branch_name != initial_branch`.
+    /// The branch this agent was created on. Set once at creation and never
+    /// mutated, unlike `branch_name`; surfaced so the UI can show lineage and
+    /// flag drift when the two differ.
     pub initial_branch: String,
-    /// Where this agent's branch came from, and therefore whether deleting the
-    /// agent may delete the branch. Set once at creation and never mutated (the
-    /// storage layer writes it on INSERT only). See [`BranchProvenance`].
+    /// Where this agent's branch came from, set once at creation; see
+    /// [`BranchProvenance`].
     pub branch_provenance: BranchProvenance,
     /// The working copy's path.
     pub worktree_path: String,
@@ -769,14 +700,11 @@ pub struct ManagedWorkspace {
 /// project, no branch, no branch provenance, because there are none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderWorkspace {
-    /// The directory the agent runs in. dux never moves it, whoever made it.
-    /// The worktree manager lists a worktree it is in as busy, and in a folder
-    /// the user chose dux's hidden upload directory stays after the agent is
-    /// deleted.
+    /// The directory the agent runs in. dux never moves it, whoever made it; in a
+    /// folder the user chose, its hidden upload directory stays after deletion.
     pub folder_path: String,
-    /// Whether the user chose the folder or dux created it, which decides
-    /// whether deleting the agent may delete the folder. Set once at creation
-    /// and never changed (the storage layer writes it on INSERT only).
+    /// Whether the user chose the folder or dux created it, deciding whether a
+    /// delete may remove it; set once at creation.
     pub origin: FolderOrigin,
 }
 
@@ -795,9 +723,8 @@ impl FolderWorkspace {
 pub enum FolderOrigin {
     /// A folder the user already had. dux never creates, moves or removes it.
     Chosen,
-    /// A folder dux created for this agent, with the identity the directory
-    /// had when dux created it. dux removes it only while the directory at
-    /// that path still holds this identity's mark.
+    /// A folder dux created, with the identity it had then; dux removes it only
+    /// while the directory at that path still holds this identity's mark.
     CreatedByDux(DirectoryIdentity),
 }
 
@@ -811,11 +738,9 @@ impl FolderOrigin {
     }
 }
 
-/// The directory dux created: its device and inode numbers when it was
-/// created, and the random mark in its marker file (see
-/// [`crate::agent_folders::MARKER_FILE_NAME`]). The mark alone decides whether
-/// a directory is the one dux created; the numbers change across a reboot or
-/// a restore from backup, and are only recorded.
+/// The directory dux created: its device and inode when created, and the random
+/// mark in its marker file. The mark alone decides ownership; the numbers are only
+/// recorded, since a reboot or a restore changes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectoryIdentity {
     /// The device the directory is on.
@@ -894,25 +819,11 @@ pub enum FolderRemovalRight<'a> {
     },
 }
 
-/// Where an agent lives, and therefore what dux is allowed to do there: a
-/// working copy dux created and owns, or a folder the user already had.
-///
-/// The two shapes are exclusive by construction and every git field lives inside
-/// the managed one, so no screen can read a faked empty branch for a folder.
-/// Every question about an agent's home is answered by a method here whose body
-/// is an exhaustive match, never a `matches!` at the call site, which keeps
-/// compiling and silently answers "no" when a variant is added:
-///
-/// - Location ([`AgentWorkspace::directory`],
-///   [`AgentWorkspace::managed_worktree`]): where does this agent run, and is
-///   that directory a git working copy dux owns?
-/// - Capability ([`AgentWorkspace::supports_branch_git`]): may the
-///   branch-identity git features run against this agent at all?
-/// - Teardown ([`AgentWorkspace::deletion_may_remove_directory`],
-///   [`AgentWorkspace::dux_may_delete_branch`]): what may deleting this agent
-///   remove?
-/// - Association ([`AgentWorkspace::project_id`],
-///   [`AgentWorkspace::project_path`]): which project owns this agent, if any?
+/// Where an agent lives, and therefore what dux may do there: a working copy dux
+/// created and owns, or a folder the user already had. The shapes are exclusive by
+/// construction, so no screen can read a faked empty branch for a folder. Every
+/// question is a named method whose body is an exhaustive match, so a new variant
+/// forces each answer to be revisited rather than silently answering "no".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentWorkspace {
     /// A working copy dux created for this agent, inside dux's managed area,
@@ -932,10 +843,8 @@ impl AgentWorkspace {
         }
     }
 
-    /// The directory this agent occupies: where the provider is spawned, where
-    /// the editor is rooted, where uploads land. Both shapes have one, so this
-    /// is what every consumer that only needs a working directory should ask
-    /// for. It is NOT a promise that git can run here.
+    /// The directory this agent occupies: where the provider is spawned, the editor
+    /// is rooted and uploads land. It is NOT a promise that git can run here.
     pub fn directory(&self) -> &str {
         match self {
             Self::Managed(managed) => managed.worktree_path.as_str(),
@@ -943,9 +852,8 @@ impl AgentWorkspace {
         }
     }
 
-    /// The directory as a git working copy dux owns, or `None` when it is the
-    /// user's folder. Ask this, not [`Self::directory`], whenever the answer
-    /// feeds a git command that assumes dux minted the checkout.
+    /// The directory as a git working copy dux owns, or `None` for the user's
+    /// folder. Ask this, not [`Self::directory`], when feeding a git command.
     pub fn managed_worktree(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.worktree_path.as_str()),
@@ -965,10 +873,8 @@ impl AgentWorkspace {
     pub fn project_id(&self) -> Option<&str> {
         match self {
             Self::Managed(managed) => Some(managed.project_id.as_str()),
-            // Structurally project-less, forever: a faked empty project id
-            // would let the sidebar drop the row, collapse per-agent logs into
-            // one directory, and let a project removal mass-delete every
-            // standalone agent.
+            // Structurally project-less: a faked empty project id would let a
+            // project removal mass-delete every standalone agent.
             Self::Folder(_) => None,
         }
     }
@@ -1015,14 +921,9 @@ impl AgentWorkspace {
         }
     }
 
-    /// Whether the branch-identity git features exist for this agent at all:
-    /// push, pull, fork, pull requests, branch rename and display, provenance,
-    /// the worktree manager. These are about a branch dux manages, and a
-    /// standalone agent has none whatever its folder contains.
-    ///
-    /// This is NOT the question the changes panel asks. That one is folder
-    /// driven and answered live by repository detection, because a standalone
-    /// agent pointed at a repository gets a real changes panel.
+    /// Whether the branch-identity git features exist for this agent: push, pull,
+    /// fork, pull requests, rename, provenance, the worktree manager. NOT the
+    /// changes panel, which is folder-driven and answered live.
     pub fn supports_branch_git(&self) -> bool {
         match self {
             Self::Managed(_) => true,
@@ -1031,8 +932,7 @@ impl AgentWorkspace {
     }
 
     /// Whether deleting this agent may remove the directory it occupies as a
-    /// worktree removal. A standalone agent's folder never goes through the
-    /// worktree removal; [`Self::folder_removal_right`] answers for it.
+    /// worktree removal; a standalone folder is answered by `folder_removal_right`.
     pub(crate) fn deletion_may_remove_directory(&self) -> bool {
         match self {
             Self::Managed(_) => true,
@@ -1065,9 +965,8 @@ impl AgentWorkspace {
         }
     }
 
-    /// Whether deleting this agent may delete a branch. Delegates to the
-    /// provenance for a managed working copy, and is unconditionally false for
-    /// a folder, which has no branch of dux's to delete.
+    /// Whether deleting this agent may delete a branch: the provenance's answer
+    /// for a managed working copy, and false for a folder, which has no branch.
     pub fn dux_may_delete_branch(&self) -> bool {
         match self {
             Self::Managed(managed) => managed.branch_provenance.dux_may_delete_branch(),
@@ -1099,12 +998,9 @@ impl AgentWorkspace {
 pub struct AgentSession {
     /// The session's unique id.
     pub id: String,
-    /// The id of this agent's **session-slot tab**: a pointer into `agent_tabs`,
-    /// stored in the session row. Read it through
-    /// [`AgentSession::slot_tab_id`], never directly, so slot-ness stays one
-    /// question with one answer. Every tab, the first one included, has its own
-    /// `agent_tabs` row, and this names which of them currently occupies the
-    /// slot. It is a generated id and is deliberately NOT the session id.
+    /// The id of this agent's session-slot tab, a pointer into `agent_tabs` and a
+    /// generated tab id, never the session id. Read it through `slot_tab_id()`,
+    /// so slot-ness stays one question with one answer.
     pub slot_tab_id: String,
     /// The provider the session-slot tab runs.
     pub provider: ProviderKind,
@@ -1124,21 +1020,14 @@ pub struct AgentSession {
     pub created_at: DateTime<Utc>,
     /// When the session row last changed.
     pub updated_at: DateTime<Utc>,
-    /// The tab id the user last focused on this agent, remembered so switching
-    /// away and back (either surface, and across restarts) restores it. `None`
-    /// means "no memory recorded" and resolves to the session-slot tab (see
-    /// [`AgentSession::slot_tab_id`]). A remembered value naming the slot tab, or
-    /// one that no longer names a live extra tab, also resolves to it. See
-    /// [`AgentSession::resolved_focused_tab`]. Derived runtime/UI state: kept in
-    /// SQLite via a dedicated setter, never in portable config, and deliberately
-    /// excluded from `upsert_session`'s hot-path SET/INSERT lists so status
-    /// churn can never clobber it.
+    /// The tab id last focused on this agent, restored when switching back; `None`
+    /// records no memory, and a stale or slot value resolves to the slot tab. Kept
+    /// in SQLite, outside `upsert_session`'s hot path so churn cannot clobber it.
     pub last_focused_tab: Option<String>,
 }
 
 impl AgentSession {
-    /// Where this agent runs. Both kinds of workspace have a directory; this
-    /// one is NOT a promise that git can run in it. See
+    /// Where this agent runs; not a promise that git can run there. See
     /// [`AgentWorkspace::directory`].
     pub fn directory(&self) -> &str {
         self.workspace.directory()
@@ -1191,13 +1080,9 @@ impl AgentSession {
         self.workspace.supports_branch_git()
     }
 
-    /// When the branch this agent is on was born, if dux minted it: the
-    /// agent's creation, for an agent still on the branch dux created for it,
-    /// whether under the name it was born with or, when an explicit rename
-    /// moved it, under `renamed_to`, the name that rename gave it.
-    /// `None` for a branch that existed before the agent (whatever its history
-    /// before then is, it is not dux's to bound), for a branch the agent has
-    /// since drifted onto, and for a standalone agent, which has no branch.
+    /// When the branch this agent is on was born, if dux minted it: the agent's
+    /// creation, under the name it was born with or the one a rename gave it.
+    /// `None` for a pre-existing branch, a drift onto another, or a folder agent.
     pub(crate) fn branch_minted_at(&self, renamed_to: Option<&str>) -> Option<DateTime<Utc>> {
         let managed = self.workspace.as_managed()?;
         let minted_here = match managed.branch_provenance {
@@ -1211,16 +1096,9 @@ impl AgentSession {
         (minted_here && still_on_it).then_some(self.created_at)
     }
 
-    /// The name to show for this agent: its durable title when it has one, the
-    /// branch it tracks otherwise.
-    ///
-    /// Creation always gives a standalone agent a title, but the folder-name
-    /// fallback below is genuinely reachable: the web's rename CLEARS the title
-    /// when it is submitted empty (so a managed agent's row goes back to
-    /// tracking its branch), and for a standalone agent the folder's own
-    /// name is what the row falls back to. That fallback is the reason clearing
-    /// a standalone title is allowed at all rather than being a way to make an
-    /// agent nameless.
+    /// The name to show: the durable title when there is one, else the branch, or
+    /// the folder's name for a standalone agent. Clearing a standalone title is
+    /// allowed because this fallback keeps it named.
     pub fn display_label(&self) -> String {
         if let Some(title) = self.title.clone() {
             return title;
@@ -1248,18 +1126,10 @@ impl AgentSession {
         true
     }
 
-    /// The id of this agent's **session-slot tab**: its first tab. Closing that
-    /// tab hands the slot to the leftmost other tab, so this pointer moves;
-    /// what cannot be closed is an agent's only tab.
-    ///
-    /// A stored pointer into `agent_tabs`, read from the
-    /// [`slot_tab_id`](AgentSession::slot_tab_id) column. It is a generated tab
-    /// id and never the session id, so every slot-ness decision in both crates
-    /// has to come here (or to [`AgentSession::is_slot_tab`] and the `Engine`
-    /// wrappers) rather than compare a tab id against `self.id` inline.
-    /// The answer is a [`TabIdRef`], not a `&str`, so a caller wanting a tab id
-    /// cannot reach for `session.id` instead: that does not type-check in a
-    /// tab-id position. See [`crate::ids`].
+    /// The id of this agent's session-slot tab, its first tab. Closing that tab
+    /// hands the slot to the leftmost other tab, and an agent's only tab cannot be
+    /// closed. A stored pointer into `agent_tabs`, never the session id, so every
+    /// slot-ness decision comes here rather than comparing a tab id with `self.id`.
     pub fn slot_tab_id(&self) -> &TabIdRef {
         TabIdRef::new(&self.slot_tab_id)
     }
@@ -1271,13 +1141,8 @@ impl AgentSession {
     }
 
     /// Resolve the tab to focus: the remembered tab when it is a real, still-open
-    /// extra tab of this session; the session-slot tab otherwise. `None`, the
-    /// slot tab's own id, and a closed/foreign tab id all resolve to the
-    /// session-slot tab.
-    ///
-    /// `last_focused_tab` is a remembered string of unknown provenance (it comes
-    /// back out of SQLite), so it is named as a tab id here, at the point where
-    /// it is first compared against one.
+    /// extra tab, else the session-slot tab. `None`, the slot's own id and a
+    /// closed or foreign id all resolve to the slot.
     pub fn resolved_focused_tab<'a>(
         &'a self,
         live_extra_tab_ids: impl IntoIterator<Item = &'a TabIdRef>,
@@ -1293,16 +1158,9 @@ impl AgentSession {
     }
 }
 
-/// A persisted provider tab belonging to an agent session. EVERY tab is one of
-/// these, the agent's first included; which of them occupies the session slot is
-/// the session record's `slot_tab_id` pointer. Kept in SQLite (derived runtime
-/// state), never in portable config. `sort_order` is an append-only stamp: the
-/// slot tab is written at 0 and extras are appended above it. It orders the
-/// EXTRAS in practice, because both surfaces put the slot tab first by following
-/// the session's pointer rather than by comparing stamps. A promotion keeps the
-/// promoted row's stamp exactly as it was, so the remaining extras stay in the
-/// order the user has been looking at; keeping the original slot tab at the
-/// bottom of the range is what makes that true.
+/// A persisted provider tab belonging to an agent session; every tab, the first
+/// included, is one. Which occupies the session slot is the session's `slot_tab_id`
+/// pointer, and `sort_order` orders the extras in the user's own order.
 #[derive(Clone, Debug)]
 pub struct AgentTab {
     /// The tab's unique id.
@@ -1311,23 +1169,16 @@ pub struct AgentTab {
     pub session_id: String,
     /// The provider the tab runs.
     pub provider: ProviderKind,
-    /// The tab's position in the agent's strip, ascending. Positions are the
-    /// user's own order: a reorder rewrites all of them and a new tab takes the
-    /// next one after the highest, so the slot tab can hold any of them.
+    /// The tab's position in the agent's strip, ascending: a reorder rewrites all
+    /// of them, so the slot tab can hold any of them.
     pub sort_order: i64,
     /// When the tab was created.
     pub created_at: DateTime<Utc>,
 }
 
-/// The one comparator that decides which tab comes before which, on every
-/// surface: `sort_order`, then `created_at`, then the id.
-///
-/// The id is the final tiebreak so the answer is deterministic even for two tabs
-/// holding the same position, because the engine holds its tabs in a `HashMap`
-/// whose iteration order is not. Positions are distinct by construction, so this
-/// is parity across the orderings rather than a fix: the TUI strip, the web strip
-/// and the promotion successor must not be able to disagree about which pill
-/// comes first.
+/// The one comparator for tab order on every surface: `sort_order`, then
+/// `created_at`, then the id, so the engine's `HashMap` iteration order cannot make
+/// the TUI strip, the web strip and the promotion successor disagree.
 pub(crate) fn tab_display_order(a: &AgentTab, b: &AgentTab) -> std::cmp::Ordering {
     a.sort_order
         .cmp(&b.sort_order)
@@ -1335,11 +1186,8 @@ pub(crate) fn tab_display_order(a: &AgentTab, b: &AgentTab) -> std::cmp::Orderin
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// Where the slot tab sits among `extras`, which are already in
-/// [`tab_display_order`]: the index it takes in the whole strip. A tie goes to
-/// the slot tab, so the answer is deterministic even for a position the data
-/// should never repeat. Both the engine's id order and the wire's tab list place
-/// the slot tab through this, so they cannot disagree.
+/// Where the slot tab sits among `extras`, already in [`tab_display_order`]: a tie
+/// goes to the slot tab, and both the engine and the wire place it through this.
 pub(crate) fn slot_tab_index<T: std::borrow::Borrow<AgentTab>>(
     extras: &[T],
     slot_position: i64,
@@ -1359,17 +1207,12 @@ pub struct ChangedFile {
     /// Lines removed.
     pub deletions: usize,
     /// True for a file git itself calls binary, which therefore has no line
-    /// counts. Deliberately NOT the same fact as `diff_excluded`: both rows
-    /// arrive from `--numstat` as `-\t-`, and calling a text file binary
-    /// because its repository refuses to diff it is a lie every surface would
-    /// then repeat.
+    /// counts. Deliberately not the same fact as `diff_excluded`: both arrive from
+    /// `--numstat` as `-\t-`, and calling a text file binary is a lie.
     pub binary: bool,
-    /// True for a file the repository excludes from diffs, i.e. one a
-    /// `.gitattributes` marks `-diff`. git will not count its lines, so the row
-    /// has no counts, but the file is text and the in-process diff viewer opens
-    /// it normally. Never true at the same time as `binary`: the attribute
-    /// alone does not settle it, because the `binary` macro unsets `diff` too,
-    /// so the content is sniffed before a row claims this.
+    /// True for a file a `.gitattributes` marks `-diff`: git will not count its
+    /// lines, but the file is text and the diff viewer opens it normally. Never
+    /// true with `binary`, so the content is sniffed before a row claims it.
     pub diff_excluded: bool,
     /// Where a rename or copy came from, for the surfaces that have to know
     /// which OTHER directory also changed. None for every other status.
@@ -1378,35 +1221,24 @@ pub struct ChangedFile {
     pub kind: ChangedFileKind,
 }
 
-/// What one changed-files row stands for.
-///
-/// A folder is folded the way `git status` folds one by default: a directory
-/// with nothing tracked inside it is ONE row, not one row per file, because a
-/// `node_modules` of thirty thousand files listed individually buried every
-/// real change and cost the browser megabytes. The row's `path` is the
-/// directory itself with no trailing slash, so the ordinary git verbs (`add`,
-/// `reset`, delete) act on the whole folder when handed it.
+/// What one changed-files row stands for. A folder is folded the way `git status`
+/// folds one by default: a directory with nothing tracked inside it is one row, and
+/// its `path` is the directory itself with no trailing slash, so git verbs act on it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ChangedFileKind {
     /// One file (or one symlink, or one submodule entry git tracks).
     #[default]
     File,
-    /// A folder standing for every file inside it. On the unstaged side
-    /// (status `?`) it is a directory with nothing tracked inside it, exactly
-    /// the entry `git status` itself reports. On the staged side (status `A`)
-    /// it is a directory HEAD does not have whose every staged entry is newly
-    /// added, which is what the same folder becomes once it is staged whole.
+    /// A folder standing for every file inside it: on the unstaged side, a directory
+    /// with nothing tracked inside it, exactly what `git status` reports; on the
+    /// staged side, one HEAD lacks whose every staged entry is newly added.
     Directory(FolderContents),
-    /// An untracked directory that holds a repository of its own. git does not
-    /// look inside another repository, so neither does dux: there is no file
-    /// count to give and nothing to expand, and the row says what it is.
+    /// An untracked directory holding a repository of its own, which git does not
+    /// look inside, so there is no count and nothing to expand.
     NestedRepository,
-    /// An untracked directory that is a linked worktree of this SAME
-    /// repository (its `.git` is a file pointing into this repository's
-    /// `worktrees/`). git reports it like a repository of its own, but it is
-    /// not one: none of its history lives in it, and deleting the directory
-    /// would leave the repository believing the worktree still exists. dux
-    /// does not delete it; the worktree manager removes it properly.
+    /// An untracked directory that is a linked worktree of this same repository: git
+    /// reports it like a repository, but its history lives elsewhere, so dux leaves
+    /// removing it to the worktree manager.
     LinkedWorktree,
 }
 
@@ -1419,44 +1251,27 @@ pub struct FolderContents {
     /// How many repositories of their own sit inside, which git does not look
     /// into. Deleting the folder keeps them, so the dialogs have to say so.
     pub nested_repositories: usize,
-    /// How many linked worktrees of this same repository sit inside. git
-    /// reports them like repositories of their own, but they are not, so they
-    /// are counted and named apart; deleting or staging the folder keeps them
-    /// out just the same.
+    /// How many linked worktrees of this same repository sit inside: counted apart,
+    /// since deleting or staging the folder keeps them out.
     pub linked_worktrees: usize,
-    /// A cheap fingerprint of the files inside: their paths, sizes and
-    /// modification times, hashed. It moves when a file inside is edited, which
-    /// the count alone does not, and that is what tells a surface to look at an
-    /// expanded folder or an open buffer again. `None` when the folder holds
-    /// more files than one read is allowed to stat (see the listing's budget):
-    /// such a folder is followed by its count alone, and an edit that keeps the
-    /// count is not noticed until something else asks. That gap is accepted,
-    /// because statting a thirty-thousand-file dependency folder on every poll
-    /// is the cost folding exists to avoid. On the staged side it is taken from
-    /// the index instead, each entry's path, mode and object id, read in the
-    /// same pass that counts the folder, so a rename or a re-add inside a
-    /// staged folder moves it; an edit since staging is its own unstaged row.
+    /// A cheap fingerprint of the files inside (paths, sizes, mtimes, hashed) so an
+    /// edit is noticed, which the count alone cannot do. `None` when the folder
+    /// exceeds the listing's stat budget, and taken from the index when staged.
     pub fingerprint: Option<u64>,
-    /// Staged side only: how many repositories of their own inside the folder
-    /// were left untracked, because staging a folder leaves them out. They do
-    /// not keep the folder from folding, so the row has to say they are not in
-    /// the index. Always zero on the untracked side.
+    /// Staged side only: how many repositories of their own were left untracked,
+    /// because staging a folder leaves them out; zero on the untracked side.
     pub repositories_not_staged: usize,
     /// Staged side only: the same, for worktrees of this repository.
     pub worktrees_not_staged: usize,
-    /// The bare repositories inside the folder (the folder itself when it is
-    /// one), as worktree-relative paths. git lists their contents as ordinary
-    /// files, so they are counted in `file_count`, staged with the folder and
-    /// listed when it is expanded; a folder delete keeps them, so the delete
-    /// dialogs name them.
+    /// The bare repositories inside the folder (the folder itself when it is one),
+    /// as worktree-relative paths. git counts their contents as ordinary files, so
+    /// a folder delete keeps them and the dialogs name them.
     pub bare_repositories: Vec<String>,
     /// How many of `file_count` sit inside those bare repositories, which a
     /// folder delete leaves: it deletes the rest.
     pub files_in_bare_repositories: usize,
-    /// The repositories of their own and worktrees of this repository inside
-    /// the folder (on the staged side, the ones its stage left out), as
-    /// worktree-relative paths. Nothing inside one is a change of this
-    /// repository, so a surface marking paths by this row leaves them alone.
+    /// The repositories of their own and worktrees of this repository inside the
+    /// folder, as worktree-relative paths, so a surface leaves them alone.
     pub repositories_inside: Vec<String>,
 }
 
@@ -1530,17 +1345,9 @@ pub fn total_file_count(files: &[ChangedFile]) -> usize {
     files.iter().map(ChangedFile::file_count).sum()
 }
 
-/// The row in `files` that answers for `path`: the row with exactly that path,
-/// or else the folded folder the path sits inside. `None` when neither exists.
-///
-/// This is how an action on a file the user reached by expanding a folder is
-/// validated: the file is not a row of its own in the listing, but the folder
-/// it lives in is, and that is the proof it is a real change in this worktree.
-///
-/// "Inside" is decided on the path's text, so only a plain path can be inside
-/// anything: `node_modules/..` is the worktree root and `node_modules/../README`
-/// is a tracked file, and either one taken for a file of the folder would hand
-/// a destructive act the wrong target. See [`is_plain_relative_path`].
+/// The row that answers for `path`: the row with that path, or the folded folder it
+/// sits inside, which is how an action on an expanded file is validated. "Inside"
+/// is decided on plain path text, so `..` cannot climb out of a folder row.
 pub fn listing_row_for<'a>(files: &'a [ChangedFile], path: &str) -> Option<&'a ChangedFile> {
     if let Some(exact) = files.iter().find(|file| file.path == path) {
         return Some(exact);
@@ -1556,11 +1363,9 @@ pub fn listing_row_for<'a>(files: &'a [ChangedFile], path: &str) -> Option<&'a C
     })
 }
 
-/// True when `path` is a relative path in its simplest spelling: not empty,
-/// not starting with `/`, and every `/`-separated component a real name (none
-/// empty, none `.` or `..`). This is the form git itself prints paths in, and
-/// the only form in which "is this path inside that folder" can be answered by
-/// comparing text. See [`is_plain_relative_path`] for the stricter form.
+/// True when `path` is a relative path in its simplest spelling: not empty, not
+/// starting with `/`, and every `/`-separated component a real name (none empty,
+/// none `.` or `..`), which is the form git prints and text can compare.
 pub fn is_lexically_normal_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
@@ -1570,12 +1375,9 @@ pub fn is_lexically_normal_path(path: &str) -> bool {
             .all(|component| !component.is_empty() && component != "." && component != "..")
 }
 
-/// [`is_lexically_normal_path`], and no backslash anywhere. On the platforms
-/// dux runs on a backslash is an ordinary name character and cannot climb out
-/// of anything, but a name that reads like a Windows traversal has no business
-/// being answered for by a folder row: the cost is that a file with a backslash
-/// in its name, inside a folded folder, is acted on through the folder rather
-/// than on its own.
+/// [`is_lexically_normal_path`], and no backslash anywhere. A backslash is an
+/// ordinary name character here, but a name that reads like a Windows traversal is
+/// answered through the folder row rather than on its own.
 pub(crate) fn is_plain_relative_path(path: &str) -> bool {
     is_lexically_normal_path(path) && !path.contains('\\')
 }
@@ -1600,10 +1402,8 @@ pub fn count_words(count: usize, one: &str, many: &str) -> String {
     format!("{} {noun}", group_thousands(count))
 }
 
-/// The words a folder row's count is written in: `1 file`, `28,747 files`,
-/// `3 files and 1 nested repository`, or `nested repository` for a repository
-/// dux does not look inside. `None` for an ordinary file row, which carries
-/// line counts instead.
+/// The words a folder row's count is written in, or `None` for an ordinary file
+/// row, which carries line counts instead.
 pub fn folder_count_label(file: &ChangedFile) -> Option<String> {
     match &file.kind {
         ChangedFileKind::File => None,
@@ -1613,9 +1413,8 @@ pub fn folder_count_label(file: &ChangedFile) -> Option<String> {
     }
 }
 
-/// A folder's contents in words, nested repositories named only when there
-/// are some, and a staged folder's left-out repositories after a middle dot:
-/// "5 files · 1 nested repository not staged".
+/// A folder's contents in words, with a staged folder's left-out repositories
+/// after a middle dot: "5 files · 1 nested repository not staged".
 pub(crate) fn folder_contents_words(contents: &FolderContents) -> String {
     let mut words = folder_held_words(contents);
     let mut not_staged = Vec::new();
@@ -1671,48 +1470,24 @@ pub fn join_words(parts: &[String]) -> String {
     }
 }
 
-/// Who a companion terminal belongs to. A terminal is owned by exactly one
-/// owner: an agent session (spawned in that agent's worktree), a project
-/// (a "project terminal", spawned at the project's repo root with no agent
-/// attached), or nothing at all (a "standalone terminal", spawned in the user's
-/// home directory, belonging to no project and no agent). Ownership never
-/// changes after spawn.
-///
-/// Deliberately no bare-id accessor: every consumer must `match`, and
-/// `Standalone` carries no id at all, so code reaching for one has to say what
-/// it does without. Every question about ownership is likewise answered by a
-/// method here whose body is an exhaustive match, never a `matches!` at the call
-/// site, which keeps compiling and silently answers "no" when a variant is
-/// added:
-///
-/// - Route membership ([`TerminalOwner::is_at_route`]): may this terminal be
-///   reached at a given nested REST/websocket address?
-/// - Teardown ([`TerminalOwner::closed_by_session_delete`],
-///   [`TerminalOwner::closed_by_project_removal`]): does removing that owner
-///   close this terminal?
-/// - Presentation ([`TerminalOwner::as_ref`] and
-///   [`crate::viewmodel::TerminalOwnerView`]): how is the owner named to the
-///   user, and what does the browser receive?
+/// Who a companion terminal belongs to: an agent session, a project, or nothing
+/// (a standalone terminal). Ownership never changes after spawn, and every ownership
+/// question is a named method whose body is an exhaustive match. There is no bare-id
+/// accessor: `Standalone` carries no id, so a consumer must say what it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalOwner {
     /// Owned by an agent session; the payload is the session id.
     Session(String),
     /// Owned by a project; the payload is the project id.
     Project(String),
-    /// Owned by nothing at all: a standalone terminal, opened in the user's home
-    /// directory with no project and no agent behind it. There is no payload
-    /// because there is no owner to name; the row identifies it by the directory
-    /// it is in ([`crate::viewmodel::TerminalView::cwd_label`]) instead.
+    /// Owned by nothing: a standalone terminal in the user's home directory. No
+    /// payload, since there is no owner; the row names it by its directory.
     Standalone,
 }
 
-/// A terminal address in the REST/websocket route space: the owner id baked into
-/// the path (`/api/v1/sessions/:id/terminals/...`,
-/// `/ws/projects/:id/terminals/...`), or the un-nested standalone address
-/// (`/api/v1/terminals/...`, `/ws/terminals/...`) which names no owner because a
-/// standalone terminal has none. Paired with [`TerminalOwner::is_at_route`] so a
-/// cross-owner attach/delete can only ever be decided by an exhaustive match
-/// over BOTH the owner and the address.
+/// A terminal address in the route space: the owner id baked into a nested path, or
+/// the un-nested standalone address. Paired with [`TerminalOwner::is_at_route`], so
+/// an attach or delete is decided by an exhaustive match over both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalRoute<'a> {
     /// The session-nested address; the payload is the `:id` from the path.
@@ -1723,9 +1498,8 @@ pub enum TerminalRoute<'a> {
     Standalone,
 }
 
-/// A borrowed view of a [`TerminalOwner`], for consumers that only need to name
-/// the owner (rendering a row, projecting the wire shape) and must not clone.
-/// Produced by the exhaustive [`TerminalOwner::as_ref`].
+/// A borrowed view of a [`TerminalOwner`] for consumers that only need to name the
+/// owner (rendering a row, projecting the wire shape) and must not clone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalOwnerRef<'a> {
     /// A terminal owned by the agent session with this id.
@@ -1738,20 +1512,15 @@ pub enum TerminalOwnerRef<'a> {
 
 impl TerminalOwner {
     /// Route membership: is this terminal reachable at `route`? A session-owned
-    /// terminal is a 404 on a project address and vice versa, and an id that
-    /// matches the wrong owner kind never resolves.
-    ///
-    /// The match is over the (owner, address) PAIR with no wildcard arm, so a
-    /// new owner kind fails to compile here and every route that calls this is
-    /// forced through the answer rather than quietly rejecting the new kind.
+    /// terminal is a 404 on a project address and vice versa, and an id matching the
+    /// wrong kind never resolves. The match has no wildcard arm, so a new kind fails
+    /// to compile here.
     pub fn is_at_route(&self, route: TerminalRoute<'_>) -> bool {
         match (self, route) {
             (Self::Session(owner), TerminalRoute::Session(id))
             | (Self::Project(owner), TerminalRoute::Project(id)) => owner == id,
-            // A standalone terminal lives at the un-nested address and nowhere
-            // else, and no owned terminal is reachable there: the un-nested
-            // address names no owner, so serving an owned terminal from it would
-            // be a way around the cross-owner rejections above.
+            // A standalone terminal lives at the un-nested address only, and no
+            // owned terminal may be served from it, which would bypass the rejections.
             (Self::Standalone, TerminalRoute::Standalone) => true,
             (Self::Session(_), TerminalRoute::Project(_) | TerminalRoute::Standalone)
             | (Self::Project(_), TerminalRoute::Session(_) | TerminalRoute::Standalone)
@@ -1759,13 +1528,9 @@ impl TerminalOwner {
         }
     }
 
-    /// Teardown: does deleting the agent session `session_id` close this
-    /// terminal? Deleting an agent tears down the terminals spawned in its
-    /// worktree; a project terminal is untouched by it, and detaching an agent
-    /// closes none of its terminals.
-    ///
-    /// A STANDALONE terminal answers `false`: it belongs to no agent, and it
-    /// ends only when the user closes it or dux shuts down.
+    /// Teardown: does deleting agent session `session_id` close this terminal?
+    /// Deleting an agent tears down the terminals in its worktree; detaching it
+    /// closes none, and a standalone terminal ends only when the user closes it.
     pub fn closed_by_session_delete(&self, session_id: &str) -> bool {
         match self {
             Self::Session(owner) => owner == session_id,
@@ -1773,14 +1538,9 @@ impl TerminalOwner {
         }
     }
 
-    /// Teardown: does removing the project `project_id` close this terminal?
-    /// Removing a project closes the terminals opened at its repo root. A
-    /// SESSION-owned terminal answers `false` here on purpose: the project
-    /// removal deletes that project's agents, and each agent's own delete is
-    /// what closes its terminals, so answering `true` would close them twice.
-    ///
-    /// A STANDALONE terminal answers `false`: it belongs to no project, and it
-    /// ends only when the user closes it or dux shuts down.
+    /// Teardown: does removing project `project_id` close this terminal? A project
+    /// removal closes the terminals opened at its repo root; a session-owned one
+    /// answers false, since each agent's own delete closes them.
     pub(crate) fn closed_by_project_removal(&self, project_id: &str) -> bool {
         match self {
             Self::Project(owner) => owner == project_id,
@@ -1788,10 +1548,8 @@ impl TerminalOwner {
         }
     }
 
-    /// Placement: does a terminal of this owner sit in a row of the agents
-    /// list of its own ([`TerminalRow`])? A project or standalone terminal
-    /// does, as one tab of such a row; an agent's terminal sits with its agent
-    /// and is never in one.
+    /// Placement: does a terminal of this owner get a row of its own in the agents
+    /// list? A project or standalone terminal does; an agent's never does.
     pub fn is_list_row(&self) -> bool {
         match self {
             Self::Session(_) => false,
@@ -1895,43 +1653,31 @@ pub struct CompanionTerminal {
     pub foreground_cmd: Option<String>,
     /// The terminal's PTY.
     pub client: PtyClient,
-    /// The manual (drag) display position of this terminal within the flat
-    /// Terminals section, ascending. Stamped at spawn from a monotonic engine
-    /// counter so the default order equals creation order, and rewritten only by
-    /// [`crate::engine::Engine::reorder_terminals`]. RUNTIME ONLY: terminals have
-    /// no SQLite row, so this is never persisted and resets to creation order on
-    /// restart.
+    /// The terminal's manual display position among list terminals, ascending,
+    /// stamped at spawn from a monotonic counter and rewritten only by an explicit
+    /// reorder. RUNTIME ONLY: terminals have no SQLite row, so it resets on restart.
     pub sort_order: u64,
-    /// Wall-clock spawn time of this terminal. Immutable after spawn. Same type
-    /// and representation as [`AgentSession::created_at`], so both surfaces can
-    /// compute the same "recently created" order over terminals and agents.
-    /// RUNTIME ONLY (memory-only, like the terminal itself).
+    /// Wall-clock spawn time, immutable after spawn; the same type as
+    /// [`AgentSession::created_at`], so both surfaces compute one "recently created"
+    /// order over terminals and agents. RUNTIME ONLY, like the terminal itself.
     pub created_at: DateTime<Utc>,
 }
 
-/// A row of the agents list made of project or standalone terminals: one or
-/// more shells shown as the row's tabs, all with the row's owner. RUNTIME
-/// ONLY, like its terminals: no SQLite row, nothing survives a restart.
-///
-/// The row is its own thing rather than its first terminal, so its id, its
-/// place in the list and who drives it stay the same whichever of its tabs
-/// close, the first included. It ends with its last tab.
+/// A row of the agents list made of project or standalone terminals: one or more
+/// shells shown as the row's tabs, all with the row's owner. RUNTIME ONLY, like its
+/// terminals. The row outlives any of its tabs, so its id and place stay put.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalRow {
     /// Who every tab of the row belongs to: a project or nothing.
     pub owner: TerminalOwner,
-    /// The row's terminals by id, in tab order. The first is the one a surface
-    /// names the row after. Never empty while the row is in
-    /// [`TerminalRows`].
+    /// The row's terminals by id, in tab order; the first names the row, and it is
+    /// never empty while the row is in [`TerminalRows`].
     pub tabs: Vec<String>,
-    /// The row's manual (drag) position among list rows that share a
-    /// `list_after` anchor, ascending. Stamped at open from the terminal
-    /// counter, like a terminal's `sort_order`, and rewritten only by
-    /// [`crate::engine::Engine`]'s global terminal reorder.
+    /// The row's manual position among rows sharing a `list_after` anchor,
+    /// ascending; stamped at open and rewritten only by the global reorder.
     pub sort_order: u64,
-    /// The row's manual place in the agents list: right after this agent in
-    /// the stored agent order, first when `None`. Runtime only, so the stored
-    /// agent order never names a terminal.
+    /// The row's manual place in the agents list: right after this agent, first when
+    /// `None`. Runtime only, so the stored agent order never names a terminal.
     pub list_after: Option<String>,
 }
 

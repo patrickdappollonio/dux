@@ -25,9 +25,8 @@ fn get(paths: &DuxPaths, key: &str) -> Result<(String, String)> {
 }
 
 /// With no `[providers]` in the file, dux runs its stock providers, and
-/// `get providers.claude.command` says so ("claude ... dux uses this
-/// value"); `get providers.claude` and `get providers` say nothing is set
-/// and print nothing.
+/// `get providers.claude.command` reports the stock command as the value in
+/// use; `get providers.claude` names the provider dux runs.
 #[test]
 fn get_of_a_stock_provider_table_reports_the_provider_dux_uses() {
     crate::config::install_canonical_renderer();
@@ -41,7 +40,7 @@ fn get_of_a_stock_provider_table_reports_the_provider_dux_uses() {
     );
 }
 
-/// A keybinding the file sets is a setting; `get` says it does not exist.
+/// A keybinding the file sets is a setting, and `get keys.quit` reports it.
 #[test]
 fn get_of_a_keybinding_the_file_sets_reports_it() {
     crate::config::install_canonical_renderer();
@@ -50,7 +49,7 @@ fn get_of_a_keybinding_the_file_sets_reports_it() {
     assert!(result.is_ok(), "get keys.quit: {:#}", result.unwrap_err());
 }
 
-/// A macro the file defines is a setting; `get` says it does not exist.
+/// A macro the file defines is a setting, and `get macros.greet` reports it.
 #[test]
 fn get_of_a_macro_the_file_defines_reports_it() {
     crate::config::install_canonical_renderer();

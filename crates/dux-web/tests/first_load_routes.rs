@@ -300,7 +300,6 @@ async fn dismissing_the_welcome_screen_stamps_the_version_and_the_next_client_se
         "a dismissed screen must not be re-offered: {doc}"
     );
 
-    // And a fresh launch over the same store agrees.
     let engine = bootstrap_engine(&server.paths);
     assert!(
         engine.is_err(),

@@ -247,7 +247,7 @@ where
 }
 
 /// Read frames until the `connected` first-frame arrives and return its id. The
-/// connection id moved onto `/ws/events` at cutover: its first frame is
+/// connection id is on `/ws/events`: its first frame is
 /// `{"event":"connected","id":...}`.
 async fn read_connection_id<S>(ws: &mut S) -> String
 where

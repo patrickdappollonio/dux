@@ -4,16 +4,14 @@ module.exports = async ({ createAgent, palette, sleep, waitFor }) => {
   await createAgent(0, "retry-budget")
   await palette("start-background-server")
   await waitFor("serving", 20000)
-  // The pane is a live stream, so the number of test batches on it is however
-  // long this waits. Long enough to read as a session, short enough to fit.
+  // The pane is a live stream, so this waits long enough to read as a session and
+  // short enough to fit.
   await sleep(4000)
 }
 
-// The port the crumb names. Config, because the crumb reports what dux bound
-// rather than anything a journey can type at it.
+// The crumb reports the port dux bound; config sets it, since no journey keypress can.
 module.exports.config = (text) => text.replace(/^port = \d+$/m, "port = 3890")
 
-// The crumb, the port it names, and the workspace underneath it.
 module.exports.expectText = ["3890", "retry-budget"]
 
 module.exports.file = "tui-serving-crumb.png"

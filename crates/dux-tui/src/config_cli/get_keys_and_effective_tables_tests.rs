@@ -52,8 +52,8 @@ fn get_of_a_binding_the_terminal_ui_merges_a_legacy_one_into_reports_the_merge()
     );
 }
 
-/// With only the legacy row, `get keys.toggle_fullscreen` says the binding
-/// "is not set", while the terminal UI binds ctrl-x to it.
+/// With only the legacy row, `get keys.toggle_fullscreen` must not say the
+/// binding is not set, since the terminal UI binds ctrl-x to it.
 #[test]
 fn get_of_a_binding_renamed_from_a_legacy_one_is_not_reported_unset() {
     crate::config::install_canonical_renderer();

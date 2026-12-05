@@ -12,15 +12,12 @@ module.exports = async ({ createAgent, palette, sendKeys, sendText, sleep, waitF
   sendKeys("Enter")
   sendText("NODE_ENV=development")
   await sleep(400)
-  // Escape leaves edit mode without closing the dialog, which is the state the
-  // shot is of: the text is in, the caret is gone, and the footer names the key
-  // that gets back in.
+  // Escape leaves edit mode without closing the dialog: the text is in, the caret
+  // is gone, and the footer names the key that gets back in.
   sendKeys("Escape")
   await sleep(800)
 }
 
-// The dialog and every line typed into it: the picture is of the text, so a
-// capture that lost a line is a different picture.
 module.exports.expectText = [
   "Configure Project Environment",
   "API_URL=http://localhost:8080",

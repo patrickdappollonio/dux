@@ -1,15 +1,6 @@
-//! Turning the terminal UI's ownership facts into the broadcasts a browser's
-//! own claim would have produced.
-//!
-//! The terminal UI takes, releases and resizes ptys while a background server
-//! serves, but cannot announce any of it: both buses live on this serve's tokio
-//! runtime, in a crate `dux-tui` deliberately cannot see. The facts cross the seam
-//! as [`dux_core::background_serve::PtyOwnershipEvent`] data and become the same
-//! two broadcasts a socket handler emits, a `pty.owner` and a grid change.
-//!
-//! Deliberately a dumb relay: who owns what, which epoch and which seq were all
-//! decided under the owners lock before these events were built, and the epoch and
-//! seq stamps are what let receivers reorder arrivals.
+//! The terminal UI's ownership facts, relayed as the `pty.owner` and grid
+//! broadcasts a browser's own claim would produce. They cross the crate seam as
+//! [`dux_core::background_serve::PtyOwnershipEvent`] data.
 
 use std::sync::Arc;
 
@@ -18,10 +9,8 @@ use dux_core::background_serve::PtyOwnershipEvent;
 use crate::event_bus::EventBus;
 use crate::pty_sizes::PtyGridBus;
 
-/// The two buses one serve announces ownership on, kept together so the seam has
-/// a single thing to hold. Built inside `build_app`, where both buses are born,
-/// and published into a slot the caller passes down: the router swallows the app
-/// state whole, so there is no other way back to it.
+/// The two buses one serve announces ownership on, built inside `build_app` and
+/// published into a slot the caller passes down.
 #[derive(Clone)]
 pub(crate) struct OwnershipPublisher {
     bus: Arc<EventBus>,
@@ -33,9 +22,8 @@ impl OwnershipPublisher {
         Self { bus, grid }
     }
 
-    /// Announce one batch of the terminal UI's ownership facts, in batch order,
-    /// which is claim order: a release published before the claim that replaced it
-    /// would be discarded by the client's epoch ordering rather than obeyed.
+    /// Announce one batch of ownership facts in batch order, which is claim order:
+    /// a release before the claim that replaced it would be discarded as stale.
     pub(crate) fn publish(&self, events: &[PtyOwnershipEvent]) {
         for event in events {
             match event {

@@ -1,8 +1,7 @@
 //! End-to-end tests for the in-process flip entry point `serve_with_engine`:
 //! it serves an EXISTING engine on the caller's thread and returns that same
 //! engine when the status-screen tick asks to stop. These complement the
-//! dedicated-thread `ws_transport` suite (which proves `spawn_engine_thread`
-//! still behaves byte-identically after the shared-loop refactor).
+//! dedicated-thread `ws_transport` suite, which covers `spawn_engine_thread`.
 
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -285,7 +284,7 @@ async fn serve_with_engine_returns_to_tui_and_closes_the_port() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
 
-    // The test toggles this once it has confirmed a view_model frame; the
+    // The test toggles this once it has confirmed the connected frame; the
     // serve thread's tick reads it to return ReturnToTui.
     let stop = Arc::new(AtomicBool::new(false));
     let stop_for_thread = Arc::clone(&stop);
@@ -324,7 +323,7 @@ async fn serve_with_engine_returns_to_tui_and_closes_the_port() {
 
     // Connect a ws client to `/ws/events` and confirm the `connected` handshake
     // frame arrives, proof the socket is live. All data (the session spine, its
-    // `s1` id) now rides the REST `/api/v1/workspace` read.
+    // `s1` id) rides the REST `/api/v1/workspace` read.
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
         .await
         .expect("connect");
@@ -697,8 +696,6 @@ fn the_viewer_shows_the_serve_log(
 /// `server.log` holds the same lines as the viewer in the plain spelling, each
 /// leading with the full date and time.
 fn server_log_holds_the_plain_lines(server_log_path: &std::path::Path, addr: std::net::SocketAddr) {
-    // `server.log` holds the same lines in the plain spelling `dux server`
-    // prints with color off.
     let file = std::fs::read_to_string(server_log_path).expect("server.log");
     // Each line leads with the full date and time, in `dux.log`'s format.
     let file_lines: Vec<&str> = file

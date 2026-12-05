@@ -1,75 +1,9 @@
-//! This surface's seat in the PTY-ownership registry.
-//!
-//! ## What ownership means here
-//!
-//! One PTY has one driver. While a background web server is serving, a browser
-//! is a possible driver and so is this terminal, so this surface asks
-//! [`dux_core::pty_owners::PtySizeOwners`] through the seat the background-serve
-//! seam hands it, and obeys the answer: a refusal drops the keystroke rather
-//! than writing it, and a refused resize leaves the child alone.
-//!
-//! Writing is what is gated, and nothing else: the pty keeps streaming, and a
-//! surface that is not driving one still receives every byte of it.
-//!
-//! Whenever the terminal in the center pane is not this surface's, the pane is
-//! covered by the take-over card, with the web's own three sentences:
-//! `Active on {device}` and `Active on another device` for a pty somebody else
-//! drives, and `Running in the background` for one nobody drives. The web
-//! suppresses its card while its socket is lost, which has no counterpart here,
-//! because there is no socket between this surface and its own engine to lose.
-//!
-//! ## Nothing serving, nothing to ask
-//!
-//! With no background server up there is no registry, no seat and no gate: every
-//! helper here short-circuits to "allowed" before it touches anything. That is
-//! the contract rather than an optimisation: with the setting off this surface
-//! behaves exactly as it did before any of this existed.
-//!
-//! ## Losing ownership is sticky
-//!
-//! Once another device is driving a pty, nothing passive takes it back: not
-//! selecting the agent, not looking at it, not the other device going quiet, and
-//! not typing into it either. The one way back is the card's button, which is
-//! also the only way in to a pty nobody drives. The web's socket-specific
-//! self-succession rule has no counterpart here, because this surface has no
-//! socket to have a ghost of.
-//!
-//! ## Drawing a pane claims nothing
-//!
-//! Not even a pty nobody owns. The render pass measures the center pane and
-//! sends the child a resize, and a resize is a claim wherever it is allowed to
-//! be one; but this surface draws every agent the workspace grows, including the
-//! ones a browser just created and is a heartbeat away from attaching to. So a
-//! render's resize applies only for a pty this surface already drives, or one an
-//! armed take-over is transferring, and the first claim always comes from a
-//! deliberate act: the card's button, a launch this surface started, or
-//! switching serving on from this keyboard. Each clears the resize dedupe, so
-//! the geometry follows on the next frame through the ordinary apply order.
-//!
-//! Typing is not one of them: a keystroke into a pty this surface does not drive
-//! is dropped, whoever holds it and even when nobody does. So the startup
-//! auto-reopen sweep claims nothing and every agent reopened at startup shows
-//! `Running in the background` until somebody presses it, while an agent
-//! launched from this keyboard is this surface's immediately.
-//!
-//! Switching serving on from here (the palette command, or a reload that turns
-//! `serve_while_tui` on) claims every agent tab and terminal running at that
-//! moment, before the serve's listeners accept any connection: until then this
-//! surface was the only one that could drive any of it, and the user was
-//! typing into one a second earlier. The serve does the claiming, because only
-//! it knows when its listeners start accepting (see
-//! [`dux_core::background_serve::BackgroundServeCompanion::start`]); this
-//! surface asks for it and then forgets the geometry it last sent. A startup
-//! with the setting already on claims nothing, for the same reason the
-//! auto-reopen sweep claims nothing. Which start is which is
-//! [`BackgroundServerStart`], carried from the command to the pre-flight's
-//! landing with the start's status op.
-//!
-//! Which launches count is decided in [`launch_claims_its_pty`]. A create is
-//! armed by a flag rather than by id, because its session id is minted in a
-//! worker, and it is armed only once the engine has accepted the dispatch: a
-//! refused create that armed anyway would spend its arm on the create that
-//! really was in flight, which is the browser's.
+//! This surface's seat in the PTY-ownership registry: one PTY has one driver, and
+//! while a web server serves this surface asks the registry before it writes or
+//! resizes. Writing is what is gated; the pty keeps streaming to every watcher,
+//! and with nothing serving there is no gate at all. Ownership is sticky: only the
+//! card's Take over button takes a pty from another device, and drawing a pane
+//! claims nothing. [`launch_claims_its_pty`] decides which launches claim.
 
 use dux_core::background_serve::{PtyOwnershipEvent, TUI_DEVICE_LABEL, TuiOwnership};
 
@@ -80,64 +14,43 @@ use dux_core::ids::TabIdRef;
 /// Who is driving a pty, from this surface's point of view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PtyDriver {
-    /// Nobody has claimed it, or nothing is serving so the question does not
-    /// arise. While something is serving this is a card state like any other
-    /// (`Running in the background`), claimed only by the card's button, a
-    /// launch started from here, or switching serving on from here.
+    /// Nobody has claimed it, or nothing is serving. While something is serving
+    /// this is a card state like any other, claimed only by a deliberate act.
     Free,
     /// This surface holds it.
     Mine,
-    /// Another device holds it. Typing and resizing are refused until an
-    /// explicit take-over.
-    ///
-    /// `device` is `None` when the driver gave dux no name for itself, as a
-    /// browser that presented no `User-Agent` at its upgrade does. The absence is
-    /// carried rather than a stand-in string, because the card has a different
-    /// title for it, and a screen printing a sentinel where a device name goes
-    /// reads as a device called that.
-    ///
-    /// A name that is there is the short label
-    /// [`dux_core::device_label::short_device_label`] makes of the raw
-    /// `User-Agent`, because it is rendered in a card's title bar.
+    /// Another device holds it; typing and resizing are refused until an explicit
+    /// take-over. `device` is its short label, `None` when it gave dux no name.
     Elsewhere { device: Option<String> },
 }
 
-/// What the take-over card over the shown pane is saying, when there is one.
-///
-/// One variant per title the web's card has (see `TerminalPane.tsx`). `None`
-/// from [`App::focused_pty_takeover_card`] is the whole absence of a card: this
-/// surface drives the pty, nothing is serving, or there is no live pty here.
+/// What the take-over card over the shown pane says, one variant per title the
+/// web's card has; `None` from [`App::focused_pty_takeover_card`] means no card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PtyTakeoverCard {
     /// Another device drives it. `device` is what that device called itself,
     /// `None` when it gave dux no name; the card has a title for each.
     Elsewhere { device: Option<String> },
-    /// Nobody drives it. The card names the ACT rather than the absence, exactly
-    /// as the web's third title does: "Active on another device" would name a
-    /// device that is not there.
+    /// Nobody drives it; the card names the act, since "Active on another device"
+    /// would name a device that is not there.
     Free,
 }
 
-/// Whether a launch of this kind claims the child it produces for this surface:
-/// it does when somebody at this keyboard asked for it, and only then. Matched
-/// exhaustively rather than by a `matches!` at the call site, so a new launch
-/// kind does not compile until somebody has said which it is.
+/// Whether a launch of this kind claims its child: it does when somebody at this
+/// keyboard asked for it. Matched exhaustively so a new kind must state its answer.
 pub(crate) fn launch_claims_its_pty(kind: &dux_core::worker::AgentLaunchKind) -> bool {
     use dux_core::worker::AgentLaunchKind;
     match kind {
-        // The startup sweep reopens what was running last time, before the user
-        // has touched anything. Claiming here would hand this terminal every
-        // auto-reopened agent in the workspace at once, and ownership is sticky,
-        // so a browser would have to take each one back by hand.
+        // The startup sweep reopens what ran last time before anyone touched
+        // anything; claiming would hand this sticky surface every reopened agent.
         AgentLaunchKind::StartupAutoReopen => false,
         // A person at this keyboard asked for each of these.
         AgentLaunchKind::Create { .. }
         | AgentLaunchKind::Reconnect { .. }
         | AgentLaunchKind::ForceReconnect { .. }
         | AgentLaunchKind::Tab { .. }
-        // The tail of a launch somebody did ask for: the provider refused to
-        // resume, so dux relaunches it fresh. dux-core dispatches this one
-        // directly, so it never reaches this surface's dispatch.
+        // The tail of a launch somebody asked for: the provider refused to resume
+        // and dux relaunches fresh. dux-core dispatches it directly.
         | AgentLaunchKind::ResumeFallback { .. } => true,
     }
 }
@@ -153,9 +66,8 @@ pub(crate) enum PtyWrite {
     Refused,
 }
 
-/// What prose calls a driver that gave dux no name for itself. The status line
-/// has to finish its sentence, so it needs a noun phrase where the card simply
-/// changes its title.
+/// What prose calls a driver that gave dux no name; the status line needs a noun
+/// phrase where the card changes its title.
 pub(crate) const UNNAMED_DEVICE: &str = "another device";
 
 impl App {
@@ -166,9 +78,8 @@ impl App {
             .and_then(|companion| companion.ownership())
     }
 
-    /// This surface's seat, with `pty_id` placed in its row first, so every
-    /// answer about it is its row's: a device drives an agent's tabs and its
-    /// terminals together.
+    /// This surface's seat, with `pty_id` placed in its row first, so every answer
+    /// about it is its row's: a device drives an agent's tabs and terminals together.
     fn pty_ownership_for(&self, pty_id: &str) -> Option<TuiOwnership> {
         let seat = self.pty_ownership()?;
         if self.row_card_memo.first_placing(seat.conn_id, pty_id) {
@@ -177,16 +88,13 @@ impl App {
         Some(seat)
     }
 
-    /// This surface's id in the ownership record, or `None` when nothing is
-    /// serving.
+    /// This surface's id in the ownership record, or `None` when nothing serves.
     pub(super) fn pty_ownership_conn_id(&self) -> Option<u64> {
         self.pty_ownership().map(|seat| seat.conn_id)
     }
 
-    /// Who is driving `pty_id` right now. A live read every time it is asked,
-    /// never a latched flag: ownership moves between devices while nothing on
-    /// this surface happens, and a cached verdict is how a screen ends up telling
-    /// the user about a browser tab that closed.
+    /// Who is driving `pty_id` right now, read live: ownership moves while nothing
+    /// on this surface happens, so a cached verdict would name a tab that has closed.
     pub(crate) fn pty_driver(&self, pty_id: &str) -> PtyDriver {
         let Some(seat) = self.pty_ownership() else {
             return PtyDriver::Free;
@@ -198,9 +106,8 @@ impl App {
         match row.conn_id {
             None => PtyDriver::Free,
             Some(conn) if conn == seat.conn_id => PtyDriver::Mine,
-            // Shortened here, at the one place the recorded identity becomes
-            // something a screen renders, so every reader of this verdict gets a
-            // label that fits by construction.
+            // Shortened here, the one place the recorded identity becomes
+            // something a screen renders.
             Some(_) => PtyDriver::Elsewhere {
                 device: row
                     .device
@@ -210,21 +117,14 @@ impl App {
         }
     }
 
-    /// Which card, if any, is over the shown pane.
-    ///
-    /// While a seat exists, every pty that is not this surface's is covered, and
-    /// which sentence it is covered with follows from who holds it; with no seat
-    /// there is no registry, no question and no card.
-    ///
-    /// Asked of the live registry on every frame rather than of a latched flag:
-    /// ownership moves between devices while nothing on this surface happens.
+    /// Which card, if any, is over the shown pane, asked of the live registry: with
+    /// a seat every pty that is not this surface's is covered; with none there is none.
     pub(crate) fn focused_pty_takeover_card(&self) -> Option<PtyTakeoverCard> {
         self.part_takeover_card(self.focused_part())
     }
 
-    /// Which card, if any, is over `part`. Both parts of the center belong to
-    /// one row, and a row has one driver, so over an agent's row every part
-    /// carries the row's card, a part with no pty of its own included.
+    /// Which card is over `part`. Both parts of the center belong to one row and a
+    /// row has one driver, so a part with no pty of its own carries the row's card.
     pub(crate) fn part_takeover_card(&self, part: CenterPart) -> Option<PtyTakeoverCard> {
         self.pty_ownership()?;
         if self.selected_terminal_row().is_none() && self.selected_session().is_some() {
@@ -241,18 +141,8 @@ impl App {
         }
     }
 
-    /// The typing chokepoint: may this surface write to the focused terminal
-    /// surface's PTY right now?
-    ///
-    /// Every path on this surface that puts bytes into a PTY asks this first,
-    /// deliberately one gate rather than one per path: a keystroke, a paste, a
-    /// macro and a forwarded pointer report are all writes.
-    ///
-    /// It claims nothing. While a seat exists this surface may write only to a
-    /// pty it already drives; every other write is dropped and logged at debug,
-    /// whether another device holds it or nobody does, and the take-over card
-    /// covering the pane is what tells the user why. With nothing serving there
-    /// is no seat and no gate, and every write is allowed.
+    /// The typing chokepoint for the focused terminal surface: every path that puts
+    /// bytes into a PTY asks it first. It claims nothing; with no seat it allows all.
     pub(crate) fn may_type_into_focused_pty(&mut self) -> bool {
         match self.selected_terminal_surface_id() {
             Some(pty_id) => self.may_type_into_pty(&pty_id),
@@ -275,22 +165,9 @@ impl App {
         allowed
     }
 
-    /// Write `bytes` into the focused terminal surface's PTY through the gate,
-    /// and report whether they reached the child.
-    ///
-    /// The verdict and the enqueue are ONE critical section
-    /// ([`dux_core::pty_owners::PtySizeOwners::write_if_owner`]), so a take-over
-    /// landing between two keystrokes cannot let the second one through. That is
-    /// the whole difference from [`Self::may_type_into_pty`], which stays the
-    /// predicate for a decision taken before a batch of bytes exists; the
-    /// contract it answers is unchanged here, an unowned pty included.
-    ///
-    /// With nothing serving there is no seat and no gate, and the write is
-    /// exactly the write this surface has always made.
-    ///
-    /// A write that reaches the child marks its run as used
-    /// ([`dux_core::engine::Engine::note_pty_used`]), so a macro sent from the
-    /// bar exempts a brief run from the rapid-exit failure just as typing does.
+    /// Write into the focused terminal surface's PTY through the gate, and report
+    /// whether the bytes reached the child; the verdict and the enqueue share one
+    /// critical section, so a take-over between keystrokes cannot let the second through.
     pub(crate) fn write_into_focused_pty(&mut self, bytes: &[u8]) -> bool {
         self.write_into_focused_pty_as(bytes) != PtyWrite::Refused
     }
@@ -343,9 +220,8 @@ impl App {
         }
     }
 
-    /// Say at debug why a write was dropped. The two refusals are one rung with
-    /// two stories, and the card over the pane is already telling whichever is
-    /// true.
+    /// Say at debug why a write was dropped; the card over the pane is already
+    /// telling the user which refusal it was.
     fn log_refused_pty_write(pty_id: &str, seat: &TuiOwnership) {
         let (owner, _, _) = seat.owners.current_owner(pty_id);
         let reason = if owner.is_some() {
@@ -357,16 +233,8 @@ impl App {
         dux_core::logger::debug(&format!("keystroke for pty {pty_id} dropped: {reason}"));
     }
 
-    /// Claim `pty_id`'s row because this surface just started the child behind
-    /// it.
-    ///
-    /// A launch is a deliberate act by the person at this keyboard, so it claims
-    /// the row and spares them a card over a terminal they just started here.
-    ///
-    /// It never steals: a row another device already drives is left alone, so a
-    /// relaunch of a terminal a browser is driving does not quietly move the
-    /// driver's seat to this window, and a terminal opened here in an agent a
-    /// browser drives joins that browser's row and is watched from here.
+    /// Claim `pty_id`'s row because this surface just started the child: a
+    /// deliberate act, so no card over it. It never steals a row another device drives.
     pub(crate) fn claim_launched_pty(&mut self, pty_id: &str) {
         let Some(seat) = self.pty_ownership_for(pty_id) else {
             return;
@@ -380,50 +248,27 @@ impl App {
         if claimed.is_empty() {
             return;
         }
-        // A claim transfers the pty, so it clears the resize dedupe the way an
-        // explicit take-over does. Without it, a child a previous driver
-        // re-gridded keeps that grid indefinitely: the dedupe sees the same pane
-        // size against the same target and sends nothing, and the card that
-        // would have said so is gone once the claim succeeds.
+        // A claim clears the resize dedupe; without that, a child a previous driver
+        // re-gridded keeps that grid, since the dedupe sees the same pane size.
         self.forget_sent_pty_sizes();
         self.publish_ownership(claimed);
     }
 
-    /// The sizing chokepoint: may this surface resize `pty_id` to `rows` x
-    /// `cols`, is that resize still the newest one, and if both, do it.
-    ///
-    /// The claim is resolved under the owners lock; the apply order goes through
-    /// the same gate a queued browser resize passes, so one pty can never be
-    /// sized for a device that no longer drives it; and the child is resized here
-    /// rather than by the caller, so the grid announcement that follows can be
-    /// made only about a resize that actually happened.
-    ///
-    /// It never claims on its own. An unowned pty is refused exactly as an owned
-    /// one is, because the caller is the render pass; the card's button,
-    /// [`Self::claim_launched_pty`] and serving switched on from here (claimed by
-    /// the serve before it accepts a connection) are what take a free pty, and
-    /// only a take-over armed by that button takes one from another device.
-    ///
-    /// Returns whether the resize was granted, which is the caller's cue to
-    /// record its dedupe. A refusal records nothing: the pane renders the
-    /// authoritative grid instead, and the card covering it names the device
-    /// whose grid that is.
+    /// The sizing chokepoint: may this surface resize `pty_id`, and if so do it in
+    /// the one apply order. It never claims on its own; only the render pass calls it.
     pub(crate) fn resize_pty_if_permitted(&mut self, pty_id: &str, rows: u16, cols: u16) -> bool {
         // The grid the child will really get, which is the one to announce.
         let (rows, cols) = dux_core::pty::bounded_grid(rows, cols);
         let Some(seat) = self.pty_ownership_for(pty_id) else {
-            // Nothing serving means no registry, no gate and no apply order to
-            // take part in: resize the child directly, exactly as this surface
-            // did before any of this existed.
+            // Nothing serving: no registry, no gate and no apply order, so resize
+            // the child directly as this surface always did.
             if let Some(client) = self.pty_client_for(pty_id) {
                 let _ = client.resize(rows, cols);
             }
             return true;
         };
-        // An armed take-over is spent by the resize of any pty in its row,
-        // whether or not it is granted, so a stale intent cannot sit around and
-        // surprise a later resize. One armed for another row is left for the
-        // end of the frame to judge, because the frame may yet draw it.
+        // An armed take-over is spent by the resize of any pty in its row, granted
+        // or not; one armed for another row waits for the end of the frame.
         let takeover = self
             .pending_pty_takeover
             .as_ref()
@@ -431,26 +276,15 @@ impl App {
         if takeover {
             self.pending_pty_takeover = None;
         }
-        // Drawing a pane is not a claim. This is asked from the render pass,
-        // which runs whenever the pane's geometry or its target changes, and a
-        // browser starting an agent changes both here; a resize that claimed an
-        // unowned pty would make this terminal the driver of a child the browser
-        // is about to attach to, and attaching never steals.
-        //
-        // So a plain resize applies only for a pty this surface already drives,
-        // or one an armed take-over is about to transfer. The first claim of a
-        // free pty is the card's button, a child started from here
-        // (`claim_launched_pty`), or serving switched on from here (claimed by
-        // the serve before it accepts a connection); each clears the resize
-        // dedupe, so the very next render sends this pane's geometry through the
-        // apply order below.
+        // Drawing a pane is not a claim: the render pass runs when a browser starts
+        // an agent too. A plain resize applies only to a pty this surface drives or
+        // one an armed take-over transfers.
         if !takeover && !seat.owners.is_owner(pty_id, seat.conn_id) {
             self.log_refused_resize_once(&seat, pty_id, rows, cols);
             return false;
         }
-        // No `expected_owner`: this surface's take-over is always a deliberate
-        // press of the card's button, never a delayed ghost succession, so
-        // there is no predecessor to compare against.
+        // No `expected_owner`: this take-over is always a button press, never a
+        // ghost succession, so there is no predecessor to compare against.
         let outcome = seat.owners.claim_for_resize(
             pty_id,
             seat.conn_id,
@@ -487,9 +321,8 @@ impl App {
             return false;
         }
         self.last_refused_pty_resize = None;
-        // The one apply order. This surface applies immediately while a browser's
-        // resize waits in the engine actor's queue, so a resize stamped before
-        // this one can still be sitting there.
+        // The one apply order: this surface applies immediately while a browser's
+        // resize can still sit in the engine actor's queue.
         let seq = outcome.seq.unwrap_or_default();
         let client = self.pty_client_for(pty_id);
         let had_client = client.is_some();
@@ -533,13 +366,8 @@ impl App {
         true
     }
 
-    /// Say in the log why a resize was not sent, but only when it is new
-    /// information: this is asked from the render pass, which repeats for as long
-    /// as the pane is on screen, and a refused resize deliberately does not record
-    /// the resize dedupe (recording it makes a stale geometry permanent).
-    ///
-    /// The two refusals get different sentences: reporting a pty nobody drives as
-    /// another device's doing would be a lie about the user's own setup.
+    /// Say in the log why a resize was not sent, only when it is new information:
+    /// the render pass asks repeatedly, and a refusal records no dedupe.
     fn log_refused_resize_once(&mut self, seat: &TuiOwnership, pty_id: &str, rows: u16, cols: u16) {
         let refusal = (pty_id.to_string(), rows, cols);
         if self.last_refused_pty_resize.as_ref() == Some(&refusal) {
@@ -556,10 +384,8 @@ impl App {
         self.last_refused_pty_resize = Some(refusal);
     }
 
-    /// The PTY behind a pty id, agent tab or companion terminal, in the same
-    /// order the web actor's own lookup uses. Resolved from the id rather than
-    /// from the selection, because the sizing chokepoint must resize the child it
-    /// was given, not whatever the cursor is on by the time it runs.
+    /// The PTY behind a pty id, agent tab or companion terminal, resolved from the
+    /// id rather than the selection so the sizing chokepoint resizes the child it was given.
     pub(super) fn pty_client_for(&self, pty_id: &str) -> Option<&PtyClient> {
         // A pty id of unknown kind: which map answers is the classification.
         self.engine
@@ -573,16 +399,8 @@ impl App {
             })
     }
 
-    /// Drop an armed take-over that is no longer about anything on screen,
-    /// with a sentence saying so.
-    ///
-    /// An arm carries no geometry of its own: it waits for the render pass that
-    /// measures a pane of its row, so it must be spent or dropped at the end of
-    /// the first frame after arming, or it survives a change of selection and
-    /// fires later on a row the user has stopped thinking about. Judged at the
-    /// end of the frame, against every pty that frame drew, so drawing one part
-    /// of a row before the other never drops an intent the other was about to
-    /// spend.
+    /// Drop an armed take-over that no longer covers anything drawn. An arm carries
+    /// no geometry: it waits for the render pass that measures its row.
     pub(crate) fn expire_stale_pty_takeover(&mut self, drawn: &[String]) {
         let Some(armed) = self.pending_pty_takeover.as_ref() else {
             return;
@@ -602,32 +420,17 @@ impl App {
         );
     }
 
-    /// Take over the focused terminal surface's PTY: this device drives it from
-    /// now on, and whichever device was driving becomes a watcher.
-    ///
-    /// Arms the claim rather than making it, because the claim has to carry this
-    /// pane's real geometry and the render pass is what measures that.
-    /// Forgetting the row's sent geometry is the other half: without it a
-    /// take-over of a pty whose pane measures exactly what it measured last time
-    /// is deduped away, and the claim is never sent at all.
-    ///
-    /// Only the card's button reaches this, and the card is on screen exactly
-    /// while the shown pty is not this surface's, so a pty this surface already
-    /// drives, and a pane with no pty at all, return quietly rather than
-    /// explaining themselves.
-    ///
-    /// Both card states arm the same intent, because both are the same act
-    /// against the registry: a flagged claim, which an unowned pty grants
-    /// outright and an owned one transfers. Only the sentence differs.
+    /// Take over the focused terminal surface's PTY: arms the claim rather than
+    /// making it, because only the render pass has this pane's real geometry, and
+    /// forgets the row's sent geometry so a same-size pane is not deduped away.
     pub(crate) fn take_over_focused_pty(&mut self) {
         let Some((card, pty_id)) = self.covering_card() else {
             return;
         };
         let row = self.engine.pty_row(&pty_id);
         if self.pending_pty_takeover.as_ref() == Some(&row) {
-            // Already asked for, and the arm is spent by the very next render.
-            // A second message would be dux reporting one act twice at a user
-            // who pressed a button that has not visibly done anything yet.
+            // Already armed, and the arm is spent by the very next render; a second
+            // message would report one act twice at a user who has seen nothing yet.
             return;
         }
         // An agent's row is taken over whole, whichever of its parts is shown.
@@ -645,10 +448,9 @@ impl App {
                      to type."
                 )
             }
-            // Nobody is losing anything here, so the sentence says what this
-            // window gains rather than who it was taken from. The arm is still a
-            // flagged claim, so a browser's plain attach landing between the
-            // press and the render that carries it does not win the pty.
+            // Nobody is losing anything, so the sentence says what this window
+            // gains. The arm is still a flagged claim, so a browser's plain attach
+            // landing before the render does not win the pty.
             PtyTakeoverCard::Free => format!(
                 "Taking control of this {what}. Nobody was driving it, so typing here reaches it \
                  now and its size follows this window."
@@ -659,16 +461,8 @@ impl App {
         self.forget_row_pty_sizes(&pty_id);
     }
 
-    /// Let go of every pty this surface is driving, and say so to the browsers.
-    ///
-    /// Called when the participation itself ends: the background server stops,
-    /// the terminal is handed over to the flip, or dux quits. Deliberately not
-    /// called when the user merely selects a different agent: this surface has no
-    /// socket to close, so only a deliberate end is an end.
-    ///
-    /// Runs before the serve is torn down, because the announcements ride the
-    /// serve's own buses: after the stop there is nothing left to announce on,
-    /// and every browser's take-over card would keep naming this terminal.
+    /// Let go of every pty this surface drives and tell the browsers. Called only when
+    /// participation ends, never on a selection change, and before the serve is torn down.
     pub(crate) fn release_owned_ptys(&mut self) {
         self.land_off_the_card();
         self.pending_pty_takeover = None;
@@ -973,8 +767,8 @@ pub(super) mod tests {
     }
 
     /// Losing ownership is STICKY. Nothing passive takes a pty back: not asking
-    /// who drives it, not resizing, not the driver going quiet. The two ways back
-    /// are the explicit take-over and typing into a pty nobody owns.
+    /// who drives it, not resizing, not the driver going quiet. The way back is the
+    /// explicit take-over.
     #[test]
     fn a_demoted_surface_never_re_claims_by_itself() {
         let (mut app, _recorded, seat) = serving_app();
@@ -1215,9 +1009,9 @@ pub(super) mod tests {
     /// that is driving, the web's sentence word for word, and the one button.
     ///
     /// The UA is the point of the fixture. The registry records whatever the
-    /// browser presented, which is ~130 characters, and the title bar of a card
-    /// inside the center pane cannot carry that; the shortener is what makes the
-    /// title a name rather than a wall.
+    /// browser presented, which runs past a hundred characters, and the title bar
+    /// of a card inside the center pane cannot carry that; the shortener is what
+    /// makes the title a name rather than a wall.
     ///
     /// A real render rather than a call to the card builder, because the bug this
     /// guards against is the branch never being reached: a pane that keeps
@@ -3079,18 +2873,9 @@ pub(super) mod tests {
         );
     }
 
-    /// A page key that IS forwarded consults the gate at the forward site, so a
-    /// demoted pane does not write it.
-    ///
-    /// The interesting case is being scrolled back at the same time: the batch's
-    /// scroll-mode short circuit says "nothing in this batch reaches the child",
-    /// which is true of the batched forwards and NOT true of a page key the
-    /// provider's `forward_scroll` says to send. Reusing that verdict here sent a
-    /// demoted surface's page keys straight into somebody else's terminal.
-    /// The card leaves the palette chord dux's, so that key must
-    /// work where the card shows: in fullscreen the palette chord normally rides
-    /// to the child verbatim, but a demoted pane has nowhere to send it, and
-    /// dux owns it instead. With nobody else driving, the same bytes still
+    /// The card leaves the palette chord dux's, so it works where the card shows:
+    /// in fullscreen the chord normally rides to the child, but a demoted pane has
+    /// nowhere to send it and dux owns it. With nobody else driving, the same bytes
     /// reach the child untouched.
     #[test]
     fn the_palette_chord_opens_the_palette_over_a_demoted_fullscreen_pane() {
@@ -3129,6 +2914,14 @@ pub(super) mod tests {
         }
     }
 
+    /// A page key that IS forwarded consults the gate at the forward site, so a
+    /// demoted pane does not write it.
+    ///
+    /// The interesting case is being scrolled back at the same time: the batch's
+    /// scroll-mode short circuit says "nothing in this batch reaches the child",
+    /// which is true of the batched forwards and NOT true of a page key the
+    /// provider's `forward_scroll` says to send. Reusing that verdict here sent a
+    /// demoted surface's page keys straight into somebody else's terminal.
     #[test]
     fn a_demoted_pane_does_not_forward_a_page_key_even_while_scrolled_back() {
         for demoted in [true, false] {

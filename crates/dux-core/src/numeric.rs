@@ -1,7 +1,5 @@
-//! Numeric conversions with a stated answer for the values that do not fit.
-//!
-//! Each kind of conversion lives here once, so every call site gets the same
-//! rule and the reason it holds is written down in one place.
+//! Numeric conversions with a stated answer for the values that do not fit: one
+//! rule per kind of conversion, so every call site gets the same answer.
 
 // The conversions between usize and u64 below never truncate only because a
 // usize is exactly 64 bits wide; a build where it is not stops here.
@@ -16,9 +14,8 @@ pub(crate) fn usize_to_u64(n: usize) -> u64 {
     u64::try_from(n).expect("a usize fits in a u64 on every platform dux builds for")
 }
 
-/// A `u64` as a `usize`, for a length or count that is bounded by memory dux
-/// already holds or a cap below 4 GiB. dux builds for 64-bit platforms only,
-/// where every `u64` fits.
+/// A `u64` as a `usize`, for a length or count bounded by memory dux holds or a
+/// cap below 4 GiB. dux builds for 64-bit platforms only, where every `u64` fits.
 pub(crate) fn u64_to_usize(n: u64) -> usize {
     usize::try_from(n).expect("a u64 fits in a usize on the 64-bit platforms dux builds for")
 }
@@ -29,9 +26,8 @@ pub(crate) fn u32_to_usize(n: u32) -> usize {
     usize::try_from(n).expect("a u32 fits in a usize on every platform dux builds for")
 }
 
-/// A count or position as a SQLite or TOML integer, which is an `i64`. Two's
-/// complement wrapping above `i64::MAX`, exactly as an `as` cast did, though
-/// no count dux keeps comes near it.
+/// A count or position as a SQLite or TOML integer, which is an `i64`: two's
+/// complement wrapping above `i64::MAX`, exactly as an `as` cast did.
 pub(crate) fn usize_to_i64_wrapping(n: usize) -> i64 {
     usize_to_u64(n).cast_signed()
 }
@@ -71,8 +67,8 @@ pub(crate) fn u64_to_f32(n: u64) -> f32 {
 }
 
 /// A grid row, column or line count as the terminal engine's `i32` line index,
-/// wrapping exactly as the engine's own `as i32` casts do. A grid is far smaller
-/// than `i32::MAX` lines, so nothing wraps in practice.
+/// wrapping exactly as the engine's own `as i32` casts do; a grid stays below `i32::MAX`.
+
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,

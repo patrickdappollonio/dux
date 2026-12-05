@@ -1,25 +1,7 @@
-//! Signed-in browsers. A session is a random token in a cookie; dux keeps its
-//! SHA-256 digest, the credential generation it was issued under, and when it
-//! was last used, in memory and in `sessions.sqlite3`
-//! (`dux_core::web_sessions`), so a quick restart does not sign an open tab out.
-//!
-//! A session is good while its generation is the current one and it is not
-//! idle: idle means no request for `session_idle_seconds` (a browser's) or
-//! `cli_token_idle_days` (the command line's, [`SessionKind::Cli`]) AND no open
-//! socket.
-//! An open socket holds a [`SessionLease`]; while any lease is held the session
-//! cannot go idle, and when the last one is released the idle clock starts
-//! from that moment. The socket loops keep a lease only while the peer answers
-//! (`crate::server`'s pong deadline), so a half-open connection cannot keep a
-//! session alive for long.
-//!
-//! Persistence is write-behind: issuing and revoking are written before the
-//! request answers; the last-use times are written every few seconds (and the
-//! leased sessions' with them), so a crash loses at most that much of a
-//! session's freshness. Every SQLite call runs on a blocking thread.
-//!
-//! The session layer knows nothing about how a token travels: a browser sends
-//! it in a cookie and the command line as a bearer header.
+//! Signed-in browsers: a random token in a cookie whose digest, generation and last use
+//! live in memory and in `sessions.sqlite3`, so a restart keeps a tab signed in. A session
+//! is good while its generation is current and it is not idle; an open socket's
+//! [`SessionLease`] keeps it alive, and last-use times write every few seconds.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +12,6 @@ use dux_core::web_sessions::{NewToken, SessionKind, StoredSession, TokenDigest, 
 /// Milliseconds since the Unix epoch, injectable so tests can move time.
 pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// The wall clock.
 pub(crate) fn system_clock() -> Clock {
     Arc::new(|| {
         std::time::SystemTime::now()
@@ -78,8 +59,8 @@ struct Live {
 
 struct Inner {
     map: std::sync::Mutex<HashMap<TokenDigest, Live>>,
-    /// The table, once opened. `None` until the load finishes, and for good
-    /// when it could not be opened (sessions then last only as long as the run).
+    /// The table, once opened; `None` until the load finishes and for good if it
+    /// could not open.
     store: std::sync::Mutex<Option<WebSessionStore>>,
     /// Whether the stored sessions have been loaded (or given up on).
     loaded: tokio::sync::watch::Sender<bool>,
@@ -131,9 +112,8 @@ impl Sessions {
             store.delete_other_generations(&generation)?;
             store.delete_idle_since(browser_cutoff, cli_cutoff)?;
             let rows = store.load()?;
-            // The table is put in place under its own lock, the one `issue`
-            // writes under, so a session issued while this ran is either
-            // written by `issue` itself or collected here: never neither.
+            // The table is put in place under the lock `issue` writes under, so a session
+            // issued during this load is either written by `issue` or collected here.
             let mut slot = inner
                 .store
                 .lock()
@@ -199,9 +179,8 @@ impl Sessions {
         let _ = loaded.wait_for(|loaded| *loaded).await;
     }
 
-    /// Issue a session under `generation` and store it before answering. One
-    /// issued before the table is open is never dropped (decided, after
-    /// review): it is marked, and the load that opens the table writes it.
+    /// Issue a session under `generation` and store it before answering; one issued
+    /// before the table is open is marked and written by the load that opens it.
     pub(crate) async fn issue(
         &self,
         generation: &str,
@@ -330,9 +309,8 @@ impl Sessions {
             live.leases += 1;
             live.last_seen_ms = live.last_seen_ms.max(now);
         }
-        // An open tab is the session's activity, so its start is written now
-        // rather than at the next flush: a restart right after a tab opened
-        // finds a fresh last use.
+        // An open tab is the session's activity, so its start is written now: a
+        // restart right after a tab opened finds a fresh last use.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let sessions = self.clone();
             runtime.spawn(async move {

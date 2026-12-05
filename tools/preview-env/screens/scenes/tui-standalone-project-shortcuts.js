@@ -1,6 +1,5 @@
-// The standalone agent picker: the project chooser on top, with the keys, over
-// the folder explorer. One project is greyed out because a standalone agent
-// already works in its folder.
+// The standalone agent picker: the project chooser with its keys over the folder
+// explorer, one project greyed out because a standalone agent already works there.
 module.exports = async ({
   createStandaloneAgent,
   focusSidebar,
@@ -16,14 +15,11 @@ module.exports = async ({
   await palette("new-standalone-agent")
   await openStandaloneFolderPicker()
   await waitFor("Start In A Project's Folder", 15000)
-  // The rows are read off the disk in the background and land a moment after
-  // the picker opens.
+  // The rows are read off the disk in the background and land a moment after the picker opens.
   await waitFor("already has a standalone agent", 15000)
   await sleep(800)
 }
 
-// Both halves, the sentence about what a shortcut does not bring along, the
-// project that can be picked and the reason on the one that cannot.
 module.exports.expectText = [
   "Start In A Project's Folder",
   "not its environment variables or startup command",

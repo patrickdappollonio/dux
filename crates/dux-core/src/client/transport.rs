@@ -373,7 +373,6 @@ fn after_send(error: TransportError) -> TransportError {
     }
 }
 
-/// Read one reply from `reader`, handing its body to `on_body` as it arrives.
 fn read_streamed(
     mut reader: impl BufRead,
     on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
@@ -584,7 +583,6 @@ fn each_chunk_piece(
         let size = u64::from_str_radix(size_text, 16)
             .map_err(|_| dropped("the reply carried a malformed chunk size"))?;
         if size == 0 {
-            // Trailers, if any, end at an empty line.
             let mut trailers = HeadBudget::default();
             while let Some(line) = read_line(reader)? {
                 if line.is_empty() {
@@ -695,9 +693,8 @@ impl HttpTransport {
         let http_request = builder
             .body(request.body.clone().unwrap_or_default())
             .map_err(|error| TransportError::Unreachable(error.to_string()))?;
-        // Looking the name up and connecting (TLS included) each get under a third of the
-        // whole, so a run out of time before anything was sent is always ureq's resolve or
-        // connect timeout and never its global one.
+        // Resolving and connecting each get at most a third of the whole, so running out of
+        // time before anything is sent is always a resolve or connect timeout, never the global one.
         let reaching = whole.map_or(CONNECT_TIMEOUT, |whole| CONNECT_TIMEOUT.min(whole / 3));
         let configured = self
             .agent
@@ -788,9 +785,8 @@ impl HttpTransport {
     }
 }
 
-/// Whether ureq failed before any of the request could have been sent: the request could not
-/// be built, the name not looked up, or the connection (TLS included) not made. Every other
-/// failure may have come after the dux read the request.
+/// Whether ureq failed before any of the request could have been sent (not built, name not
+/// resolved, or connection not made); any other failure may follow the dux reading it.
 fn sent_nothing(error: &ureq::Error) -> bool {
     use std::io::ErrorKind;
     match error {
@@ -837,12 +833,9 @@ pub(crate) fn local_addresses() -> Vec<std::net::IpAddr> {
         .collect()
 }
 
-/// Whether plain HTTP may go to `ip` as a Tailscale address, given this
-/// machine's own interface addresses `local`. An address in Tailscale's IPv6
-/// range is one by its range alone. One in 100.64.0.0/10 is one only while
-/// this machine itself holds an address in that range: it is also the
-/// carrier-grade NAT space ordinary networks hand out, where nothing is
-/// encrypted.
+/// Whether plain HTTP may go to `ip` as a Tailscale address, given this machine's own addresses
+/// `local`. 100.64.0.0/10 counts only while this machine holds an address in it: ordinary
+/// carrier-grade NAT uses that range too, unencrypted.
 pub(crate) fn tailnet_address(ip: std::net::IpAddr, local: &[std::net::IpAddr]) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -855,9 +848,7 @@ pub(crate) fn tailnet_address(ip: std::net::IpAddr, local: &[std::net::IpAddr]) 
 }
 
 /// Where a plain-HTTP request to `url` must connect, or `None` to reach it as written. A
-/// Tailscale name must resolve to Tailscale addresses only, and a Tailscale address must be one
-/// by [`tailnet_address`] with this machine's addresses `local`: that is why plain HTTP is
-/// allowed.
+/// Tailscale name must resolve to Tailscale addresses only, as [`tailnet_address`] judges them.
 pub(crate) fn destinations(
     url: &url::Url,
     plain_http: PlainHttp,

@@ -1,15 +1,5 @@
-//! The list half of every Picker-family modal: rows with a selection cursor.
-//!
-//! One component owns everything a picker's list does the same way: painting
-//! the rows, highlighting the selected one with the theme's selection style,
-//! scrolling so that row is always on screen, the scroll indicator the welcome
-//! and What's new screens wear (see [`super::scroll_view`]), the empty state,
-//! and the geometry a click is resolved against. What the rows SAY stays with
-//! each picker, which builds its own [`ListItem`]s.
-//!
-//! The selection highlight marks the row the confirm key would act on, so an
-//! empty list, which has nothing to act on, draws its empty state with no
-//! highlight at all.
+//! The list half of every Picker-family modal: rows, the selection highlight,
+//! scrolling, the scroll indicator and the empty state; each picker builds its rows.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -54,9 +44,8 @@ pub(crate) struct PickerListLayout {
 }
 
 impl<'a> PickerList<'a> {
-    /// `selected` indexes `rows` and is clamped to the last one; `None` draws
-    /// no highlight. `empty` is what the list says when `rows` is empty; every
-    /// picker names one, so no list is ever a silent blank.
+    /// `selected` indexes `rows` and is clamped to the last; `None` draws no
+    /// highlight. `empty` is the message when `rows` is empty.
     pub(crate) fn new(
         rows: Vec<ListItem<'a>>,
         selected: Option<usize>,
@@ -147,9 +136,8 @@ impl<'a> PickerList<'a> {
 }
 
 impl PickerListLayout {
-    /// The item under a click, for a list whose items are each `rows_per_item`
-    /// screen rows tall, or `None` for a click outside the rows or below the
-    /// last item.
+    /// The item under a click on a list whose items are `rows_per_item` rows tall,
+    /// or `None` for a click outside the rows or below the last item.
     pub(crate) fn item_at(self, rows_per_item: u16, column: u16, row: u16) -> Option<usize> {
         let inside = column >= self.list.x
             && column < self.list.x.saturating_add(self.list.width)

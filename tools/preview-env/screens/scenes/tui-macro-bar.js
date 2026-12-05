@@ -10,8 +10,7 @@ module.exports = async ({ createAgent, focusPane, sendKeys, sleep, waitFor }) =>
   await sleep(800)
 }
 
-// The macros the bar lists. Seeded into the config rather than typed through the
-// editor, because this shot is of the bar, not of how macros are written.
+// The macros are seeded into the config rather than typed through the editor.
 module.exports.config = (text) =>
   `${text}
 [macros.Review]
@@ -31,7 +30,6 @@ text = "cargo clippy --all-targets"
 surface = "agent"
 `
 
-// The bar and the macros it lists, which are what the caption is about.
 module.exports.expectText = ["Macros", "Review", "Write tests", "Explain failure"]
 
 module.exports.file = "tui-macro-bar.png"

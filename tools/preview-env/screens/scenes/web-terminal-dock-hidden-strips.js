@@ -1,5 +1,5 @@
-// An agent with one tab and one terminal and the strips hidden: the divider is
-// a thin line with a grip, and the layout buttons float in a pill on its right end.
+// An agent with one tab and one terminal and the strips hidden: a thin divider
+// with a grip, and the layout buttons floating in a pill at its right end.
 const {
   api,
   agents,
@@ -27,9 +27,8 @@ module.exports = {
     await sleep(2500)
     await clearToasts(page)
     await expectNoCover(page)
-    // The browser reopens an agent in the layout it was last left in, and a
-    // scene before this one may have left this agent with its terminals hidden
-    // or maximized: bring the split back through the pill's own button.
+    // The browser reopens an agent in its last layout, so a scene may have left
+    // terminals hidden or maximized; the pill's own button restores the split.
     await page.evaluate(() => {
       const back = document.querySelector(
         '[aria-label="Show terminals"], [aria-label="Restore the split"]',

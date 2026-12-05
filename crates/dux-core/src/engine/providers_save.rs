@@ -261,10 +261,8 @@ pub(crate) struct ProviderSaveChanges<'a> {
     pub(crate) renamed_sources: HashSet<&'a str>,
 }
 
-/// Classify which existing non-built-in providers a whole-set save deletes or
-/// renames, treating rename targets and new entries as new names rather than
-/// kept identities. Each entry is its name, the name it is renamed from, and
-/// whether it is new.
+/// Which existing non-built-in providers a whole-set save deletes or renames:
+/// a rename target or new entry is a new name, not a kept identity.
 pub(crate) fn classify_provider_save_changes<'a>(
     existing: &'a IndexMap<String, ProviderCommandConfig>,
     entries: impl IntoIterator<Item = (&'a str, Option<&'a str>, bool)>,
@@ -545,9 +543,8 @@ fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
         | InFlightKey::Clone(_)
         | InFlightKey::CloneRepository(_)
         | InFlightKey::ProjectFolder { .. } => true,
-        // Background pollers nobody asked for, which would keep the save
-        // refused at random; sets that hold no agent, tab or project; and the
-        // admission keys, which live in the operation registry asked above.
+        // Background pollers nobody asked for, sets that hold no agent, tab or
+        // project, and the admission keys, which the registry already answers.
         InFlightKey::FolderRepoProbe(_)
         | InFlightKey::ResourceStats
         | InFlightKey::PrCheck(_)
@@ -562,10 +559,8 @@ fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
 }
 
 impl Engine {
-    /// A save that removes or renames a provider runs alone: it is refused
-    /// while anything that changes an agent, a tab or a project is still in
-    /// flight, on either surface, and it is applied within one engine turn, so
-    /// nothing else starts while it is.
+    /// A save that removes or renames a provider is refused while anything that
+    /// changes an agent, a tab or a project is in flight.
     fn ensure_no_in_flight_provider_conflict(&self, plan: &ProviderSavePlan) -> anyhow::Result<()> {
         if plan.deleted.is_empty() && plan.renames.is_empty() {
             return Ok(());
@@ -576,11 +571,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether any operation on an agent, a tab or a project is in flight:
-    /// one a client follows, one keyed in the in-flight set, a web operation
-    /// waiting on its worker, a removal or detach waiting on its processes, a
-    /// project deletion (its wait for a create included), or a project
-    /// setting still being written.
+    /// Whether any operation on an agent, a tab or a project is in flight,
+    /// in whatever form: followed, keyed, waiting on a worker or on processes.
     fn agent_work_in_flight(&self) -> bool {
         self.operations.any_holds(|key| {
             matches!(
@@ -677,9 +669,8 @@ impl Engine {
         Ok(WireStatus::new("info", status_text))
     }
 
-    /// Stage SQLite updates inside an uncommitted transaction before writing
-    /// `config.toml`, then commit; writes the previous settings back to
-    /// `config.toml` if the commit fails.
+    /// Stages SQLite updates in an uncommitted transaction, writes `config.toml`,
+    /// then commits, putting the previous settings back if the commit fails.
     fn persist_provider_save(
         &self,
         plan: &ProviderSavePlan,
@@ -736,11 +727,8 @@ impl Engine {
         if let Some(tx) = tx
             && let Err(err) = commit(tx)
         {
-            // Memory still holds the settings from before this save, so saving
-            // it again, the renames undone, puts back what this save wrote, and
-            // nothing else: a preference change still waiting to be written is
-            // in both. Memory never held the comments or unknown keys of the
-            // sections this save removed, so those do not come back.
+            // Writing memory's pre-save settings back, renames undone, restores
+            // config.toml except the comments and hand-added keys of removed sections.
             let undo_renames = plan
                 .renames
                 .iter()

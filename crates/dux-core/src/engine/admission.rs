@@ -1,37 +1,21 @@
 //! One change per thing at a time.
 //!
-//! A change a client can ask for (a route the command line calls) is admitted
-//! before it starts: the engine works out which admission keys
-//! ([`InFlightKey::Agent`] and its siblings) the change wants, from its own
-//! state, and the operation registry refuses it when an open record holds one
-//! of them in a conflicting mode, naming that record's id. A change that is
-//! followed as an operation then holds what it changes until its record
-//! finishes, so the next one is refused for as long as the work really runs,
-//! however long that is. A change nobody follows is checked the same way and
-//! holds nothing past its own call.
+//! A change a client can ask for is admitted before it starts: the engine works
+//! out which admission keys ([`InFlightKey`]) the change wants, and the
+//! operation registry refuses it, naming the record's id, when an open record
+//! holds one of them in a conflicting mode. A change followed as an operation
+//! holds what it changes until its record finishes; a change nobody follows is
+//! checked the same way and holds nothing past its own call.
 //!
-//! What a change wants:
-//!
-//! - An agent-level change (delete, stop, start): the agent, each of its tabs
-//!   and each of its own terminals, and its project shared. It holds the agent.
-//! - A project removal: the project, everything under it as above, and its own
-//!   terminals. It holds the project.
-//! - An agent create: its project shared (and, for a fork, the source agent
-//!   shared), which is also what it holds, so two creates in one project never
-//!   refuse each other while a project removal is refused by either. Once the
-//!   create has made its agent it holds that agent too
-//!   ([`Engine::record_created_session`]).
-//! - A tab or terminal change: that tab or terminal, and its agent or project
-//!   shared. It holds the tab or terminal.
-//! - A macro or environment change: the macro list or the environment.
+//! An agent create holds its project shared, so two creates in one project
+//! never refuse each other while a project removal is refused by either; once
+//! the create has made its agent it holds that too
+//! ([`Engine::record_created_session`]).
 //!
 //! The terminal UI's gestures keep no record, so they hold nothing, but they
-//! are checked against what the followed changes hold all the same: the
-//! commands it sends through `Engine::apply` in [`Engine::check_command`], and
-//! the gestures that call an engine method directly (stop, start, a tab's
-//! create and close, a terminal's create) through [`Engine::check_admission`]
-//! at the gesture. Its own in-flight and closing guards cover two of its own
-//! gestures racing each other.
+//! are checked against what followed changes hold: commands through
+//! [`Engine::check_command`], gestures that call an engine method directly
+//! through [`Engine::check_admission`].
 
 use super::{Engine, InFlightKey};
 use crate::ids::TabId;
@@ -56,9 +40,9 @@ impl Engine {
         }
     }
 
-    /// The refusal `command` would meet at admission now, without holding
-    /// anything, for a caller about to make slow checks before dispatching it:
-    /// an in-the-way refusal answers first, as it would from the engine.
+    /// The refusal `command` would meet at admission now, holding nothing, for a
+    /// caller that makes slow checks first: the in-the-way refusal comes first,
+    /// as it would from the engine.
     pub fn wire_admission_refusal(&self, command: &WireCommand) -> Option<String> {
         let admission = self.wire_admission(command)?;
         self.check_admission(&admission)
@@ -66,8 +50,7 @@ impl Engine {
             .map(|in_the_way| anyhow::Error::from(in_the_way).to_string())
     }
 
-    /// Check `admission` without holding anything: refused when an open
-    /// record other than the one being dispatched holds what it wants.
+    /// Check `admission` without holding anything.
     ///
     /// # Errors
     ///

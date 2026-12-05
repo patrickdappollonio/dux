@@ -8,7 +8,6 @@ use crate::keybindings::Action;
 use dux_core::model::TerminalOwner;
 use dux_core::status_text::StatusText;
 
-/// What making a tab of a terminal row the first tab says.
 fn row_make_first_refusal() -> StatusText {
     dux_core::status_text![
         "A terminal has no first tab that starts it: every tab is a shell of its own. \
@@ -19,9 +18,8 @@ fn row_make_first_refusal() -> StatusText {
 }
 
 impl App {
-    /// The tabs, in order, of the project or standalone terminal row
-    /// `terminal_id` is a tab of: the engine's row, or the terminal alone when
-    /// the engine put it in no row. Empty for an agent's terminal.
+    /// The tabs of `terminal_id`'s project or standalone row, in order, or the
+    /// terminal alone when it is in no row; empty for an agent's terminal.
     pub(crate) fn terminal_row_tabs(&self, terminal_id: &str) -> Vec<String> {
         if let Some((_, row)) = self.engine.terminal_rows.row_of(terminal_id) {
             return row
@@ -37,8 +35,6 @@ impl App {
         }
     }
 
-    /// The tabs of terminal row `row_id` that are still open, in order; none
-    /// for a row that has closed.
     pub(crate) fn open_terminal_row_tabs(&self, row_id: &str) -> Vec<String> {
         self.engine
             .terminal_rows
@@ -52,9 +48,8 @@ impl App {
             })
     }
 
-    /// Close the dialog that would close a terminal, or a whole terminal row,
-    /// once that terminal or every tab of that row is gone, the way pressing
-    /// Cancel closes it. True when it closed.
+    /// Close the terminal-close dialog once its terminal, or every tab of its row, is
+    /// gone, as Cancel would; true when it closed.
     pub(crate) fn close_dialog_whose_terminal_went(&mut self) -> bool {
         let PromptState::ConfirmDeleteTerminal {
             terminal_id,
@@ -74,8 +69,6 @@ impl App {
         gone
     }
 
-    /// The id this window remembers a terminal row by: the engine's row id,
-    /// or the terminal's own for one the engine put in no row.
     pub(crate) fn terminal_row_key(&self, terminal_id: &str) -> String {
         self.engine
             .terminal_row_id(terminal_id)
@@ -83,14 +76,11 @@ impl App {
             .to_string()
     }
 
-    /// The tabs of the terminal row the cursor is on, none off one.
     pub(crate) fn selected_terminal_row_tabs(&self) -> Vec<String> {
         self.selected_row_first_tab()
             .map_or_else(Vec::new, |first| self.terminal_row_tabs(&first))
     }
 
-    /// The terminals the selected row's strip walks: a terminal row's tabs,
-    /// or the selected agent's dock.
     pub(crate) fn strip_terminal_ids(&self) -> Vec<String> {
         if self.selected_row_first_tab().is_some() {
             return self.selected_terminal_row_tabs();
@@ -98,8 +88,8 @@ impl App {
         self.selected_dock_terminal_ids()
     }
 
-    /// The row a strip drag belongs to: the selected terminal row's engine
-    /// id, or the selected agent's id.
+    /// The engine row id a strip drag belongs to: the selected terminal row's, or
+    /// the selected agent's id.
     pub(crate) fn strip_row_id(&self) -> Option<String> {
         if let Some(first) = self.selected_row_first_tab() {
             return Some(self.terminal_row_key(&first));
@@ -107,7 +97,6 @@ impl App {
         self.selected_session().map(|session| session.id.clone())
     }
 
-    /// Remember `terminal_id` as the tab its terminal row shows.
     pub(crate) fn remember_shown_row_tab(&mut self, terminal_id: &str) {
         let key = self.terminal_row_key(terminal_id);
         self.terminal_row_shown.insert(key, terminal_id.to_string());
@@ -163,8 +152,7 @@ impl App {
             return;
         };
         match created {
-            // No confirmation: the new pill and its shell's prompt fill the
-            // center pane, a big and unmistakable change.
+            // No confirmation: the new pill and its prompt fill the center pane.
             Ok((terminal_id, _label)) => self.activate_new_terminal(&terminal_id),
             Err(err) => self.set_error(super::sessions::terminal_launch_failure(
                 "Could not open another tab in the terminal",
@@ -173,9 +161,8 @@ impl App {
         }
     }
 
-    /// `close-terminal-tabs`, and the delete key on a terminal row of the list:
-    /// ask once before closing every tab of the selected terminal row. A row
-    /// of one tab asks exactly as closing that terminal does.
+    /// `close-terminal-tabs`, and the delete key on a terminal row: ask once before
+    /// closing all its tabs; a row of one tab asks as closing that terminal does.
     pub(crate) fn confirm_close_terminal_row(&mut self) {
         let Some(first) = self.selected_row_first_tab() else {
             self.set_status_text(
@@ -211,8 +198,7 @@ impl App {
         };
     }
 
-    /// On a terminal row of several tabs the delete key closes the whole row,
-    /// so its footer hint says so.
+    /// On a row of several tabs the delete key closes them all, so its hint says so.
     pub(crate) fn name_the_row_delete_key(&self, hints: &mut [(String, &'static str)]) {
         if self.selected_terminal_row_tabs().len() < 2 {
             return;
@@ -223,14 +209,12 @@ impl App {
         }
     }
 
-    /// Make the shown tab of a terminal row the first: refused, the row's
-    /// tabs are all alike.
     pub(crate) fn refuse_make_row_tab_first(&mut self) {
         self.set_status_text(StatusTone::Error, row_make_first_refusal());
     }
 
-    /// Move the shown tab of the selected terminal row one place toward the
-    /// start (`MoveDir::Up`) or the end (`MoveDir::Down`) of its strip.
+    /// Move the shown tab of the selected terminal row one place toward the start
+    /// (`MoveDir::Up`) or the end (`MoveDir::Down`) of its strip.
     pub(crate) fn move_terminal_row_tab(&mut self, dir: MoveDir) {
         let Some(shown) = self.selected_terminal_row() else {
             return;
@@ -254,7 +238,6 @@ impl App {
         self.apply_terminal_row_order(&shown, &order, &moved);
     }
 
-    /// Hand a new order of a terminal row's tabs to the engine and confirm it.
     pub(crate) fn apply_terminal_row_order(
         &mut self,
         moved_id: &str,

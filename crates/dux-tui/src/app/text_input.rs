@@ -2,33 +2,24 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::components::wrap_lines::char_display_width;
 
-/// Function signature for the optional character mapper on `TextInput`.
 type CharMapFn = fn(&str, usize, char) -> Option<char>;
 
-/// Reusable text input with cursor tracking and optional multiline support.
-///
-/// All cursor positions are byte indices into the underlying UTF-8 string.
-/// Single-line by default; [`TextInput::with_multiline`] enables multiline
-/// editing, where Enter inserts newlines and Up/Down navigate between lines.
+/// Reusable text input, single-line by default; [`TextInput::with_multiline`] enables
+/// multiline editing. Every cursor position is a byte index into `text`.
 #[derive(Clone, Debug)]
 pub(crate) struct TextInput {
     pub text: String,
     pub cursor: usize,
     multiline: Option<MultilineState>,
-    /// Optional placeholder text shown when the input is empty.
     placeholder: Option<String>,
-    /// Consulted before each insertion with the current text, the cursor
-    /// byte-offset, and the candidate character; `None` rejects it silently.
     char_map: Option<CharMapFn>,
 }
 
 #[derive(Clone, Debug)]
 struct MultilineState {
-    /// Maximum number of visual lines visible at once for rendering.
     visible_lines: usize,
-    /// Index of the first visible visual line (0-based scroll position).
     scroll_offset: usize,
-    /// Display width in terminal columns for soft-wrapping. `None` means no wrapping.
+    /// Display width in terminal columns for soft-wrapping; `None` means no wrapping.
     display_width: Option<usize>,
 }
 
@@ -60,26 +51,22 @@ impl TextInput {
         }
     }
 
-    /// Set placeholder text shown when the input is empty.
     pub(crate) fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
         self
     }
 
-    /// Returns the placeholder text, if set, for rendering when the input is empty.
     pub(crate) fn placeholder(&self) -> Option<&str> {
         self.placeholder.as_deref()
     }
 
-    /// Set a character mapper consulted before each insertion with the current
-    /// text, cursor byte-offset, and candidate character. `Some(c)` inserts `c`,
-    /// which may differ from the input; `None` silently rejects.
+    /// Set a mapper consulted before each insertion with the text, the cursor byte
+    /// offset and the candidate character; `Some(c)` inserts `c`, `None` drops it.
     pub(crate) fn with_char_map(mut self, map: fn(&str, usize, char) -> Option<char>) -> Self {
         self.char_map = Some(map);
         self
     }
 
-    /// Enable multiline editing with a visible line limit for rendering.
     pub(crate) fn with_multiline(mut self, visible_lines: usize) -> Self {
         self.multiline = Some(MultilineState {
             visible_lines,
@@ -89,17 +76,13 @@ impl TextInput {
         self
     }
 
-    /// Whether this field is a full-text (multiline) field rather than a simple
-    /// single-line one, decided by [`TextInput::with_multiline`] having been
-    /// called at construction and not by its rendered height, its label, or the
-    /// modal it sits in. Public because the dual-mode rule in
-    /// [`crate::app::modal`] has to ask a live instance.
+    /// Whether this is a full-text (multiline) field, decided by construction, not by
+    /// its rendered height, its label, or the modal it sits in.
     pub(crate) fn is_multiline(&self) -> bool {
         self.multiline.is_some()
     }
 
-    /// Set the display width for soft-wrapping in multiline mode.
-    /// Lines longer than this width are wrapped visually. Pass `None` to disable.
+    /// Set the width in columns past which lines soft-wrap; `None` disables wrapping.
     pub(crate) fn set_display_width(&mut self, width: Option<usize>) {
         if let Some(m) = &mut self.multiline {
             m.display_width = width;
@@ -250,9 +233,8 @@ impl TextInput {
 
     // ── Multiline operations ───────────────────────────────────────
 
-    /// Move cursor to the same column on the previous visual line.
-    /// If the previous line is shorter, the cursor lands at its end.
-    /// No-op when already on the first line or in single-line mode.
+    /// Move the caret to the same column on the previous visual line, landing at the
+    /// line's end when it is shorter; nothing happens on the first line.
     pub(crate) fn move_up(&mut self) {
         if self.multiline.is_none() {
             return;
@@ -266,9 +248,8 @@ impl TextInput {
         self.ensure_cursor_visible();
     }
 
-    /// Move cursor to the same column on the next visual line.
-    /// If the next line is shorter, the cursor lands at its end.
-    /// No-op when already on the last line or in single-line mode.
+    /// Move the caret to the same column on the next visual line, landing at the
+    /// line's end when it is shorter; nothing happens on the last line.
     pub(crate) fn move_down(&mut self) {
         if self.multiline.is_none() {
             return;
@@ -283,8 +264,8 @@ impl TextInput {
         self.ensure_cursor_visible();
     }
 
-    /// Move cursor to the start of the current visual line (multiline) or
-    /// to the start of the entire text (single-line).
+    /// Move the caret to the start of the current visual line, or of the text in
+    /// single-line mode.
     pub(crate) fn move_line_home(&mut self) {
         if self.multiline.is_none() {
             self.cursor = 0;
@@ -295,8 +276,8 @@ impl TextInput {
         self.cursor = byte_offset_at_visual(&self.text, vrow, 0, width);
     }
 
-    /// Move cursor to the end of the current visual line (multiline) or
-    /// to the end of the entire text (single-line).
+    /// Move the caret to the end of the current visual line, or of the text in
+    /// single-line mode.
     pub(crate) fn move_line_end(&mut self) {
         if self.multiline.is_none() {
             self.cursor = self.text.len();
@@ -308,18 +289,15 @@ impl TextInput {
         self.cursor = byte_offset_at_visual(&self.text, vrow, usize::MAX, width);
     }
 
-    /// Total number of visual lines (accounting for soft-wrap).
     pub(crate) fn total_lines(&self) -> usize {
         visual_line_count(&self.text, self.wrap_width())
     }
 
-    /// Current scroll offset (first visible visual line index). Returns 0 in single-line mode.
+    /// Current scroll offset (first visible visual line index); 0 in single-line mode.
     pub(crate) fn scroll_offset(&self) -> usize {
         self.multiline.as_ref().map_or(0, |m| m.scroll_offset)
     }
 
-    /// Returns the visual lines currently visible for rendering
-    /// (accounting for soft-wrap and scroll offset).
     pub(crate) fn visible_lines(&self) -> Vec<String> {
         let width = self.wrap_width();
         let all = compute_visual_lines(&self.text, width);
@@ -333,11 +311,8 @@ impl TextInput {
         }
     }
 
-    /// Returns `(row, col)` of the cursor relative to the scroll offset, for
-    /// rendering, with `col` in display columns. `None` when the caret's row is
-    /// scrolled out of the visible window, so no caret is drawn on a row that
-    /// is showing a different line. In single-line mode, returns
-    /// `Some((0, caret column))`.
+    /// The caret's `(row, col)` within the visible window, `col` in display columns;
+    /// `None` when the caret's row is scrolled out of view. Single-line is `(0, col)`.
     pub(crate) fn cursor_display_position(&self) -> Option<(usize, usize)> {
         let width = self.wrap_width();
         let (vrow, vcol) = cursor_visual_pos(&self.text, self.cursor, width);
@@ -349,9 +324,8 @@ impl TextInput {
         Some((vrow - self.scroll_offset(), vcol))
     }
 
-    /// Set the cursor position from a visual (row, col) relative to the scroll
-    /// offset, as produced by a mouse click. The row is relative to the visible
-    /// area (0 = first visible line), not the absolute visual row.
+    /// Set the caret from a visual `(row, col)` relative to the scroll offset, as a
+    /// mouse click gives it: `row` 0 is the first visible line, not the first line.
     pub(crate) fn set_cursor_from_display_pos(&mut self, display_row: usize, display_col: usize) {
         let offset = self.scroll_offset();
         let abs_row = offset + display_row;
@@ -359,8 +333,6 @@ impl TextInput {
         self.cursor = byte_offset_at_visual(&self.text, abs_row, display_col, width);
     }
 
-    /// Scroll by a signed number of lines (positive = down, negative = up).
-    /// Clamps to valid range. No-op in single-line mode.
     pub(crate) fn scroll_by(&mut self, delta: isize) {
         let Some(m) = &mut self.multiline else {
             return;
@@ -374,19 +346,16 @@ impl TextInput {
         }
     }
 
-    /// Update the visible line count (e.g. when the render area height changes).
     pub(crate) fn set_visible_lines(&mut self, visible: usize) {
         if let Some(m) = &mut self.multiline {
             m.visible_lines = visible;
         }
     }
 
-    /// Get the effective wrap width. `None` means no wrapping (use `usize::MAX`).
     fn wrap_width(&self) -> Option<usize> {
         self.multiline.as_ref().and_then(|m| m.display_width)
     }
 
-    /// Adjust scroll offset so the cursor's visual row is within the visible window.
     pub(crate) fn ensure_cursor_visible(&mut self) {
         let Some(m) = &mut self.multiline else {
             return;
@@ -402,23 +371,8 @@ impl TextInput {
 
     // ── Key dispatch ────────────────────────────────────────────────
 
-    /// Handle common text-editing keys. Returns `true` if the key was consumed.
-    ///
-    /// Handled keys:
-    /// - `Char(c)` (without Ctrl) → insert
-    /// - `Backspace` → delete char backward; `Alt+Backspace` / `Ctrl+w` → delete word backward
-    /// - `Delete` → delete char forward; `Alt+Delete` / `Ctrl+Delete` → delete word forward
-    /// - `Left` / `Right` → move char; `Alt+Left/Right` / `Ctrl+Left/Right` → move word
-    /// - `Alt+b` / `Alt+f` → terminal Meta aliases for word-left / word-right
-    /// - `Home` / `End` → jump to start/end of line (multiline) or text (single-line)
-    ///
-    /// In multiline mode, additionally:
-    /// - `Enter` → insert newline
-    /// - `Up` / `Down` → move between lines
-    ///
-    /// Everything else (Esc, Tab, and Enter/Up/Down in single-line mode)
-    /// returns `false` for the caller to handle. A consumed key in multiline
-    /// mode leaves the caret's row scrolled into view.
+    /// Handle common text-editing keys, returning whether the key was consumed. Esc,
+    /// Tab and Enter/Up/Down in a single-line field are left to the caller.
     pub(crate) fn handle_key(&mut self, key: KeyEvent) -> bool {
         let consumed = self.apply_editing_key(key);
         if consumed {
@@ -433,12 +387,10 @@ impl TextInput {
         let is_multiline = self.multiline.is_some();
 
         match key.code {
-            // Multiline-only: Enter inserts newline
             KeyCode::Enter if is_multiline => {
                 self.insert_char('\n');
                 true
             }
-            // Multiline-only: Up/Down navigate lines
             KeyCode::Up if is_multiline && !has_alt && !has_ctrl => {
                 self.move_up();
                 true
@@ -479,7 +431,6 @@ impl TextInput {
                 self.move_right();
                 true
             }
-            // Home/End: line-level in multiline, text-level in single-line
             KeyCode::Home if is_multiline => {
                 self.move_line_home();
                 true
@@ -508,8 +459,7 @@ impl TextInput {
                 self.move_right_word();
                 true
             }
-            // A Super, Hyper or Meta chord is a chord, not typing: inserting
-            // its bare letter would type a character nobody typed.
+            // A Super, Hyper or Meta chord never types its bare letter.
             KeyCode::Char(c)
                 if !has_ctrl
                     && !key.modifiers.intersects(
@@ -539,9 +489,8 @@ fn next_char_boundary(text: &str, index: usize) -> usize {
         .map_or(text.len(), |(offset, _)| index + offset)
 }
 
-/// `cursor` as a byte offset `text` can be cut at: past the end is the end,
-/// and inside a character is that character's start. Every helper that slices
-/// the text takes its index through here, since the fields are public.
+/// `cursor` as a byte offset `text` can be cut at: past the end is the end, and
+/// inside a character is that character's start.
 pub(crate) fn clamp_cursor(text: &str, cursor: usize) -> usize {
     let mut cursor = cursor.min(text.len());
     while !text.is_char_boundary(cursor) {
@@ -550,22 +499,18 @@ pub(crate) fn clamp_cursor(text: &str, cursor: usize) -> usize {
     cursor
 }
 
-/// Compute visual lines using word-aware soft-wrapping.
 fn compute_visual_lines(text: &str, width: Option<usize>) -> Vec<String> {
     wordwrap_visual_lines(text, width)
 }
 
-/// Count total visual lines using word-aware wrapping.
 fn visual_line_count(text: &str, width: Option<usize>) -> usize {
     wordwrap_line_count(text, width)
 }
 
-/// Find the visual (row, col) of a cursor byte position using word-aware wrapping.
 fn cursor_visual_pos(text: &str, cursor: usize, width: Option<usize>) -> (usize, usize) {
     wordwrap_cursor_pos(text, cursor, width)
 }
 
-/// Compute byte offset for a visual (row, col) using word-aware wrapping.
 fn byte_offset_at_visual(
     text: &str,
     target_vrow: usize,
@@ -579,21 +524,17 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Scan backward from `index` to find the previous word boundary.
-/// Skips non-word chars, then skips word chars, standard terminal behaviour.
 fn prev_word_boundary(text: &str, index: usize) -> usize {
     let index = clamp_cursor(text, index);
     let before = &text[..index];
     let mut chars = before.char_indices().rev().peekable();
 
-    // Skip non-word characters (whitespace, punctuation).
     while let Some(&(_, c)) = chars.peek() {
         if is_word_char(c) {
             break;
         }
         chars.next();
     }
-    // Skip word characters.
     let mut boundary = 0;
     while let Some(&(i, c)) = chars.peek() {
         if !is_word_char(c) {
@@ -606,21 +547,17 @@ fn prev_word_boundary(text: &str, index: usize) -> usize {
     boundary
 }
 
-/// Scan forward from `index` to find the next word boundary.
-/// Skips non-word chars, then skips word chars, standard terminal behaviour.
 fn next_word_boundary(text: &str, index: usize) -> usize {
     let index = clamp_cursor(text, index);
     let after = &text[index..];
     let mut chars = after.char_indices().peekable();
 
-    // Skip word characters first (we're inside or at the start of a word).
     while let Some(&(_, c)) = chars.peek() {
         if !is_word_char(c) {
             break;
         }
         chars.next();
     }
-    // Skip non-word characters.
     while let Some(&(_, c)) = chars.peek() {
         if is_word_char(c) {
             break;
@@ -635,14 +572,12 @@ fn next_word_boundary(text: &str, index: usize) -> usize {
 
 // ── Word-aware wrapping ────────────────────────────────────────────
 
-/// Display columns the characters `chars` occupy.
 fn columns_of(chars: &[char]) -> usize {
     chars.iter().map(|&c| char_display_width(c)).sum()
 }
 
-/// The char index within `chars[start..end]` a display column `target` lands
-/// on: the boundary after the last character that ends at or before it, so a
-/// column inside a wide glyph lands before that glyph.
+/// The char index a display column `target` lands on: the boundary after the last
+/// character ending at or before it, so a column inside a wide glyph lands before it.
 fn char_index_at_column(chars: &[char], start: usize, end: usize, target: usize) -> usize {
     let mut column = 0;
     for (index, &c) in chars.iter().enumerate().take(end).skip(start) {
@@ -654,10 +589,8 @@ fn char_index_at_column(chars: &[char], start: usize, end: usize, target: usize)
     end
 }
 
-/// Split a single logical line (no `\n`) into visual rows of at most `width`
-/// display columns, preferring breaks at the last space in the row. Returns a
-/// vec of `(char_start, char_end)` ranges into the char array. A character
-/// wider than `width` still takes a row of its own.
+/// Split one logical line into visual rows of at most `width` display columns,
+/// breaking at the last space; returns `(char_start, char_end)` ranges.
 fn wrap_logical_line(chars: &[char], width: usize) -> Vec<(usize, usize)> {
     if chars.is_empty() {
         return vec![(0, 0)];
@@ -680,7 +613,6 @@ fn wrap_logical_line(chars: &[char], width: usize) -> Vec<(usize, usize)> {
             break;
         }
         let window_end = window_end.max(pos + 1);
-        // Look for the last space within [pos..window_end].
         let mut break_at = None;
         for i in (pos..window_end).rev() {
             if chars[i] == ' ' {
@@ -695,7 +627,6 @@ fn wrap_logical_line(chars: &[char], width: usize) -> Vec<(usize, usize)> {
                 pos = bp;
             }
             _ => {
-                // No space found, so hard break at width.
                 rows.push((pos, window_end));
                 pos = window_end;
             }
@@ -704,8 +635,6 @@ fn wrap_logical_line(chars: &[char], width: usize) -> Vec<(usize, usize)> {
     rows
 }
 
-/// Compute visual lines from text using word-aware soft-wrapping.
-/// If `width` is `None`, lines are only split at `\n`.
 fn wordwrap_visual_lines(text: &str, width: Option<usize>) -> Vec<String> {
     let mut result = Vec::new();
     for logical in text.split('\n') {
@@ -722,7 +651,6 @@ fn wordwrap_visual_lines(text: &str, width: Option<usize>) -> Vec<String> {
     result
 }
 
-/// Count total visual lines using word-aware wrapping.
 fn wordwrap_line_count(text: &str, width: Option<usize>) -> usize {
     let mut count = 0;
     for logical in text.split('\n') {
@@ -737,7 +665,6 @@ fn wordwrap_line_count(text: &str, width: Option<usize>) -> usize {
     count
 }
 
-/// Find the visual (row, col) of a cursor byte position using word-aware wrapping.
 fn wordwrap_cursor_pos(text: &str, cursor: usize, width: Option<usize>) -> (usize, usize) {
     let idx = clamp_cursor(text, cursor);
     let before = &text[..idx];
@@ -763,7 +690,6 @@ fn wordwrap_cursor_pos(text: &str, cursor: usize, width: Option<usize>) -> (usiz
                             return (vrow + ri, columns_of(&chars[start..col_in_logical]));
                         }
                     }
-                    // Fallback: past the last row
                     let last = rows.len().saturating_sub(1);
                     let start = rows[last].0;
                     return (vrow + last, columns_of(&chars[start..col_in_logical]));
@@ -784,7 +710,6 @@ fn wordwrap_cursor_pos(text: &str, cursor: usize, width: Option<usize>) -> (usiz
     (vrow.saturating_sub(1), 0)
 }
 
-/// Compute byte offset for a visual (row, col) using word-aware wrapping.
 fn wordwrap_byte_offset(
     text: &str,
     target_vrow: usize,

@@ -1,40 +1,12 @@
-//! The one key-hint line: the `<key> what it does` row a dialog paints along
-//! its bottom edge, a pane paints under its content, and the footer paints
-//! above the status line.
-//!
-//! The shape is `key badge` + ` ` + `description` segments separated by two
-//! spaces, with `<a>/<b> description` for two keys that do the same thing. A
-//! dialog's line starts with one space so it clears the corner of the frame it
-//! sits on. Three rules are structural here:
-//!
-//! * **A segment whose key has no honest label is dropped, not blanked.** Every
-//!   binding is user-configurable, so a lookup can legitimately come back
-//!   empty, and a dialog with a text field additionally has to skip any key the
-//!   field swallows (see `keybindings::text_field_owns_key` and
-//!   `RuntimeBindings::label_for_text_field_dialog`). Naming a key that types a
-//!   character is worse than naming none.
-//! * **A label is never hardcoded.** [`Hint::key`] and [`Hint::keys`] take
-//!   labels the caller resolved through the bindings. [`Hint::fixed`] is for a
-//!   key the surface handles WITHOUT a binding (a text-input context's literal
-//!   Enter, Tab or Escape, a mouse gesture), which is therefore named as it is;
-//!   [`Hint::plain`] is prose with no badge, for Space acting on the focused
-//!   control.
-//! * **A badge sits on the surface it is painted over.** It carries no
-//!   background of its own, so the same line reads right on a dialog, a pane
-//!   and the footer bar in every theme.
-//!
-//! [`HintTone`] picks the colors: a dialog or bar speaks in the full hint
-//! colors, a pane's hint row under live content in the dimmed ones.
-//!
-//! Pure: takes a [`Theme`], returns spans, touches no `App` state.
+//! The one key-hint line: the `<key> what it does` row a dialog, a pane or the
+//! footer paints. Labels come from the bindings, an empty one drops its segment,
+//! and a badge carries no background so it sits on whatever surface it is over.
 
 use std::borrow::Cow;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-// The mark of a cut and the column measure are the shared ones every other cut
-// in the terminal UI uses.
 use crate::app::components::ellipsis::ELLIPSIS;
 use crate::app::components::wrap_lines::display_width;
 use crate::theme::Theme;
@@ -75,9 +47,8 @@ enum Segment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hint {
     segment: Segment,
-    /// A pinned segment is the last to go when the line is too long for its
-    /// space: the way out of the surface (close, cancel, minimize) is pinned,
-    /// so a narrow window loses the conveniences and keeps the exit.
+    /// A pinned segment is the last to go when the line is too long: the way out
+    /// of the surface is pinned, so a narrow window keeps the exit.
     pinned: bool,
 }
 
@@ -89,9 +60,8 @@ impl Hint {
         }
     }
 
-    /// A bound key and its description. `key` is whatever the bindings
-    /// returned; pass the empty string (or use [`Hint::maybe_key`]) when there
-    /// is none and the segment should vanish.
+    /// A bound key and its description; pass the empty string (or use
+    /// [`Hint::maybe_key`]) when there is none and the segment should vanish.
     pub(crate) fn key(key: impl Into<String>, desc: impl Into<Cow<'static, str>>) -> Self {
         Self::new(Segment::Key {
             key: key.into(),
@@ -119,9 +89,8 @@ impl Hint {
         })
     }
 
-    /// A key the surface handles without a binding (a text-input context's
-    /// literal key, a mouse gesture), named as it is because no rebind can
-    /// change it. Never for a key that has a binding.
+    /// A key the surface handles without a binding (a literal key, a mouse
+    /// gesture), so no rebind can change it.
     pub(crate) fn fixed(key: &'static str, desc: impl Into<Cow<'static, str>>) -> Self {
         Self::key(key, desc)
     }
@@ -217,13 +186,8 @@ pub(crate) struct FittedHints {
     pub(crate) shown: usize,
 }
 
-/// The segments that fit in `width` display columns, in their order.
-///
-/// When the whole line does not fit, segments leave from the right, unpinned
-/// ones first, so what goes is the conveniences in the middle and what stays is
-/// the first segments and the way out. Where segments were left out the line
-/// carries a `…` of its own, joined like any other segment, so a cut line says
-/// so rather than reading as complete. Nothing is ever cut through the middle.
+/// The segments that fit in `width` display columns, in their order: unpinned
+/// segments leave from the right, and a `…` marks where they were.
 pub(crate) fn fitted_hint_spans(
     theme: &Theme,
     tone: HintTone,
@@ -294,9 +258,8 @@ pub(crate) fn modal_hint_line(theme: &Theme, hints: &[Hint], width: u16) -> Line
     Line::from(spans)
 }
 
-/// A hint row of its own in `width` columns (under a pane's content, or on
-/// a dialog's own hint row rather than its frame): the segments that fit,
-/// flush left, in `tone`.
+/// A hint row of its own in `width` columns: the segments that fit, flush left,
+/// in `tone`.
 pub(crate) fn hint_line(
     theme: &Theme,
     tone: HintTone,
@@ -311,10 +274,8 @@ pub(crate) fn pane_hint_line(theme: &Theme, hints: &[Hint], width: u16) -> Line<
     hint_line(theme, HintTone::Pane, hints, width)
 }
 
-/// A hint row that opens with a sentence of its own (how far the view is
-/// scrolled back, why keys are not reaching the child), set off from the
-/// segments by the same separator that joins them. The sentence is kept whole;
-/// the segments fit in what is left of `width`.
+/// A hint row that opens with a sentence of its own, set off by the separator
+/// from the segments that fit in what is left of `width`.
 pub(crate) fn hint_line_after(
     theme: &Theme,
     tone: HintTone,
@@ -408,9 +369,8 @@ mod tests {
         assert_ne!(text_of(&badged), text_of(&plain));
     }
 
-    /// The rename-agent footer, rebuilt from the parts, still reads the way it
-    /// reads today, including the case where the focus key is swallowed by the
-    /// name field and the segment has to disappear.
+    /// The rename-agent footer, rebuilt from the parts, still reads the same,
+    /// including the focus key swallowed by the name field.
     #[test]
     fn reproduces_the_rename_agent_footer_in_both_states() {
         let theme = theme();

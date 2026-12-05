@@ -1,5 +1,4 @@
-//! Signing in, using dux while signed in, signing out, and being turned away:
-//! journeys 1, 2, 3 and 11 of the login plan.
+//! Signing in, using dux while signed in, signing out, and being turned away.
 
 use std::time::Duration;
 
@@ -251,7 +250,7 @@ async fn journey_02_signed_in_person_adds_a_project_and_talks_to_an_agent() {
 ///
 /// Action: from the network, sign in with a wrong password five times (waiting
 /// out any `Retry-After` the slow-down asks for); read the config file; try the
-/// RIGHT password, a protected request and the events socket; remove the address
+/// right password, a protected request and the events socket; remove the address
 /// from `blocked_addresses` by hand and send dux `SIGUSR1`, as the refusal says
 /// to; sign in again. Then, from this machine, fail more times than the limit
 /// and sign in with the right password.

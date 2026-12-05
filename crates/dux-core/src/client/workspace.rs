@@ -26,10 +26,6 @@ use crate::pr_reference::TypedReference;
 use crate::prose::Prose;
 use crate::status_text::ReviewCopyOutlook;
 
-// ---------------------------------------------------------------------------
-// What the API answers
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, Deserialize)]
 struct Project {
     id: String,
@@ -128,10 +124,8 @@ impl Pr {
         format!("#{} {} {}", self.number, self.state, self.url)
     }
 
-    /// One entry of `dux agents show`'s lists: its name, state, where it
-    /// comes from (its branch when dux found it, else `attached`) and its
-    /// link. An attached pull request's head branch is not where dux found
-    /// it, so it reads `attached` as it does on the web and in the terminal.
+    /// One entry of `dux agents show`'s lists: name, state, source and link; an attached pull
+    /// request reads `attached`, not its head branch, as on the web and in the terminal.
     fn list_line(&self) -> String {
         let from = self
             .branch()
@@ -425,10 +419,6 @@ fn yes_or_blank(value: Option<&Value>) -> String {
     let flag = value.and_then(Value::as_bool).unwrap_or(false);
     if flag { "yes" } else { "" }.to_string()
 }
-
-// ---------------------------------------------------------------------------
-// Reads
-// ---------------------------------------------------------------------------
 
 /// `dux projects ls`.
 ///
@@ -772,10 +762,8 @@ pub fn tabs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, Cli
     ))
 }
 
-/// The pull request of `agent` that `query` names, read the way an attach
-/// reads it: its URL (a link copied from any of its pages, host and
-/// repository without regard to case), `owner/repo#n` (on any host), or `#n`
-/// / `n` (the number in any repository). Hidden ones count.
+/// The pull request of `agent` that `query` names, as an attach reads it: a URL, `owner/repo#n`
+/// (any host), or `#n` / `n` (any repository). Hidden ones count.
 fn find_pr<'a>(agent: &'a Agent, query: &str) -> Result<&'a Pr, CliError> {
     let every = agent.prs.iter().chain(&agent.prs_hidden);
     let named = crate::pr_reference::parse_typed_reference(query).ok();
@@ -903,9 +891,8 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
     Ok(out)
 }
 
-/// `dux agents prs branches <a>`: every branch the agent's worktree has been
-/// on, the one checked out now first and the rest newest first, with its pull
-/// requests, then the pull requests that are on none of them.
+/// `dux agents prs branches <a>`: every branch the agent's worktree has been on, current first
+/// and the rest newest first, with its pull requests; then the pull requests on none of them.
 ///
 /// # Errors
 ///
@@ -1089,10 +1076,6 @@ pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
     ))
 }
 
-// ---------------------------------------------------------------------------
-// Changes
-// ---------------------------------------------------------------------------
-
 /// What a change does when another device drives what it would change or
 /// end, or lost its connection while driving it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1186,10 +1169,8 @@ const CREATE_RETRY_PAUSE: Duration = Duration::from_millis(500);
 /// Send a planned change and, unless `wait` is `None`, wait for its outcome. A finished change
 /// prints its sentence, each part, then the ids it created, last; with no wait, the operation's id.
 ///
-/// A create refused only because another create is running waits for that one to
-/// finish, sends once more, and says so on stderr. That waiting and the new create's own
-/// wait share the one `wait`, and no create is started once it has run out. With no wait the
-/// create is refused as any other change is.
+/// A create refused only because another create is running waits for that one and is sent again,
+/// all within the one `wait`, saying so on stderr; with no wait it is refused like any other change.
 ///
 /// # Errors
 ///
@@ -1316,11 +1297,8 @@ pub fn projects_add(
 
 /// `dux projects rm <p>`.
 ///
-/// Deleting the worktrees first reads, for each of the project's agents, how
-/// many files in its worktree are not committed, and says it before the
-/// question in the agent delete dialogs' words, one line per worktree that has
-/// any (or that dux could not look in). The count is read on its own, with no
-/// branch read, and a failed one is said rather than stopping the removal.
+/// With the worktrees deleted, each agent's uncommitted files are noted before the question, in
+/// the agent delete dialogs' words; a count that fails is noted, not a reason to stop the removal.
 ///
 /// # Errors
 ///
@@ -1393,9 +1371,8 @@ pub enum NewAgent {
         /// Whether a review copy is agreed to.
         review_copy: ReviewCopy,
     },
-    /// From a pull request named by its address or `owner/repo#123`, in
-    /// whichever project has its repository, or in a new one cloned (or added
-    /// from the existing checkout at `path`) when none does.
+    /// From a pull request named by address or `owner/repo#123`, in the project that has its
+    /// repository, or in a new one cloned (or added from the checkout at `path`) when none does.
     PullRequestAnywhere {
         /// The pull request's address or `owner/repo#123`.
         reference: String,
@@ -1637,9 +1614,8 @@ fn post_for_answer<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// `dux agents add --from-pr <reference>` with no project: the project that
-/// has the repository, or the clone (or the add of an existing checkout) that
-/// makes one.
+/// `dux agents add --from-pr <reference>` with no project: the project that has the repository,
+/// or the clone (or add of an existing checkout) that makes one.
 fn pull_request_anywhere(
     client: &Client,
     reference: &str,
@@ -1752,10 +1728,6 @@ fn pull_request_anywhere(
 
 /// What the server makes of `folder` as the destination of a clone for
 /// `offer`: free, or already a checkout of the repository.
-///
-/// # Errors
-///
-/// Fails when the server refuses the folder or cannot be asked.
 fn check_clone_folder(
     client: &Client,
     offer: &CloneOffer,
@@ -1774,13 +1746,8 @@ fn check_clone_folder(
     post_for_answer(client, "/api/v1/pull-requests/clone-destination", &check)
 }
 
-/// Whether the agent named `typed` (the pull request's branch when empty) for
-/// `offer` needs a review copy in the folder as `checked`. A checkout's answer
-/// is worked out against that folder and replaces the offer's; both describe
-/// the agent only when it takes the branch's name. A name spelled like a copy
-/// of the branch is one whatever the branch holds. An add cannot tell whether
-/// a branch of that name already exists, which makes a copy unnecessary, so
-/// the server asks for that one.
+/// Whether the agent named `typed` (the branch's name when empty) needs a review copy. The offer's
+/// and the checkout's answers hold only for that name; an add under another leaves it to the server.
 fn clone_review_copy_outlook(
     offer: &CloneOffer,
     checked: &FolderCheck,
@@ -1804,9 +1771,6 @@ fn clone_review_copy_outlook(
     }
 }
 
-/// The question a clone (or an add of the checkout `checked` found) for
-/// `offer` asks, creating the agent `called` from the pull request
-/// `reference`.
 fn clone_question(
     offer: &CloneOffer,
     checked: &FolderCheck,
@@ -1845,10 +1809,6 @@ struct ProjectAsk<'a> {
 
 /// [`pull_request_anywhere`] for the one `project` that has `repository`: the
 /// agent is created there, and a `--path` to any other folder is refused.
-///
-/// # Errors
-///
-/// Fails when `--path` names a folder other than the project's own.
 fn plan_in_project(
     client: &Client,
     project: &ResolvedProject,
@@ -1863,9 +1823,8 @@ fn plan_in_project(
         called,
         cwd,
     } = ask;
-    // Running the command again with the folder the first run used is
-    // how a review copy asked about afterwards is agreed to, so the
-    // project's own folder is not a different folder.
+    // Rerunning with the folder the first run used is how a review copy is agreed to afterwards,
+    // so the project's own folder is not a different folder.
     let own_folder = path.is_some_and(|path| {
         let Ok(typed) = output::path_for_target(path, client.remote_name(), cwd) else {
             return false;
@@ -1903,9 +1862,8 @@ fn plan_in_project(
     ))
 }
 
-/// The refusal when no project has `repository` and the server offers no clone:
-/// why dux could not check every project (`uninspected_summary`), and why it
-/// could not offer a clone (`clone_unavailable`).
+/// The refusal when no project has `repository` and the server offers no clone, with the reasons
+/// it could not check every project and could not offer one.
 fn no_project_refusal(
     uninspected_summary: Option<&str>,
     clone_unavailable: Option<&str>,
@@ -1936,11 +1894,6 @@ fn no_project_refusal(
 
 /// The folder a clone for `offer` goes into: the one `path` names, or one
 /// named after the repository in the folder the server browses from.
-///
-/// # Errors
-///
-/// Fails when `path` cannot be resolved for the target, or the server cannot
-/// be asked.
 fn clone_folder(
     client: &Client,
     offer: &CloneOffer,
@@ -1973,13 +1926,8 @@ fn clone_folder(
     })
 }
 
-/// Refuse a pull request whose agent needs a review copy that `review_copy`
-/// does not agree to, or that no free name can be given to; an agreed copy's
-/// warning joins `notices`. `refusal_ending` ends each refusal.
-///
-/// # Errors
-///
-/// Fails in either refused case.
+/// Refuse a pull request whose agent needs a review copy not agreed to, or one no free name fits;
+/// an agreed copy's warning joins `notices`, and `refusal_ending` ends each refusal.
 fn refuse_or_note_review_copy(
     outlook: ReviewCopyOutlook,
     review_copy: ReviewCopy,
@@ -2149,10 +2097,8 @@ fn uncommitted_answer(
     })
 }
 
-/// How many files in `agent`'s worktree are not committed, read from the
-/// running dux without reading or recording any branch. A refused read is
-/// the reason dux could not look, never a reason to stop: the caller only
-/// says it before asking.
+/// How many files in `agent`'s worktree are not committed, without reading or recording any branch;
+/// a refused read comes back as the reason dux could not look, not as an error.
 fn read_uncommitted_files(
     client: &Client,
     agent: &Agent,
@@ -2253,20 +2199,16 @@ fn not_offered() -> crate::branch_history::BoxWire {
     }
 }
 
-/// Both boxes' answers for a delete that deletes a branch, exactly as the
-/// dialogs would send them: each box the flags named, ticked or not as they
-/// say, and each box they did not name at the default the dialogs show. The
-/// question gains what becomes of every branch, and the notice what deleting
-/// them loses.
+/// Both boxes' answers for a delete that deletes a branch, as the dialogs would send them (a box
+/// no flag named at its default), with the question and notice that say what becomes of each branch.
 struct BranchAnswersPlan {
     answers: crate::branch_history::BranchAnswersWire,
     question: String,
     notice: Option<String>,
 }
 
-/// What deleting the branches the two answers tick loses, as the line before
-/// the question, using the count for exactly that tick combination; `None`
-/// when they tick nothing or deleting them loses no commit.
+/// What deleting the branches the two answers tick loses, as the line before the question, from the
+/// count for exactly that tick combination; `None` when nothing is ticked or no commit is lost.
 fn loss_note(
     offer: &BranchOfferReply,
     current: &crate::branch_history::BoxWire,
@@ -2291,14 +2233,8 @@ fn loss_note(
     crate::delete_agent_prose::branch_loss_prose(&deleted, &lost).map(|prose| prose.plain())
 }
 
-/// Which boxes git could not count (`[first, second]`). Such a box cannot be
-/// answered, so, as in the dialogs, it keeps its branches and `notes` gains
-/// the dialogs' sentence for it.
-///
-/// # Errors
-///
-/// That sentence, when a flag asked to delete such a box's branches, rather
-/// than deleting on an unknown count.
+/// Which boxes git could not count (`[first, second]`). Each keeps its branches and `notes` gains the
+/// dialogs' sentence for it; a flag asking to delete such a box's branches is refused with it.
 fn uncounted_answers(
     offer: &BranchOfferReply,
     delete_branch: Option<bool>,
@@ -2422,26 +2358,12 @@ fn plan_branch_answers(
     })
 }
 
-/// `dux agents rm <a>`. `delete_branch` answers for the branch the worktree
-/// is on and `delete_other_branches` for every other branch it has been on, as
-/// the delete dialogs' two boxes do.
+/// `dux agents rm <a>`. `delete_branch` answers for the branch the worktree is on, and
+/// `delete_other_branches` for every other it has been on, as the delete dialogs' two boxes do.
 ///
-/// Any branch flag makes the command read the branches from the running dux
-/// first and answer BOTH boxes as the dialogs would, the box no flag named at
-/// its default, so the question names every branch that goes and every branch
-/// that stays, and the line before it, there only when deleting them loses
-/// any commit, says how many. A
-/// standalone agent has no branch of its own, and a worktree that stays keeps
-/// every branch, so neither reads anything. With no flag
-/// at all, only the branch dux made for the agent goes, and only while dux can
-/// prove it.
-///
-/// Deleting a managed agent's worktree also reads how many of its files are
-/// not committed, which the folder takes with it, and says so before the
-/// question in the dialogs' words. The count comes from the running dux,
-/// since the worktree may be on another machine. With no branch flag it is
-/// read on its own, so the command still reads no branch and counts no
-/// commit; with one it rides the branch read.
+/// A branch flag on a managed agent whose worktree goes answers both boxes as the dialogs would, the
+/// unnamed one at its default. Without one the server decides: only a branch dux made goes, and only
+/// while it can prove it. A deleted worktree's uncommitted files are noted before the question.
 ///
 /// # Errors
 ///
@@ -2473,10 +2395,8 @@ pub fn agents_rm(
     let flagged = delete_branch.is_some() || delete_other_branches.is_some();
     let managed = matches!(agent.workspace, Workspace::Managed { .. });
     if !flagged || !managed || !delete_worktree {
-        // The older single answer, exactly as before the boxes: with no flag
-        // the server decides, a standalone agent has no branch of its own, and
-        // a worktree that stays keeps every branch, as the dialogs offer no
-        // box for it.
+        // Single answer, no branch read: with no flag the server decides, a standalone agent has no
+        // branch of its own, and a worktree that stays keeps every branch (the dialogs offer no box).
         let answer = match (delete_branch, delete_other_branches) {
             (Some(true), _) | (_, Some(true)) => Some(true),
             (Some(false), _) | (_, Some(false)) => Some(false),
@@ -2492,9 +2412,8 @@ pub fn agents_rm(
         }
         let mut planned = Planned::new(question, Method::Delete, path, None).forced(if_attached);
         if managed && delete_worktree {
-            // Only the file count is wanted here, and it is read on its own:
-            // the branch offer would also record the branches the agent was
-            // on, changing what the delete that follows says about them.
+            // Read the file count alone: the branch offer also records the branches the agent was
+            // on, which would change what the delete that follows says about them.
             let files = read_uncommitted_files(client, &agent);
             planned.notice = uncommitted_note(&agent.name(), &files);
         }
@@ -2516,9 +2435,8 @@ pub fn agents_rm(
     Ok(planned)
 }
 
-/// What the delete question says about a standalone agent's folder, as the
-/// server will decide it: an answer when one was given, else who made the
-/// folder. Nothing for an agent in a worktree.
+/// What the delete question says about a standalone agent's folder, as the server will decide it:
+/// the answer given, else who made the folder. Nothing for an agent in a worktree.
 fn folder_clause(workspace: &Workspace, delete_folder: Option<bool>) -> String {
     let Workspace::Folder {
         folder_label,
@@ -2722,9 +2640,8 @@ pub fn prs_attach(client: &Client, query: &str, reference: &str) -> Result<Plann
     ))
 }
 
-/// The agent `query` names, refused before anything is asked when it is a
-/// standalone one, which has no pull requests, in the sentence the dux
-/// itself refuses with.
+/// The agent `query` names, refused before anything is asked when it is a standalone one (no pull
+/// requests), in the sentence the dux itself refuses with.
 fn pr_agent(client: &Client, query: &str) -> Result<Agent, CliError> {
     let agent = find_agent(client, query)?;
     match agent.workspace {
@@ -2761,9 +2678,8 @@ fn pr_change(agent: &Agent, pr: &Pr, question: String, route: &str) -> Planned {
     )
 }
 
-/// `dux agents prs detach <a> <ref>`. One dux only found has nothing to
-/// detach, so it is refused before anything is asked, naming the verb that
-/// does what the user wants.
+/// `dux agents prs detach <a> <ref>`. One dux only found is refused before anything is asked,
+/// naming the verb that does what the user wants.
 ///
 /// # Errors
 ///
@@ -4271,6 +4187,9 @@ mod pull_request_tests {
         pr
     }
 
+    /// Agent `store-tab-rows` in octo/hello, in manual order: #418 found on
+    /// its own branch, acme/infra#77 attached, acme/api#77 attached, #415
+    /// found on a branch it was on before and attached too; #402 hidden.
     fn agents() -> String {
         let shown = [
             pr(418, "octo/hello", "open", Some("store-tab-rows"), "found"),
@@ -4322,10 +4241,6 @@ mod pull_request_tests {
         ],
         "on_no_listed_branch":[{"host":"github.com","owner_repo":"acme/infra","number":77},{"host":"github.com","owner_repo":"acme/api","number":77}]}"#;
 
-    /// Agent `store-tab-rows` in octo/hello, in manual order: #418 found on
-    /// its own branch, acme/infra#77 attached, acme/api#77 attached, #415
-    /// found on a branch it was on before and attached too; #402 hidden.
-    ///
     /// A stand-in dux holding [`agents`], answering what `answer` says for
     /// every other request.
     struct Dux {

@@ -27,9 +27,8 @@ fn get(paths: &DuxPaths, path: &str) -> String {
     )
 }
 
-/// A provider or macro name that breaks its map's naming rule may be a
-/// token pasted in the wrong place, so it is never printed, only placed by
-/// its line. `get` of the table that holds it prints it anyway, on stdout.
+/// A provider or macro name that breaks its map's naming rule may be a token
+/// pasted in the wrong place, so it is never printed, only placed by its line.
 #[test]
 fn get_of_a_table_never_prints_a_name_that_breaks_its_rule() {
     for (body, path) in [

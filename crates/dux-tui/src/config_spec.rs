@@ -1,7 +1,5 @@
 //! What `dux config` accepts, described for clap so its help and the
-//! command-line reference page print it, while the parser in [`crate::cli`]
-//! and [`crate::config_cli`] stays hand-written: `dux config` owns every
-//! message and exit code of its command, and every word after it.
+//! command-line reference page print it; the parser stays hand-written.
 
 use clap::{CommandFactory as _, Parser, Subcommand};
 
@@ -25,8 +23,7 @@ pub(crate) fn config_flags(subcommand: &str) -> &'static [&'static str] {
 }
 
 /// Whether `args` carry `flag`, one of the flags `subcommand` takes in
-/// [`CONFIG_FLAGS`]. Reading every boolean flag through the table means a flag
-/// renamed there cannot leave a literal in the parser that never matches.
+/// [`CONFIG_FLAGS`].
 pub(crate) fn has_flag(subcommand: &str, args: &[String], flag: &str) -> bool {
     assert!(
         config_flags(subcommand).contains(&flag),

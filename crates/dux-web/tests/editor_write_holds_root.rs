@@ -110,11 +110,9 @@ async fn a_terminal_editor_cannot_write_into_a_worktree_being_removed() {
     let tid = body["terminal_id"].as_str().unwrap().to_string();
     let prefix = format!("http://{addr}/api/v1/projects/p1/terminals/{tid}/files");
 
-    // The agent's worktree is being removed: its delete has claimed it.
     let _removal = ops.announce_removal(&worktree);
     assert!(ops.is_being_removed(&worktree));
 
-    // The agent's own editor is refused...
     let resp = client
         .post(format!("http://{addr}/api/v1/sessions/s1/files/write"))
         .json(&serde_json::json!({ "path": "own.txt", "content": "x" }))
@@ -123,7 +121,6 @@ async fn a_terminal_editor_cannot_write_into_a_worktree_being_removed() {
         .unwrap();
     assert_eq!(resp.status(), 409, "the agent's own editor is refused");
 
-    // ...and so is the same write through the project terminal's editor.
     let resp = client
         .post(format!("{prefix}/write"))
         .json(&serde_json::json!({ "path": ".worktrees/agent/new.txt", "content": "x" }))

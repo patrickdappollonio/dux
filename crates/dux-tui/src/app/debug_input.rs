@@ -1,10 +1,5 @@
-//! The input debugger's own reader and its log entries.
-//!
-//! While the debugger is open it reads the host's raw bytes itself, through a
-//! branch that never touches a pseudo-terminal, so it shows what the terminal
-//! really sent: a key crossterm would drop, the bytes behind every key, and a
-//! paste, a focus report or a mouse report for what it is. It needs no
-//! selected agent, live child or ownership, so it works from anywhere.
+//! The input debugger's own raw reader and its log entries: while it is open it
+//! reads the host's bytes itself, so it shows what the terminal really sent.
 
 use std::fmt::Write as _;
 use std::os::fd::BorrowedFd;
@@ -30,18 +25,15 @@ use crate::theme::Theme;
 /// How the time at the start of a row is written.
 const DEBUG_TIME_FORMAT: &str = "%H:%M:%S%.3f";
 
-/// The blank that stands where a key row has its time, opening the row under
-/// it that holds that key's bytes. Exactly as wide as a time written with
+/// The blank that stands where a key row has its time, exactly as wide as
 /// [`DEBUG_TIME_FORMAT`], so the columns line up.
 const BYTES_ROW_GUTTER: &str = "            ";
 
 /// How wide the column naming what a row is ("Key", "Bytes", "Mouse") is.
 const WHAT_COLUMN_WIDTH: usize = 6;
 
-/// How wide a key row's label column is at least: 26 cells is the hex of a
-/// 9-byte key (two digits and a space per byte, less the last space), so
-/// ordinary keys line up across entries. An entry whose label or hex is
-/// wider widens both of its rows together.
+/// The key row's label column at least: 26 cells is the hex of a 9-byte key, so
+/// ordinary keys line up; a wider label or hex widens both rows of the entry.
 pub(super) const LABEL_COLUMN_WIDTH: usize = 26;
 
 /// What the bytes row says for a key crossterm decoded before the debugger
@@ -60,9 +52,8 @@ struct DebugPaste {
     last: Instant,
 }
 
-/// The input debugger's raw reader: its own sequence splitter and the paste it
-/// is counting, kept apart from the forwarding path's so an unfinished paste
-/// or sequence never leaks from one to the other.
+/// The input debugger's raw reader: its own splitter and paste, kept apart from
+/// the forwarding path's so neither leaks into the other.
 #[derive(Debug, Default)]
 pub(crate) struct DebugRawInput {
     parser: crate::raw_input::RawInputParser,
@@ -85,16 +76,9 @@ impl DebugRawInput {
         partial
     }
 
-    /// Split `bytes` into sequences. Empty input means the Escape ambiguity
-    /// timed out: a lone Escape, `ESC ]`, `ESC [` or `ESC O` held back is
-    /// released as its own sequence, so the debugger can show Alt-[ and
-    /// Alt-Shift-O. Two bare
-    /// Escapes are one Alt-Esc, as a classic terminal sends it, when they
-    /// arrive together with something after them or the timeout passes behind
-    /// them; a second Escape that ends a read is held with the first, because
-    /// it may start the next key. Inside a bracketed paste nothing is
-    /// released: what is held is most likely the start of the end marker, and
-    /// the paste's own quiet timeout settles it otherwise.
+    /// Split `bytes` into sequences: empty input releases a lone Escape or
+    /// introducer after the ambiguity timeout, two Escapes become Alt-Esc, and
+    /// inside a bracketed paste nothing is released.
     fn split(&mut self, bytes: &[u8]) -> Vec<ParsedSequence> {
         let mut sequences = self.parser.feed_sequences(bytes);
         if bytes.is_empty() && !self.parser.in_bracket_paste() {
@@ -206,9 +190,8 @@ fn hex(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// `\u{..}` for a character that would draw as nothing: a control character
-/// (C0, Delete or C1), a format character such as a direction override, or a
-/// zero-width one. `None` for a character that draws as itself.
+/// `\u{..}` for a character that draws as nothing (a control, format or
+/// zero-width character), `None` for a character that draws as itself.
 fn escape_invisible(ch: char) -> Option<String> {
     let invisible = ch.is_control() || display_width(ch.encode_utf8(&mut [0; 4])) == 0;
     invisible.then(|| format!("\\u{{{:x}}}", u32::from(ch)))
@@ -223,10 +206,8 @@ fn escape_label(label: &str) -> String {
         .collect()
 }
 
-/// `bytes` in caret notation, as `cat -v` shows a control byte: C0 and
-/// Delete in caret notation (`^[` for Escape, `^?` for Delete), and any
-/// other character [`escape_invisible`] names in `\u{..}`. Printable text
-/// stays itself, a byte that is not UTF-8 is shown as `\xNN`.
+/// `bytes` in caret notation, as `cat -v` shows them, with other invisible
+/// characters in `\u{..}` and a byte that is not UTF-8 as `\xNN`.
 fn caret(bytes: &[u8]) -> String {
     let mut out = String::new();
     for chunk in bytes.utf8_chunks() {
@@ -274,10 +255,8 @@ fn key_details(key: &KeyEvent) -> String {
     details.join(", ")
 }
 
-/// The extra sentence for a sequence dux cannot read, when it says something
-/// a person can act on: xterm's modifyOtherKeys format (`CSI 27 ; m ; code
-/// ~`), which tmux sends unless told otherwise. It names tmux as the sender
-/// only when this run verified it runs inside tmux.
+/// The extra sentence for xterm's modifyOtherKeys format (`CSI 27 ; m ; code ~`),
+/// which tmux sends unless told otherwise; tmux is named only when verified.
 fn undecodable_hint(seq: &[u8], host: Host) -> Option<&'static str> {
     if !(seq.starts_with(b"\x1b[27;") && seq.ends_with(b"~")) {
         return None;
@@ -295,9 +274,8 @@ fn undecodable_hint(seq: &[u8], host: Host) -> Option<&'static str> {
 }
 
 impl App {
-    /// One poll of the input debugger's own reader, run instead of either
-    /// input path while it is open. The first poll reads what the other
-    /// readers left first, and nothing more if that closes the debugger.
+    /// One poll of the debugger's own reader, run instead of either input path
+    /// while it is open; the first poll reads what the reader left unread first.
     pub(super) fn poll_debug_raw_input(&mut self, fd: BorrowedFd<'_>) -> Result<bool> {
         if !self.debug_raw_input.reading {
             self.debug_raw_input = DebugRawInput {
@@ -358,9 +336,8 @@ impl App {
         self.debug_raw_input = DebugRawInput::default();
     }
 
-    /// End the debugger's reader when something other than a key it read
-    /// closed the debugger: the start of a key it holds is dropped, and the
-    /// rest of a paste it is counting is dropped as it arrives.
+    /// End the debugger's reader when something other than a key it read closed
+    /// it: a held key start and the rest of a paste are dropped.
     pub(super) fn end_debug_raw_input_cut_off(&mut self) {
         if !self.debug_raw_input.reading {
             return;
@@ -375,11 +352,8 @@ impl App {
         self.debug_raw_input = DebugRawInput::default();
     }
 
-    /// Run on every idle poll and after every drain: finish a paste whose end
-    /// marker has not come for [`UNFINISHED_PASTE_WAIT`], then wait out the
-    /// Escape ambiguity the way the forwarding poll does and resolve a lone
-    /// Escape, a pair of them, or a lone `ESC [` or `ESC O` into the debugger.
-    /// Returns whether the app should exit.
+    /// Finish a paste whose end never came, then resolve a pending lone Escape, a
+    /// pair, or an introducer into the debugger; returns whether the app should exit.
     fn resolve_pending_debug_esc(
         &mut self,
         fd: BorrowedFd<'_>,
@@ -409,10 +383,8 @@ impl App {
         Ok(self.record_debug_input_bytes(&[]))
     }
 
-    /// Finish a paste that has gone [`UNFINISHED_PASTE_WAIT`] without a byte,
-    /// with whatever the reader still holds as part of it, and log it as a
-    /// paste whose end never came. `None` when no paste has waited that long;
-    /// otherwise whether the app should exit.
+    /// Finish a paste that has waited [`UNFINISHED_PASTE_WAIT`] and log it as one
+    /// whose end never came; `None` when no paste has waited that long.
     fn expire_unfinished_debug_paste(&mut self) -> Option<bool> {
         let mut paste = self
             .debug_raw_input
@@ -424,10 +396,8 @@ impl App {
         Some(self.finish_debug_paste(paste.len, PasteEnd::Abandoned))
     }
 
-    /// Split raw input into sequences with the debugger's own splitter and
-    /// hand each one to the open paste or the debugger. Once a sequence closes
-    /// the debugger, every byte after it is left unread for the next reader,
-    /// and this reader ends. Returns whether the app should exit.
+    /// Split raw input with the debugger's own splitter and hand each sequence to
+    /// the open paste or the debugger; bytes after a closing sequence go back unread.
     pub(super) fn record_debug_input_bytes(&mut self, bytes: &[u8]) -> bool {
         let sequences = self.debug_raw_input.split(bytes);
         let mut sequences = sequences.into_iter();
@@ -451,13 +421,8 @@ impl App {
         false
     }
 
-    /// Record one complete raw sequence while the debugger is open. A paste
-    /// start opens a paste to count; a mouse report does what a mouse event
-    /// does in the debugger (the wheel scrolls, a click is logged); a focus
-    /// report is logged and applied as the structured path applies it; a
-    /// device report is a reply to dux's own query and is ignored; an
-    /// unmodified Escape closes the debugger. Returns whether the app should
-    /// exit.
+    /// Record one raw sequence: a paste start opens a paste, a mouse or focus
+    /// report is applied, a device report is ignored, and an unmodified Escape closes.
     fn record_debug_sequence(&mut self, seq: &[u8]) -> bool {
         if seq == BRACKET_PASTE_START {
             self.open_debug_paste();
@@ -535,10 +500,8 @@ impl App {
         self.push_debug_rows(vec![row]);
     }
 
-    /// Log a key, or close the debugger on an unmodified Escape. The key came
-    /// through crossterm (`bytes` is `None`: the hand-over, or a key queued
-    /// before the debugger opened) or through the debugger's own reader,
-    /// which passes the bytes it came as.
+    /// Log a key, or close the debugger on an unmodified Escape; `bytes` is `None`
+    /// when crossterm decoded it before the reader saw the bytes.
     pub(super) fn record_debug_key(&mut self, key: KeyEvent, bytes: Option<&[u8]>) {
         if closes_input_debugger(&key) {
             self.close_input_debugger();
@@ -581,9 +544,8 @@ impl App {
         Line::from(spans)
     }
 
-    /// What fires when `key` is pressed, in each scope: nothing for a
-    /// release; for a key dux reads as another (Ctrl-`[` with extended keys
-    /// on is Esc), that key and what it fires.
+    /// What fires when `key` is pressed, in each scope; nothing on a release, and
+    /// a key dux reads as another is named with what it fires.
     fn debug_fired_text(&self, key: KeyEvent) -> String {
         let Some(acted) = crate::key_encode::acted_on_key(key, self.extended_keys) else {
             return "(none: no action fires on a release)".to_string();
@@ -608,9 +570,8 @@ impl App {
         }
     }
 
-    /// The two rows of a key entry: the time, the label, what the label
-    /// leaves out and what fires when it is pressed in each scope, then the
-    /// bytes it came as.
+    /// The two rows of a key entry: the time, label, what the label leaves out and
+    /// what fires in each scope, then the bytes it came as.
     fn debug_key_rows(&self, key: KeyEvent, bytes: Option<&[u8]>) -> Vec<Line<'static>> {
         let label = escape_label(&key_label(key));
         let col = LABEL_COLUMN_WIDTH
@@ -678,11 +639,8 @@ fn key_label(key: KeyEvent) -> String {
     crate::keybindings::display_format().to_string(combination)
 }
 
-/// An unmodified Escape closes the debugger, so no binding can trap anyone in
-/// it; a modified one (Ctrl-Esc) is a key worth inspecting, a release is
-/// recorded like any other, and so is Ctrl-`[`, which dux reads as Esc
-/// elsewhere when extended keys are on (with them off it arrives as the
-/// Escape byte itself, and closes).
+/// An unmodified Escape closes the debugger, so no binding traps anyone in it; a
+/// modified Escape and a release are recorded as keys.
 fn closes_input_debugger(key: &KeyEvent) -> bool {
     key.code == KeyCode::Esc && key.modifiers.is_empty() && key.kind != KeyEventKind::Release
 }

@@ -26,7 +26,7 @@ struct PrSyncState {
     /// Whether pull-request work should be running at all. The poller reads it
     /// once per sleep slice; a `false` ends the loop.
     enabled: bool,
-    /// Whether a poller loop is live. Only ever true for ONE loop at a time.
+    /// Whether a poller loop is live; at most one is live at any time.
     poller_live: bool,
     /// How many poller threads have been started in this process.
     poller_starts: u64,
@@ -41,10 +41,8 @@ impl PrSyncControl {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Arm pull-request work, and claim the poller slot if it is free.
-    ///
-    /// Returns whether the caller must start a poller thread. `false` means one
-    /// is already live and has just been told to keep going; do not spawn.
+    /// Arms pull-request work and claims the poller slot. Returns whether the
+    /// caller must start a poller; on `false` a live one was told to keep going.
     #[must_use]
     pub fn arm(&self) -> bool {
         let mut state = self.lock();
@@ -57,15 +55,14 @@ impl PrSyncControl {
         true
     }
 
-    /// Disarm pull-request work. A live poller ends its loop on its next slice
-    /// and releases the slot there, not here, so a re-arm inside that window is
-    /// handed the still-running poller rather than a new one.
+    /// Disarms pull-request work. A live poller ends its loop on its next slice
+    /// and releases the slot there, so a re-arm in that window reuses it.
     pub fn disarm(&self) {
         self.lock().enabled = false;
     }
 
-    /// The poller's own per-slice check. Returns `false` once, releasing the
-    /// slot in the same critical section, when the loop must end.
+    /// The poller's per-slice check. Returns `false` once, releasing the slot
+    /// in the same critical section, when the loop must end.
     pub(crate) fn poller_should_continue(&self) -> bool {
         let mut state = self.lock();
         if state.enabled {
@@ -75,9 +72,8 @@ impl PrSyncControl {
         false
     }
 
-    /// Release the poller slot for a reason that is not a disarm: the event
-    /// receiver was dropped, or the thread never started. A slot left claimed
-    /// keeps pull-request polling dead for the rest of the process.
+    /// Releases the poller slot when the loop ends without a disarm: the event
+    /// receiver was dropped, or the thread never started.
     pub(crate) fn poller_stopped(&self) {
         self.lock().poller_live = false;
     }
@@ -97,14 +93,12 @@ impl PrSyncControl {
         self.lock().poller_live
     }
 
-    /// How many poller threads have been started. Rising twice across one
-    /// enable means a second permanent poller was created.
+    /// How many poller threads have been started in this process.
     pub fn poller_starts(&self) -> u64 {
         self.lock().poller_starts
     }
 
-    /// How many one-shot refreshes have been dispatched. More than one per
-    /// enable means something acted on a stale armed status.
+    /// How many one-shot refreshes have been dispatched in this process.
     pub fn refresh_starts(&self) -> u64 {
         self.lock().refresh_starts
     }

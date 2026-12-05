@@ -30,10 +30,8 @@ module.exports = {
     await takeOver(page)
     await sleep(2500)
     await clearToasts(page)
-    // All three panes the caption names: the six rows on the left, a terminal
-    // with a session on it in the middle, and the state word that says the
-    // agent is working. This picture went out once with the pane still reading
-    // "Attaching…".
+    // All three panes the caption names: the sidebar rows, a terminal with a
+    // session, and the state word that says the agent is working.
     await expectNoCover(page)
     await expectPanePainted(page)
     await expectRows(page, SIDEBAR_ORDER)

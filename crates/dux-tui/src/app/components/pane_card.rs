@@ -1,28 +1,6 @@
-//! An in-pane empty state drawn as a card: a titled border ring, a comfortable
-//! measure capped by the pane, one column of padding inside the ring, blocks
-//! separated by one blank row, and an optional button on the bottom edge.
-//!
-//! It is not a modal: no [`crate::app::PromptState`], no entry in the modal
-//! registry, and no rect in the click-outside dismissal engine, so pane and tab
-//! navigation keep working over it. For the same reason it is filled with the
-//! pane-card surface (`Theme::pane_card_bg`, the pane's own background unless a
-//! theme sets it), never the modal one: it shares a dialog's ring and title, not
-//! its fill.
-//!
-//! Degradation, as the pane shrinks, in order:
-//!
-//! - Blocks by the caller's own rank, highest first; only the caller knows which
-//!   of its sentences is the point of the card.
-//! - Then the border ring, then the last ranked block.
-//! - The button last, and only when it cannot be drawn whole, because it is the
-//!   way out. A card down to its button alone takes the ring back.
-//! - A pane too narrow for the button at any measure gives up the button rather
-//!   than the whole card.
-//! - One block left, no button behind it, still not fitting: truncated to the
-//!   rows there are rather than dropped.
-//!
-//! Blocks are measured per candidate width rather than once, because giving up
-//! the ring widens the content.
+//! An in-pane empty state drawn as a card: a titled ring, a comfortable measure
+//! capped by the pane, and a button on the bottom edge. It is not a modal, so
+//! navigation keeps working, and it sheds by the caller's rank, then its ring.
 
 use ratatui::layout::{Alignment, Rect};
 
@@ -59,9 +37,7 @@ pub(crate) enum CardContent {
         lines: Vec<String>,
         align: Alignment,
     },
-    /// "Press <key> to <verb>." The key text is looked up by the caller through
-    /// the bindings, never spelled literally, because every binding is
-    /// rebindable.
+    /// "Press <key> to <verb>." The caller looks the key up through the bindings.
     KeyHint {
         before: String,
         key: String,
@@ -89,12 +65,11 @@ pub(crate) const MIN_INNER: u16 = 12;
 /// One block, as the pure planner sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CardBlockPlan {
-    /// The highest rank is dropped first. Supplied by the caller, because only
-    /// the caller knows which of its own sentences is the point of the card.
-    /// Ties drop the later block first, so the reading order of what survives is
-    /// unchanged.
+    /// The highest rank is dropped first, supplied by the caller; ties drop the
+    /// later block, so the reading order of what survives is unchanged.
     pub rank: u16,
-    /// A button is never dropped and sits on the card's bottom edge.
+    /// A button sits on the card's bottom edge; it is dropped only when the pane
+    /// cannot paint it whole.
     pub is_button: bool,
 }
 
@@ -117,9 +92,8 @@ pub(crate) struct CardPlan {
     pub ring: Option<Rect>,
     /// The surviving blocks, in the caller's order, top to bottom.
     pub blocks: Vec<PlacedBlock>,
-    /// The width every surviving block was measured and laid out at. The caller
-    /// wraps at this width to paint it, and it is NOT knowable in advance:
-    /// giving up the ring widens it.
+    /// The width every surviving block was measured at; the caller wraps at this
+    /// width, and giving up the ring widens it.
     pub content_width: u16,
 }
 
@@ -128,24 +102,9 @@ fn bare_content_width(area: Rect) -> u16 {
     area.width.saturating_sub(SIDE_PADDING * 2)
 }
 
-/// Plan a card into `area`.
-///
-/// `button_width` is the width the caller's button paints at, or `None` for a
-/// card with no button. It decides the narrowest ring worth drawing and whether
-/// the button can be painted at all: `Button::render` does not clip, so a pane
-/// too narrow for the button drops it and keeps the words rather than painting a
-/// truncated label.
-///
-/// `measure` answers "how many rows does block `i` need at `width` columns". It
-/// is asked once per candidate width rather than once overall, because giving up
-/// the ring widens the content.
-///
-/// Precondition: a button, if present, is the last block and `button_width` is
-/// its painted width. The layout puts it on the card's bottom edge and the
-/// height arithmetic assumes it ends the stack, so a mid-list button would
-/// silently mis-size the card. Checked with a `debug_assert!`.
-///
-/// Returns `None` only when not even one row of one block fits.
+/// Plan a card into `area`, returning `None` only when not even one row fits.
+/// `button_width` is the painted button width or `None`; `measure` answers the rows
+/// block `i` needs at a width. Precondition: a button, if present, is the last block.
 pub(crate) fn plan_pane_card(
     area: Rect,
     preferred_inner: u16,
@@ -171,20 +130,15 @@ pub(crate) fn plan_pane_card(
     // width cannot hold is one no layout can hold: give it up and keep the words.
     let paintable_button = button_width.filter(|width| bare_w >= *width);
     let button_unpaintable = button_width.is_some() && paintable_button.is_none();
-    // The narrowest INNER measure worth a ring. The button's own width plus the
-    // padding it sits inside: forgetting the padding here is what let a button
-    // paint clipped inside a ring that looked wide enough.
+    // The narrowest inner measure worth a ring: the button's own width plus the
+    // padding it sits inside, so the ring cannot clip it.
     let min_inner = paintable_button
         .map_or(MIN_INNER, |width| width.saturating_add(SIDE_PADDING * 2))
         .max(MIN_INNER);
-    // WIDTH decides whether a ring is possible at all, exactly as the take-over
-    // card does: a pane too narrow to hold the measure plus two columns of
-    // border spends those two columns on content instead.
+    // A pane too narrow for the measure plus two border columns spends them on content.
     let ring_possible = area.width >= min_inner + 2;
-    // Clamped up to `min_inner`, never merely capped down to the pane: a caller
-    // whose comfortable measure is narrower than its own button would otherwise
-    // draw a ring the button does not fit in. Only meaningful when a ring is
-    // possible at all, which is exactly when the clamp's bounds are ordered.
+    // Clamped up to `min_inner` so a comfortable measure narrower than the button
+    // cannot draw a ring the button does not fit in.
     let ring_inner = if ring_possible {
         preferred_inner.clamp(min_inner, area.width.saturating_sub(2))
     } else {
@@ -205,9 +159,8 @@ pub(crate) fn plan_pane_card(
                 return Some(place(area, Some(ring_inner), &kept, blocks, &heights));
             }
         }
-        // The ring is given up only once every block ranked above the last one
-        // has gone; a button-only card takes it back above, since nothing is
-        // left for those columns to hold.
+        // The ring goes only after every block above the last; a button-only card
+        // takes it back, since nothing is left for those columns to hold.
         let extras = kept
             .iter()
             .filter(|index| !blocks[**index].is_button)
@@ -218,8 +171,7 @@ pub(crate) fn plan_pane_card(
                 return Some(place(area, None, &kept, blocks, &heights));
             }
         }
-        // Last resort, where the alternative is painting nothing: one block left,
-        // no button behind it, not fitting whole. Show its first rows.
+        // Last resort: one block left, no button, not fitting whole; show its first rows.
         if kept.len() == 1 && !blocks[kept[0]].is_button {
             let rows = area.height.saturating_sub(TOP_PADDING * 2).max(1);
             let y = area.y + (area.height.saturating_sub(rows)) / 2;
@@ -303,9 +255,8 @@ fn place(
     }
 }
 
-/// The rows a stack of blocks occupies, padding and gaps included. A block
-/// ending the card gets a blank row under it except a button, which sits on the
-/// bottom edge.
+/// The rows a stack of blocks occupies, padding and gaps included; a block ending
+/// the card gets a blank row under it except a button, which sits on the edge.
 fn stack_height(kept: &[usize], blocks: &[CardBlockPlan], heights: &[u16]) -> u16 {
     let bodies = heights
         .iter()
@@ -553,9 +504,8 @@ mod tests {
         assert!(plan.ring.is_some(), "two more columns buy the ring back");
     }
 
-    /// THE FLOOR. A lone block with no button behind it is cut to the rows it
-    /// has rather than dropped: a pane that paints nothing inside its own frame
-    /// tells the user nothing at all.
+    /// A lone block with no button behind it is cut to the rows it has rather than
+    /// dropped: a pane that paints nothing inside its frame tells the user nothing.
     #[test]
     fn a_lone_block_is_truncated_rather_than_dropped() {
         // Nine rows of content in a pane with five: too tall for the ring, too
@@ -592,10 +542,8 @@ mod tests {
         assert!(plan.blocks.iter().all(|b| !b.truncated));
     }
 
-    /// Blocks are re-measured at the BARE width when the ring is given up: a
-    /// sentence measured at the ring's narrower measure can look one row too
-    /// tall for the pane it is about to be laid out bare in, and would be dropped
-    /// and the frame painted empty.
+    /// Blocks are re-measured at the bare width when the ring goes, or a sentence
+    /// one row too tall for the pane would be dropped and the frame painted empty.
     #[test]
     fn giving_up_the_ring_re_measures_at_the_wider_bare_measure() {
         // Five rows at the ring's 26-column measure, four at the bare 28.
@@ -616,11 +564,8 @@ mod tests {
         );
     }
 
-    /// A button is never painted CLIPPED. `Button::render` does not clip, so a
-    /// layout one column too narrow produces a truncated label that looks like a
-    /// real control. The button is dropped instead, and the words it sat under
-    /// stay: a card with no button still says how to launch, and a card that
-    /// painted nothing said nothing at all.
+    /// A button is never painted clipped: `Button::render` does not clip, so a
+    /// layout one column too narrow drops it and keeps the words it sat under.
     #[test]
     fn a_pane_too_narrow_to_paint_the_button_whole_plans_the_card_without_it() {
         let blocks = [block(0, 2), button(3)];
@@ -653,9 +598,8 @@ mod tests {
         );
     }
 
-    /// The ring's minimum measure counts the padding the button sits inside.
-    /// Without that the ring path accepted a pane exactly two columns too narrow
-    /// and painted the button clipped inside a ring that looked fine.
+    /// The ring's minimum measure counts the padding the button sits inside;
+    /// without that a ring can clip the button.
     #[test]
     fn the_rings_minimum_measure_includes_the_buttons_padding() {
         let blocks = [button(3)];

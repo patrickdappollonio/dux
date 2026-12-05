@@ -1,21 +1,7 @@
-//! The ONE auth layer around the whole router, inside the Host guard.
-//!
-//! Every request, HTTP or WebSocket upgrade, is classified here, then:
-//!
-//! 1. A blocked client is refused (`403 {error:"blocked"}`, or a small HTML
-//!    page for a page load), on every route, with or without a password.
-//! 2. A request to a declared public route passes ([`is_public`]).
-//! 3. With no password set, everything else passes too.
-//! 4. A request that needs a session and has none is refused
-//!    (`401 {error:"auth_required"}`); one whose `[server.auth]` cannot be
-//!    used gets `503 {error:"auth_config_invalid", detail}`.
-//!
-//! A refused WebSocket upgrade is ACCEPTED and then closed with 4401 (signed
-//! out) or 4403 (blocked), because a browser reports a refused upgrade as a
-//! bare network drop (1006) and could not tell why.
-//!
-//! What the layer worked out rides on the request as a
-//! [`super::RequestAuth`] extension for the auth routes and the sockets.
+//! The one auth layer around the whole router: a blocked client is refused first,
+//! then a declared public route passes, then with no password everything passes,
+//! then a request needing a session is refused. A refused WebSocket upgrade is
+//! accepted and closed with 4401 or 4403, which a browser can report.
 
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
@@ -117,9 +103,8 @@ fn is_document_navigation(request: &Request) -> bool {
     navigates || wants_html
 }
 
-/// The refusal of a protected request while `[server.auth]` cannot be used.
-/// The reason goes to this machine and the tailnet only (decided): anyone else
-/// gets the error and no detail, which the page reads as "no detail to show".
+/// The refusal while `[server.auth]` cannot be used: only this machine and the
+/// tailnet get the reason, and anyone else reads the error with no detail.
 pub(crate) fn broken_body(
     detail: &str,
     classification: &super::provenance::Classification,
@@ -172,8 +157,8 @@ pub(crate) async fn auth_layer(
     mut request: Request,
     next: Next,
 ) -> Response {
-    // The serve records both ends of the connection; the handlers that only
-    // want the peer read it the way they always have.
+    // The serve records both ends of the connection, so handlers that want the
+    // peer still read `ConnectInfo`.
     let arrival = request
         .extensions()
         .get::<ConnectInfo<Arrival>>()

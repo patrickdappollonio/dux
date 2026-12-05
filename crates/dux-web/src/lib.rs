@@ -43,9 +43,8 @@ pub mod project_actions;
 pub mod project_reads;
 pub mod pty_log;
 /// The PTY input-ownership registry, re-exported from `dux-core`: a rule two
-/// surfaces obey belongs in the crate both can see. A glob rather than a named
-/// list, because some names are used only by this crate's test modules and naming
-/// them would be an unused import in a normal build.
+/// surfaces obey belongs in the crate both can see. A glob, because some names
+/// are used only by this crate's test modules.
 pub(crate) mod pty_owners {
     pub(crate) use dux_core::pty_owners::*;
 }
@@ -96,27 +95,16 @@ use dux_core::serve_log::{Banner, ListenerRow, StartupNotes};
 use dux_core::tailscale::TailscaleIdentity;
 
 /// Boot the engine on its own thread and serve the web UI on every address in
-/// the plan (one axum task per listener, sharing the router/state). Blocking
-/// entry: it builds its own tokio runtime.
+/// the plan, blocking until the serve ends.
 ///
-/// `version` is the dux crate version the binary passes in (`CARGO_PKG_VERSION`)
-/// for the console banner header.
-///
-/// The stdout [`Console`] is built here from the engine's loaded
-/// `[server] color`/`access_log` and threaded into the serve paths. The TUI flip
-/// ([`serve_with_engine`]) builds a capturing console instead, because its
-/// status screen owns the terminal, and records the very same lines.
-///
-/// `startup_warnings` are the warnings the caller raised before anything was
-/// loaded (Tailscale detection, a non-loopback bind). They print as the first
-/// lines of the log, before any address is bound, so they are on screen even if
-/// a bind then fails.
+/// `version` labels the console banner; `startup_warnings` are printed as the
+/// log's first lines. The TUI flip uses [`serve_with_engine`] instead, which
+/// captures its console.
 ///
 /// # Errors
 ///
-/// When dux cannot start (the engine does not bootstrap, the runtime cannot be
-/// built, or a required address does not bind), or when a required listener
-/// fails while serving.
+/// When the engine does not bootstrap, the runtime cannot be built, a required
+/// address does not bind, or a required listener fails while serving.
 pub fn run_server(
     paths: &DuxPaths,
     plan: ServerPlan,
@@ -132,42 +120,22 @@ pub fn run_server(
 pub struct StartupWarning {
     /// The warning's sentence, as the log prints it.
     pub text: String,
-    /// Already printed to stderr by the caller (the non-loopback alarm, printed
-    /// the moment it is known), so neither the log's stderr echo nor a failed
-    /// load prints it there again.
+    /// Already printed to stderr by the caller, so the log's stderr echo and a
+    /// failed load do not print it again.
     pub already_on_stderr: bool,
 }
 
-/// Log a WARN when this binary has no web UI compiled in (built with
-/// `DUX_DISABLE_UI_BUILD` and no previously built `web/dist`).
-///
-/// The message lands in THREE places on purpose, because the two audiences are
-/// different people who look in different places:
-/// - the served page itself (build.rs's notice page), for whoever opens a browser,
-///   possibly on a phone, with no access to this terminal;
-/// - the startup banner (a ⚠ row), for the operator who launched it and can
-///   rebuild: `dux server`'s terminal, or the flip's log viewer, which shows the
-///   same banner;
-/// - `dux.log`.
-///
-/// Called by both serve entry points so neither can forget it.
-///
-/// A binary that reports a real build but embeds almost nothing is warned about
-/// here too, through the same row: the build state alone cannot see what
-/// rust-embed baked in, and a 404 at the root with nothing said anywhere is the
-/// symptom that motivated the check (see `web_assets::UI_EMPTY_EMBED_WARNING`).
+/// Log a WARN when this binary has no web UI compiled in, or claims a build but
+/// embedded almost nothing. The same message reaches the served page and the
+/// startup banner, because the operator may never open a browser.
 fn warn_if_ui_not_built() {
     if let Some(warning) = web_assets::ui_startup_warning() {
         dux_core::logger::warn(&format!("[server] {warning}"));
     }
 }
 
-/// Build the `dux server` console from the engine's loaded config: detect color
-/// from `[server] color` (warning on an unrecognized value, then honoring it as
-/// `auto`), construct a real stdout console, and read the `access_log` toggle.
-/// Returns `(console, access_log)`. An unrecognized color value is warned about
-/// on the console it built, as its first line. The flip does NOT call this: the
-/// setting governs `dux server`'s stdout only, and the flip's viewer is themed.
+/// Build the `dux server` console from `[server] color` and `access_log`,
+/// warning about an unrecognized color. The flip uses a capturing console.
 fn build_console(
     config: &dux_core::config::Config,
     paths: &DuxPaths,
@@ -178,7 +146,7 @@ fn build_console(
     if let Some(log) = open_server_log(config, paths) {
         console = console.with_server_log(log);
     }
-    // dux.log already has it: the load logs every value it reads as another.
+    // dux.log already has it: config load logs every value it reads.
     if !crate::console::is_known_color_setting(setting) {
         console.warn(&crate::console::unknown_color_warning(setting));
     }
@@ -210,19 +178,14 @@ pub(crate) fn open_server_log(
     }
 }
 
-/// The warning shown when a BEST-EFFORT (Tailscale) listener cannot bind because
-/// something else already holds that address. Names the address, the cause, and
-/// BOTH remedies (stop the other process, or change the port). Emitted as a
-/// `dux.log` WARN line. Pure so it is unit-testable.
+/// The WARN shown when a best-effort Tailscale listener cannot bind: names the
+/// address, the cause, and both remedies. Pure, so it is unit-testable.
 fn tailscale_bind_warning(addr: SocketAddr, err: &std::io::Error) -> String {
     dux_core::serve_log::tailscale_bind_warning(addr, err)
 }
 
-/// A successfully bound listener paired with its requested address (so the URL
-/// list is computed from what ACTUALLY bound, not what was requested).
-/// `required` is the [`PlanAddr`] tag, retained so the post-bind banner can label
-/// a best-effort leg (the LOCAL MODE Tailscale address) as "Tailscale" and a
-/// required non-loopback leg as a plain public address.
+/// A bound listener paired with its requested address and [`PlanAddr`] required
+/// tag, so the URL list and banner come from what actually bound.
 #[derive(Debug)]
 struct BoundListener {
     addr: SocketAddr,
@@ -239,23 +202,9 @@ enum LegNeed {
     BestEffort,
 }
 
-/// Bind every [`PlanAddr`], honoring its required/best-effort tag.
-///
-/// - REQUIRED (the configured `host:port` or an explicit `--bind`): a bind
-///   failure is FATAL: it logs a `logger::error` with the failing address and
-///   returns the error (with address context) so the serve aborts. The operator
-///   named this address.
-/// - BEST-EFFORT (the Tailscale leg of LOCAL MODE): a bind failure logs a WARN
-///   naming the address, the cause, and both remedies, collects the SAME text in
-///   the returned warnings vec, and CONTINUES without that listener.
-/// - The IPv6 loopback leg is REQUIRED, except that a machine without IPv6
-///   skips it silently ([`PlanAddr::skips_bind_failure`]).
-///
-/// If NOTHING binds (every address failed) the whole serve is fatal: there is
-/// nothing left to serve. Returns the bound listeners (with their addresses) and
-/// the best-effort warnings (the caller logs them to `dux.log`; they are not
-/// re-broadcast, and [`run_plain_http`] explains why a startup broadcast reaches
-/// no clients). The returned vec is retained because the bind tests assert on it.
+/// Bind every [`PlanAddr`]: a required failure is fatal, a best-effort one
+/// becomes a warning and the serve continues on the rest. Binding nothing at all
+/// is fatal. Returns the bound listeners and the best-effort warnings.
 async fn bind_plan_addrs(addrs: &[PlanAddr]) -> Result<(Vec<BoundListener>, Vec<String>)> {
     let mut bound = Vec::with_capacity(addrs.len());
     let mut warnings = Vec::new();
@@ -273,8 +222,7 @@ async fn bind_plan_addrs(addrs: &[PlanAddr]) -> Result<(Vec<BoundListener>, Vec<
                 ));
             }
             Err(err) if plan_addr.is_required() => {
-                // The operator named this address; refuse to serve silently
-                // without it. Log with address context, then propagate the error.
+                // The operator named this address; refuse to serve silently without it.
                 dux_core::logger::error(&format!(
                     "[server] could not bind the listen address {addr}: {err}. Something else \
                      is already listening there. Stop that process or change the configured \
@@ -294,8 +242,6 @@ async fn bind_plan_addrs(addrs: &[PlanAddr]) -> Result<(Vec<BoundListener>, Vec<
         }
     }
     if bound.is_empty() {
-        // Every address failed (e.g. a single required loopback that was busy is
-        // handled above; this guards the all-best-effort edge and future shapes).
         anyhow::bail!(
             "could not bind any of the requested server addresses; nothing left to serve. \
              Check that the configured ports are free."
@@ -304,27 +250,9 @@ async fn bind_plan_addrs(addrs: &[PlanAddr]) -> Result<(Vec<BoundListener>, Vec<
     Ok((bound, warnings))
 }
 
-/// Build the plain-HTTP startup banner from the BOUND legs (each an
-/// `(addr, required)` pair). Each leg is labeled by what it is:
-/// - loopback → "Local (loopback)"
-/// - a best-effort (LOCAL MODE Tailscale) leg → "Tailscale"
-/// - a required non-loopback leg (an explicit `--bind` public/LAN entry) →
-///   "Listen"
-///
-/// Best-effort bind degradations (a busy Tailscale address) become ⚠ rows, and so
-/// does a binary built with `DUX_DISABLE_UI_BUILD` (`ui_warning`): the operator
-/// who launched the server is the one who can rebuild it, and they may never open
-/// a browser. It is listed FIRST because "the web UI in here is not what you
-/// think" outranks any per-address degradation.
-///
-/// The parameter is the MESSAGE rather than a bool because there is more than one
-/// of them (see `web_assets::ui_startup_warning`): the notice-page binary has no
-/// web UI at all, a binary that reused an existing `web/dist` serves a real one of
-/// unknown age, and a binary whose embed came out empty despite a real build
-/// serves nothing while claiming otherwise. A bool could only pick one of those
-/// and would be wrong the rest of the time. Pure (over `(SocketAddr, bool)` pairs and an `Option<&str>`,
-/// not the live listeners or the compiled-in markers) so it is unit-testable
-/// without binding sockets or rebuilding.
+/// Build the plain-HTTP startup banner from the bound legs, labeling each by
+/// what it is. The missing-web-UI warning is listed first, ahead of any
+/// per-address degradation.
 fn plain_http_banner(
     version: &str,
     bound: &[(SocketAddr, bool)],
@@ -371,15 +299,8 @@ pub(crate) enum TailscaleDetection {
     NotFound,
 }
 
-/// The startup banner every serving mode prints, built from the legs that bound
-/// (each an `(addr, required)` pair). The one recipe `dux server` and the flip
-/// share, so the two print the same rows for the same situation: the bind
-/// warnings, the `auto` mode's waiting note, the reachability note and the
-/// missing-web-UI warning all come from here.
-///
-/// `detection` is whether a Tailscale address was found before binding,
-/// which is what tells "the address would not bind" from "there is no address
-/// yet" when no Tailscale leg is in `bound`.
+/// The startup banner every serving mode prints, from the legs that bound and
+/// whether a Tailscale address was detected before binding.
 pub(crate) fn serve_banner(
     version: &str,
     bound: &[(SocketAddr, bool)],
@@ -418,11 +339,8 @@ pub(crate) fn serve_banner(
     )
 }
 
-/// How far the server can be reached, classified from the BOUND legs (each an
-/// `(addr, required)` pair where `required` is true for explicit `--bind`
-/// public/LAN entries and false for best-effort Tailscale local-mode legs).
-/// Worst-wins: any required non-loopback leg makes it `Public`; otherwise any
-/// best-effort non-loopback leg makes it `Tailscale`; otherwise `LoopbackOnly`.
+/// How far the bound legs reach, worst-wins: public, then Tailscale, then
+/// loopback only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reachability {
     /// Every bound leg is genuine loopback: nothing off-host can reach it.
@@ -449,9 +367,8 @@ fn reachability(bound: &[(SocketAddr, bool)]) -> Reachability {
     result
 }
 
-/// What a reachability note says about the password, for the one dux has
-/// right now. With none, every note says so and how to set one; with one, it
-/// says who is asked for it.
+/// What a reachability note says about the password: with none, how to set one;
+/// with one, who is asked for it.
 fn tailnet_password_clause(auth: &dux_core::config::ServerAuthConfig) -> &'static str {
     use dux_core::config::AuthRequire;
     match (auth.has_password(), auth.require) {
@@ -479,13 +396,8 @@ pub fn safety_note_tailnet(auth: &dux_core::config::ServerAuthConfig) -> String 
     )
 }
 
-/// The tailnet note for a serve that is WATCHING the interface (the `auto`
-/// mode) rather than holding a Tailscale listener right now.
-///
-/// A separate sentence because the plain note would be a lie in both directions:
-/// dux is not reachable on the tailnet at this instant, and it is not going to
-/// stay unreachable either. The note has to cover the whole run, because it is
-/// printed once and the leg comes and goes behind it.
+/// The tailnet note for a serve that is watching the interface (`auto`) rather
+/// than holding a Tailscale listener right now; it covers the whole run.
 pub fn safety_note_tailnet_watched(auth: &dux_core::config::ServerAuthConfig) -> String {
     format!(
         "Reachable by other devices on your tailnet whenever this machine is connected to it, \
@@ -516,17 +428,8 @@ pub fn safety_note_public(auth: &dux_core::config::ServerAuthConfig) -> String {
 /// is ALSO bound alongside the required public/LAN primary.
 pub const SAFETY_NOTE_TAILSCALE_ALSO_BOUND: &str = " (The Tailscale address is bound too.)";
 
-/// Operator-facing safety note based on the bound addresses' reachability and
-/// the Tailscale mode. Returns None when the server is loopback-only AND cannot
-/// grow a tailnet leg later (nothing to warn about).
-///
-/// Uses highest-severity-wins: a required non-loopback primary yields the LAN
-/// warning regardless of whether a Tailscale leg is also bound.
-///
-/// The mode matters because this note is computed ONCE and the Tailscale leg
-/// comes and goes behind it on `auto`. A loopback-only serve that is watching the
-/// interface is a serve that will be reachable on the tailnet the moment the
-/// laptop reconnects, and saying nothing would be the wrong half of the truth.
+/// Operator-facing safety note for the bound addresses and Tailscale mode;
+/// `None` when the serve is loopback-only and cannot grow a tailnet leg.
 pub fn safety_note(
     addrs: &[PlanAddr],
     tailscale: TailscaleMode,
@@ -553,21 +456,9 @@ pub fn safety_note(
     }
 }
 
-/// The plain-HTTP serve path: one leg per listener (loopback, Tailscale, LAN, or
-/// proxy-fronted), sharing the router/state, plus the Tailscale watcher on the
-/// `auto` mode. Shutdown rides the [`ServeShutdown`] lanes: a SIGINT/SIGTERM or a
-/// required leg's death trips the parent lane, which fans out over every leg, so
-/// the siblings get a graceful shutdown and the error propagates.
-///
-/// A BEST-EFFORT (Tailscale) address whose bind fails (a third-party process
-/// already holds it) does NOT abort the serve: it warns loudly to `dux.log` and
-/// the server keeps serving the remaining addresses. Startup bind warnings are NOT
-/// re-broadcast to web clients, because the status broadcast has no replay and
-/// clients only subscribe when their WS connects, which is always after this
-/// startup bind, so a startup broadcast would reach zero receivers. `dux.log` and
-/// the startup banner are the delivery surfaces here; MID-RUN leg changes (the
-/// watcher's doing) go to `dux.log` and the console, which is this terminal for
-/// `dux server` and the status screen's log viewer for the flip.
+/// The plain-HTTP serve path: one task per listener plus the Tailscale watcher
+/// on `auto`. A failed best-effort bind warns to `dux.log` and the startup banner,
+/// and the serve continues on the rest.
 fn run_plain_http(
     paths: &DuxPaths,
     plan: ServerPlan,
@@ -604,10 +495,7 @@ fn run_plain_http(
                 plan,
                 version,
                 // The router's whole `[server]` input, snapshotted before the
-                // engine moves into the actor thread. One clone rather than a
-                // field-by-field capture, so this path and the two in-app ones
-                // derive their router from the same `router_params` recipe and a
-                // new limit cannot reach two of the three.
+                // engine moves into the actor thread.
                 router_config: engine.config.clone(),
                 engine,
                 console,
@@ -664,16 +552,12 @@ impl PlainServe {
         } else {
             NoTailscaleFlag::Absent
         };
-        // Bind every address first, honoring the required/best-effort tags. A
-        // failed REQUIRED bind aborts here (with the address logged + in the
-        // error); a failed BEST-EFFORT (Tailscale) bind is dropped with a warning
-        // and the server proceeds on the rest. The best-effort warnings ride into
-        // the post-bind banner as ⚠ rows (and are already in dux.log).
+        // Bind every address first: a required failure aborts here, a best-effort
+        // one is dropped with a warning that rides into the post-bind banner.
         let (bound, bind_warnings) = bind_plan_addrs(&addrs).await?;
 
-        // Post-bind banner: built from what ACTUALLY bound, so it shows truth (no
-        // pre-bind hedging). Replaces main.rs's pre-bind URL println. Project the
-        // bound listeners into (addr, required) pairs for the pure banner builder.
+        // The post-bind banner is built from what actually bound, projected into
+        // (addr, required) pairs for the pure builder.
         let banner_legs: Vec<(SocketAddr, bool)> =
             bound.iter().map(|b| (b.addr, b.required)).collect();
         let initial_tailscale_leg = bound
@@ -706,27 +590,17 @@ impl PlainServe {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(join);
 
-        // The shared shutdown primitive: a SIGINT/SIGTERM or a first-listener
-        // failure flips its watch and every serve task awaits it. It carries the
-        // mode's watched-ness so a dying Tailscale leg can say truthfully whether
-        // anything is going to bind it again.
-        // The live-mode collaborators, created BEFORE the router so the Host
-        // guard can read the mode from the same cell the serve loop writes.
+        // The shared shutdown primitive, and the live-mode cells created BEFORE
+        // the router so the Host guard reads the mode the serve loop writes.
         let (mode_control, mode_requests) =
             live_mode_control(tokio::runtime::Handle::current(), tailscale, &handle);
         let shutdown = ServeShutdown::new(mode_control.watched());
-        // Collect the IPs the server actually bound to (for the host allowlist).
-        // Uses the bound addresses captured above, BEFORE the listeners move into
-        // the serve tasks. Together with `server.allowed_hosts` from config this
-        // drives the DNS-rebinding guard; loopback is always allowed regardless.
+        // The IPs the server bound to, captured before the listeners move into
+        // the serve tasks, for the host allowlist.
         let bound_ips: Vec<std::net::IpAddr> = bound.iter().map(|b| b.addr.ip()).collect();
 
-        // Build ONE app, clone the router across listeners (it is a cheap
-        // `Arc`-backed service). The console + access-log toggle ride into the
-        // router so the WS handlers and the access middleware emit to the terminal.
-        // The host allowlist is threaded in via `with_host_allowlist` so
-        // `build_app` can wrap the whole router with the guard as its outermost
-        // layer (outside the access log, so rejected probes are not logged).
+        // Build ONE app and clone it across listeners. The host allowlist is
+        // threaded in so `build_app` wraps the router with the guard outermost.
         let app = server::build_app(
             handle.clone(),
             axum::Router::new(),
@@ -738,9 +612,7 @@ impl PlainServe {
                 BackgroundHooks::default(),
             )
             // `router_params` derives rule 5 from the CONFIGURED mode; this run
-            // serves under the EFFECTIVE one, so `--no-tailscale` would otherwise
-            // leave the guard admitting tailnet literals. The live cell is what
-            // the guard actually reads, and it starts from the effective mode.
+            // serves under the EFFECTIVE one, so the live cell is what the guard reads.
             .with_tailscale_host_literals(host_guard::TailscaleLiteralRule::for_mode(tailscale))
             .with_live_tailscale_host_literals(mode_control.host_literals())
             .with_live_own_magicdns_name(mode_control.own_magicdns_name())
@@ -783,8 +655,7 @@ impl PlainServe {
 }
 
 /// Print what the caller learned before anything was loaded, and the control
-/// socket's warning, ahead of the bind, so they are on screen even if a bind
-/// then fails.
+/// socket's warning, ahead of the bind.
 fn print_startup_warnings(
     console: &Console,
     startup_warnings: &[StartupWarning],
@@ -802,10 +673,8 @@ fn print_startup_warnings(
     }
 }
 
-/// Translate a SIGINT/SIGTERM into a trip of `shutdown`, so every listener winds
-/// down gracefully (the same trigger a first-listener failure uses), and run the
-/// engine actor's reload on SIGUSR1 (`kill -USR1`, for a hand edit) until the
-/// serve stops. Needs an entered runtime.
+/// Translate SIGINT/SIGTERM into a trip of `shutdown`, and run the engine actor's
+/// reload on SIGUSR1 until the serve stops. Needs an entered runtime.
 fn spawn_stop_signals(
     shutdown: &ServeShutdown,
     handle: &engine_actor::EngineHandle,
@@ -826,9 +695,8 @@ fn spawn_stop_signals(
     ));
 }
 
-/// Serve the control socket, when there is one, with the same router as every
-/// web leg, stopped by the same trigger. A socket that cannot be served is said
-/// on the console and in the log, and the web is served without it.
+/// Serve the control socket with the same router as every web leg, stopped by the
+/// same trigger; one that cannot be served is logged and skipped.
 fn spawn_plain_control_leg(
     control_listener: Option<std::os::unix::net::UnixListener>,
     app: &Router,
@@ -853,13 +721,8 @@ fn spawn_plain_control_leg(
     })
 }
 
-/// Serve every BOUND address, each on its own leg (its own stop lane), so the
-/// Tailscale leg can be added and dropped later without disturbing the required
-/// one.
-///
-/// The leg's news goes to the surfaces as well as to the console: the console
-/// is this process's terminal, and a browser reaching dux over the tailnet is
-/// exactly the client that loses the address.
+/// Serve every bound address on its own leg and stop lane, so the Tailscale leg
+/// can be added and dropped without disturbing the required one.
 fn spawn_bound_legs(bound: Vec<BoundListener>, shared: &LegShared) -> tokio::task::JoinSet<()> {
     let mut tasks = tokio::task::JoinSet::new();
     for BoundListener {
@@ -883,16 +746,8 @@ fn spawn_bound_legs(bound: Vec<BoundListener>, shared: &LegShared) -> tokio::tas
     tasks
 }
 
-/// The `dux server` run's Tailscale loop, after its first look, with its
-/// watcher started, and the command lane the serve loop listens on.
-///
-/// This machine's tailnet name, its `tailscale serve` routes and its Funnel
-/// state are read AFTER every listener is serving and on a blocking thread,
-/// never on the caller's own future: the CLI calls are bounded but can take
-/// seconds on a wedged daemon, and serving must not wait on them. Until this
-/// lands, loopback is not taken for this machine (the Funnel state starts
-/// checking on every mode but `no`), which is the fail-closed reading of
-/// "nobody has looked yet".
+/// The `dux server` Tailscale loop after its first look, with its watcher
+/// started and the command lane the serve loop listens on.
 async fn plain_http_tailscale_loop(
     tailscale: TailscaleMode,
     no_tailscale: NoTailscaleFlag,
@@ -930,10 +785,8 @@ async fn plain_http_tailscale_loop(
         Arc::new(move || dux_core::tailscale::detect_identity(identity_port)),
         None,
     );
-    // The first look's Funnel verdict and its warnings, before the watcher
-    // starts, so a look that succeeded leaves it parked rather than looking
-    // again at once. The tailnet rows and QR codes follow on the serve loop's
-    // first turn.
+    // Apply the first look before the watcher starts, so a look that succeeded
+    // leaves it parked rather than looking again at once.
     if let Some(look) = first_look {
         tailscale_loop.apply_look(look, &shared.console, &shared.status);
     }
@@ -944,9 +797,8 @@ async fn plain_http_tailscale_loop(
     (tailscale_loop, leg_commands)
 }
 
-/// Join the engine thread once the serve is over, so the engine drops and its
-/// queued config writes land before the process ends. Exits the process when a
-/// second stop signal forced the quit.
+/// Join the engine thread once the serve is over, so queued config writes land,
+/// and exit the process when a second stop signal forced the quit.
 fn join_engine_thread(
     engine_thread: &std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     quit: &QuitForce,
@@ -994,11 +846,8 @@ pub(crate) enum OwnerExit {
     HatchExiting,
 }
 
-/// Join the engine thread, which drops the engine and so lands its queued
-/// config writes, waiting at most `bound` for it; flush the log; then say how
-/// the run ends. The owner side of the hand-over a second stop signal makes:
-/// the hatch leaves the exit to whoever drops the engine, unless that takes
-/// longer than the bound.
+/// Wait up to `bound` for the engine thread to finish, so queued config writes
+/// land, flush the log, then report how the run ends.
 pub(crate) fn finish_engine_thread(
     join: std::thread::JoinHandle<()>,
     quit: &QuitForce,
@@ -1022,10 +871,8 @@ pub(crate) fn finish_engine_thread(
     }
 }
 
-/// Load the engine for `dux server`, and when that fails, print the startup
-/// warnings to `err` before giving up: they were going to open the log, and a
-/// start that never gets as far as the log must not swallow them (the
-/// non-loopback alarm least of all).
+/// Load the engine for `dux server`; on failure, print the startup warnings to
+/// `err` before giving up.
 pub(crate) fn bootstrap_or_report(
     paths: &DuxPaths,
     startup_warnings: &[StartupWarning],
@@ -1039,9 +886,7 @@ pub(crate) fn bootstrap_or_report(
 }
 
 /// What the status-screen tick asks `serve_with_engine` to do after the current
-/// iteration. `Continue` keeps serving; `ReturnToTui` flips back to the TUI
-/// (server torn down, PTYs preserved); `QuitProcess` exits the whole process
-/// (server torn down, agents `SIGTERMed`).
+/// iteration.
 #[derive(Debug)]
 pub enum ServerTick {
     /// Keep serving.
@@ -1060,10 +905,8 @@ pub enum ServerExit {
     ReturnToTui,
     /// Quit: the agents have been wound down.
     QuitProcess,
-    /// A second Ctrl-c during the quit's shutdown wait cut it short: the
-    /// children were killed rather than waited for. The caller gives the
-    /// terminal back and hands the handle to [`finish_forced_quit`], which
-    /// drops the engine and exits with 130 unless the signal hatch already did.
+    /// A second Ctrl-c cut the shutdown wait short. The caller hands the handle to
+    /// [`finish_forced_quit`], which drops the engine and exits 130 unless the hatch did.
     ForceQuit(ForceQuitHandle),
 }
 
@@ -1078,9 +921,8 @@ impl std::fmt::Debug for ForceQuitHandle {
     }
 }
 
-/// What the flip's status screen lends the serve, when it is on screen. Both are
-/// `None` without one (no TTY), and then there is nothing to restore and Ctrl-c
-/// is an ordinary signal.
+/// What the flip's status screen lends the serve when it is on screen; both are
+/// `None` without one.
 #[derive(Default)]
 pub struct FlipHooks {
     /// Gives the terminal back before a second stop SIGNAL forces the process
@@ -1096,28 +938,20 @@ impl std::fmt::Debug for FlipHooks {
     }
 }
 
-/// Upper bound on how long the flip waits for the axum server task to finish
-/// after graceful shutdown is triggered. A wedged client connection must not be
-/// able to hang the flip back to the TUI, so we cap the join and tear the
-/// runtime down with a bounded timeout afterward.
+/// Upper bound on how long the flip waits for the axum server task after
+/// graceful shutdown; a wedged client must not hang the flip back to the TUI.
 const SERVER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Upper bound on the runtime teardown itself. `Runtime::drop` blocks until every
-/// `spawn_blocking` task returns and CANNOT abort them, so a parked blocking task
-/// (e.g. a PTY forwarder still inside `recv_timeout`) would hang an implicit drop
-/// forever. `shutdown_timeout` instead detaches stragglers after this window, so
-/// the flip back to the TUI always proceeds. The teardown flag should already
-/// have unparked the forwarders well within this bound; this is belt-and-braces.
+/// Upper bound on the runtime teardown. `Runtime::drop` blocks on parked
+/// `spawn_blocking` tasks and cannot abort them; `shutdown_timeout` detaches them.
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Depth of the watcher-to-serve-loop command channel. A transition every ten
-/// seconds at the very most, so anything above a couple of slots is theatre; the
-/// bound exists so a wedged serve loop cannot make the watcher grow memory.
+/// Depth of the watcher-to-serve-loop command channel, so a wedged serve loop
+/// cannot let the watcher grow memory.
 const LEG_COMMAND_QUEUE: usize = 8;
 
-/// What every serve leg of one serve shares: the one router they all serve,
-/// the shutdown lanes they wind down on, and the console and surfaces a leg's
-/// news goes to. Cheap to clone; each leg's task holds its own clone.
+/// What every serve leg shares: the router, the shutdown lanes, and the console
+/// and status a leg's news goes to. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct LegShared {
     pub(crate) app: Router,
@@ -1126,13 +960,8 @@ pub(crate) struct LegShared {
     pub(crate) status: LegStatus,
 }
 
-/// Spawn one listener's serve task into `tasks`, registering its per-leg stop
-/// lane so it can be stopped on its own. The task's graceful-shutdown future
-/// waits on BOTH that lane and the parent's, so a per-leg stop and a whole-server
-/// teardown both reach it.
-///
-/// A REQUIRED leg's accept-loop death is fatal for the serve; a BEST-EFFORT leg's
-/// is logged and isolated. That split is the whole reason legs exist.
+/// Spawn one listener's serve task on its own stop lane. A required leg's death
+/// is fatal; a best-effort leg's is logged and isolated.
 fn spawn_leg(
     tasks: &mut tokio::task::JoinSet<()>,
     shared: &LegShared,
@@ -1149,13 +978,9 @@ fn spawn_leg(
     let leg_lane = shutdown.register_leg(addr);
     let parent_lane = shutdown.subscribe();
     tasks.spawn(async move {
-        // Serve with both ends of each connection recorded: the auth layer
-        // classifies a request by the address dux was reached at and the peer
-        // (see `auth::provenance`), and hands the peer on to every handler that
-        // reads it. `tap_io` disables Nagle on each accepted socket: terminal
-        // traffic is many tiny packets (keystrokes, per-char echo/redraws), and
-        // Nagle batches them into laggy clumps that make remote typing stutter
-        // and flicker.
+        // Serve with each connection's ends recorded for the auth layer, and
+        // Nagle off: terminal traffic is many tiny packets that would otherwise
+        // arrive in laggy clumps.
         let result = axum::serve(
             crate::auth::provenance::Recorded(listener.tap_io(|stream| {
                 let _ = stream.set_nodelay(true);
@@ -1168,9 +993,7 @@ fn spawn_leg(
             (Ok(()), _) => shutdown.forget_leg(addr),
             (Err(err), LegNeed::Required) => {
                 // The accept loop died while serving (graceful shutdown returns
-                // Ok). Record the first error and trip the parent so the OTHER
-                // listeners wind down too: never let the server limp on with one
-                // dead required listener.
+                // Ok). Record the error and trip the parent so the others wind down.
                 dux_core::logger::error(&format!(
                     "[server] the listener on {addr} failed; shutting the server down: {err}"
                 ));
@@ -1190,13 +1013,8 @@ fn spawn_leg(
     });
 }
 
-/// Everything one serve knows about its Tailscale leg: the mode it is in, the
-/// collaborators a live mode change acts through, and the watcher generation that
-/// makes a stale watcher's command harmless.
-///
-/// The serve loop is the ONLY writer of every cell in here. A watcher reads the
-/// bound cell and writes nothing; the Host guard reads the literals cell and
-/// writes nothing.
+/// Everything one serve knows about its Tailscale leg: the mode, the live-mode
+/// collaborators, and the watcher generation. Only the serve loop writes it.
 pub(crate) struct TailscaleLoop {
     /// The mode the serve is in right now, which is NOT necessarily the
     /// configured one: `--no-tailscale` forces `no`, and a live change moves it.
@@ -1204,9 +1022,8 @@ pub(crate) struct TailscaleLoop {
     /// Set by `--no-tailscale`. Refuses every live mode that wants Tailscale for
     /// as long as this run lasts; the config value still saves for the next one.
     no_tailscale: NoTailscaleFlag,
-    /// The primary listener's address, which is where the leg's PORT comes from.
-    /// `None` when it could not be read, in which case there is nothing to hang a
-    /// leg on.
+    /// The primary listener's address, where the leg's port comes from. `None` when
+    /// it could not be read, so there is nothing to hang a leg on.
     primary: Option<SocketAddr>,
     /// What is bound right now. One cell per serve, written only here, read by
     /// whichever watcher is current.
@@ -1216,16 +1033,13 @@ pub(crate) struct TailscaleLoop {
     /// Whether a watcher is running, so a dying best-effort leg's warning stays
     /// truthful across a live mode change.
     watched: Arc<AtomicBool>,
-    /// The sender the loop keeps for the WHOLE serve, so the command lane never
-    /// closes under it and there is no "the watcher has ended" state to track.
-    /// Each watcher gets a clone stamped with its own generation.
+    /// The sender the loop keeps for the whole serve, so the command lane never
+    /// closes under it. Each watcher gets a clone stamped with its generation.
     leg_tx: tokio::sync::mpsc::Sender<(u64, WatchEvent)>,
     /// Taken once by the serve path and handed to the loop.
     leg_rx: Option<tokio::sync::mpsc::Receiver<(u64, WatchEvent)>>,
-    /// The current generation. Bumped by every watcher STOP (a start stops the
-    /// watcher it replaces) and every one-shot detection, so a command from a
-    /// watcher the mode already left is dropped rather than re-binding a leg
-    /// that was just let go.
+    /// The current generation, bumped by every watcher stop and every one-shot
+    /// detection, so a command from a watcher the mode left is dropped.
     generation: u64,
     /// The current watcher's stop flag, per watcher rather than per serve: a mode
     /// change stops exactly the watcher it is replacing.
@@ -1249,16 +1063,13 @@ pub(crate) struct TailscaleLoop {
     last_urls: Option<Vec<String>>,
     /// The tailnet address rows last printed, for the same reason.
     last_rows: Vec<ListenerRow>,
-    /// Whether the held identity is CURRENT: set by a successful look, cleared
-    /// by a failed one. While it is clear the Host guard admits no name, and
-    /// the watcher treats the identity as unknown, so the next successful look
-    /// is sent (and re-admits the name) even when nothing about it changed.
+    /// Whether the held identity is current: set by a successful look, cleared by
+    /// a failed one, and while clear the Host guard admits no name.
     identity_confirmed: Arc<AtomicBool>,
     /// How long a watcher parks between looks. [`WATCH_PERIOD`] outside tests.
     watch_period: Duration,
-    /// What dux knows about a Funnel or forward to its port, which decides how
-    /// a loopback request is classified. Written only here, from what each
-    /// look at Tailscale found.
+    /// What dux knows about a Funnel or forward to its port, which decides how a
+    /// loopback request is classified. Written only here.
     exposure: crate::exposure::ExposureCell,
     /// Whether a password is set, which decides what a Funnel means and so
     /// what the news about one says.
@@ -1379,10 +1190,8 @@ impl TailscaleLoop {
         self
     }
 
-    /// Give the loop its name probe and, when the serve path already looked,
-    /// the identity it found, which the Host guard admits before the first
-    /// request arrives. Without this the loop never learns a name, which is what
-    /// a test that is not about names wants.
+    /// Give the loop its name probe and, when the serve path already looked, the
+    /// identity it found, so the Host guard admits it before the first request.
     pub(crate) fn with_identity(
         mut self,
         identify: IdentityProbe,
@@ -1395,9 +1204,8 @@ impl TailscaleLoop {
         self
     }
 
-    /// Hold `identity` (or forget the one held) and move the Host guard with it.
-    /// Answers with the identity it replaced. Holding one marks it current;
-    /// forgetting marks nothing current.
+    /// Hold `identity` (or forget the one held) and move the Host guard with it,
+    /// answering with the identity it replaced.
     fn hold_identity(&self, identity: Option<TailscaleIdentity>) -> Option<TailscaleIdentity> {
         self.identity_confirmed
             .store(identity.is_some(), Ordering::SeqCst);
@@ -1421,10 +1229,8 @@ impl TailscaleLoop {
         previous
     }
 
-    /// A look at the identity failed after one had succeeded: stop admitting the
-    /// name until a look succeeds again. The identity stays held for the URLs on
-    /// screen; only the Host guard's answer, which must not rest on a stale
-    /// Funnel reading, is withdrawn.
+    /// A look at the identity failed after one succeeded: stop admitting the name
+    /// until a look succeeds again, keeping it held for the URLs on screen.
     fn identity_lost(&self) {
         self.identity_confirmed.store(false, Ordering::SeqCst);
         self.own_name.replace(&[]);
@@ -1461,12 +1267,8 @@ impl TailscaleLoop {
         self.say_serve_hint_once(console);
     }
 
-    /// A look at Tailscale failed. The name is withdrawn until a look succeeds,
-    /// and the reason decides the Funnel state: no CLI or no daemon means
-    /// nothing can be published through Funnel, so loopback is this machine; a
-    /// CLI that fails leaves it unknown, which distrusts loopback on a serve that
-    /// never got an answer and keeps whatever an earlier answer decided (a Funnel
-    /// stays one).
+    /// A look at Tailscale failed: withdraw the name, and let the reason decide the
+    /// Funnel state (a Funnel an earlier answer saw stays one).
     fn look_failed(
         &mut self,
         reason: &TailscaleUnavailable,
@@ -1484,9 +1286,8 @@ impl TailscaleLoop {
             console,
             status,
         );
-        // Inside a container, "no Tailscale here" says nothing about a
-        // Tailscale outside it. dux serves anyway (that setup is the
-        // operator's), and says so once, at start.
+        // Inside a container, "no Tailscale here" says nothing about a Tailscale
+        // outside it. dux serves anyway and says so once, at start.
         if first_look
             && self.container == Container::Inside
             && matches!(
@@ -1539,8 +1340,7 @@ impl TailscaleLoop {
     }
 
     /// Say once, at start, that this serve does not consult Tailscale and what
-    /// that costs. Both serves call it right after building their loop; a live
-    /// switch to `no` says its own sentence.
+    /// that costs.
     pub(crate) fn say_not_checking(&self, console: &Console) {
         if self.no_tailscale == NoTailscaleFlag::Given || !self.mode.wants_tailscale() {
             let message = crate::serve_legs::not_checking_tailscale(self.no_tailscale);
@@ -1549,9 +1349,8 @@ impl TailscaleLoop {
         }
     }
 
-    /// Say, once per run and on the console only, that `tailscale serve` would
-    /// give dux an HTTPS address, when the identity says it would help. dux never
-    /// runs that command itself.
+    /// Say once per run, on the console only, that `tailscale serve` would give dux
+    /// an HTTPS address when the identity says it would help.
     pub(crate) fn say_serve_hint_once(&mut self, console: &Console) {
         if self.serve_hint_given {
             return;
@@ -1572,16 +1371,8 @@ impl TailscaleLoop {
         }
     }
 
-    /// Hand the surfaces the serve's URL list when it changed (the flip's header
-    /// reads it), and show the QR codes again when the URLs they carry changed:
-    /// on the loop's
-    /// first turn, when the leg binds or drops, and when the name or a serve
-    /// route changes. The pair is the Tailscale IP URL and the `MagicDNS` one (the
-    /// HTTPS serve URL when there is one). `legs` is `None` when the leg
-    /// registry could not be read, which shows nothing new rather than a guess.
-    ///
-    /// Nothing is said while nothing has ever been shown: an empty pair only
-    /// matters to a surface that is still showing an older one.
+    /// Hand the surfaces the serve's URL list and the QR codes when they change;
+    /// `legs` is `None` when the leg registry could not be read.
     pub(crate) fn refresh_surfaces(&mut self, legs: Option<Vec<SocketAddr>>, console: &Console) {
         let Some(legs) = legs else {
             return;
@@ -1602,9 +1393,8 @@ impl TailscaleLoop {
             console.serve_urls(&listed);
             self.last_urls = Some(listed);
         }
-        // The addresses the banner could not name, because they were not known
-        // yet when it printed: listed again whenever they change, in the
-        // banner's own row style, the same on both surfaces.
+        // Addresses the banner could not name, listed again whenever they change,
+        // in the banner's own row style on both surfaces.
         let rows: Vec<ListenerRow> = urls
             .name
             .iter()
@@ -1623,10 +1413,8 @@ impl TailscaleLoop {
             }
             self.last_rows = rows;
         }
-        // No codes before the first look lands. A serve that cannot wait for it
-        // (the flip, the background server) turns here first with the IP alone,
-        // and printing that code means a second set a moment later when the
-        // name arrives; every request answers "checking" until then anyway.
+        // No codes before the first look lands: an IP-only code would be
+        // superseded a moment later, and every request answers "checking" until then.
         if self.exposure.funnel() == crate::exposure::FunnelState::Checking {
             return;
         }
@@ -1654,11 +1442,8 @@ impl TailscaleLoop {
         self.leg_rx.take().expect("the leg receiver is taken once")
     }
 
-    /// Start the startup watcher on every mode but `no`. It PARKS before its
-    /// first address look (the startup bind answered that a moment ago), but
-    /// looks up a name it does not have yet at once. On `yes` it watches the
-    /// name alone: the address is looked up once, but a Funnel switched on later
-    /// must still withdraw the name.
+    /// Start the startup watcher on every mode but `no`: parked before its first
+    /// address look, but looking up an unknown name at once (`yes` watches the name).
     pub(crate) fn start_watcher_if_wanted(&mut self) {
         match self.mode {
             TailscaleMode::Auto => {
@@ -1675,11 +1460,8 @@ impl TailscaleLoop {
         self.bound.lock().ok().and_then(|slot| *slot)
     }
 
-    /// End the running watcher, if any, and say so in the shared flag.
-    ///
-    /// The generation moves on unconditionally, because the stop flag alone does
-    /// not stop a watcher already past its post-probe check: its command is still
-    /// coming, and only a stale generation makes it harmless.
+    /// End the running watcher, if any, and move the generation on so a command
+    /// from a watcher already past its probe is dropped as stale.
     fn stop_watcher(&mut self) {
         if let Some(stop) = self.watcher_stop.take() {
             stop.store(true, Ordering::SeqCst);
@@ -1688,17 +1470,13 @@ impl TailscaleLoop {
         self.watched.store(false, Ordering::SeqCst);
     }
 
-    /// Spawn a watcher over the EXISTING bound cell and command sender, stamped
-    /// with the generation the stop above it minted. A dedicated std thread, never a runtime worker:
-    /// the probe is a bounded but blocking call, and a wedged `tailscaled` (a
-    /// suspend and resume, which is the exact scenario the watcher serves) must
-    /// not be able to occupy a tokio worker.
+    /// Spawn a watcher over the bound cell and command sender, stamped with the
+    /// current generation, on a dedicated std thread: the probe blocks.
     fn start_watcher(&mut self, first: FirstLook, scope: WatchScope) -> bool {
         self.stop_watcher();
         let addresses = scope == WatchScope::AddressAndName;
-        // Without a primary there is no port to hang the Tailscale leg on, but
-        // the Funnel check still has to run, so such a serve watches the name
-        // alone. The address it is handed is never bound.
+        // Without a primary there is no port to hang the Tailscale leg on, but the
+        // Funnel check still has to run, so such a serve watches the name alone.
         let (primary, addresses) = if let Some(primary) = self.primary {
             (primary, addresses)
         } else {
@@ -1764,9 +1542,8 @@ impl TailscaleLoop {
         started
     }
 
-    /// A thread dux cannot start is not a reason to refuse to serve; it is a
-    /// reason to say the Tailscale leg is now static for this run, and to stop
-    /// answering to the `MagicDNS` name, whose Funnel state nothing would watch.
+    /// A thread dux cannot start is not a reason to refuse to serve: say the
+    /// Tailscale leg is static for this run, and stop answering to the name.
     fn watcher_failed_to_start(&mut self) {
         self.identity_lost();
         // Nothing will look again, so the Funnel state cannot be known until a
@@ -1803,15 +1580,9 @@ impl TailscaleLoop {
     }
 }
 
-/// The serve loop: hold the per-leg serve tasks, act on the Tailscale watcher's
-/// commands and on live mode changes, and end only when the shutdown lane is
-/// tripped.
-///
-/// Deliberately NOT a `while let Some(..) = join_next()` drain: with a watcher
-/// running, an empty task set is a legitimate mid-life state (the required leg is
-/// there, but a moment where every task has just been replaced is possible), and
-/// exiting on set-empty would end a server nobody asked to stop. The exit
-/// condition is the shutdown lane and nothing else.
+/// The serve loop: hold the per-leg serve tasks, act on watcher commands and live
+/// mode changes, and end only when the shutdown lane is tripped. An empty task set
+/// is a legitimate mid-life state, so it is never the exit condition.
 async fn run_serve_loop(
     mut tasks: tokio::task::JoinSet<()>,
     shared: LegShared,
@@ -1826,17 +1597,14 @@ async fn run_serve_loop(
         ..
     } = &shared;
     let mut parent = shutdown.subscribe();
-    // The address whose bind failed on the previous attempt, so a permanently
-    // occupied Tailscale port is reported once instead of once every period. The
-    // retry itself is deliberate (a port frees up, an interface finishes coming
-    // up); saying the same sentence forever is not.
+    // The address whose bind failed last time, so a permanently occupied port is
+    // reported once instead of every period. The retry itself is deliberate.
     let mut last_bind_failure: Option<SocketAddr> = None;
     let mut pending_detect: Option<PendingDetect> = None;
     let mut mode_lane_open = true;
     while !*parent.borrow_and_update() {
-        // Every arm below can move a URL the QR codes carry (a leg bound or
-        // dropped, a name read, a mode changed), so the codes are checked once
-        // per turn rather than at each of those places.
+        // Every arm below can move a URL the QR codes carry, so the codes are
+        // checked once per turn rather than at each of those places.
         ts.refresh_surfaces(shutdown.leg_addrs(), console);
         tokio::select! {
             _ = parent.changed() => {}
@@ -1853,11 +1621,8 @@ async fn run_serve_loop(
                         )
                         .await;
                     }
-                    // Every control handle has been dropped, so nothing can ask
-                    // for a mode change any more. The arm MUST be disabled: a
-                    // closed receiver resolves instantly and forever, and an arm
-                    // left enabled over one is a spin that starves the runtime
-                    // this loop shares with every serve leg.
+                    // Every control handle is gone, so nothing can ask for a mode
+                    // change: disable the arm, or a closed receiver spins forever.
                     None => mode_lane_open = false,
                 }
             }
@@ -1887,10 +1652,8 @@ async fn run_serve_loop(
             Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
                 finish_leg_task(joined, shutdown, &ts.bound, &mut last_bind_failure);
             }
-            // The dwell a leg transition is held for. The status is the only
-            // thing delayed: the console line and the log went out at once. A
-            // sleep rather than a tick, so a loop with nothing held waits on
-            // nothing.
+            // The dwell a leg transition is held for; the console line and the log
+            // went out at once. A sleep, so a loop with nothing held waits on nothing.
             due = async {
                 let due = status
                     .pending_deadline()
@@ -1898,9 +1661,8 @@ async fn run_serve_loop(
                 tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
                 due
             }, if status.pending_deadline().is_some() => {
-                // The deadline itself, not the clock: a timer that fires a
-                // fraction early would otherwise leave the sentence held and
-                // this arm re-arming on a deadline already past.
+                // The deadline itself, not the clock: a timer that fires a fraction
+                // early would otherwise re-arm on a deadline already past.
                 status.flush_due(due);
             }
             command = commands.recv() => {
@@ -1927,14 +1689,8 @@ async fn run_serve_loop(
     while tasks.join_next().await.is_some() {}
 }
 
-/// Act on a watcher's leg command, unless it belongs to a watcher generation the
-/// loop has already left behind.
-///
-/// A watcher parked in a five-second probe when the mode changed comes back with a
-/// command for the mode dux already left; acting on it would re-bind the leg the
-/// change just let go. `None` cannot arrive while the loop runs: the loop holds a
-/// sender for its whole life, so a mode that runs no watcher simply has nobody
-/// sending.
+/// Act on a watcher's leg command unless its generation is stale, which would
+/// re-bind the leg a mode change just let go.
 async fn apply_current_generation_command(
     command: Option<(u64, WatchEvent)>,
     ts: &mut TailscaleLoop,
@@ -1965,18 +1721,9 @@ async fn apply_current_generation_command(
     apply_leg_command(command, tasks, shared, &ts.bound, last_bind_failure).await;
 }
 
-/// Account for one serve leg's task having ended.
-///
-/// A task that PANICKED recorded nothing, so record it here and trip the lane: a
-/// panicking serve task is not a leg going quietly, it is a bug, and the server
-/// must not limp on half-dead, so the other listeners are shut down too.
-///
-/// Either way the leg may have been the Tailscale one dying on its own (its accept
-/// loop failed mid-run, or it panicked): it forgot itself from the registry but
-/// nothing cleared the watcher-facing "what is bound" cell, and a watcher that
-/// still believes the leg is bound plans Nothing forever. Reconciling here keeps
-/// the serve loop the cell's ONE writer, rather than letting a dying task write it
-/// from underneath.
+/// Account for one serve leg's task ending: a panic trips the lane so the server
+/// does not limp on, and an address the registry no longer backs is cleared from
+/// the watcher-facing cell, keeping the serve loop its one writer.
 fn finish_leg_task(
     joined: Result<(), tokio::task::JoinError>,
     shutdown: &ServeShutdown,
@@ -1993,11 +1740,8 @@ fn finish_leg_task(
     reconcile_bound_tailscale(shutdown, bound_tailscale, last_bind_failure);
 }
 
-/// Carry out one live `[server] tailscale` change and answer the caller.
-///
-/// Every request is answered exactly once: here for the steps that finish
-/// immediately, and in [`finish_detection`] for a `yes`, whose bounded probe runs
-/// as its own select arm so the parent lane and the legs keep flowing under it.
+/// Carry out one live `[server] tailscale` change and answer the caller exactly
+/// once, in [`finish_detection`] for a `yes`.
 async fn apply_mode_request(
     request: crate::serve_legs::ModeRequest,
     ts: &mut TailscaleLoop,
@@ -2018,10 +1762,8 @@ async fn apply_mode_request(
     }
 
     let steps = plan_mode_change(ts.mode, mode, ts.bound_addr(), ts.no_tailscale);
-    // Before the first step, not part way through one: without a primary there
-    // is no port to hang a leg on, so a mode that wants one must not open the
-    // Host guard's tailnet-literal rule or move the recorded mode either. A
-    // refusal the run cannot lift outranks it.
+    // Before the first step: without a primary there is no port for a leg, so a
+    // mode that wants one must not open the guard's rule or move the recorded mode.
     if !matches!(steps.first(), Some(ModeStep::Refuse))
         && mode.wants_tailscale()
         && ts.primary.is_none()
@@ -2048,9 +1790,8 @@ async fn apply_mode_request(
             }
             ModeStep::ForgetIdentity => {
                 ts.hold_identity(None);
-                // `no` is the mode in which dux does not consult Tailscale at
-                // all, so it cannot rule out a Funnel or forward: loopback stays
-                // the network, and the change is said loudly.
+                // `no` does not consult Tailscale at all, so it cannot rule out a
+                // Funnel or forward: loopback stays the network, and the change is said.
                 let before = ts
                     .exposure
                     .set_funnel(crate::exposure::FunnelState::Unchecked);
@@ -2076,9 +1817,8 @@ async fn apply_mode_request(
             }
             ModeStep::StartWatcher { probe_now } => {
                 ts.mode = mode;
-                // The primary is there, so the only failure left is a thread
-                // that would not start, which the log names; either way the
-                // answer the caller needs is that nothing is watching.
+                // The primary is there, so the only failure left is a thread that
+                // would not start; either way the caller learns nothing is watching.
                 let first = if probe_now {
                     FirstLook::Immediately
                 } else {
@@ -2099,9 +1839,8 @@ async fn apply_mode_request(
                 *pending_detect = Some(PendingDetect {
                     generation: ts.generation,
                     reply,
-                    // `spawn_blocking`, never the loop: the probes are bounded
-                    // but blocking subprocess calls, and awaiting them inline
-                    // would stop the legs and the parent lane for their window.
+                    // `spawn_blocking`, never the loop: the probes are blocking
+                    // subprocess calls, and awaiting them inline would stop the legs.
                     task: tokio::task::spawn_blocking(move || (detect(), identify())),
                 });
                 return;
@@ -2120,11 +1859,7 @@ async fn apply_mode_request(
 }
 
 /// Act on a one-shot detection's answer and resolve the request that asked for
-/// it.
-///
-/// A FAILED probe deliberately leaves a leg that is already serving alone: `yes`
-/// means "bind it once and keep it", and dropping a working listener because one
-/// local daemon call did not answer is the wrong way to be wrong.
+/// it. A failed probe leaves a leg that is already serving alone.
 async fn finish_detection(
     pending: PendingDetect,
     (detected, identified): OneShotLook,
@@ -2157,9 +1892,8 @@ async fn finish_detection(
         // withdrawn and the reason decides the Funnel state.
         Err(reason) => ts.look_failed(&reason, console, status),
     }
-    // `yes` looked for the address once, just now, and never looks again; the
-    // name it keeps watching, so a Funnel switched on later is noticed. The
-    // watcher's first look waits a period, because this look just happened.
+    // `yes` looked for the address once and never again; it keeps watching the
+    // name, so a Funnel switched on later is noticed. Its first look waits a period.
     if matches!(ts.mode, TailscaleMode::Yes) {
         ts.start_watcher(FirstLook::AfterPeriod, WatchScope::NameOnly);
     }
@@ -2172,9 +1906,8 @@ async fn finish_detection(
         return;
     }
     let desired = desired_leg(primary, detected);
-    // The idempotence guard: an address that is already bound plans `Nothing`,
-    // so choosing the mode dux is already in never re-binds dux's own port and
-    // reports an EADDRINUSE that says nothing is wrong.
+    // An address already bound plans `Nothing`, so choosing the mode dux is in
+    // never re-binds its own port and reports EADDRINUSE.
     for command in match plan_leg_step(already, desired) {
         LegStep::Nothing => Vec::new(),
         LegStep::Bind(addr) => vec![LegCommand::Bind(addr)],
@@ -2192,25 +1925,9 @@ async fn finish_detection(
     });
 }
 
-/// Reconcile the watcher-facing "what is bound" cell against the leg registry,
-/// which is the one authority on what dux is actually serving.
-///
-/// The cell exists so the watcher compares against reality rather than against
-/// what it last asked for. A best-effort leg can leave that reality WITHOUT the
-/// serve loop having asked: its accept loop dies, `record_best_effort_failure`
-/// forgets it from the registry, and its task ends. Then the cell would still name
-/// the address, the watcher's plan would be `Nothing` on every period, and the leg
-/// would stay down until the interface itself flapped. So whenever a leg's task
-/// ends, an address the cell names but the registry does not is cleared.
-///
-/// The bind-failure streak is cleared with it: a bind attempt after the leg went
-/// away is a NEW streak, and its failure deserves the warning that the first one
-/// got rather than a debug line about a streak that ended.
-///
-/// This keeps the cell single-writer (the serve loop). Letting the dying task
-/// clear it would mean two writers racing over one `Option`, and a Rebind's
-/// unbind-then-bind pair could have the loser blank an address that had just been
-/// bound.
+/// Reconcile the watcher-facing "what is bound" cell against the leg registry. A
+/// leg that left without the serve loop asking must stop looking bound, and the
+/// cell stays single-writer so a rebind cannot blank a fresh address.
 fn reconcile_bound_tailscale(
     shutdown: &ServeShutdown,
     bound_tailscale: &Arc<std::sync::Mutex<Option<SocketAddr>>>,
@@ -2231,9 +1948,8 @@ fn reconcile_bound_tailscale(
     }
 }
 
-/// Act on one watcher command: bind and start serving the Tailscale leg, or stop
-/// it. Records what is bound so the watcher's next period compares against
-/// reality (which is what makes a failed bind retry rather than vanish).
+/// Act on one watcher command: bind and serve the Tailscale leg, or stop it,
+/// recording what is bound so the next period compares against reality.
 async fn apply_leg_command(
     command: LegCommand,
     tasks: &mut tokio::task::JoinSet<()>,
@@ -2261,10 +1977,8 @@ async fn apply_leg_command(
                 status.changed(&message);
             }
             Err(err) => {
-                // Best-effort: say so and carry on. The watcher compares against
-                // what is BOUND, so it asks again next period. Say it ONCE per
-                // streak, though: a port somebody else holds permanently would
-                // otherwise repeat the same sentence for as long as dux runs.
+                // Best-effort: say so and carry on; the watcher asks again next
+                // period. Say it once per streak, so a held port is not repeated forever.
                 let warning = dux_core::serve_log::tailscale_bind_warning_text(addr, &err);
                 if *last_bind_failure == Some(addr) {
                     dux_core::logger::debug(&format!("[server] still {warning}"));
@@ -2284,10 +1998,8 @@ async fn apply_leg_command(
             if let Ok(mut slot) = bound_tailscale.lock() {
                 *slot = None;
             }
-            // The interface went away, so the once-per-streak suppression ends
-            // here: the next bind attempt is a fresh situation, and a port that is
-            // still busy after a flap deserves to be said out loud again rather
-            // than being silenced by a streak that predates the flap.
+            // The interface went away, so the once-per-streak suppression ends here:
+            // a port still busy after a flap deserves to be said out loud again.
             *last_bind_failure = None;
             if stopped {
                 let message = crate::serve_legs::leg_gone_message(addr);
@@ -2299,8 +2011,8 @@ async fn apply_leg_command(
     }
 }
 
-/// Say one Tailscale sentence everywhere it belongs: the log, the console (the
-/// `dux server` terminal or the flip's activity panel), and both surfaces.
+/// Say one Tailscale sentence everywhere it belongs: the log, the console, and
+/// both surfaces.
 fn say(
     tone: dux_core::statusline::StatusTone,
     message: &dux_core::status_text::StatusText,
@@ -2317,15 +2029,8 @@ fn say(
     status.identity_news(tone, message);
 }
 
-/// The hooks a serve with a screen of its own wants: somewhere for `build_app` to
-/// leave this serve's ownership publisher (the background serve, the only one with
-/// a terminal UI beside it), and a counter for its connection registry to keep the
-/// live browser count in (the background serve's chip, the flip's status screen).
-///
-/// Bundled rather than passed side by side. They travel together through the same
-/// three functions, the other serve paths pass the default, and two adjacent
-/// slots is the shape where a third one gets threaded into two callers out of
-/// three.
+/// The hooks a serve with a screen of its own wants: this serve's ownership
+/// publisher, and a gauge for its live browser count.
 #[derive(Default)]
 pub(crate) struct BackgroundHooks {
     /// See [`RouterParams::with_ownership_publisher`].
@@ -2335,12 +2040,8 @@ pub(crate) struct BackgroundHooks {
     pub(crate) connections_gauge: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
-/// Build the router parameters every serve path derives from the same
-/// `[server]` fields.
-///
-/// Existed as three near-identical blocks of `.with_*` calls before, which is
-/// exactly the shape where a new limit gets threaded into two of the three and
-/// nobody notices until the third one behaves differently.
+/// Build the router parameters every serve path derives from the same `[server]`
+/// fields, so a new limit reaches all of them.
 fn router_params(
     config: &dux_core::config::Config,
     console: Console,
@@ -2393,8 +2094,7 @@ fn router_params(
 }
 
 /// The serve's live Tailscale-mode handle and the request lane its serve loop
-/// answers, already handed to the engine actor. Created BEFORE the router, so
-/// the Host guard reads the mode from the same cell the serve loop writes.
+/// answers, created before the router so the Host guard shares the mode cell.
 fn live_mode_control(
     runtime: tokio::runtime::Handle,
     tailscale: TailscaleMode,
@@ -2421,63 +2121,44 @@ fn password_set_of(handle: &engine_actor::EngineHandle) -> crate::host_guard::Pa
 
 /// Whether a serve owns the process's stop signals.
 pub(crate) enum SignalPolicy {
-    /// Install the tokio SIGINT/SIGTERM handler and trip `flag` when one
-    /// arrives. For a serve that is the only thing running: the flip, whose
-    /// status screen has taken the terminal over. `restore_terminal` gives the
-    /// terminal back before a second signal forces the process out, because
-    /// that exit runs no destructor and would leave the status screen's raw
-    /// mode and alternate screen behind.
+    /// Install the tokio SIGINT/SIGTERM handler and trip `flag` when one arrives.
+    /// `restore_terminal` gives the terminal back before a second signal forces the
+    /// exit, which runs no destructor.
     Adopt {
         flag: Arc<AtomicBool>,
         restore_terminal: Option<RestoreTerminal>,
         quit: Arc<QuitForce>,
     },
-    /// Install NOTHING. Another surface's handlers already own the process, and
-    /// two sets of handlers for one signal is a race over who tears down what.
-    /// The background server runs behind a live terminal UI whose own handlers
-    /// drive its quit, and the quit stops the serve on its way out.
+    /// Install nothing: another surface's handlers already own the process, and two
+    /// sets for one signal race over who tears down what.
     Inherited,
 }
 
-/// One serving lifetime: the tokio runtime it all runs on, the shutdown lanes,
-/// the Tailscale watcher's stop flag, and the supervisor task holding the legs.
-///
-/// The runtime IS the reaper. Everything `build_app` spawns (the changed-files
-/// poller, the config-reload forwarder, the spine-change forwarder, the
-/// first-load resolver) plus every serve leg lives on this runtime and on no
-/// other, so dropping it ends all of them at once. That is what makes a
-/// stop/start cycle safe: the second serve builds a fresh app with fresh
-/// registries rather than adding a second poller beside the first. The cost,
-/// accepted and stated: connection and PTY-ownership state resets across a
-/// cycle, and browsers reconnect in place (same process identity, so no reload).
+/// One serving lifetime: the runtime, the shutdown lanes, the Tailscale watcher's
+/// stop flag and the supervisor holding the legs. The runtime is the reaper:
+/// dropping it ends everything `build_app` spawned, so the next serve starts fresh.
 pub(crate) struct ServeCore {
-    /// Torn down explicitly by [`Self::finish`], never by an implicit drop of this
-    /// struct if it can be helped: `Runtime::drop` blocks until every
-    /// `spawn_blocking` task returns and cannot abort them, so a parked PTY
-    /// forwarder would hang it forever. `finish` uses `shutdown_timeout`, which
-    /// detaches stragglers. An implicit drop is still reachable on a start-time
-    /// error path, where no forwarder is parked on this runtime yet.
+    /// Torn down by [`Self::finish`], never by an implicit drop if it can be
+    /// helped: `Runtime::drop` blocks on parked `spawn_blocking` tasks.
     runtime: tokio::runtime::Runtime,
     shutdown: ServeShutdown,
-    /// The live Tailscale-mode handle this serve built, so the caller can hand it
-    /// to a surface that changes the mode from outside the router (the terminal
-    /// UI's companion in background mode).
+    /// The live Tailscale-mode handle this serve built, so a surface outside the
+    /// router can change the mode.
     tailscale_mode: TailscaleModeControl,
     /// Taken by [`Self::wind_down`], which joins it. `None` afterwards.
     supervisor: Option<tokio::task::JoinHandle<()>>,
-    /// Which branch of [`SignalPolicy`] this serve actually took. Recorded so
-    /// "the background server installs no signal handlers" is a checkable fact
-    /// about the code path rather than a claim in a comment.
+    /// Which branch of [`SignalPolicy`] this serve took, so "installs no signal
+    /// handlers" is a checkable fact.
     installed_signal_handlers: bool,
     /// The control socket's serve task, when this core serves the socket.
     control: Option<ControlLeg>,
     /// Flipped when this core starts handing the engine over, so the operation
-    /// waits its router holds answer at once (see `AppState::hand_over`).
+    /// waits its router holds answer at once.
     hand_over: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
-/// One core's serve task over its clone of the control socket, with its own stop lane so
-/// the owner can stop it accepting and let taken requests finish before the next core.
+/// One core's serve task over its clone of the control socket, with its own stop
+/// lane so taken requests finish before the next core.
 struct ControlLeg {
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -2487,8 +2168,8 @@ struct ControlLeg {
 }
 
 impl ControlLeg {
-    /// Serve `app` on `listener` until this leg's lane or the serve's parent lane trips;
-    /// needs an entered runtime. A listener that cannot be adopted is logged and skipped.
+    /// Serve `app` on `listener` until this leg's lane or the parent lane trips; a
+    /// listener that cannot be adopted is logged and skipped.
     fn spawn(
         app: Router,
         listener: std::os::unix::net::UnixListener,
@@ -2529,13 +2210,8 @@ pub(crate) struct ServeListeners {
     pub(crate) control: Option<std::os::unix::net::UnixListener>,
 }
 
-/// Adopt the pre-bound std listeners into `runtime`.
-///
-/// The std listeners travel here already bound, so there is no rebind race;
-/// tokio needs them non-blocking. Adoption failures are rare (the bind already
-/// succeeded in the caller's pre-flight), but the failing address is logged
-/// before propagating so a serve that cannot start leaves a forensic record in
-/// dux.log, not just a status line.
+/// Adopt the pre-bound std listeners into `runtime`; the listeners are already
+/// bound, so there is no rebind race. A failure is logged with its address.
 fn adopt_listeners(
     runtime: &tokio::runtime::Runtime,
     listeners: Vec<std::net::TcpListener>,
@@ -2567,9 +2243,8 @@ fn adopt_listeners(
     Ok(out)
 }
 
-/// An in-app serve's Tailscale loop, its watcher started. Needs an entered
-/// runtime. Neither in-app mode is ever a forced-no run: `--no-tailscale` is a
-/// `dux server` flag.
+/// An in-app serve's Tailscale loop, its watcher started. Neither in-app mode is
+/// ever a forced-no run: `--no-tailscale` is a `dux server` flag.
 fn in_app_tailscale_loop(
     config: &dux_core::config::Config,
     primary: Option<SocketAddr>,
@@ -2587,12 +2262,8 @@ fn in_app_tailscale_loop(
         mode_control,
         Arc::new(dux_core::tailscale::detect_ip),
     );
-    // Not read here: this runs on the terminal UI's thread, which must
-    // not wait on a subprocess. The watcher looks it up before its first
-    // park, and on `yes` a one-shot look runs off this thread.
-    // Every leg shares one port; the configured one is the last resort
-    // for a serve whose listener addresses could not be read, so the
-    // Funnel check runs whatever happened to the primary.
+    // Not read here: this runs on the terminal UI's thread, which must not wait on
+    // a subprocess. Every leg shares one port; the configured one is the fallback.
     let identity_port = primary
         .or(tailscale_leg)
         .map_or(config.server.port, |addr| addr.port());
@@ -2605,14 +2276,8 @@ fn in_app_tailscale_loop(
     tailscale_loop
 }
 
-/// Serve every adopted listener on a leg of its own. Needs an entered runtime.
-///
-/// Loopback is the REQUIRED leg (there is nothing to serve without it); the
-/// Tailscale leg is best-effort, exactly as in the CLI path. A listener whose
-/// own address cannot be read is served BEST-EFFORT: it cannot be identified as
-/// the loopback leg, and treating an unknown address as the one whose death
-/// ends the whole server is the wrong way to be wrong. Its placeholder address
-/// is a registry key and a log label only, never a bind target.
+/// Serve every adopted listener on a leg of its own: loopback is required, the
+/// Tailscale leg best-effort, and an unreadable address served best-effort.
 fn spawn_adopted_legs(
     tokio_listeners: Vec<tokio::net::TcpListener>,
     shared: &LegShared,
@@ -2666,8 +2331,7 @@ fn install_signal_policy(
                 shutdown_signal(force_exit).await;
                 flag.store(true, Ordering::SeqCst);
             });
-            // The flip owns the engine, so SIGUSR1 runs the engine actor's
-            // reload here; the terminal UI's loop is not running to do it.
+            // The flip owns the engine, so SIGUSR1 runs the reload here.
             runtime.spawn(reload_signal::reload_on_signal(
                 reload_handle,
                 shutdown.subscribe(),
@@ -2680,17 +2344,8 @@ fn install_signal_policy(
 }
 
 impl ServeCore {
-    /// Adopt pre-bound std listeners and start serving.
-    ///
-    /// STD-BIND-THEN-ADOPT is the whole point of taking bound listeners rather
-    /// than addresses: the caller binds while its own surface is still up and
-    /// fully functional, so a port collision is a message on a status line and
-    /// nothing has been torn down. By the time this runs, the addresses are
-    /// already ours and there is no rebind race.
-    ///
-    /// `handle` is consumed: the router keeps its own clones, so holding one here
-    /// would keep the request channel alive past the point where the serve is
-    /// meant to be over.
+    /// Adopt pre-bound std listeners and start serving: the caller binds first, so
+    /// a port collision is a status-line message and nothing has been torn down.
     pub(crate) fn start(
         handle: engine_actor::EngineHandle,
         listeners: ServeListeners,
@@ -2698,8 +2353,8 @@ impl ServeCore {
         console: &Console,
         access_log: server::AccessLog,
         signals: SignalPolicy,
-        // Passed straight through to `build_app`. Default for every serve but the
-        // background one, which is the only one with a terminal UI beside it.
+        // Passed straight through to `build_app`; default for every serve but the
+        // background one.
         hooks: BackgroundHooks,
     ) -> Result<Self> {
         let ServeListeners {
@@ -2710,17 +2365,15 @@ impl ServeCore {
             .enable_all()
             .build()?;
 
-        // Read everything the router and the watcher need from the std listeners
-        // BEFORE the conversion loop below moves them into the tokio set.
+        // Read everything the router and the watcher need before the conversion
+        // loop below moves the listeners into the tokio set.
         let bound_ips: Vec<std::net::IpAddr> = listeners
             .iter()
             .filter_map(|l| l.local_addr().ok())
             .map(|a| a.ip())
             .collect();
-        // Both of these serves are structurally LOCAL MODE: loopback plus, when
-        // wanted, the Tailscale leg. So the primary is the loopback listener and
-        // the watched port is whatever the caller's pre-flight bound it on (which
-        // may be ephemeral).
+        // Both in-app serves are LOCAL MODE: loopback plus, when wanted, the
+        // Tailscale leg. The primary is the loopback listener.
         let tailscale = config.server.tailscale_mode();
         let primary = listeners
             .iter()
@@ -2733,23 +2386,18 @@ impl ServeCore {
 
         let tokio_listeners = adopt_listeners(&runtime, listeners)?;
 
-        // The live-mode collaborators, created BEFORE the router so the Host
-        // guard reads the mode from the same cell the serve loop writes. Neither
-        // in-app mode is ever a forced-no run: `--no-tailscale` is a `dux server`
-        // flag, so both can change the mode live.
+        // The live-mode collaborators, created BEFORE the router so the Host guard
+        // reads the mode from the same cell the serve loop writes.
         let (mode_control, mode_requests) =
             live_mode_control(runtime.handle().clone(), tailscale, &handle);
 
-        // The shared shutdown primitive: the SAME [`ServeShutdown`] the CLI serve
-        // path uses. Its watch is the graceful-shutdown lane every serve task and
-        // the sweep await; a dying listener flips it via `record_failure`.
+        // The shutdown primitive both serve paths share; a dying listener flips it
+        // via `record_failure`.
         let shutdown = ServeShutdown::new(mode_control.watched());
         let hand_over = Arc::new(tokio::sync::watch::Sender::new(false));
 
-        // Build ONE app, shared across listeners (the router is a cheap
-        // `Arc`-backed service). `build_app` constructs the `ChangesService`,
-        // which spawns its supervised poller via `tokio::spawn` -- that needs an
-        // entered runtime.
+        // Build ONE app, shared across listeners. `build_app` spawns the changes
+        // poller, which needs an entered runtime.
         let app = {
             let _guard = runtime.enter();
             server::build_app(
@@ -2771,16 +2419,16 @@ impl ServeCore {
         };
         let leg_commands = tailscale_loop.take_leg_receiver();
 
-        // Every web leg and the watcher loop run as one supervisor task, so teardown is one
-        // bounded join; the control socket's leg stands apart so it can be stopped first.
+        // Every web leg and the watcher loop run as one supervisor task, so teardown
+        // is one bounded join; the control socket's leg stands apart.
         let control;
         let supervisor = {
             let shared = LegShared {
                 app: app.clone(),
                 shutdown: shutdown.clone(),
                 console: console.clone(),
-                // Cloned before `handle` is dropped below: the leg's news is owed
-                // to the terminal UI beside this serve as much as to the browsers.
+                // Cloned before `handle` is dropped below: the leg's news is owed to
+                // the terminal UI beside this serve as much as to the browsers.
                 status: LegStatus::new(handle.clone()),
             };
             let guard = runtime.enter();
@@ -2799,11 +2447,10 @@ impl ServeCore {
                 tailscale_loop,
             ))
         };
-        // Kept for the SIGUSR1 reload task, which ends with the serve and so
-        // never holds the request side open past it.
+        // Kept for the SIGUSR1 reload task, which ends with the serve.
         let reload_handle = handle.clone();
-        // The router holds its own cloned handle(s); drop ours so only the serve
-        // tasks keep the request side alive.
+        // The router holds its own clones; drop ours so only the serve tasks keep
+        // the request side alive.
         drop(handle);
 
         let installed_signal_handlers =
@@ -2820,8 +2467,8 @@ impl ServeCore {
         })
     }
 
-    /// Serve the control socket and nothing else: the plain terminal UI's core, with no web
-    /// listener, Tailscale watcher, signal handlers or access log.
+    /// Serve the control socket and nothing else: the plain terminal UI's core, with
+    /// no web listener, Tailscale watcher, signal handlers or access log.
     pub(crate) fn start_control_only(
         handle: engine_actor::EngineHandle,
         control_socket: std::os::unix::net::UnixListener,
@@ -2830,8 +2477,8 @@ impl ServeCore {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        // A mode handle no loop answers: nothing here serves the web, and it is never
-        // handed to the router or the engine.
+        // A mode handle no loop answers: nothing here serves the web, and it is
+        // never handed to the router or the engine.
         let (mode_control, _no_loop) = TailscaleModeControl::new(
             runtime.handle().clone(),
             Arc::new(AtomicBool::new(false)),
@@ -2865,9 +2512,8 @@ impl ServeCore {
         })
     }
 
-    /// Stop accepting on the control socket and begin the hand-over: accepted requests finish,
-    /// new connections wait in the backlog for the next core, and every operation wait this
-    /// core's router holds answers now with the record as it stands.
+    /// Stop accepting on the control socket and hand over: accepted requests finish,
+    /// new connections wait for the next core, and operation waits answer at once.
     pub(crate) fn stop_control_socket(&self) {
         self.hand_over.send_replace(true);
         if let Some(control) = &self.control {
@@ -2898,17 +2544,9 @@ impl ServeCore {
         self.shutdown.is_failed()
     }
 
-    /// The addresses this serve is reachable on RIGHT NOW, read from the live leg
-    /// registry rather than remembered from the bind. `None` means the registry
-    /// could not be read at all, never that nothing is being served.
-    ///
-    /// The Tailscale leg comes and goes under a running serve, so a list captured
-    /// at start goes stale the first time the interface moves.
-    ///
-    /// This machine's `MagicDNS` URL and its `tailscale serve` routes follow the
-    /// listener addresses, read from what the Tailscale watcher last saw, so the
-    /// first entry is always a listener (the loopback one) and a rename or a new
-    /// serve route shows up here with no restart.
+    /// The addresses this serve is reachable on right now, read from the live leg
+    /// registry; `None` means it could not be read, never that nothing is served.
+    /// The `MagicDNS` and `tailscale serve` URLs follow the listener addresses.
     pub(crate) fn live_urls(&self) -> Option<Vec<String>> {
         let legs = self.shutdown.leg_addrs()?;
         let extra = self.tailscale_mode.tailnet_urls(&legs).extra();
@@ -2931,29 +2569,15 @@ impl ServeCore {
         self.tailscale_mode.clone()
     }
 
-    /// Stop the listeners and reap the supervisor, bounded, WITHOUT tearing the
-    /// runtime down yet.
-    ///
-    /// `shutdown_flag` is tripped FIRST, before anything waits. The PTY
-    /// forwarders are parked inside a blocking `recv_timeout` on channels the
-    /// engine still owns, so nothing disconnects them on its own; without the flag
-    /// the runtime teardown would block on tasks it cannot abort, and the caller
-    /// (a terminal UI, mid-keystroke) would freeze.
-    ///
-    /// Separate from [`Self::finish`] because the flip has work to do in between:
-    /// its quit path SIGTERMs the agents and waits out the grace window, and
-    /// `shutdown_signal`'s second-signal force-quit watcher is a task on this
-    /// still-alive runtime. Tearing the runtime down first would kill that
-    /// watcher and take the operator's escape hatch with it.
+    /// Stop the listeners and reap the supervisor, bounded, without tearing the
+    /// runtime down yet. The shutdown flag is tripped first: PTY forwarders are
+    /// parked on a blocking receive, and teardown would otherwise freeze the caller.
     pub(crate) fn wind_down(&mut self, shutdown_flag: &Arc<AtomicBool>) {
         shutdown_flag.store(true, Ordering::SeqCst);
         self.hand_over.send_replace(true);
 
-        // Trigger graceful axum shutdown and wait (bounded) for the supervisor to
-        // reap every leg. `trigger` fans out over the leg registry, so a Tailscale
-        // leg the watcher added mid-serve winds down here too rather than carrying
-        // its listener into the surface that resumes. The bound keeps a wedged
-        // client connection on any listener from hanging the caller.
+        // Trigger graceful shutdown and wait (bounded) for the supervisor to reap
+        // every leg, including a Tailscale leg the watcher added mid-serve.
         self.shutdown.trigger();
         let control = self.control.take().map(|control| control.task);
         let supervisor = self.supervisor.take();
@@ -2970,13 +2594,8 @@ impl ServeCore {
         });
     }
 
-    /// Tear the runtime down and report the first listener failure, if any.
-    ///
-    /// Bounded rather than an implicit `drop(runtime)`, which would block forever
-    /// on any parked `spawn_blocking` task (drop cannot abort them);
-    /// `shutdown_timeout` detaches stragglers instead. Dropping the runtime is
-    /// also what reaps everything `build_app` spawned, which is what makes the
-    /// next serve's registries genuinely fresh.
+    /// Tear the runtime down and report the first listener failure, if any. Bounded,
+    /// since an implicit drop would block forever on parked blocking tasks.
     pub(crate) fn finish(self) -> Option<anyhow::Error> {
         self.runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
         self.shutdown.take_error()
@@ -3010,13 +2629,8 @@ impl<Tick, Status, Wait> std::fmt::Debug for FlipTurns<Tick, Status, Wait> {
     }
 }
 
-/// The flip's console, opened with the lines `dux server` opens its log with,
-/// and the browser count its connection registry keeps.
-///
-/// The flip owns the terminal with its themed status screen, so this console
-/// writes NOTHING to stdout; it records every line into the shared ring the
-/// status screen's log viewer draws, the same lines `dux server` prints. Its
-/// connection registry keeps the screen's browser count in the same ring.
+/// The flip's console, recording into its status screen's log ring and the browser
+/// count its connection registry keeps.
 fn flip_console(
     engine: &Engine,
     activity: dux_core::activity::ActivityRing,
@@ -3060,47 +2674,17 @@ fn flip_console(
     (console, browsers)
 }
 
-/// Serve the web UI over an EXISTING engine on the CALLER's thread, returning
-/// the engine when serving stops. This is the in-process TUI↔server flip's
-/// entry point: the TUI hands its live `Engine` (PTYs running, owned on the main
-/// thread) and pre-bound std `TcpListener`s here; this turns the caller's thread
-/// INTO the engine-actor loop while axum serves on a background runtime. LOCAL
-/// MODE may bind more than one address (loopback + the machine's Tailscale
-/// address), so `listeners` is a vector and one axum task serves each, sharing
-/// the router/state; graceful shutdown stops them all.
+/// Serve the web UI over an existing engine on the caller's thread, returning the
+/// engine when serving stops: the in-process TUI↔server flip's entry point.
 ///
-/// `on_tick` runs once per engine-loop iteration (the binary implements it with
-/// a dux-tui status screen that polls keys and redraws). Its return value drives
-/// the exit:
-/// - `Continue` keeps serving.
-/// - `ReturnToTui` triggers graceful axum shutdown and returns `(engine,
-///   ReturnToTui)` with PTYs UNTOUCHED, so the TUI resumes around the same agents.
-/// - `QuitProcess` (or a SIGINT/SIGTERM during serving) triggers graceful axum
-///   shutdown, then SIGTERMs the children (`shutdown_ptys`) like the CLI path,
-///   and returns `(engine, QuitProcess)`.
-///
-/// `on_shutdown_status` is called with a human-readable teardown message (e.g.
-/// "Stopping 2 agents...") once `QuitProcess` teardown starts. This crate has no
-/// terminal of its own, so it hands the message to the caller instead of
-/// printing it directly; the binary's implementation feeds it to the dux-tui
-/// status screen, which renders it on its own themed line rather than raw text
-/// landing wherever the cursor happens to sit.
-///
-/// The console log is the same one `dux server` prints: `startup` carries what
-/// the terminal UI's pre-flight learned (its warnings, the Tailscale bind
-/// failures, whether an address was detected), and those lines plus the banner
-/// open the log before anything is served. `hooks` are what the status screen
-/// lends when it is on screen: the terminal restore a forced exit runs.
-/// `on_shutdown_wait` gets a turn on this thread on every pass of the quit's
-/// wait for the children: the status screen reads its keys and redraws there,
-/// and answers true when a second Ctrl-c key asks to stop waiting (the screen
-/// holds the terminal in raw mode, so Ctrl-c is a key, not a signal).
+/// `on_tick` drives the exit; `on_shutdown_status` receives each teardown message;
+/// `on_shutdown_wait` gets a turn on every pass of the quit's wait and answers true
+/// to stop waiting; `hooks` carries the forced exit's terminal restore.
 ///
 /// # Errors
 ///
-/// When the serve cannot start (its runtime cannot be built or a pre-bound
-/// listener cannot be adopted), or when a listener failed while serving and the
-/// flip was not forced to quit.
+/// When the serve cannot start, or a listener failed while serving and the flip was
+/// not forced to quit.
 pub fn serve_with_engine(
     mut engine: Engine,
     listeners: Vec<std::net::TcpListener>,
@@ -3119,17 +2703,12 @@ pub fn serve_with_engine(
     let (handle, ends) = engine_actor::build_actor_channels(&engine);
     engine_actor::spawn_global_workers(&mut engine);
 
-    // Grab the teardown flag before the handle moves into the router. `ServeCore`
-    // trips it the instant serving ends (before axum graceful shutdown) so any
-    // PTY forwarders parked on their blocking `recv_timeout` exit within one poll
-    // window, even on ReturnToTui, where the engine and its PtyClient senders
-    // stay alive and the forwarders' channels would otherwise never disconnect.
+    // Grab the teardown flag before the handle moves into the router: `ServeCore`
+    // trips it the instant serving ends, so parked PTY forwarders exit within one poll.
     let shutdown_flag = handle.shutdown_flag();
 
-    // Set by the signal task; polled by the control closure so a SIGINT/SIGTERM
-    // received while serving breaks the engine loop too (not just axum). Distinct
-    // from the serve's failure flag because a signal means QuitProcess, a failure
-    // means ReturnToTui-with-error.
+    // Set by the signal task and polled by the control closure: a signal means
+    // QuitProcess, a listener failure means ReturnToTui-with-error.
     let signal_quit = Arc::new(AtomicBool::new(false));
 
     // The flip has taken the terminal over with its own status screen, so it OWNS
@@ -3147,18 +2726,16 @@ pub fn serve_with_engine(
         },
         &engine.config,
         &console,
-        // `[server] access_log` governs the flip exactly as it does `dux server`:
-        // the two logs match completely, so the viewer carries the access log
-        // too.
+        // `[server] access_log` governs the flip exactly as it does `dux server`, so
+        // the viewer carries the access log too.
         access_log,
         SignalPolicy::Adopt {
             flag: Arc::clone(&signal_quit),
             restore_terminal,
             quit: Arc::clone(&quit),
         },
-        // The flip has no terminal UI beside it (it took the terminal over), so
-        // there is no second surface to announce ownership changes for; its status
-        // screen shows the browser count.
+        // The flip has no terminal UI beside it, so there is no second surface to
+        // announce ownership changes for; its status screen shows the browser count.
         BackgroundHooks {
             ownership_publisher: None,
             connections_gauge: Some(browsers),
@@ -3172,10 +2749,8 @@ pub fn serve_with_engine(
     let mut engine = engine_actor::run_engine_loop(
         engine,
         ends,
-        // Silent here because the loop never runs the flip's shutdown: the
-        // flip runs it itself below, after the loop exits, and prints its
-        // progress through its own console (the viewer's log, the same lines
-        // `dux server` prints) and the status callback.
+        // Silent here because the flip runs the shutdown itself below, printing
+        // through its own console and the status callback.
         engine_actor::ShutdownEcho::Silent,
         engine_actor::ServeSurface::Flip,
         || {
@@ -3220,20 +2795,9 @@ pub fn serve_with_engine(
     core.wind_down(&shutdown_flag);
 
     if matches!(exit, ServerExit::QuitProcess) {
-        // Quit teardown: SIGTERM the children so CLIs can save state for a later
-        // resume, mark agent sessions Detached. We own the engine here, so we
-        // call `shutdown_ptys` directly (the dedicated-thread path routes the
-        // equivalent through the `Shutdown` request). The grace window is the
-        // configured `[server].shutdown_timeout_seconds` (web mode, even though
-        // this was flipped from the TUI); `shutdown_ptys` logs to dux.log and we
-        // also echo through the caller's status callback.
-        //
-        // Crucially this runs BEFORE the runtime teardown below: the wait can now
-        // last up to the configured grace, and `shutdown_signal`'s second-signal
-        // watcher is a task on this still-alive runtime, so a second
-        // Ctrl-C/SIGTERM during the wait force-exits (130) instead of trapping the
-        // operator behind a child that ignores SIGTERM. Tearing the runtime down
-        // first would kill that watcher and remove the escape hatch.
+        // Quit teardown: SIGTERM the children so CLIs can save state, then mark the
+        // sessions Detached. This runs BEFORE the runtime teardown, so the
+        // second-signal watcher on this runtime still gives the operator an escape.
         let grace = dux_core::config::shutdown_grace(engine.config.server.shutdown_timeout_seconds);
         // The one wind-down `dux server` runs too, so the viewer carries the
         // lines `dux server` prints; the status callback gets them as well,
@@ -3257,37 +2821,18 @@ pub fn serve_with_engine(
 
     let serve_error = core.finish();
 
-    // ReturnToTui intentionally leaves PTYs untouched so the resumed TUI finds
-    // the same live agents.
-    //
-    // We deliberately do NOT reset SIGINT/SIGTERM to SIG_DFL here. tokio's unix
-    // signal support and the TUI both register through the same process-global
-    // `signal-hook-registry`, which installs its master OS handler exactly once
-    // per signal (at the TUI's first registration) and never re-arms it on later
-    // register/unregister. The resumed TUI re-registers its own SIGINT/SIGTERM
-    // handlers (`App::register_signal_handles`, always called from `App::resume`)
-    // so the still-installed master handler routes the next signal to the TUI's
-    // graceful-shutdown flag. Forcing the disposition back to SIG_DFL with raw
-    // `libc::signal` would point the OS away from the master handler, and because
-    // registry won't re-`sigaction`, the TUI's re-registration could not re-arm
-    // it: an external `kill` post-flip would then terminate hard instead of
-    // winding the agents down. The TUI always installs a terminating handler on
-    // resume, so no "unkillable resumed TUI" can occur. (tokio's stale
-    // per-runtime action lingers in the registry across flips but is a harmless
-    // no-op once its runtime drops.)
+    // ReturnToTui leaves PTYs untouched. Deliberately no SIG_DFL reset: tokio and the
+    // TUI share one process-global signal registry that installs its handler once, and
+    // the resumed TUI re-registers its own, so a reset would make a later kill hard.
 
-    // If a listener's accept loop died, surface the captured error rather
-    // than reporting a clean exit. The engine has already been wound down above,
-    // so the caller drops it; the TUI shows the failure instead of resuming onto
-    // a server that silently stopped serving.
+    // Surface a listener's captured error rather than a clean exit; the engine is
+    // already wound down, so the caller drops it.
     let exit = flip_outcome(exit, serve_error)?;
     Ok((engine, exit))
 }
 
-/// How the flip ends, given how its loop exited and whether the serve failed. A
-/// serve failure is reported rather than a clean exit, except under a forced
-/// quit: the user asked to be out now, so the quit wins and exits 130 with the
-/// force line, and the failure goes to `dux.log`.
+/// How the flip ends: a serve failure is reported as an error, except under a
+/// forced quit, where the quit wins and exits 130.
 fn flip_outcome(exit: ServerExit, serve_error: Option<anyhow::Error>) -> Result<ServerExit> {
     match (exit, serve_error) {
         (ServerExit::ForceQuit(handle), Some(err)) => {
@@ -3301,14 +2846,9 @@ fn flip_outcome(exit: ServerExit, serve_error: Option<anyhow::Error>) -> Result<
     }
 }
 
-/// Wind the children down at the end of a quit, the one way both modes do it:
-/// SIGTERM, then wait out the grace unless a forced quit cuts the wait short,
-/// then kill what is left. Logs the start, and the result as a warning when
-/// something had to be force-closed, through `console` and `status`; a forced
-/// quit's own line lands between them, at the moment it was asked for. Marks
-/// `quit` started, so a second signal knows there is an owner to hand the exit
-/// to. `on_wait` gets a turn on every pass of the wait. `None` when there was
-/// nothing to wind down.
+/// SIGTERM the children, wait out the grace unless a forced quit cuts it short,
+/// then kill what is left; log through `console` and `status`. `None` when there
+/// was nothing to wind down.
 pub(crate) fn wind_down_children(
     engine: &mut Engine,
     console: &Console,
@@ -3345,16 +2885,14 @@ pub(crate) struct QuitForce {
     /// The wind-down is under way: only then is a forced exit worth a (bounded)
     /// wait for the children to be killed.
     started: AtomicBool,
-    /// Taken by whichever thread ends the process for a forced quit (the
-    /// engine's owner, or the signal hatch when the owner is late), so exactly
-    /// one calls exit.
+    /// Taken by whichever thread ends the process for a forced quit, so exactly one
+    /// calls exit.
     exit_claimed: AtomicBool,
 }
 
 impl QuitForce {
-    /// Ask for the quit to be forced. The first ask logs the force line, so it
-    /// is logged once however many ways it was asked; later asks log nothing.
-    /// Whether this ask was the first.
+    /// Ask for the quit to be forced. The first ask logs the force line; answers
+    /// whether this ask was the first.
     pub(crate) fn request(&self, console: &Console) -> bool {
         if self
             .requested
@@ -3400,14 +2938,8 @@ impl QuitForce {
     }
 }
 
-/// End the process after the flip's forced quit: drop the engine first, so the
-/// config writes still queued land on disk (the queue flushes, bounded, as it
-/// drops), then say why on the shell's screen and exit with 130. `exit` is
-/// injected so a test can watch it without ending the test process.
-///
-/// When the signal hatch already took the exit (this thread was late), the
-/// engine is still dropped but exit is not called: the hatch is exiting, and the
-/// caller must not end the process a second time.
+/// End the process after the flip's forced quit, dropping the engine first so
+/// queued config writes land. `exit` is injected so a test can watch it.
 pub fn finish_forced_quit(engine: Engine, handle: &ForceQuitHandle, exit: impl FnOnce(i32)) {
     drop(engine);
     if handle.0.claim_exit() {
@@ -3416,8 +2948,7 @@ pub fn finish_forced_quit(engine: Engine, handle: &ForceQuitHandle, exit: impl F
     }
 }
 
-/// Prints the force line to stderr once per process, whichever of the flip's
-/// two exits (the hatch's, or the binary's after a forced quit) gets there
+/// Prints the force line to stderr once per process, whichever exit gets there
 /// first.
 pub fn print_force_message_once() {
     static PRINTED: AtomicBool = AtomicBool::new(false);
@@ -3428,22 +2959,15 @@ pub fn print_force_message_once() {
     }
 }
 
-/// How long a forced exit waits for the children to be killed and the result
-/// logged before it exits anyway. A safety bound on an exit path, not a
-/// preference: the hatch has to exit even when the wind-down never started.
+/// How long a forced exit waits for the children to be killed and logged before
+/// it exits anyway.
 const FORCE_SETTLE_BOUND: Duration = Duration::from_secs(3);
 
-/// Resolves when the process receives SIGINT (Ctrl-C) or SIGTERM. The first such
-/// signal resolves this future (the caller then triggers a graceful shutdown)
-/// and also arms a watcher so a SECOND signal forces an immediate exit, rather
-/// than leaving the operator trapped if the graceful drain wedges.
+/// Resolves on SIGINT or SIGTERM; the first triggers a graceful shutdown, and a
+/// second forces an immediate exit.
 async fn shutdown_signal(force_exit: ForceExit) {
-    // Install both handlers ONCE up front and reuse the same streams for the
-    // first wait AND the second-signal force-quit watcher. Re-subscribing fresh
-    // after the first signal fired would race: a rapid second signal could arrive
-    // in the window before a newly-created listener is registered and be missed.
-    // A persistent `Signal` stream stays armed and catches the next delivery
-    // whenever it is next polled.
+    // Install both handlers once and reuse the streams for the first wait and the
+    // second-signal watcher: re-subscribing would race a rapid second signal.
     let mut interrupt = install_signal(
         tokio::signal::unix::SignalKind::interrupt(),
         "SIGINT (Ctrl-C)",
@@ -3463,14 +2987,9 @@ async fn shutdown_signal(force_exit: ForceExit) {
 
     next_terminate_signal(&mut interrupt, &mut terminate).await;
 
-    // A graceful shutdown has now been requested. If it wedges (a stuck PTY
-    // write, a client socket that never closes, an unbounded connection drain), a
-    // SECOND Ctrl-C/SIGTERM must NOT be swallowed, or the operator is trapped and
-    // forced to `kill -9`. Reuse the already-armed streams (so there is no
-    // re-registration gap) and force-exit on the next signal. This deliberately
-    // bypasses the (possibly stuck) graceful path: the "I really mean stop" escape
-    // hatch, mirroring how most servers treat a second Ctrl-C. 130 = 128 + SIGINT,
-    // the conventional interrupted-exit code.
+    // A second Ctrl-C/SIGTERM must not be swallowed if the graceful drain wedges, or
+    // the operator is trapped behind kill -9. Reuse the armed streams and force-exit
+    // with 130, the conventional interrupted-exit code.
     tokio::spawn(async move {
         next_terminate_signal(&mut interrupt, &mut terminate).await;
         fire_force_exit(force_exit, |code| {
@@ -3480,10 +2999,8 @@ async fn shutdown_signal(force_exit: ForceExit) {
     });
 }
 
-/// Run a forced exit on a thread of its own. Its wait for the engine's owner
-/// sleeps, and parked on a runtime worker that sleep would hold up the owner's
-/// own way out, which tears that runtime down (in the flip, bounded at 2 s) and
-/// would then arrive late for the exit it was meant to take.
+/// Run a forced exit on its own thread: its wait sleeps, and on a runtime worker
+/// that sleep would hold up the owner's way out.
 pub(crate) fn fire_force_exit(force_exit: ForceExit, exit: impl FnOnce(i32) + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("dux-force-exit".to_string())
@@ -3506,17 +3023,9 @@ pub type RestoreTerminal = Arc<dyn Fn() + Send + Sync>;
 pub const FORCE_EXIT_MESSAGE: &str = "second interrupt received during shutdown: stopping \
      whatever is still running, then exiting.";
 
-/// What a second stop signal does: force the quit (the same line in both modes,
-/// and the wait for the children cut short so they are killed), wait a bounded
-/// moment for that to settle when a wind-down is under way (and not at all
-/// before one has started), make sure the log is written, give the terminal back
-/// when a status screen had it, and only then exit with 130 (128 + SIGINT).
-///
-/// The order is the point. `std::process::exit` runs no destructor, so the flip's
-/// status screen would otherwise leave raw mode and the alternate screen behind,
-/// and a message printed before the restore would land on the alternate screen
-/// and vanish with it. After the restore it is printed to stderr, on the shell's
-/// own screen, because the viewer that would have shown it is gone.
+/// What a second stop signal does: force the quit, wait a bounded moment for the
+/// wind-down, flush the log, give the terminal back when a status screen had it,
+/// then exit 130. The order matters because `exit` runs no destructor.
 #[derive(Clone)]
 pub(crate) struct ForceExit {
     console: Console,
@@ -3549,12 +3058,9 @@ impl ForceExit {
     /// watch the order without ending the test process.
     pub(crate) fn run(&self, exit: impl FnOnce(i32)) {
         self.quit.request(&self.console);
-        // While a wind-down runs, it is killing the children; its owner then
-        // drops the engine (landing queued config writes) and exits itself.
-        // Leave the exit to it, waiting only up to the bound. Before a
-        // wind-down has started (with no agent or terminal running, one never
-        // starts) there is nothing to wait for and the exit is immediate, so
-        // queued config writes are not waited for then.
+        // While a wind-down runs, its owner drops the engine and exits itself; leave
+        // the exit to it, waiting up to the bound. Before one starts there is nothing
+        // to wait for, so the exit is immediate.
         if self.quit.is_started() {
             self.quit.wait_for_owner(self.settle_bound);
         }
@@ -3566,9 +3072,8 @@ impl ForceExit {
         if let Some(restore) = &self.restore_terminal {
             restore();
         }
-        // The line is on stdout already when this console prints there (`dux
-        // server`); a flip's console only fed a viewer that is gone, so it is
-        // said on stderr, on the shell's own screen.
+        // The line is on stdout when this console prints there; a flip's console only
+        // fed a viewer that is gone, so it is said on stderr instead.
         if !self.console.is_active() {
             print_force_message_once();
         }
@@ -3576,9 +3081,8 @@ impl ForceExit {
     }
 }
 
-/// Install a SIGINT/SIGTERM handler, returning the stream, or `None` (logged
-/// loudly) if registration fails, so the caller can still rely on the other
-/// signal. `label` is the human name used in the failure message.
+/// Install a SIGINT/SIGTERM handler, returning `None` (logged loudly) if
+/// registration fails so the caller can rely on the other signal.
 fn install_signal(
     kind: tokio::signal::unix::SignalKind,
     label: &str,
@@ -3587,9 +3091,8 @@ fn install_signal(
     match tokio::signal::unix::signal(kind) {
         Ok(sig) => Some(sig),
         Err(e) => {
-            // Registering this handler failed: say so loudly instead of dropping
-            // the error. The other signal still gives a graceful stop; if BOTH
-            // fail, `shutdown_signal` parks rather than firing spuriously.
+            // Registering failed: say so loudly. The other signal still gives a
+            // graceful stop; if both fail, `shutdown_signal` parks rather than firing.
             let msg = format!(
                 "[server] failed to install the {label} handler: {e}. {label} will not stop the \
                  server; rely on the other signal (Ctrl-C for SIGINT, systemctl/docker stop for \
@@ -3614,10 +3117,7 @@ async fn next_terminate_signal(
         match sig {
             Some(s) => {
                 // `recv()` yields `None` only when the stream closes (runtime
-                // teardown), which is NOT a delivered signal: resolving on it
-                // would make the second-signal watcher force-exit spuriously
-                // during a clean shutdown. Park on a closed stream so this arm
-                // never fires (and so we don't busy-loop on a persistent `None`).
+                // teardown), which is not a signal: park so the watcher cannot force-exit.
                 if s.recv().await.is_none() {
                     std::future::pending::<()>().await;
                 }

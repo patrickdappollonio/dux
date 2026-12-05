@@ -8,16 +8,8 @@ permissions:
   contents: write
 
 jobs:
-  # A release binary with no web UI is the failure this guard exists to prevent.
-  # DUX_DISABLE_UI_BUILD makes crates/dux-web/build.rs skip the React build, which
-  # would produce four platform archives serving a "web UI not built" notice page.
-  # Every build job needs this one, so the hatch cannot ship.
-  #
-  # DUX_UI_BUILD_STATE is checked alongside it, belt and braces. build.rs stamps
-  # that name on every path it takes and a cargo:rustc-env beats an ambient value,
-  # so a set one can no longer talk the test suite into skipping; the two retired
-  # names could, and are listed here so a branch still carrying one is caught
-  # rather than quietly ignored.
+  # A release binary with no web UI is the failure this guard prevents: the hatch
+  # skips the React build, so every build job needs this one and it cannot ship.
   no-ui-build-hatch:
     name: Reject DUX_DISABLE_UI_BUILD
     runs-on: ubuntu-latest
@@ -42,9 +34,8 @@ jobs:
   prepare-release:
     name: Prepare release metadata
     runs-on: ubuntu-latest
-    # Carries the guard edge even though it only reads the tag, so that "the
-    # release workflow refuses to run with DUX_DISABLE_UI_BUILD set" is true of
-    # the whole workflow rather than of most of it.
+    # Carries the guard edge even though it only reads the tag, so the workflow-wide
+    # refusal to run with DUX_DISABLE_UI_BUILD set stays true.
     needs: no-ui-build-hatch
     outputs:
       version: ${{ steps.release_version.outputs.value }}
@@ -77,11 +68,8 @@ jobs:
     needs: [prepare-release, no-ui-build-hatch]
     runs-on: ${{ matrix.runner }}
     strategy:
-      # Deliberately NOT fail-fast. Nothing this job produces is publicly
-      # reachable (it uploads artifacts, not release assets), so letting the
-      # other platforms finish costs nothing and reports every broken target in
-      # one run instead of one per re-run. The gate is publish-archives below,
-      # which needs ALL of them.
+      # Deliberately not fail-fast: these artifacts are not public, so every broken
+      # target reports in one run; the publish gate needs all of them anyway.
       fail-fast: false
       matrix:
         include:
@@ -124,25 +112,14 @@ jobs:
           DUX_RELEASE_BUILD: "1"
         run: cargo build --release --target ${{ matrix.target }}
 
-      # Symbol stripping happens in Cargo ([profile.release] strip = "symbols"),
-      # so local release builds and CI produce the same binary and there is
-      # exactly one stripping mechanism.
+      # Symbol stripping happens in Cargo ([profile.release] strip = "symbols"), so
+      # local release builds and CI produce the same binary with one mechanism.
 
       - name: Package
         run: tar czf ${{ matrix.archive }} -C target/${{ matrix.target }}/release dux
 
-      # One "<archive>.sha256" beside each archive, in sha256sum's own format
-      # (hex digest, two spaces, file name) so `sha256sum -c` and `shasum -a 256
-      # -c` both accept it unchanged.
-      #
-      # Be honest about what this is for: it lets install.sh detect a corrupt or
-      # truncated download, and it gives a value anyone can check by hand. It is
-      # not tamper protection. Whoever could replace an archive on the release
-      # page could replace this file next to it just as easily. Signing is what
-      # would defend against that and is not in place.
-      #
-      # Linux runners have sha256sum, macOS runners have shasum, so pick
-      # whichever exists rather than assuming one.
+      # One "<archive>.sha256" beside each archive in sha256sum's format, which
+      # `sha256sum -c` and `shasum -a 256 -c` accept; corruption detection, not tamper protection.
       - name: Checksum the archive
         run: |
           set -euo pipefail
@@ -156,22 +133,13 @@ jobs:
           fi
           cat "${{ matrix.archive }}.sha256"
 
-      # Start the archive that is about to be uploaded and confirm it really serves
-      # the web UI: a page referencing a content-hashed bundle, that bundle
-      # downloading, and a WebSocket upgrade completing. Placed BEFORE the upload so
-      # a failure means nothing ships. See the script header for why this is the last
-      # line of defence rather than the primary gate (the tag already exists by now)
-      # and for the one matrix entry it can only skip.
+      # Start the archive that is about to be uploaded and confirm it serves the web UI;
+      # before the upload, so a failure means nothing ships (see the script header).
       - name: Smoke-test the packaged archive
         run: .github/scripts/smoke_archive.sh ${{ matrix.archive }} ${{ matrix.target }}
 
-      # NOTE: this job deliberately does NOT touch the release. It hands the
-      # archive to publish-archives as a workflow artifact instead, so a platform
-      # that fails cannot leave the other three downloadable against a tag that
-      # already exists. See publish-archives for the reasoning.
-      #
-      # The .sha256 rides along so the combined-checksums step can concatenate the
-      # four of them without recomputing anything.
+      # This job deliberately does not touch the release: it hands the archive and its
+      # .sha256 to publish-archives as artifacts, so a failed platform publishes nothing.
       - name: Upload archive artifact
         uses: actions/upload-artifact@v4
         with:
@@ -182,26 +150,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # THE PUBLISH GATE. Every release asset becomes publicly reachable here and
-  # nowhere else.
-  #
-  # The build matrix does not upload its own archive: a platform whose smoke
-  # test failed would leave the other three downloadable against a tag that
-  # already existed. The tag is created before this workflow starts, so there is no
-  # "abort the release" to fall back on: the only lever is to publish nothing
-  # until every platform has passed. `needs: [build]` gives exactly that, because
-  # a needs edge requires ALL matrix legs to succeed. The smoke test still gates
-  # its own archive inside the build job; this gates the release.
-  #
-  # It also publishes a single dux-checksums.txt holding all four lines, for a
-  # human verifying a download by hand: `sha256sum -c dux-checksums.txt` in a
-  # directory holding the archives. The installer deliberately does NOT use that
-  # file, it fetches the per-archive .sha256 instead, so a single-platform user
-  # never needs the other three archives present.
-  #
-  # Same honesty as above: this is corruption detection and a value to check out
-  # of band, not tamper protection. It is unsigned and served from the same place
-  # as the archives.
+  # The publish gate: every release asset becomes publicly reachable here and nowhere
+  # else. `needs: [build]` waits for all matrix legs, so a failed platform publishes nothing.
   publish-archives:
     name: Publish archives and checksums
     needs: [build]
@@ -235,15 +185,8 @@ jobs:
           fi
           sha256sum -c dux-checksums.txt
 
-      # One upload call for everything, so the release page goes from "no assets"
-      # to "all assets" rather than filling in over several minutes.
-      #
-      # --clobber REPLACES an asset that is already there. Without it, re-running
-      # this job after a partial failure dies on the first name that already
-      # exists, which is precisely the state a re-run exists to repair.
-      #
-      # No checkout in this job, so gh cannot infer the repo from a git remote.
-      # GH_REPO tells it explicitly.
+      # One upload call, so the release page goes from no assets to all of them;
+      # --clobber replaces an existing asset, which is what a re-run repairs.
       - name: Upload archives and checksums to release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -333,18 +276,8 @@ jobs:
           echo "+ ${publish_cmd[*]}"
           "${publish_cmd[@]}"
 
-  # Gated on the archives BEING PUBLISHED, not merely on the build matrix passing.
-  # The install script is not an archive, but publishing it against a tag whose
-  # archives never landed gives a user a one-line installer that 404s, and
-  # `latest/download/install.sh` resolves to whichever release most recently had
-  # one attached. Nothing becomes reachable until every archive is actually up.
-  #
-  # `needs: [build]` was the wrong edge for precisely the hazard described above:
-  # it runs this job in PARALLEL with publish-archives rather than after it, so a
-  # failed upload still left the installer attached to the tag.
-  #
-  # --clobber so re-running after a partial failure replaces the asset instead of
-  # dying on the name already being there.
+  # Gated on the archives being published, not merely built: an installer attached to
+  # a tag whose archives never landed 404s, so this waits for publish-archives.
   upload-install-script:
     name: Upload install script
     runs-on: ubuntu-latest

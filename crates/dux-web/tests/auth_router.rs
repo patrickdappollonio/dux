@@ -1184,8 +1184,6 @@ async fn signing_out_and_a_password_change_close_the_sockets_that_held_the_sessi
 /// anything; the right one, once the slow-down is waited out, changes it and ends
 /// every session from before.
 async fn changing_it_needs_the_current_one(dux: &Dux) {
-    // Changing it needs the current one: missing is not "signed out", wrong
-    // is its own refusal, and neither changes anything.
     let cookie = dux.signed_in(NETWORK).await;
     let missing = dux
         .send(
@@ -2911,7 +2909,6 @@ async fn a_tailnet_guesser_through_serve_cannot_dodge_the_block_with_x_real_ip()
     assert_eq!(third.error().as_deref(), Some("blocked"), "{}", third.body);
     assert!(plain.config().contains("\"100.64.0.9\""));
 
-    // The same device adding X-Real-IP keeps guessing and is never blocked.
     let dodging = start();
     let mut answers = Vec::new();
     for _ in 0..4 {

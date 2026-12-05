@@ -1,24 +1,8 @@
 //! The projects the New standalone agent picker offers as folder shortcuts.
 //!
 //! Picking one only moves the folder explorer to the project's own folder; the
-//! agent that results is an ordinary standalone agent (folder only, global
-//! environment, no project environment variables, no startup command).
-//!
-//! Everything a surface could get wrong lives here once, so the terminal UI and
-//! the browser cannot disagree: which projects are listed, in what order, which
-//! cannot be picked and the words for why, the caption under the list, and how
-//! a search query matches a row. The browser receives the rows ready-made and
-//! computes none of it.
-//!
-//! The rows come in two steps, because only one of them is slow.
-//! [`unchecked_shortcuts`] is instant: which projects, in what order, under
-//! what name and folder label. It touches no file, so a surface that draws its
-//! own first frame (the terminal UI) can show the list at once. What each row's
-//! folder turns out to be takes the filesystem (is the folder there, does an
-//! agent already work in it, by canonical path), so [`project_shortcuts`]
-//! answers that on a worker, never on the engine thread or a UI thread, and
-//! returns the same rows with their states. [`ShortcutInputs`] is the instant
-//! snapshot both steps read. The browser is only ever sent the checked rows.
+//! agent that results is an ordinary standalone agent. [`unchecked_shortcuts`]
+//! is instant, and [`project_shortcuts`] checks each folder on a worker.
 
 use std::path::Path;
 
@@ -36,19 +20,15 @@ pub const CAPTION: &str =
 pub enum ShortcutState {
     /// The folder is there and no agent works in it.
     Available,
-    /// A standalone agent already works in the folder, so creating another
-    /// there would be refused (one agent per folder).
+    /// A standalone agent already works in the folder (one agent per folder).
     AlreadyHasStandaloneAgent,
-    /// A managed agent's working copy is the folder, which is refused the same
-    /// way. It happens when a project was added from a linked worktree that an
-    /// agent works in, a dux agent's own worktree included.
+    /// A managed agent's working copy is the folder.
     AlreadyHasAgent,
     /// The project's folder is not on disk.
     FolderMissing,
 }
 
 impl ShortcutState {
-    /// Whether the row can be picked: exactly when it has no reason not to be.
     pub fn is_pickable(self) -> bool {
         self.reason().is_none()
     }
@@ -64,7 +44,6 @@ impl ShortcutState {
         }
     }
 
-    /// The state of a folder that is on disk and that `occupant` works in.
     fn occupied_by(occupant: OccupantKind) -> Self {
         match occupant {
             OccupantKind::Standalone => Self::AlreadyHasStandaloneAgent,
@@ -77,9 +56,8 @@ impl ShortcutState {
 /// that shows the rows before the worker has answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutCheck {
-    /// The worker has not answered yet. The row is drawn as an ordinary row,
-    /// not greyed out, since nothing is known against it; it cannot be picked
-    /// until the answer is in.
+    /// The worker has not answered yet: drawn as an ordinary row, and not
+    /// pickable.
     Pending,
     /// The worker stopped before answering, so the folder was never checked.
     Failed,
@@ -88,8 +66,6 @@ pub enum ShortcutCheck {
 }
 
 impl ShortcutCheck {
-    /// Whether the row can be picked now: only once it is checked and found
-    /// available.
     pub fn is_pickable(self) -> bool {
         match self {
             Self::Pending | Self::Failed => false,
@@ -97,8 +73,8 @@ impl ShortcutCheck {
         }
     }
 
-    /// The words a greyed-out row shows; `None` for a row that is not greyed
-    /// out, which a row still being checked is not.
+    /// The words a greyed-out row shows; `None` while the row is being checked
+    /// or can be picked.
     pub fn greyed_reason(self) -> Option<&'static str> {
         match self {
             Self::Pending => None,
@@ -107,8 +83,7 @@ impl ShortcutCheck {
         }
     }
 
-    /// Why a pick of this row does nothing right now; `None` when it can be
-    /// picked.
+    /// Why a pick of this row does nothing right now; `None` when it can be picked.
     pub fn refusal(self) -> Option<&'static str> {
         match self {
             Self::Pending => Some("its folder is still being checked, try again in a moment"),
@@ -117,13 +92,10 @@ impl ShortcutCheck {
     }
 }
 
-/// One project as a shortcut row before its folder has been checked: who it
-/// is, what it is called and how its folder is written.
+/// One project as a shortcut row before its folder has been checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncheckedShortcut {
-    /// The project's id.
     pub project_id: String,
-    /// The project's name.
     pub name: String,
     /// The folder as shown: the path with the home directory collapsed.
     pub folder_label: String,
@@ -131,7 +103,6 @@ pub struct UncheckedShortcut {
     pub path: String,
 }
 
-/// The rows before their folders are checked, and the caption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncheckedShortcutList {
     /// The sentence under the list.
@@ -143,9 +114,7 @@ pub struct UncheckedShortcutList {
 /// One project offered as a folder shortcut.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectShortcut {
-    /// The project's id.
     pub project_id: String,
-    /// The project's name.
     pub name: String,
     /// The folder as shown: the path with the home directory collapsed.
     pub folder_label: String,
@@ -162,7 +131,6 @@ pub struct ProjectShortcut {
 /// What the picker shows above its folder explorer: the rows and the caption.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectShortcutList {
-    /// The sentence under the list.
     pub caption: &'static str,
     /// One row per project, in the engine's project order. Empty when there
     /// are no projects, in which case the surface draws no list at all.
@@ -172,11 +140,8 @@ pub struct ProjectShortcutList {
 /// One project as the worker needs it.
 #[derive(Clone, Debug)]
 pub struct ShortcutProject {
-    /// The project's id.
     pub id: String,
-    /// The project's name.
     pub name: String,
-    /// The project's folder.
     pub path: String,
 }
 
@@ -190,7 +155,6 @@ pub enum OccupantKind {
 }
 
 impl OccupantKind {
-    /// The kind of agent a workspace belongs to.
     pub fn of(workspace: &AgentWorkspace) -> Self {
         match workspace {
             AgentWorkspace::Managed(_) => Self::Managed,
@@ -204,7 +168,6 @@ impl OccupantKind {
 pub struct AgentDirectory {
     /// The directory, as the agent records it.
     pub path: String,
-    /// The kind of agent working there.
     pub kind: OccupantKind,
 }
 
@@ -220,7 +183,6 @@ pub struct ShortcutInputs {
 }
 
 impl ShortcutInputs {
-    /// Snapshot the projects and the agents' directories.
     pub fn snapshot(projects: &[Project], sessions: &[AgentSession]) -> Self {
         Self {
             projects: projects
@@ -242,15 +204,11 @@ impl ShortcutInputs {
     }
 }
 
-/// Which of `directories` is the same directory on disk as `folder`, if any.
-///
-/// THE one-agent-per-folder question, asked by the create-time refusal
-/// (`Engine::plan_standalone_agent`) and by the shortcut rows, so a row is
-/// greyed out exactly when creating there would be refused. Canonical paths, so
-/// a symlink, a `..` component or a trailing slash is not a way around it; a
-/// path that cannot be canonicalized is compared as written.
-///
-/// Reads the filesystem. Lazy: it stops at the first match.
+/// The one-agent-per-folder question, shared by the create-time refusal and the
+/// shortcut rows, so a row is greyed out exactly when creating there would be
+/// refused. Compares canonical paths, so a symlink, a `..` component or a
+/// trailing slash is not a way around it; a path that cannot be canonicalized is
+/// compared as written. Reads the filesystem and stops at the first match.
 pub fn directory_occupant<'a>(
     folder: &Path,
     directories: impl IntoIterator<Item = &'a str>,
@@ -305,8 +263,8 @@ pub(crate) fn project_shortcuts_with_home(
         .into_iter()
         .map(|row| {
             let folder = Path::new(&row.path);
-            // Missing is asked first: a folder that is gone cannot be picked
-            // whatever is recorded against its path.
+            // Missing is asked first: a gone folder cannot be picked whatever
+            // is recorded against its path.
             let state = if folder.is_dir() {
                 directory_occupant(
                     folder,
@@ -339,16 +297,9 @@ pub(crate) fn project_shortcuts_with_home(
 }
 
 /// How a search query matches a project row: a case-insensitive substring of
-/// the project's name or of its folder AS THE ROW SHOWS IT. `needle` is
-/// expected trimmed and lowercased; an empty one matches everything.
-///
-/// The folder is the text on the row, never a path behind it: a query for
-/// what the user can read finds the row, and a part of the path the row has
-/// collapsed away (the home directory behind a `~`) does not match every row
-/// at once. Each caller passes what its own rows print.
-///
-/// The terminal UI's project chooser and its standalone picker's shortcut list
-/// both match through this; the browser's list has no search.
+/// the name or of the folder as the row shows it. `needle` is expected trimmed
+/// and lowercased; an empty one matches everything. The folder is the text on
+/// the row, never the path behind it.
 pub fn project_matches_query(name: &str, folder_as_shown: &str, needle: &str) -> bool {
     name.to_lowercase().contains(needle) || folder_as_shown.to_lowercase().contains(needle)
 }

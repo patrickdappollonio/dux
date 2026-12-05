@@ -48,9 +48,8 @@ fn get_agent_sort_reports_the_sort_the_terminal_ui_uses() {
     );
 }
 
-/// `dux config set` refuses an unknown value for every enum-like setting
-/// it validates (`agent_sort`, `compose_bar`, tailscale, ...), but writes any
-/// string to logging.level, which dux then silently reads as info.
+/// `dux config set` refuses an unknown level for `logging.level`, as it does
+/// for every other enum-like setting it validates.
 #[test]
 fn set_logging_level_refuses_a_level_dux_does_not_know() {
     struct NoSecrets;
@@ -82,9 +81,8 @@ fn set_logging_level_refuses_a_level_dux_does_not_know() {
     );
 }
 
-/// A macro missing its `surface` is refused by the terminal UI. The reasons
-/// printed blame `text`, which is present and well typed, and never name
-/// `surface`, the field actually missing.
+/// A macro missing its `surface` is refused by the terminal UI, and the
+/// reasons name `surface`, not `text`, which is present and well typed.
 #[test]
 fn a_macro_missing_its_surface_is_blamed_on_the_right_field() {
     crate::config::install_canonical_renderer();

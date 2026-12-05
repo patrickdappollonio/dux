@@ -18,34 +18,24 @@ pub(crate) const LOG_ROOT: &str = "startup-command-logs";
 /// One startup command to run in a new agent's worktree, with what it runs under.
 #[derive(Clone, Debug)]
 pub struct StartupCommandRun {
-    /// The project the command belongs to.
     pub project: Project,
-    /// The agent whose worktree it runs in.
     pub session: AgentSession,
-    /// The agent's managed working copy, carried beside the session rather than
-    /// read back out of it.
-    ///
-    /// A startup command is a WORKTREE PROVISIONING step belonging to a
-    /// project, so it only ever runs for a managed agent. Requiring the managed
-    /// payload here is what makes that structural: a standalone agent has no
-    /// value of this type to offer, so no caller can build a run for one.
+    /// The agent's managed working copy. A startup command provisions a
+    /// worktree, so requiring this payload makes it impossible to build a run
+    /// for a standalone agent.
     pub managed: crate::model::ManagedWorkspace,
     /// The command text, as the project configures it.
     pub command: String,
     /// The shell the command is handed to.
     pub terminal: StartupCommandTerminalConfig,
-    /// The environment the command runs with.
     pub env: Vec<(String, String)>,
 }
 
 /// How one startup command run ended.
 #[derive(Clone, Debug)]
 pub struct StartupCommandResult {
-    /// The agent it ran for.
     pub session_id: String,
-    /// The project's display name.
     pub project_name: String,
-    /// The log file the run wrote.
     pub log_path: PathBuf,
     /// `Ok` when the command succeeded, else the sentence saying how it failed.
     pub status: Result<(), String>,
@@ -54,7 +44,6 @@ pub struct StartupCommandResult {
 /// One recorded startup command run.
 #[derive(Clone, Debug)]
 pub struct StartupCommandLogEntry {
-    /// The run's log file.
     pub path: PathBuf,
     /// The log file's name, for a picker.
     pub display_name: String,
@@ -67,25 +56,18 @@ pub struct StartupCommandLogEntry {
 pub enum StartupCommandLogScope {
     /// One agent's runs.
     Agent {
-        /// The project the agent belongs to.
         project_id: String,
-        /// The agent.
         session_id: String,
     },
     /// Every run under one project, across its agents.
     Project {
-        /// The project.
         project_id: String,
     },
 }
 
 /// Every run recorded for one scope, newest first, plus the newest run's
-/// contents pre-loaded.
-///
-/// The pre-load lets a picker render the newest run's output in the frame it
-/// opens, with no second round of file I/O and no loading placeholder.
-/// `content` is empty exactly when `entries` is, which is also the signal that
-/// the scope has never run its startup command.
+/// contents pre-loaded so a picker can draw it in the frame it opens.
+/// `content` is empty exactly when `entries` is.
 #[derive(Clone, Debug, Default)]
 pub struct StartupCommandLogListing {
     /// Every run, newest first.
@@ -111,9 +93,8 @@ pub(crate) fn delete_agent_logs(
     fs::remove_dir_all(&dir).with_context(|| format!("failed to delete {}", dir.display()))
 }
 
-/// Fire-and-forget background deletion of an agent's startup-command logs.
-/// Errors are logged but not surfaced to the caller, since session deletion
-/// has already succeeded by the time this runs.
+/// Delete an agent's startup-command logs in the background; errors are logged,
+/// because the session is already gone.
 pub(crate) fn spawn_delete_startup_command_logs(
     paths: DuxPaths,
     project_id: String,
@@ -206,11 +187,8 @@ pub fn read_log(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
 }
 
-/// Every log run recorded for `scope`, newest first.
-///
-/// The one place the scope is matched. Callers ask here rather than re-deriving
-/// "agent means this directory, project means every session directory under it",
-/// so the two spellings cannot drift apart.
+/// Every log run recorded for `scope`, newest first. The one place the scope is
+/// matched, so the agent and project spellings cannot drift apart.
 ///
 /// # Errors
 ///
@@ -228,11 +206,8 @@ pub fn list_logs_for_scope(
     }
 }
 
-/// `scope`'s runs plus the newest run's contents, in one worker-thread trip.
-///
-/// Both halves are file I/O, so they belong on the same off-thread hop: a
-/// caller that listed here and then read the newest on the UI thread would put
-/// exactly the read this exists to avoid back on the UI thread.
+/// `scope`'s runs plus the newest run's contents, in one worker-thread trip:
+/// both are file I/O, so they belong on the same off-thread hop.
 ///
 /// # Errors
 ///
@@ -265,15 +240,10 @@ pub(crate) fn open_path(path: &Path) -> Result<()> {
 
 /// Run an agent's startup command in its worktree and record the run's log.
 ///
-/// The command runs in a SESSION of its own (`setsid`), registered for the
-/// agent in `registry`, so deleting the agent with its worktree ends it and
-/// anything it left running, the same way it ends the agent's PTYs. One run
-/// per agent at a time: a second one while the first is still going is
-/// refused rather than run beside it in the same worktree.
-///
-/// When the agent is deleted while the command runs, no log is written: the
-/// agent's log folder went with it and is never recreated for a run nobody can
-/// look at any more.
+/// The command runs in a session of its own, registered for the agent, so
+/// deleting the agent ends it and anything it left running. One run per agent
+/// at a time; a second is refused rather than run beside the first. When the
+/// agent is deleted mid-run, no log is written: its folder went with it.
 pub(crate) fn run_startup_command(
     paths: &DuxPaths,
     run: StartupCommandRun,
@@ -321,9 +291,9 @@ fn execute_startup_command(
     let started = Utc::now();
     let started_instant = Instant::now();
     let mut command = startup_command(run, &shell, &shell_args, log_path);
-    // Announced before the spawn and kept until the session is
-    // registered, so a removal of the worktree either sees the session or
-    // came after the delete that refuses the spawn here.
+    // Announced before the spawn and kept until the session is registered, so a
+    // worktree removal either sees the session or came after the delete that
+    // refuses the spawn here.
     let worktree = std::path::Path::new(&run.managed.worktree_path);
     let Some(spawning) = guard.begin_spawn(worktree) else {
         return Err(anyhow::Error::new(NotStartedDeleted));
@@ -406,15 +376,10 @@ fn startup_command(
         .env("DUX_AGENT_BRANCH", &run.managed.branch_name)
         .env("DUX_PROVIDER", run.session.provider.as_str())
         .env("DUX_STARTUP_COMMAND_LOG", log_path);
-    // Output goes to pipes that dux's own reader threads drain. A job the
-    // command backgrounds without redirecting its output (`npm run dev
-    // &`) inherits them, so they can stay open for as long as that job
-    // lives: dux therefore never waits for them to close. It waits for
-    // the COMMAND (`wait`, not `wait_with_output`), so the command is
-    // reaped the moment it exits and what it left running is recorded at
-    // that moment; what the readers have by then is the log, and from
-    // then on they read and throw away whatever the job writes, so it can
-    // neither block on a full pipe nor fill anything on disk.
+    // Output goes to pipes that reader threads drain. A backgrounded job
+    // inherits them and may hold them open for its whole life, so dux waits
+    // for the command (`wait`, not `wait_with_output`), not for the pipes:
+    // after the command exits the readers discard whatever the job writes.
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -431,10 +396,10 @@ fn startup_command(
     command
 }
 
-/// [`run_startup_command`] for a caller that has already claimed the agent's
-/// one run, on its own thread, so a second request cannot slip in between the
-/// claim and the worker starting. The surfaces' reruns claim on the engine
-/// thread and refuse there, with a sentence, when the claim is taken.
+/// [`run_startup_command`] for a caller that has already claimed the agent's one
+/// run, on its own thread, so a second request cannot slip in between the claim
+/// and the worker starting. The surfaces claim on the engine thread and refuse
+/// there, with a sentence, when the claim is taken.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "the caller hands over its claim on the run, and the claim is released when the run ends here"
@@ -445,9 +410,8 @@ pub fn run_claimed_startup_command(
     guard: crate::process_sessions::StartupRunGuard,
 ) -> StartupCommandResult {
     let log_dir = agent_log_dir(paths, &run.project.id, &run.session.id);
-    // Checked under the claim, before anything is created or started: an
-    // agent deleted after its run was claimed gets neither its command nor
-    // its log folder back.
+    // Checked under the claim, before anything is created or started: an agent
+    // deleted after its run was claimed gets neither command nor log folder.
     let Some(created) = guard.unless_deleted(|| fs::create_dir_all(&log_dir)) else {
         crate::logger::info(&format!(
             "the startup command for agent {} was not run: the agent was deleted before it \
@@ -472,9 +436,8 @@ pub fn run_claimed_startup_command(
     let result = execute_startup_command(&run, &guard, created, &log_dir, &log_path);
 
     if guard.agent_deleted() {
-        // Said as it happened: the delete ends the command, but a command
-        // that finished first, or would not stop, is not "stopped". The logs
-        // went with the agent, so none is pointed at.
+        // Said as it happened: the delete ends the command, but a command that
+        // finished first, or would not stop, is not "stopped".
         let label = run.session.display_label();
         let how = match &result {
             Ok(outcome) if outcome.code.is_some() => format!(
@@ -540,10 +503,9 @@ pub fn run_claimed_startup_command(
     }
 }
 
-/// Block until the child `pid` has exited, leaving it unreaped (`WNOWAIT`),
-/// so its pid, and the session number it leads, stay allocated until the
-/// caller reaps it. Interrupted waits are retried; any other error returns at
-/// once and the caller's ordinary `wait` reaps as before.
+/// Block until the child `pid` has exited, leaving it unreaped (`WNOWAIT`), so
+/// its pid and session number stay allocated until the caller reaps it.
+/// Interrupted waits are retried; any other error returns at once.
 fn wait_for_exit_unreaped(pid: u32) {
     let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return;
@@ -594,9 +556,9 @@ pub(crate) mod tests_hooks {
 
     static EXIT_DELAYS: Mutex<Option<HashMap<PathBuf, Duration>>> = Mutex::new(None);
 
-    /// Hold every run in `worktree` for `delay` between its command exiting
-    /// and what the command left running being recorded: the window a
-    /// removal must not lose a job in.
+    /// Hold every run in `worktree` for `delay` between its command exiting and
+    /// what it left running being recorded: the window a removal must not lose
+    /// a job in.
     pub(crate) fn delay_after_exit_in(worktree: &Path, delay: Duration) {
         EXIT_DELAYS
             .lock()
@@ -632,8 +594,7 @@ pub(crate) mod tests_hooks {
 const OUTPUT_LOG_CAP: usize = 16 * 1024 * 1024;
 
 /// How long, once the command has exited, its readers get to take in what it
-/// wrote before exiting (it is already in the pipe) before what they have is
-/// the log.
+/// wrote before what they have is the log.
 const OUTPUT_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// One of the startup command's output pipes and the thread draining it.
@@ -641,8 +602,8 @@ struct OutputDrain {
     shared: Option<std::sync::Arc<DrainShared>>,
     /// The reader thread, which hands the pipe back when it is told to stop.
     reader: Option<std::thread::JoinHandle<Option<std::os::fd::OwnedFd>>>,
-    /// The write end of the reader's wake pipe: closing it tells the reader
-    /// to stop reading and hand the pipe back.
+    /// The write end of the reader's wake pipe: closing it tells the reader to
+    /// stop and hand the pipe back.
     wake: Option<std::os::fd::OwnedFd>,
 }
 
@@ -662,9 +623,8 @@ struct DrainState {
 }
 
 impl OutputDrain {
-    /// Start draining `pipe` on a thread of its own, keeping what it reads
-    /// until [`Self::finish`]. The thread never holds dux up and never lets a
-    /// writer block.
+    /// Start draining `pipe` on a thread of its own, keeping what it reads until
+    /// [`Self::finish`], without ever holding dux up or letting a writer block.
     fn start(pipe: Option<impl Into<std::os::fd::OwnedFd>>) -> Self {
         let none = Self {
             shared: None,
@@ -699,10 +659,9 @@ impl OutputDrain {
         }
     }
 
-    /// Read `fd` until it ends (answering `None`) or until `wake` reports
-    /// its write end closed (answering the pipe, unread further, for handing
-    /// on). Reads only once the pipe has something, and nothing else reads it
-    /// while this runs, so a read never waits.
+    /// Read `fd` until it ends or `wake` reports its write end closed, answering
+    /// the pipe in that case. Reads only when there is something, so a read
+    /// never waits.
     fn read_until_done(
         fd: std::os::fd::OwnedFd,
         wake: Option<&std::os::fd::OwnedFd>,
@@ -753,18 +712,11 @@ impl OutputDrain {
         }
     }
 
-    /// What was read, once the command has exited: everything if the pipe
-    /// closes within [`OUTPUT_SETTLE`] (nothing else holds it), otherwise
-    /// what had arrived by then.
-    ///
-    /// When something the command left running still holds the pipe, the
-    /// pipe has to outlive dux, or that job's next write after dux quits
-    /// raises SIGPIPE and kills it. So the reader thread is woken, ends and
-    /// hands the read end back, and the read end goes to a small drain
-    /// process of its own (see [`spawn_output_drain`]), which reads and
-    /// discards until the last writer closes; dux keeps no copy. If that
-    /// cannot start, a reader thread keeps discarding for as long as dux
-    /// runs, and the log says the job may lose its output when dux quits.
+    /// What was read, once the command has exited: everything if the pipe closes
+    /// within [`OUTPUT_SETTLE`], otherwise what had arrived. When a job the
+    /// command left running still holds the pipe, the read end is handed to a
+    /// small drain process so a later write cannot raise SIGPIPE; see
+    /// [`spawn_output_drain`].
     fn finish(mut self) -> Vec<u8> {
         let Some(shared) = self.shared.take() else {
             return Vec::new();
@@ -823,12 +775,9 @@ impl OutputDrain {
     }
 }
 
-/// Start the process that keeps a left-running job's output pipe open after
-/// dux quits: `sh -c 'exec cat >/dev/null'` reading the pipe, in a session of
-/// its own and with `/` as its folder so it never stands in a worktree. It
-/// exits by itself when the last writer closes the pipe. dux does not follow
-/// it as one of the agent's processes and never waits on it: a thread of its
-/// own reaps it whenever it ends.
+/// Start a process that keeps a left-running job's output pipe open after dux
+/// quits: `cat >/dev/null` in a session of its own, in `/`, exiting when the
+/// last writer closes. A thread reaps it; dux never follows or waits on it.
 fn spawn_output_drain(read_end: &std::os::fd::OwnedFd) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     #[cfg(test)]
@@ -912,9 +861,9 @@ fn write_log(path: &Path, run: &StartupCommandRun, outcome: &CommandOutcome) -> 
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("startup command log path has no parent"))?;
-    // Never created here: the run made the folder when it started, and a
-    // folder that is gone by now was deleted with its agent. Recreating it
-    // would leave a log folder behind for an agent that no longer exists.
+    // Never created here: the run made the folder when it started, so one gone
+    // by now was deleted with its agent. Recreating it would leave a log folder
+    // behind for an agent that no longer exists.
     if !parent.is_dir() {
         return Err(anyhow!(
             "the startup command log folder {} no longer exists",

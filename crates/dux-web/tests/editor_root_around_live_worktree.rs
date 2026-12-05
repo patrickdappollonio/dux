@@ -186,9 +186,6 @@ async fn a_terminal_editor_does_not_move_a_live_agents_worktree() {
     assert!(text.contains("did not move"), "{text}");
     assert!(worktree.exists() && !repo.join("moved").exists());
 
-    // Writing INTO a live worktree is ordinary editing, not a removal of
-    // anything that lives there, so a move whose ends hold nothing still
-    // works.
     std::fs::write(repo.join("loose.txt"), "x\n").unwrap();
     // An ordinary move outside any occupied folder still works.
     let resp = client

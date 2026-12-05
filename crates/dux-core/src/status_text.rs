@@ -1,18 +1,6 @@
 //! A status sentence as the status line and the web's toasts need it: the plain
-//! message every surface has always read, and, when the producer built it from
-//! parts, the [`Prose`] behind it so the web can draw each name as a chip.
-//!
-//! The parts ARE [`crate::prose`]: one segment type and one JSON shape for the
-//! dialogs and the statuses alike. This module only adds what a status needs on
-//! top: a sentence handed over as a finished string has no parts at all (the
-//! wire leaves the field out and the browser shows the text as it always did),
-//! and the plain message is carried beside the parts rather than recomputed, so
-//! every existing reader of `message` keeps its exact bytes. The terminal UI's
-//! status line reads the message and nothing else.
-//!
-//! Build one with [`status_text!`](crate::status_text!): `q(name)` for a name
-//! the plain spelling wraps in straight double quotes, `n(name)` for a bare one,
-//! anything else for words or a whole sentence spliced in.
+//! message every surface reads, plus the [`Prose`] behind it when the producer
+//! built it from parts, so each name can become a chip on the web.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -24,27 +12,21 @@ use crate::prose::{Prose, ProseSegment};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusText {
     message: String,
-    /// `None` for a sentence that arrived as a finished string. When `Some`,
-    /// `prose.plain() == message`, by construction.
+    /// `None` for a sentence that arrived as a finished string; when set, the
+    /// parts always spell the message.
     prose: Option<Prose>,
-    /// The question this sentence puts to whoever reads it, when it is one.
     ask: Option<StatusAsk>,
 }
 
-/// A question a refusal puts to the surface that shows it, so that surface can
-/// offer the answer where the user is instead of leaving a sentence to retype
-/// the request from. The sentence still says everything in words; this is the
-/// part a surface cannot get by reading them.
+/// A question a refusal puts to the surface that shows it, so the surface can
+/// offer the answer where the user is. The sentence still says everything in words.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StatusAsk {
     /// Creating an agent from a pull request needs a review copy the user has
-    /// not agreed to. `warned` identifies what the warning said (why the
-    /// branch could not be used, and the copy's name), and goes back with the
-    /// agreement so the server can tell the user agreed to this copy and not
-    /// to a different one made necessary since. `warning` is the warning alone,
-    /// in parts: the sentence of the status adds how to agree on the command
-    /// line, which a dialog with a checkbox under it has no use for.
+    /// not agreed to. `warned` is echoed back so the server can tell the
+    /// agreement covered this copy and not a later one; `warning` is the
+    /// warning alone, without the status sentence's command-line instructions.
     ///
     /// Boxed so the question costs a pointer on every status that never asks.
     ReviewCopy(Box<ReviewCopyAsk>),
@@ -88,10 +70,9 @@ pub enum ReviewCopyOutlook {
     Unknown,
     /// A copy will be needed.
     Needed {
-        /// Why, as the word a [`ReviewCopyAsk::warned`] begins with: `busy`,
-        /// `diverged`, `unknown` or `holder-unknown`. Agreeing with this word
-        /// covers a copy for the same reason under whatever name turns out
-        /// free.
+        /// Why, as the word the warning begins with (`busy`, `diverged`,
+        /// `unknown` or `holder-unknown`), so agreeing covers a copy for the
+        /// same reason.
         reason: String,
         /// The pull request's own branch, which is left alone.
         branch: String,
@@ -113,7 +94,6 @@ pub enum ReviewCopyOutlook {
 }
 
 impl StatusText {
-    /// An empty structured sentence.
     pub fn new() -> Self {
         Self::from(Prose::new())
     }
@@ -127,16 +107,15 @@ impl StatusText {
         }
     }
 
-    /// Reassemble a sentence from the two halves a status carries. The parts are
-    /// kept only when they spell the message, so a copy can never put different
-    /// words beside the ones the terminal UI prints.
+    /// Reassemble a sentence from its two halves. The parts are kept only when
+    /// they spell the message, so a copy can never disagree with the terminal UI.
     pub fn from_parts(message: String, segments: Option<Vec<ProseSegment>>) -> Self {
         let prose = segments.map(Prose::from_segments).filter(|prose| {
             let spelled = prose.plain();
             let agrees = spelled == message;
             if !agrees {
-                // The fallback hides the disagreement from the user, so say it
-                // where a developer can find it: a producer upstream is wrong.
+                // The fallback hides the disagreement, so log it for a
+                // developer: a producer upstream is wrong.
                 crate::logger::debug(&format!(
                     "status parts do not spell their message, keeping the plain text: \
                      message {message:?}, parts spell {spelled:?}"
@@ -158,7 +137,6 @@ impl StatusText {
         self
     }
 
-    /// The question this sentence puts, if it is one.
     pub fn ask(&self) -> Option<&StatusAsk> {
         self.ask.as_ref()
     }
@@ -173,17 +151,14 @@ impl StatusText {
         self.prose.as_ref()
     }
 
-    /// The parts, or `None` when the sentence carries no structure.
     pub fn segments(&self) -> Option<&[ProseSegment]> {
         self.prose.as_ref().map(Prose::segments)
     }
 
-    /// Split into the plain spelling and the parts.
     pub fn into_parts(self) -> (String, Option<Vec<ProseSegment>>) {
         (self.message, self.prose.map(Prose::into_segments))
     }
 
-    /// Whether the message is empty.
     pub fn is_empty(&self) -> bool {
         self.message.is_empty()
     }
@@ -305,9 +280,8 @@ impl From<StatusText> for String {
     }
 }
 
-/// A sentence reads as its plain spelling wherever it is only looked at
-/// (`contains`, `starts_with`, a log line), so a producer that builds one from
-/// parts changes nothing for a reader that only ever wanted the words.
+/// A sentence reads as its plain spelling wherever it is only looked at, so a
+/// producer that builds one from parts changes nothing for such a reader.
 impl std::ops::Deref for StatusText {
     type Target = str;
 

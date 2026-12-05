@@ -1,13 +1,7 @@
-//! Reordering the selected agent's provider tabs: a mouse drag along the strip
-//! and the `move-tab-left` / `move-tab-right` palette commands. The order is the
-//! agent's own and is stored by the engine, so it survives a restart; which tab
-//! holds the agent's first-tab slot never changes here. The drag also reorders
-//! the terminal dock's strip; a strip reorders within itself only, and the
-//! terminals' order lives in runtime memory only.
-//!
-//! The drag is keyed by tab id and checked against the strip again on release,
-//! because the strip is rebuilt whenever a tab arrives or closes, and a release
-//! must never move a tab nobody picked up.
+//! Reordering tabs: the mouse drag along a strip and the `move-tab-left` /
+//! `move-tab-right` palette commands, for an agent's provider tabs and the
+//! terminal dock's strip. The stored order survives a restart, a strip reorders
+//! within itself only, and the agent's first-tab slot never changes here.
 
 use super::input::contains_point;
 use super::reorder::{MoveDir, move_in_order, move_to_target};
@@ -16,15 +10,12 @@ use crossterm::event::MouseEvent;
 use dux_core::ids::{SessionIdRef, TabIdRef};
 
 impl App {
-    /// Arm a drag on the pill the press landed on. Not yet a drag: it becomes
-    /// one when the pointer reaches a different pill, so a press that releases
-    /// where it landed stays the plain click that focuses the tab.
+    /// Arm a drag on the pill the press landed on; it becomes a drag only once the
+    /// pointer reaches another pill, so a press released in place stays the focusing click.
     pub(super) fn arm_tab_drag(&mut self, tab_id: &str) {
         self.arm_strip_drag(PillStrip::Tabs, tab_id);
     }
 
-    /// Arm a drag on a pill of either of the selected agent's strips, or of
-    /// the selected terminal row's.
     pub(super) fn arm_strip_drag(&mut self, strip: PillStrip, pill_id: &str) {
         let Some(row_id) = self.strip_row_id() else {
             return;
@@ -40,8 +31,7 @@ impl App {
     }
 
     /// The pill of `strip` the pointer is over, or `None` between pills and off
-    /// the strip. A drag only ever asks about its own strip, so a pill of the
-    /// other one is never a drop target.
+    /// the strip; each drag asks only about its own strip.
     fn tab_under_pointer(&self, strip: PillStrip, mouse: MouseEvent) -> Option<String> {
         let regions = match strip {
             PillStrip::Tabs => &self.agent_tab_regions,
@@ -53,9 +43,6 @@ impl App {
             .map(|(id, _)| id.clone())
     }
 
-    /// Track the pointer while a tab drag is armed. The gesture is promoted the
-    /// moment the pointer reaches a pill other than the one it pressed, and
-    /// `hover` is `None` wherever a drop would mean nothing.
     pub(super) fn continue_tab_drag(&mut self, mouse: MouseEvent) {
         let Some(mut drag) = self.tab_drag.take() else {
             return;
@@ -66,8 +53,7 @@ impl App {
             return;
         }
         if !drag.promoted {
-            // The press is a drag now, so it can no longer pair into a double
-            // click with the next one.
+            // A promoted press can no longer pair into a double click.
             self.last_mouse_click = None;
         }
         drag.promoted = true;
@@ -75,8 +61,6 @@ impl App {
         self.tab_drag = Some(drag);
     }
 
-    /// Retire the drag on release and, when it ended on another pill, move the
-    /// picked-up tab to the place that pill holds.
     pub(super) fn finish_tab_drag(&mut self) {
         let Some(drag) = self.tab_drag.take() else {
             return;
@@ -113,9 +97,8 @@ impl App {
         self.apply_tab_order(&drag.row_id, &drag.source_id, &order, moved);
     }
 
-    /// Move the focused tab of the selected agent one place toward the start
-    /// (`MoveDir::Up`) or the end (`MoveDir::Down`) of its strip, and say so,
-    /// including when it is already at that end.
+    /// Move the focused tab one place toward the start (`MoveDir::Up`) or the end
+    /// (`MoveDir::Down`) of its strip, confirming the move or an end already reached.
     pub(crate) fn move_focused_tab(&mut self, dir: MoveDir) {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             self.set_error("Select an agent to move one of its tabs.");
@@ -141,12 +124,8 @@ impl App {
         self.apply_tab_order(&session_id, &tab_id, &order, moved);
     }
 
-    /// Move the view beside a focused tab that another screen closed.
-    ///
-    /// The close already happened in the shared engine, so the focus memory names
-    /// a tab that is gone and would fall back to the first tab. The strip as it
-    /// was last drawn still has the tab's neighbours, so the landing is the same
-    /// one a close made here gets. Then the drawn strip is remembered.
+    /// Land the view beside a tab another screen closed, using the last drawn strip's
+    /// neighbour where focus memory still names the gone tab, as a close here would.
     pub(super) fn land_beside_a_tab_closed_elsewhere(&mut self) {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
@@ -170,8 +149,8 @@ impl App {
         });
     }
 
-    /// Hand a new strip order to the engine, then confirm it: the pill moving is
-    /// visible, but a small move in a long strip is easy to miss.
+    /// Hand a new strip order to the engine and confirm it: a small move in a long
+    /// strip is easy to miss.
     fn apply_tab_order(
         &mut self,
         session_id: &str,

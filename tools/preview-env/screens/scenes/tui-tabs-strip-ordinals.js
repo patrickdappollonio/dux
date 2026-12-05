@@ -1,6 +1,5 @@
-// The tab strip above an agent's terminal: three tabs of the same provider,
-// numbered, with the one on screen highlighted. Adding a tab puts it on
-// screen, so the third, the last one added, is the highlighted pill.
+// The tab strip over an agent's terminal: three numbered tabs of one provider,
+// the last one added highlighted because adding a tab puts it on screen.
 
 module.exports = async (env) => {
   const { addTab, createAgent, sleep } = env
@@ -10,7 +9,6 @@ module.exports = async (env) => {
   await sleep(1200)
 }
 
-// The agent the strip belongs to and the provider every pill carries.
 module.exports.expectText = ["retry-budget", "fake"]
 
 module.exports.file = "tui-tabs-strip-ordinals.png"

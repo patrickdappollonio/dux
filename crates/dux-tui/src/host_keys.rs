@@ -1,25 +1,7 @@
 //! Asking the host terminal for extended keys, and handing it back clean.
 //!
-//! Outside tmux dux asks the host whether it speaks the Kitty keyboard
-//! protocol, with its own bounded query, and pushes the protocol's first level
-//! (disambiguate) on the alternate screen. Inside tmux it never asks for Kitty:
-//! it reads tmux's own settings with the tmux command line and asks tmux for its
-//! extended keys (modifyOtherKeys level 2) only when tmux will send them in the
-//! `csi-u` format dux reads. `[ui] extended_keys` is read when the terminal UI
-//! starts: `auto` asks and switches on when the host answers, `on` switches on
-//! outside tmux without asking, `off` asks nothing and reads classic keys.
-//!
-//! A punctuation key reported as its base key plus Shift with no shifted key
-//! (`CSI 47;2u` for `?`) reaches a program unshifted, because dux never guesses
-//! a keyboard layout. Asking the host for more than the disambiguate level
-//! therefore needs the host to report shifted keys as well.
-//!
-//! What dux switched on is kept in a [`HostKeysRecord`], two bits in one
-//! atomic, so the panic hook can read it without waiting on a lock the
-//! panicking thread may hold. Every switch-on sets its bit only after its bytes
-//! were written and flushed; every teardown swaps the record to empty and
-//! writes the switch-off for each bit it took, so a second teardown writes
-//! nothing.
+//! Outside tmux this is a bounded Kitty query; inside tmux it reads tmux's
+//! settings and asks only for the `csi-u` extended keys it can read.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -77,12 +59,10 @@ impl HostKeys {
 pub(crate) struct HostKeysRecord(AtomicU8);
 
 impl HostKeysRecord {
-    /// An empty record: nothing switched on.
     pub(crate) const fn new() -> Self {
         Self(AtomicU8::new(0))
     }
 
-    /// What is switched on now.
     pub(crate) fn current(&self) -> HostKeys {
         HostKeys::from_bits(self.0.load(Ordering::SeqCst))
     }
@@ -109,9 +89,8 @@ fn write_all_and_flush(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     out.flush()
 }
 
-/// Push the Kitty disambiguate level, recording it only when the bytes were
-/// written and flushed. A failure is returned for the caller to log; the
-/// record stays clear, so dux carries on with classic keys.
+/// Push the Kitty disambiguate level, recording it only once the bytes were
+/// written and flushed; a failure leaves the record clear.
 pub(crate) fn switch_on_kitty(out: &mut impl Write, record: &HostKeysRecord) -> io::Result<()> {
     write_all_and_flush(out, KITTY_PUSH)?;
     record.set(KITTY_BIT);
@@ -135,9 +114,8 @@ pub(crate) fn switch_on_tmux(out: &mut impl Write, record: &HostKeysRecord) -> i
 }
 
 /// Apply the tmux half of a plan: ask tmux for its extended keys whenever the
-/// plan says so, even when the record already holds the bit, because a pane
-/// reset since (a `reset`, a program that switched modifyOtherKeys off) is
-/// exactly what a force redraw exists to repair; otherwise hand them back.
+/// plan says so, even when the record holds the bit, since a pane reset is what
+/// a force redraw repairs; otherwise hand them back.
 pub(crate) fn apply_tmux_plan(
     out: &mut impl Write,
     record: &HostKeysRecord,
@@ -159,10 +137,9 @@ pub(crate) fn switch_off_tmux(out: &mut impl Write, record: &HostKeysRecord) {
     }
 }
 
-/// Write the switch-off for everything the record holds, emptying it first, so
-/// a second call writes nothing. Write errors are ignored: this runs while the
-/// terminal is being handed back, a panic included, and there is nobody left
-/// to tell.
+/// Write the switch-off for everything the record holds, emptying it first so a
+/// second call writes nothing; errors are ignored because the terminal is being
+/// handed back, a panic included.
 pub(crate) fn write_switch_off(out: &mut impl Write, record: &HostKeysRecord) {
     let taken = record.take();
     if taken.kitty_pushed {
@@ -193,9 +170,8 @@ pub(crate) enum TmuxReport {
     /// tmux does not know `extended-keys`: older than 3.2, which has no
     /// extended keys at all.
     OlderThan32,
-    /// `extended-keys` is `off`: tmux ignores every request. `needs_format`
-    /// is whether this tmux has `extended-keys-format` (3.5 and newer, where
-    /// the default is the xterm format), so the advice names that line too.
+    /// `extended-keys` is `off`, so tmux ignores every request; `needs_format`
+    /// is whether this tmux also has `extended-keys-format` (3.5 and newer).
     ExtendedKeysOff { needs_format: bool },
     /// `extended-keys` is on but the format is `xterm`, which dux cannot read.
     XtermFormat,
@@ -239,8 +215,7 @@ impl TmuxReport {
     }
 
     /// The status-line warning raised when `extended_keys` is `on` and tmux is
-    /// not set up. `None` for [`Self::Ready`]. The tmux.conf lines are names,
-    /// so the plain spelling quotes them.
+    /// not set up, `None` for [`Self::Ready`]; the tmux.conf lines are quoted.
     pub(crate) fn warning(&self) -> Option<String> {
         use dux_core::status_text;
         let sentence = match self {
@@ -307,10 +282,9 @@ pub(crate) struct Plan {
     pub(crate) warning: Option<String>,
 }
 
-/// Decide what to switch on. Outside tmux, `kitty` is the host's answer (asked
-/// only in `auto`); under tmux, `tmux` is tmux's report, and Kitty is never
-/// pushed: tmux answers the Kitty query "no" and keeps no Kitty stack for the
-/// pane, so a push there would record a mode tmux never entered.
+/// Decide what to switch on: outside tmux the host's Kitty answer (asked only
+/// in `auto`), under tmux tmux's report, where Kitty is never pushed because
+/// tmux keeps no Kitty stack for the pane.
 pub(crate) fn plan(
     mode: ExtendedKeysMode,
     host: Host,
@@ -364,12 +338,9 @@ pub(crate) fn plan(
 /// pane the environment points at.
 pub(crate) const TMUX_PANE_CHECK_CEILING: Duration = Duration::from_secs(1);
 
-/// Where this run really is, given where the environment says it is. `TMUX`
-/// and `TERM_PROGRAM` are inherited by everything started from a tmux pane,
-/// a terminal opened from it included, so they are only a hint: dux is under
-/// tmux when the tmux pane `TMUX_PANE` names has dux's own stdin as its tty.
-/// Runs `tmux` once, bounded by [`TMUX_PANE_CHECK_CEILING`], and only when the
-/// environment says tmux.
+/// Where this run really is, given where the environment says it is: `TMUX` and
+/// `TERM_PROGRAM` are inherited by terminals opened inside a pane, so dux is
+/// under tmux only when the named pane's tty is dux's own stdin.
 pub(crate) fn verified_host(env_says: Host) -> Host {
     if env_says == Host::Terminal {
         return Host::Terminal;
@@ -433,12 +404,9 @@ pub(crate) fn tmux_keys() -> TmuxReport {
     tmux_keys_with(std::ffi::OsStr::new("tmux"), TMUX_COMMAND_CEILING)
 }
 
-/// [`tmux_keys`] with the program and the per-command ceiling given.
-///
-/// tmux 3.2 added `extended-keys`; 3.5 added `extended-keys-format`, with
-/// `xterm` as its default. A tmux without the format option (3.2 to 3.4)
-/// sends extended keys only in the `csi-u` format, so its missing format reads
-/// as `csi-u`.
+/// [`tmux_keys`] with the program and the per-command ceiling given: a tmux
+/// without `extended-keys-format` (3.2 to 3.4) sends only `csi-u`, so its
+/// missing format reads as `csi-u`.
 pub(crate) fn tmux_keys_with(program: &std::ffi::OsStr, ceiling: Duration) -> TmuxReport {
     let keys = match show_server_option(program, "extended-keys", ceiling) {
         Ok(value) => value,
@@ -478,8 +446,7 @@ fn show_server_option(
 }
 
 /// Run `program` with `args`, returning its trimmed output or the reason it
-/// failed, each reason starting with `what`. The child is killed when it runs
-/// past `ceiling`.
+/// failed, each starting with `what`; the child is killed past `ceiling`.
 fn run_tmux(
     program: &std::ffi::OsStr,
     args: &[&str],
@@ -544,12 +511,9 @@ pub(crate) fn query_kitty_on_stdin(output: &mut impl Write, deadline: Duration) 
     query_kitty(std::io::stdin(), output, deadline)
 }
 
-/// Ask the terminal on `input`/`output` whether it speaks the Kitty keyboard
-/// protocol: write `CSI ? u` and then the primary device-attributes query, and
-/// read until the attributes reply or `deadline`. A Kitty reply before the
-/// attributes reply is a yes; the attributes reply alone is a no; silence is
-/// no answer. Every other byte read meanwhile was typed before the first frame
-/// and is kept undecoded, a sequence the deadline cut included.
+/// Ask the terminal whether it speaks the Kitty keyboard protocol: a Kitty reply
+/// before the primary device-attributes reply is a yes, the attributes reply
+/// alone a no, and silence no answer; bytes typed meanwhile are kept undecoded.
 pub(crate) fn query_kitty(
     input: impl AsFd,
     output: &mut impl Write,
@@ -649,25 +613,21 @@ pub(crate) fn kitty_answer_once(
     })
 }
 
-/// The process's cached Kitty answer.
 pub(crate) static KITTY_ANSWER: OnceLock<KittyAnswer> = OnceLock::new();
 
-/// The App's part in the negotiation: the mode this run started with, its
-/// tmux probes, the host's Kitty answer and the last tmux report.
+/// The App's part in the extended-key negotiation.
 #[derive(Debug)]
 pub(crate) struct HostKeysState {
     pub(crate) mode: ExtendedKeysMode,
-    /// Where this run is: `Tmux` only when [`verified_host`] confirmed it at
-    /// start; `Terminal` otherwise, which includes a run with
-    /// `[ui] extended_keys` off, where nothing was checked.
+    /// Where this run is: `Tmux` only when [`verified_host`] confirmed it, and
+    /// `Terminal` otherwise, including a run with `[ui] extended_keys` off.
     pub(crate) host: Host,
     pub(crate) probes: TmuxProbes,
     /// The host's answer to the Kitty query, when this run asked it.
     pub(crate) kitty_answer: Option<KittyAnswer>,
     pub(crate) last_tmux_report: Option<TmuxReport>,
     /// The record this run switches extended keys on in: the process's own
-    /// [`HOST_KEYS`], which the panic hook and the teardown also read. A test
-    /// gives a run a record of its own.
+    /// [`HOST_KEYS`], which the panic hook and teardown also read.
     pub(crate) record: &'static HostKeysRecord,
 }
 
@@ -693,10 +653,9 @@ const ASKED_NO_KITTY: &str = "Your terminal did not say it speaks the Kitty keyb
      Shift-Enter, Ctrl-i and Ctrl-Shift chords look like Enter, Tab and Ctrl chords.";
 
 impl HostKeysState {
-    /// What dux asked the host for in this run, for the input debugger's
-    /// header: the setting, what the record says was switched on, the host's
-    /// Kitty answer and tmux's last report. The entries under it say what
-    /// arrived.
+    /// What dux asked the host for in this run, for the input debugger's header:
+    /// the setting, what the record says was switched on, the host's Kitty
+    /// answer and tmux's last report.
     pub(crate) fn asked_for(&self) -> String {
         if self.mode == ExtendedKeysMode::Off {
             return ASKED_NOTHING_OFF.to_string();
@@ -739,22 +698,19 @@ impl HostKeysState {
     }
 }
 
-/// Tags each tmux probe so only the newest answer is applied: every force
-/// redraw starts an independent probe, and an older answer arriving last would
-/// switch tmux's mode back.
+/// Tags each tmux probe so only the newest answer is applied: an older answer
+/// arriving after a force redraw's probe would switch tmux's mode back.
 #[derive(Debug, Default)]
 pub(crate) struct TmuxProbes {
     latest: u64,
 }
 
 impl TmuxProbes {
-    /// Start a probe, returning its number.
     pub(crate) fn start(&mut self) -> u64 {
         self.latest += 1;
         self.latest
     }
 
-    /// Whether `probe` is the newest one started.
     pub(crate) fn is_latest(&self, probe: u64) -> bool {
         probe == self.latest
     }

@@ -22,9 +22,8 @@ pub enum CloneAskedBy {
     OtherSurface,
 }
 
-/// The repository a clone is of, as `host/owner/repo` lowercased, so two
-/// clones of it cannot run at once; `None` for an address that names no host
-/// and repository.
+/// The repository a clone is of, as lowercased `host/owner/repo`, so two clones
+/// of it cannot run at once; `None` for an address with no host or repository.
 fn clone_repository_key(
     offer: Option<&crate::pr_reference::PullRequestCloneOffer>,
     url: &str,
@@ -108,10 +107,9 @@ fn clone_not_added_message(
     }
 }
 
-/// The create a ready clone hands its agent to, and that create's busy. A
-/// pull request's agent starts on the pull request's own code, under the rules
-/// every pull request create follows: the create decides about a branch of
-/// that name and about a review copy, which this request does not agree to.
+/// The create a ready clone hands its agent to, and that create's busy. A pull
+/// request's agent is created under the usual pull request rules, which decide
+/// about a branch of that name and about a review copy.
 fn clone_agent_request(
     done: &ClonedProject,
     project: &crate::model::Project,
@@ -209,11 +207,8 @@ fn leading_branch_guess_warning(
 }
 
 impl Engine {
-    /// Start a clone: run the checks that need neither git nor the
-    /// destination, take the destination's in-flight key and hold, and spawn
-    /// the worker. Answers the clone's keyed busy, or the sentence of the check
-    /// that refused it, in which case nothing was started. `asked_by` says
-    /// whether a browser asked, whose follow-up the web layer drives.
+    /// Start a clone: answers the clone's keyed busy, or the sentence of the
+    /// check that refused it, in which case nothing was started.
     pub(crate) fn begin_clone_project(
         &mut self,
         request: &CloneRequest,
@@ -227,11 +222,9 @@ impl Engine {
         if mode == CloneMode::AddExisting && request.pull_request.is_none() {
             return Err("add_existing needs a pull request.".into());
         }
-        // For a pull request the address is built here from the policy and the
-        // protocols as they are now, whatever the request carries. A typed
-        // address is expanded with the same hosts and protocols the folder
-        // suggestion is built from, which the integration being off narrows to
-        // `github.com` over https.
+        // A pull request's address is built here from the current policy and
+        // protocols, never taken from the request; a typed address is expanded
+        // with the same hosts and protocols the folder suggestion uses.
         let offer = match &request.pull_request {
             Some(target) => Some(self.clone_offer_for(target)?),
             None => None,
@@ -259,14 +252,11 @@ impl Engine {
         let destination = prepared.destination;
         let key = InFlightKey::Clone(destination.clone());
         if !self.mark_in_flight(key.clone()) {
-            // The refusal says what the folder's holder is doing, whatever
-            // this request would have done.
             return Err(self.clone_destination_busy(&destination));
         }
-        // One clone per repository at a time, held until the project exists,
-        // so two quick requests into different folders (a plain clone and a
-        // pull request's included) cannot make two projects. An address that
-        // names no host and repository has nothing to hold.
+        // One clone per repository at a time, held until the project exists, so
+        // a plain clone and a pull request's into different folders cannot make
+        // two projects.
         let repository_key = clone_repository_key(offer.as_ref(), &prepared.url);
         if let Some(repository) = &repository_key
             && !self.mark_in_flight(InFlightKey::CloneRepository(repository.clone()))
@@ -344,9 +334,7 @@ impl Engine {
     }
 
     /// The refusal when a clone or add of the same repository is already
-    /// running, saying which of the two it is and what the refused request
-    /// can do once it ends: with an `offer` it was for a pull request, whose
-    /// asker uses New agent from PR again; without one it was a plain clone.
+    /// running, saying which it is and what the refused request does once it ends.
     fn clone_repository_busy(
         &self,
         repository: &str,
@@ -371,9 +359,8 @@ impl Engine {
         crate::status_text![doing, n(repository), next]
     }
 
-    /// The offer a pull request clone is built from, from the engine's state
-    /// as it is now: refused when GitHub integration is off, or when the
-    /// target's host is not one `gh` is signed in to.
+    /// The offer a pull request clone is built from, refused when GitHub
+    /// integration is off or the target's host is not one `gh` is signed in to.
     fn clone_offer_for(
         &self,
         target: &PullRequestCloneTarget,
@@ -414,8 +401,8 @@ impl Engine {
     }
 
     /// Start the clone worker for `job`, whose in-flight key, hold and busy are
-    /// already taken. However the worker ends, or when it cannot start, the
-    /// clone answers through `RepositoryCloned`.
+    /// already taken; the clone answers through `RepositoryCloned` however the
+    /// worker ends or fails to start.
     fn spawn_clone_worker(&self, job: CloneJob, agent_name: String) {
         let worker_tx = self.worker_tx.clone();
         let op_id = job.status_op_id.clone();
@@ -429,7 +416,7 @@ impl Engine {
             repository_key.clone(),
         );
         let spawned = super::spawn_worker::spawn_engine_thread("dux-clone", move || {
-            // The key and the op must end even if the job panics.
+            // A panicking job still ends the key and the op, through the event below.
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::clone_project::run_clone_job(job, &worker_tx);
             }))
@@ -447,9 +434,9 @@ impl Engine {
             }
         });
         if let Err(err) = spawned {
-            // The in-flight key, the hold and the busy are already taken, so
-            // the clone ends through the failure the worker would have sent,
-            // which lands behind the busy this returns.
+            // The key, hold and busy are already taken, so the clone ends through
+            // the failure the worker would have sent, which lands behind the
+            // returned busy.
             crate::logger::error(&format!("Could not start the clone worker: {err}"));
             let (op_id, path, agent_name, repository_key) = unstarted;
             let _ = self
@@ -468,10 +455,8 @@ impl Engine {
         }
     }
 
-    /// What is being done to `path` by a clone or an add that holds it, so a
-    /// request to set a repository up there can say what it waits for: the
-    /// mode of the pending operation for that folder, or a clone when the key
-    /// is held and no operation names it.
+    /// What a clone or add that holds `path` is doing: its pending operation's
+    /// mode, or a clone when the key is held and no operation names it.
     pub(crate) fn clone_running_into(&self, path: &std::path::Path) -> Option<CloneMode> {
         self.is_in_flight(&InFlightKey::Clone(path.to_path_buf()))
             .then(|| {
@@ -499,9 +484,8 @@ impl Engine {
         })
     }
 
-    /// A clone's worker finished: free the destination, and end the operation
-    /// when the clone stopped short of a project, or hand a ready clone to the
-    /// surface that adds it.
+    /// A clone's worker finished: free the destination, then end the operation
+    /// if no project follows, or hand the ready clone to the surface that adds it.
     pub(crate) fn process_repository_cloned(
         &mut self,
         status_op_id: Option<String>,
@@ -551,9 +535,8 @@ impl Engine {
     }
 
     /// Add a ready clone as a project and dispatch its agent create, ending the
-    /// clone's operation: handed off to the create, whose final is the one the
-    /// user sees, or kept, saying what is done and what is missing. The one
-    /// place either surface does this, so it happens once whichever drives it.
+    /// clone's operation: handed off to the create, whose final the user sees, or
+    /// kept, saying what is done and what is missing.
     pub fn finish_clone(&mut self, done: &ClonedProject) -> EventReaction {
         let Some((op_id, pending)) = done
             .status_op_id
@@ -629,8 +612,8 @@ impl Engine {
         }
         let (request, busy_message) =
             clone_agent_request(done, &project, pending.review_copy.clone(), &cloned);
-        // The create mints its busy from `current_origin`, so it reaches the
-        // connection that asked for the clone.
+        // The create mints its busy from the engine's current origin, so it
+        // reaches the connection that asked for the clone.
         let scope = pending.op.scope().clone();
         self.current_origin = scope.clone();
         self.last_created_op_id = None;
@@ -653,8 +636,7 @@ impl Engine {
     }
 
     /// End a clone's operation once its agent create was dispatched: handed
-    /// off to the create, whose record then follows the new project, or kept,
-    /// saying why the agent was not created.
+    /// off to the create, or kept, saying why the agent was not created.
     fn end_clone_with_create(
         &mut self,
         op_id: &str,

@@ -1,8 +1,7 @@
-//! The session cookie: `HttpOnly` (page scripts cannot read it),
-//! `SameSite=Strict`, `Path=/`, host-only (no `Domain`), and `Secure` when
-//! [`secure`] says so. Its name carries dux's listening port, because cookies
-//! are not isolated by port and two dux servers on one machine must not sign
-//! each other's browsers out.
+//! The session cookie: `HttpOnly`, `SameSite=Strict`, `Path=/`, host-only, and
+//! `Secure` when [`secure`] says so. Its name carries dux's listening port, because
+//! cookies are not isolated by port and two dux servers on one machine must not
+//! sign each other's browsers out.
 
 use axum::http::{HeaderMap, HeaderValue};
 use dux_core::config::CookieSecure;
@@ -12,9 +11,8 @@ pub(crate) fn name(port: u16) -> String {
     format!("dux_session_{port}")
 }
 
-/// Whether dux knows the browser reached it over HTTPS, which today is a
-/// request through a confirmed `tailscale serve` HTTPS route. An arbitrary
-/// `X-Forwarded-Proto` is never believed.
+/// Whether dux knows the browser reached it over HTTPS: only a confirmed
+/// `tailscale serve` HTTPS route counts; `X-Forwarded-Proto` is never believed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HttpsRoute {
     /// Through a confirmed `tailscale serve` HTTPS route, or a Funnel.
@@ -64,17 +62,8 @@ pub(crate) fn clear(port: u16, setting: CookieSecure, route: HttpsRoute) -> Head
     HeaderValue::from_str(&text).expect("header-safe")
 }
 
-/// Every non-empty value of the cookie named for `port` in a request, in the
-/// order the browser sent them. The caller tries them all (decided, after
-/// review): cookies are not isolated by port, so a page on another port of
-/// the same host can plant one with this name and a narrower `Path`, which the
-/// browser then sends FIRST, and reading only the first would hide the real
-/// session behind it.
-///
-/// Parsed byte-wise, one pair at a time (decided, after review): another app
-/// on the same host can set a cookie whose value is UTF-8, and reading the
-/// header as text would throw away every pair with it, the session included.
-/// A pair that is not ASCII is skipped on its own.
+/// Every non-empty value of the cookie named for `port`, in browser order; the caller
+/// tries them all, and pairs are read byte-wise so a non-ASCII one is skipped alone.
 pub(crate) fn read_all(headers: &HeaderMap, port: u16) -> Vec<String> {
     let wanted = name(port);
     headers

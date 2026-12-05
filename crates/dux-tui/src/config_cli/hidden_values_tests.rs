@@ -98,9 +98,9 @@ fn set_all(body: &str, key: &str, value: &str) -> String {
     format!("{result:?}\n{}", String::from_utf8(out).unwrap())
 }
 
-/// `set` reports what it replaced, but never a value holding a table, whose
-/// keys are names the file chose. A table nested one array deeper is printed
-/// whole, the pasted name with it.
+/// `set` reports what it replaced, but never a name from a value holding a
+/// table, whose keys are names the file chose, not even one nested an array
+/// deeper.
 #[test]
 fn set_never_prints_a_name_from_the_value_it_replaced() {
     crate::config::install_canonical_renderer();

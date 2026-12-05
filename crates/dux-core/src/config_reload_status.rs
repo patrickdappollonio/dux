@@ -1,19 +1,14 @@
 //! What dux says about a config reload, and on which key.
 //!
-//! The reload is decided on one surface and owed to both. The web layer tells
-//! browsers to refetch BEFORE the drainer has adopted anything, because the
-//! companion seam is pre-consume, so that sentence is a claim about a step that
-//! may still fail. The apply's own answer therefore has to land on the same key
-//! and travel the worker lane both surfaces drain, or a failed reload leaves
-//! "reloaded" standing in a browser while the terminal UI alone says it broke.
+//! The web layer tells browsers to refetch before the drainer has adopted anything, so
+//! the apply's answer must land on the same key and travel the worker lane both surfaces drain.
 
 use crate::engine::StatusUpdate;
 use crate::statusline::StatusTone;
 use crate::wire::status_keys::CONFIG_RELOAD;
 
-/// What the web says the moment the file has been read and browsers are being
-/// told to refetch. Keyed, so the apply's answer replaces it rather than
-/// stacking under it.
+/// What the web says once the file is read and browsers are told to refetch; keyed,
+/// so the apply's answer replaces it.
 pub const REFRESHING: &str = "Configuration reloaded; connected browsers are refreshing.";
 
 /// The config was read, validated and adopted.
@@ -25,11 +20,9 @@ pub fn applied() -> StatusUpdate {
     )
 }
 
-/// The config validated and was adopted, so its settings are in force, but a
-/// step of applying it failed. Every surface and every path says this one
-/// sentence: the engine keeps the new config whatever failed, so memory, the
-/// writer and the file agree, and saying the old settings still run would be
-/// false.
+/// The config was adopted and its settings are in force, but a step of applying it
+/// failed: the one sentence every surface and path says, since the engine keeps the
+/// new config.
 pub fn adopted_but_apply_failed(error: &str) -> StatusUpdate {
     StatusUpdate::keyed(
         CONFIG_RELOAD,
@@ -45,10 +38,9 @@ pub fn adopted_but_apply_failed(error: &str) -> StatusUpdate {
 /// that asked for the reload and waits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigReloadOutcome {
-    /// The new settings are in force. `notes` are what the owner says only a
-    /// restart applies, each a sentence, in the owner's own words.
+    /// The new settings are in force.
     Applied {
-        /// What only a restart applies, each a sentence.
+        /// What only a restart applies, each a sentence in the owner's own words.
         notes: Vec<String>,
     },
     /// The new config is in force, but a step of applying it failed.
@@ -83,12 +75,8 @@ impl ConfigReloadOutcome {
     }
 }
 
-/// A deferred config write failed, so whatever preference was last changed is
-/// not on disk.
-///
-/// Its own key, not the reload's: nothing asked for this write and nothing is
-/// waiting on its answer, so without a sentence the only sign of it is the
-/// preference reverting the next time dux starts.
+/// A deferred config write failed, so the last changed preference is not on disk.
+/// Keyed apart from the reload: nothing asked for this write.
 pub(crate) fn lazy_write_failed(error: &str) -> StatusUpdate {
     StatusUpdate::keyed(
         "config-write-deferred",

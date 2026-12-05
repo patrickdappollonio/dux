@@ -5,8 +5,7 @@ module.exports = async ({ createAgent, sendKeys, sleep }) => {
   await sleep(800)
 }
 
-// The overlay's own frame title, which is the only thing that tells this screen
-// apart from the workspace it is drawn over.
+// Only the overlay's own frame title tells this screen from the workspace beneath it.
 module.exports.expectText = ["Help"]
 
 module.exports.file = "tui-help-overlay.png"

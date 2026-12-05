@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# Host-side wrapper around shot.js: finds a Chromium, resolves the preview
-# URL, then screenshots the running container.
-#
-#   ./shot.sh [path] [out.png] [--mobile]        # path defaults to "/"
-#   ./shot.sh '/#/agent/<sid>' agent.png
-#   ./shot.sh / home-mobile.png --mobile
+# Host-side wrapper around shot.js: finds a Chromium, resolves the preview URL,
+# then screenshots the running container.
 set -euo pipefail
 cd "$(dirname "$0")"
 

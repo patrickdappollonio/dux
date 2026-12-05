@@ -1,45 +1,7 @@
-//! Where a request comes from: the one transport-agnostic place every request
-//! is classified, for the auth layer, the routes and the open sockets alike.
-//!
-//! Only what the NEAREST hop establishes is trusted:
-//!
-//! - The connection itself ([`Arrival`]): the address dux was reached at and
-//!   the peer's address, as the kernel reported them for the accepted socket.
-//!   A connection to a loopback address is from this machine. One to an
-//!   address the CURRENT Tailscale look reported as this machine's, from a
-//!   peer in Tailscale's ranges, is from the tailnet; the ranges alone never
-//!   are, because carrier-grade NAT, Cloudflare WARP and cloud VPCs use them
-//!   too. A connection FROM any of this machine's own addresses (the one it
-//!   reached, a Tailscale one, any interface's) is the network and unverified,
-//!   since a relay on this machine looks exactly like that. Anything else is
-//!   the network, verified by its peer address.
-//! - Tailscale's Funnel marker (`Tailscale-Funnel-Request`), which Tailscale's
-//!   serve proxy sets on every request that came through Funnel and strips from
-//!   client input: the internet. A client that sends it itself only makes its
-//!   own request stricter.
-//! - For a request that reached loopback through a forwarding proxy
-//!   (`X-Forwarded-For`, `Forwarded` or `X-Real-IP` present): the tailnet only
-//!   when it came through a confirmed, non-Funnel `tailscale serve` route to
-//!   dux whose name and port its `Host` matches, carrying Tailscale's identity
-//!   headers and no Funnel marker, whose rightmost `X-Forwarded-For` entry is a
-//!   Tailscale address, and with no `X-Real-IP` or `Forwarded` naming anything
-//!   else. Anything else forwarded is the network: a
-//!   `100.64.0.0/10` address in a header proves nothing, and there is no
-//!   general trusted-proxy setting.
-//! - A loopback request with NO forwarding header is this machine, except while
-//!   the serve's exposure says something could hand dux such a stream from
-//!   elsewhere (a Funnel, a raw TCP forward, or not knowing yet), when it is the
-//!   network.
-//!
-//! Client-sent `Tailscale-*` identity headers on their own never mean tailnet.
-//! A proxy on this machine that adds no forwarding header at all is
-//! indistinguishable from this machine; that is what `require = "everywhere"`
-//! is for, and what the one-time proxy warning points at.
-//!
-//! Classification also says which addresses a request names (the blocklist
-//! applies to all of them), which one dux can VERIFY (the only kind an
-//! automatic ban writes to `config.toml`), and which one an unverified forward
-//! merely claims (slowed in memory, never written).
+//! Where a request comes from: the one place every request is classified. Only what
+//! the nearest hop establishes is trusted: the connection's two ends, Tailscale's
+//! Funnel marker, or a forwarding proxy that proves `tailscale serve`. Classification
+//! lists every address a request names, the one dux can verify, and the one it claims.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -60,8 +22,8 @@ pub enum Arrival {
         /// a wildcard listener the specific local address the connection used.
         local: SocketAddr,
     },
-    /// The control socket, whose `uid` the listener already checked is this
-    /// process's own: trusted as this machine's owner, with no Host, Origin or password check.
+    /// The control socket, whose `uid` the listener checked is this process's own;
+    /// trusted as this machine's owner, with no Host, Origin or password check.
     Unix {
         /// The connecting process's user id, the one this process runs as.
         uid: u32,
@@ -100,11 +62,8 @@ pub fn over_control_socket<B>(request: &axum::http::Request<B>) -> bool {
         .is_some_and(|info| info.0.is_control_socket())
 }
 
-/// A listener that records both ends of each connection it accepts, so a serve
-/// built with `into_make_service_with_connect_info::<Arrival>()` hands every
-/// request an [`Arrival`]. Wraps whatever listener the serve already uses
-/// (every serve leg's is a TCP listener with Nagle switched off), whose own
-/// accept, error handling included, is unchanged.
+/// A listener that records both ends of each connection it accepts, so
+/// `into_make_service_with_connect_info::<Arrival>()` hands every request an [`Arrival`].
 #[derive(Debug)]
 pub struct Recorded<L>(pub L);
 
@@ -186,10 +145,8 @@ pub struct RequestFacts {
     pub forwarded_client: Option<IpAddr>,
     /// Every address `X-Forwarded-For` names, in order.
     pub forwarded_for: Vec<IpAddr>,
-    /// Every address `X-Real-IP` and RFC 7239 `Forwarded: for=` name. Only
-    /// ever matched against the blocklist, where they can only make a request
-    /// stricter: Tailscale's serve proxy passes a client's own copies straight
-    /// through, so they prove nothing about where it came from.
+    /// Every address `X-Real-IP` and RFC 7239 `Forwarded: for=` names; only matched
+    /// against the blocklist, where they can only make a request stricter.
     pub other_named: Vec<IpAddr>,
     /// The `Host` header, as sent.
     pub host: Option<String>,
@@ -205,11 +162,8 @@ impl RequestFacts {
         let forwarded = FORWARDING_HEADERS
             .iter()
             .any(|name| headers.contains_key(*name));
-        // Every X-Forwarded-For entry, in order: the last entry of the last
-        // header is what the nearest proxy appended. Parsed byte-wise (decided,
-        // after review): one non-ASCII byte in the part a client sent itself
-        // must never hide the address the proxy appended after it, which a
-        // whole-value text conversion would throw away with it.
+        // Every X-Forwarded-For entry in order: the last of the last header is what the
+        // nearest proxy appended, and parsing byte-wise keeps a non-ASCII byte from hiding it.
         let xff = header_entries(headers, "x-forwarded-for");
         // The rightmost entry is judged on its own: one that does not read as
         // an address leaves the request unproven (the network, unverified).
@@ -247,16 +201,14 @@ impl RequestFacts {
     }
 }
 
-/// A header value as text when its bytes are UTF-8. Never `to_str`, which
-/// refuses a whole value for one byte above 0x7F; the auth layer reads every
-/// header through this, or byte-wise.
+/// A header value as text when its bytes are UTF-8, never `to_str`, which refuses a
+/// whole value for one byte above 0x7F.
 pub(crate) fn header_text(value: &HeaderValue) -> Option<&str> {
     std::str::from_utf8(value.as_bytes()).ok()
 }
 
-/// Every comma-separated entry of every value of `name`, in order, split and
-/// trimmed byte-wise so each entry stands on its own: an entry that is not
-/// text is `None` and hides none of the others. Empty entries are dropped.
+/// Every comma-separated entry of every value of `name`, in order, split byte-wise so
+/// an entry that is not text is `None` and hides none of the others.
 fn header_entries<'h>(headers: &'h HeaderMap, name: &str) -> Vec<Option<&'h str>> {
     headers
         .get_all(name)
@@ -268,10 +220,8 @@ fn header_entries<'h>(headers: &'h HeaderMap, name: &str) -> Vec<Option<&'h str>
         .collect()
 }
 
-/// The `for=` values of an RFC 7239 `Forwarded` header, one per element, as
-/// addresses: quoted or not, an IPv6 address in brackets, either with a port.
-/// An element whose `for` is not an address (`unknown`, an obfuscated name) is
-/// `None`; an element with no `for` at all names nothing.
+/// The `for=` values of an RFC 7239 `Forwarded` header, one per element; an element
+/// with no `for`, or an unparseable one, is `None`.
 fn rfc7239_for(value: &str) -> Vec<Option<IpAddr>> {
     value
         .split(',')
@@ -310,42 +260,32 @@ fn parse_forwarded_address(part: &str) -> Option<IpAddr> {
 pub struct Classification {
     /// Who the request is, as far as the password goes.
     pub class: ClientClass,
-    /// Every address the request names: the peer, every `X-Forwarded-For`
-    /// entry, `X-Real-IP` and every `Forwarded: for=`. The blocklist applies to
-    /// all of them: a client that lies about its address can only get itself
-    /// refused, and an honest proxy's real client is caught whichever header
-    /// that proxy uses. dux cannot know which header a given proxy overwrites.
+    /// Every address the request names: the peer, every `X-Forwarded-For` entry,
+    /// `X-Real-IP` and every `Forwarded: for=`; the blocklist applies to all of them.
     pub named: Vec<IpAddr>,
-    /// The client address dux can VERIFY, and so the only one an automatic ban
-    /// ever writes to `blocked_addresses`: the direct peer on a listener that
-    /// is not loopback, or the forwarded address of a request proven to come
-    /// through `tailscale serve`. `None` for everything else.
+    /// The one address dux can verify, and so the only one an automatic ban writes: a
+    /// direct peer, or a forwarded address proven to come through `tailscale serve`.
     pub verified_ip: Option<IpAddr>,
-    /// The address an unverified forwarded request claims (the rightmost
-    /// `X-Forwarded-For`, else the last of `X-Real-IP` and `Forwarded`). Its
-    /// failures are slowed under it in memory, and never written anywhere.
+    /// The address an unverified forward claims; its failures are slowed under it in
+    /// memory and never written.
     pub claimed_ip: Option<IpAddr>,
-    /// Whether the path from the browser to dux is known to be encrypted:
-    /// loopback never leaves the machine, the tailnet is `WireGuard` end to end,
-    /// and a Funnel is HTTPS.
+    /// Whether the path from browser to dux is known to be encrypted: loopback never
+    /// leaves the machine, the tailnet is `WireGuard` end to end, and a Funnel is HTTPS.
     pub transport_encrypted: bool,
-    /// Whether the request came through a confirmed `tailscale serve` route
-    /// served over HTTPS, or through a Funnel: the cases dux knows the browser
-    /// used HTTPS.
+    /// Whether the request came through a confirmed `tailscale serve` HTTPS route, or a
+    /// Funnel: the cases dux knows the browser used HTTPS.
     pub https_serve_route: bool,
     /// Whether the request was forwarded by a proxy dux cannot vouch for, the
     /// case the one-time proxy warning is about.
     pub unvouched_proxy: bool,
-    /// Why a request that reached dux from this machine (over loopback, or
-    /// from this machine's own Tailscale address) was counted as the network
-    /// rather than this machine or the tailnet, or `None`.
+    /// Why a request from this machine was counted as the network rather than this
+    /// machine or the tailnet, or `None`.
     pub loopback_distrusted: Option<&'static str>,
     /// How the request reached dux, which keeps the slow-downs of requests
     /// dux cannot verify apart by route.
     pub via: Via,
-    /// Whether the connecting peer is on one of this machine's own IPv6 /64s
-    /// (an interface's, a Tailscale address's, or the one it reached): dux's
-    /// own network, which is never grouped into a /64 for slow-downs or bans.
+    /// Whether the connecting peer is on one of this machine's own IPv6 /64s, so it is
+    /// never grouped into a /64 for slow-downs or bans.
     pub own_network: bool,
 }
 
@@ -361,18 +301,12 @@ impl Classification {
     }
 }
 
-/// How a request reached dux. Unverified requests are slowed in one bucket
-/// per route (decided, after review), so internet visitors and proxied
-/// traffic can never slow or lock out the owner on this machine, who signs in
-/// over plain loopback or through one of this machine's own addresses while
-/// loopback is distrusted. The limit that cannot be lifted: through a raw TCP
-/// forward onto dux's port, outsiders arrive as plain loopback and share
-/// [`Via::PlainLoopback`] with the owner.
+/// How a request reached dux; unverified requests are slowed in one bucket per route,
+/// so internet or proxied traffic cannot slow the owner on this machine.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Via {
-    /// Through something that said so: Tailscale's Funnel marker or any
-    /// forwarding header on a loopback stream, or a connection dux did not
-    /// record.
+    /// Through something that said so: Tailscale's Funnel marker, any forwarding
+    /// header on a loopback stream, or a connection dux did not record.
     Forwarded,
     /// Plain loopback with no marker and no forwarding header.
     PlainLoopback,
@@ -407,24 +341,14 @@ pub(crate) fn is_tailscale(ip: IpAddr) -> bool {
 const OWN_ADDRESS: &str = "the connection came from one of this machine's own addresses, as a \
      relay on this machine (socat, `ssh -L`, a proxy, a Funnel TCP forward) does too";
 
-/// Whether a direct connection came from this machine itself: its peer is the
-/// address it reached, one of this machine's Tailscale addresses from the
-/// current look, or an address on one of this machine's interfaces. The ONE
-/// own-address check for every listener (decided, after review): a connection
-/// this machine opens to its own non-loopback address leaves FROM one of its
-/// own addresses, and dux cannot tell the owner from a relay on this machine
-/// aimed there, so it is the network, never this machine; and it is never
-/// written anywhere or banned, because the address is this machine's.
+/// Whether a direct connection came from this machine itself: its peer is the address
+/// it reached, one of its current Tailscale addresses, or an interface address.
 fn own_address(peer: IpAddr, local: IpAddr, exposure: &Exposure, interfaces: &[IpAddr]) -> bool {
     peer == local || is_own(peer, exposure, interfaces)
 }
 
-/// Whether `ip` is one of this machine's own addresses: a Tailscale address
-/// from the current look, or an address on one of its interfaces. The one
-/// own-address check every path asks, a direct peer's and a proven serve
-/// client's alike (decided, after review): this machine opening its own
-/// serve URL arrives as its own Tailscale address, and it is no more the
-/// tailnet, nor more bannable, than this machine on any other path.
+/// Whether `ip` is one of this machine's own addresses: a Tailscale address from the
+/// current look, or an interface address; every path asks this one check.
 fn is_own(ip: IpAddr, exposure: &Exposure, interfaces: &[IpAddr]) -> bool {
     exposure.own_tailscale_ip(ip)
         || interfaces
@@ -444,15 +368,8 @@ enum Candidate {
     ServeClient { client: IpAddr, https: bool },
 }
 
-/// Classify one request. See the module doc for the rules.
-///
-/// Every request that could be trusted is first reduced to a [`Candidate`],
-/// and the exposure gate ([`Exposure::trust_gate`]) is then applied in ONE
-/// place, so no branch can hand out this machine or the tailnet without
-/// passing it (decided, after review: the forwarded branch once skipped it).
-///
-/// `interfaces` are the addresses on this machine's network interfaces, for
-/// the own-address check.
+/// Classify one request; see the module doc. `interfaces` are this machine's interface
+/// addresses, and the exposure gate is applied in one place to every candidate.
 pub fn classify(
     facts: &RequestFacts,
     exposure: &Exposure,
@@ -503,11 +420,8 @@ pub fn classify(
             https_serve_route: https,
             ..base
         },
-        // Closed: the network, saying why. A loopback peer is never written
-        // anywhere (it is this machine's own address); a direct Tailscale peer
-        // is still the address it connected from, so it stays verified; a
-        // serve client is only what the headers claimed, since whatever is
-        // closing the gate may have written them.
+        // Closed: the network, saying why. A loopback peer is never written anywhere; a
+        // direct Tailscale peer stays verified; a serve client is only what was claimed.
         (Candidate::ThisMachine { .. }, Some(reason)) => Classification {
             loopback_distrusted: Some(reason),
             claimed_ip: None,
@@ -631,12 +545,8 @@ fn candidate(
     let local = canonical(arrival.local.ip());
     let peer = canonical(arrival.peer.ip());
     if !local.is_loopback() || !peer.is_loopback() {
-        // A direct peer on a listener that is not loopback is the client
-        // itself, verified whatever headers it sends. The Funnel marker is
-        // ignored here (decided, after review): tailscaled delivers Funnel
-        // traffic only from loopback, and honouring the marker from a LAN
-        // client turned its verified, bannable address into an unverified
-        // claim that is only slowed.
+        // A direct peer on a non-loopback listener is the client itself, verified
+        // whatever it sends; the marker is ignored, since Funnel traffic comes only from loopback.
         if own_address(peer, local, exposure, interfaces) {
             return Err(Classification {
                 loopback_distrusted: Some(OWN_ADDRESS),
@@ -644,12 +554,8 @@ fn candidate(
                 ..base.clone()
             });
         }
-        // The tailnet only when the connection reached one of this machine's
-        // Tailscale addresses as the CURRENT look reported them, from a peer
-        // in Tailscale's ranges (decided, after review). The ranges alone
-        // prove nothing: carrier-grade NAT, Cloudflare WARP and cloud VPCs
-        // hand out 100.64.0.0/10 too, so with no current look (no CLI, a
-        // failed look, `tailscale = "no"`) nothing is the tailnet by range.
+        // The tailnet only when the connection reached one of this machine's Tailscale
+        // addresses as the current look reported them; the ranges alone prove nothing.
         if exposure.own_tailscale_ip(local) && is_tailscale(peer) {
             return Ok(Candidate::TailnetPeer { peer });
         }
@@ -659,12 +565,8 @@ fn candidate(
             ..base.clone()
         });
     }
-    // Tailscale terminates TLS for every Funnel, so a Funnel request reached
-    // the browser over HTTPS: encrypted, and its cookie may be Secure. Only
-    // Tailscale's serve proxy sets the marker (it strips client copies); a
-    // client that forges it on a loopback stream only makes itself the
-    // internet and loses its own cookie over plain HTTP. The marker only ever
-    // makes a request stricter, and the address it names stays a claim.
+    // Tailscale terminates TLS for every Funnel, so a marked request came over HTTPS;
+    // only the serve proxy sets the marker, and it only ever makes a request stricter.
     if facts.funnel_marker {
         return Err(Classification {
             class: ClientClass::Internet,
@@ -676,17 +578,8 @@ fn candidate(
     if !facts.forwarded {
         return Ok(Candidate::ThisMachine { peer });
     }
-    // Proven to come through `tailscale serve` when everything Tailscale's
-    // serve proxy sets is there: a confirmed non-Funnel route's own name and
-    // port in the Host, the identity headers, and the nearest hop's
-    // X-Forwarded-For naming a Tailscale address; the exposure gate is applied
-    // after. That last rule is what stops a LAN client posing through another
-    // proxy on this machine that keeps its Host and passes its headers on:
-    // that proxy appends the LAN address, which tailscale serve never reports.
-    // X-Real-IP and Forwarded play no part (decided, after review): the serve
-    // proxy passes a client's own copies straight through, so on a serve
-    // request they are client-chosen noise, and letting them refuse the proof
-    // let a tailnet guesser turn its verified, bannable address into a claim.
+    // Proven to come through `tailscale serve` when a confirmed non-Funnel route's Host, the
+    // identity headers and a Tailscale nearest hop are all there; `X-Real-IP`/`Forwarded` are ignored.
     let route = facts
         .host
         .as_deref()

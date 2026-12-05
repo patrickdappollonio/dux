@@ -1,13 +1,9 @@
 //! One bounded subprocess runner: spawn, drain both pipes on their own threads,
 //! wait with a hard wall-clock cap, and kill and reap anything still running.
 //!
-//! Every place dux shells out to a third-party CLI whose output it reads needs
-//! exactly this, and needs it to be impossible for that CLI to park a worker
-//! thread forever: a wedged credential helper, a hung network call, a daemon
-//! that stopped answering.
-//!
-//! Deliberately NOT `git::wait_child_or_kill`, which pipes only a tiny stderr
-//! and never drains stdout, so it cannot be used where the output is the answer.
+//! For third-party CLIs whose output dux reads and which must not be able to
+//! park a worker thread forever. Unlike `git::wait_child_or_kill`, it drains
+//! stdout, so it fits where the output is the answer.
 
 use std::collections::BTreeSet;
 use std::os::unix::process::CommandExt as _;
@@ -15,19 +11,15 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-/// The process groups of the children [`run_command_with_timeout`] is running
-/// right now, by leader pid. A child in a group of its own gets none of the
-/// terminal's Ctrl-C or hangup, so without this a wedged one keeps running
-/// after dux exits; [`kill_live_child_groups`] ends them on dux's way out.
+/// Leader pids of the process groups of the running bounded children. A child in
+/// its own group gets no Ctrl-C or hangup, so [`kill_live_child_groups`] ends them.
 static LIVE_CHILD_GROUPS: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 
-/// Kill every process group a bounded call is running right now, on dux's way
-/// out (a quit, a forced exit, a panic that ends the terminal UI), so a wedged
-/// git, gh or tailscale call and whatever it started do not outlive dux.
+/// Kill every process group a bounded call is running, so a wedged child and
+/// what it started do not outlive dux.
 ///
-/// Safe in a panic hook: it never blocks on the registry (a call holding it
-/// for its insert or remove is skipped, as that child is ending anyway) and
-/// allocates nothing.
+/// Safe in a panic hook: it never blocks on the registry (a call holding it is
+/// skipped) and allocates nothing.
 pub fn kill_live_child_groups() {
     kill_groups_in(&LIVE_CHILD_GROUPS);
 }
@@ -46,15 +38,13 @@ fn kill_groups_in(registry: &Mutex<BTreeSet<i32>>) {
     }
 }
 
-/// A child's group in [`LIVE_CHILD_GROUPS`] for as long as this lives. Dropped
-/// right after the leader is reaped, so a pid the system hands out again is
-/// never killed in its place.
+/// A child's group in [`LIVE_CHILD_GROUPS`]; dropped right after the leader is
+/// reaped, so a reused pid is never killed in its place.
 struct LiveChildGroup(Option<i32>);
 
 impl LiveChildGroup {
-    /// Register `child`'s group when it leads one of its own (every
-    /// [`ChildGroup`] arranges that); a child sharing dux's group is not
-    /// registered, so dux never kills its own group.
+    /// Register `child`'s group when it leads one of its own; a child sharing
+    /// dux's group is skipped, so dux never kills its own group.
     fn register(child: &std::process::Child) -> Self {
         let leader = child.id().cast_signed();
         let leads_its_group = rustix::process::Pid::from_raw(leader)
@@ -81,64 +71,42 @@ impl Drop for LiveChildGroup {
     }
 }
 
-/// Where the child's process group comes from. The cap kills the child's whole
-/// group, so a program it started (a git hook, a per-submodule git, a
-/// credential helper) cannot outlive the cap holding the pipes open; that only
-/// works when the child leads a group of its own, so every caller says how it
-/// gets one.
+/// How the child comes to lead a process group of its own. The cap kills the
+/// whole group, so a grandchild cannot outlive it holding the pipes open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildGroup {
     /// The runner starts the child in a new process group of its own.
     New,
-    /// The command already starts a session of its own (`setsid` in a
-    /// `pre_exec` hook, as the no-prompt git command does), which makes it lead
-    /// a group. The runner must not also give it one: a group leader cannot
-    /// start a session, so the `setsid` would fail and the spawn with it.
+    /// The command calls `setsid` in a `pre_exec` hook. A group leader cannot
+    /// start a session, so the runner must not also give it a group.
     SessionSetByCaller,
 }
 
-/// The FLOOR on how long to wait for the output-reader threads once the child is
-/// gone before abandoning them. They finish on their own when the pipe closes;
-/// the bound stops a grandchild holding the pipe open from freezing the caller.
-/// A floor rather than the whole allowance, because a reader that has already
-/// read everything still has to be scheduled to hand its buffer over, and on a
-/// loaded machine a short fixed window loses that race and silently returns
-/// empty output. See [`run_command_with_timeout`] for the ceiling.
+/// Floor on how long to wait for the reader threads once the child is gone: a
+/// short fixed window loses the scheduling race on a loaded machine and returns
+/// empty output. See [`run_command_with_timeout`].
 pub(crate) const DEFAULT_READER_DRAIN: Duration = Duration::from_secs(2);
 
-/// Outcome of a bounded invocation. `Failed` carries the failure text (a spawn or
-/// wait error) so callers can log the real cause instead of conflating it with a
-/// timeout.
+/// Outcome of a bounded invocation. `Failed` carries the failure text so callers
+/// can log the real cause rather than conflating it with a timeout.
 #[derive(Debug)]
 pub(crate) enum CommandOutcome {
     /// The child exited on its own; the output is whatever was drained.
     Completed(Output),
     /// The wall-clock cap elapsed first. The child has been killed and reaped.
     TimedOut,
-    /// The child could not be spawned for any reason but its program being
-    /// absent (a permission refused, a resource exhausted, a pipe that could not
-    /// be made), or waiting on it failed.
+    /// The child could not be spawned for a reason other than its program being
+    /// absent, or waiting on it failed.
     Failed(String),
     /// The program is not there: spawning it failed with "not found". The one
     /// launch error that says something about what is installed.
     NotFound(String),
 }
 
-/// Run `cmd` with piped stdout/stderr drained on threads and a hard wall-clock
-/// cap. On every non-[`CommandOutcome::Completed`] exit the child is killed and
-/// reaped and the reader threads are drained with a bounded wait and then
-/// abandoned, so the caller can never block.
-///
-/// A reader is waited on until the command's own cap runs out, or for
-/// `reader_drain` when less than that is left, so the call returns within
-/// roughly `timeout + reader_drain` however wedged the pipe is. Spending the
-/// cap's leftover on the readers is what keeps a fast command's output from
-/// being dropped on a loaded machine, where handing the buffer over is a
-/// scheduling race rather than a wedge.
-///
-/// `group` says how the child comes to lead the process group the cap kills
-/// (see [`ChildGroup`]). `label` names the program in failure text and is only
-/// used for messages.
+/// Run `cmd` with stdout and stderr drained on threads and a hard wall-clock
+/// cap, killing and reaping the child unless it completes. Returns within
+/// roughly `timeout + reader_drain` however wedged a pipe is. `group`: see
+/// [`ChildGroup`]; `label` names the program in failure text.
 pub(crate) fn run_command_with_timeout(
     mut cmd: Command,
     group: ChildGroup,
@@ -166,9 +134,8 @@ pub(crate) fn run_command_with_timeout(
     };
     let live = LiveChildGroup::register(&child);
 
-    // Drain the pipes on their own threads (so a full pipe buffer can't wedge the
-    // child) and hand each buffer back over a channel, so we can wait for them
-    // with a deadline and abandon them if a grandchild keeps the pipe open.
+    // Readers run on their own threads so a full pipe cannot wedge the child; the
+    // channels let us wait with a deadline and abandon them.
     let (out_tx, out_rx) = std::sync::mpsc::channel();
     let (err_tx, err_rx) = std::sync::mpsc::channel();
     if let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) {
@@ -185,8 +152,7 @@ pub(crate) fn run_command_with_timeout(
             let _ = err_tx.send(buf);
         });
     } else {
-        // Should be unreachable (we just set piped stdio), but never leak the
-        // spawned child if a pipe handle is somehow missing.
+        // Unreachable with piped stdio, but the spawned child must not leak.
         kill_with_group(&mut child);
         let _ = child.wait();
         drop(live);
@@ -195,9 +161,8 @@ pub(crate) fn run_command_with_timeout(
 
     let start = Instant::now();
     let deadline = start + timeout;
-    // Whatever is left of the command's own cap, and never less than the floor.
-    // Both drains share the one deadline, so two wedged pipes cost the floor
-    // once each on top of the cap rather than a multiple of it.
+    // What is left of the cap, never less than the floor; both drains share one
+    // deadline, so two wedged pipes cost the floor once each on top of the cap.
     let drain = |rx: &std::sync::mpsc::Receiver<Vec<u8>>| {
         let wait = deadline
             .saturating_duration_since(Instant::now())
@@ -240,10 +205,8 @@ pub(crate) fn run_command_with_timeout(
     }
 }
 
-/// Kill `child`, and its whole process group when it leads one of its own
-/// (every [`ChildGroup`] arranges that), so a program it started and left
-/// running does not outlive the cap holding the pipes. The leader check stays
-/// so a child that somehow shares dux's own group is never group-killed.
+/// Kill `child` and, when it leads a group of its own, the whole group. A child
+/// sharing dux's group is never group-killed.
 fn kill_with_group(child: &mut std::process::Child) {
     if let Some(pid) = rustix::process::Pid::from_raw(child.id().cast_signed())
         && rustix::process::getpgid(Some(pid)).is_ok_and(|group| group == pid)
@@ -253,9 +216,8 @@ fn kill_with_group(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// How often the wait loop asks whether the child is gone. Small enough that a
-/// fast command is not noticeably delayed, large enough that a long timeout
-/// costs a handful of wakeups per second and nothing else.
+/// How often the wait loop checks whether the child is gone: short enough not to
+/// delay a fast command, long enough that a long timeout costs few wakeups.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
