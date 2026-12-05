@@ -1089,7 +1089,6 @@ module.exports = {
   containerSh,
   stage,
   DESKTOP,
-  PHONE,
   agents,
   api,
   boxOf,

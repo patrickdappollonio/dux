@@ -151,4 +151,4 @@ function captureProblem(png, { floor = CAPTURE_INK_FLOOR } = {}) {
   return null
 }
 
-module.exports = { CAPTURE_INK_FLOOR, captureProblem, decodePng, inkRatio, measureInk }
+module.exports = { captureProblem, decodePng, inkRatio, measureInk }
