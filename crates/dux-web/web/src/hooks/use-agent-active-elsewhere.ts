@@ -21,6 +21,7 @@ import {
   useDuxSelector,
   type DuxState,
 } from "@/lib/store"
+import { terminalsForOwner } from "@/lib/terminals"
 import type { SessionView } from "@/lib/types"
 
 /** Returns why this device cannot modify a row, or null if allowed; a mounted
@@ -95,8 +96,7 @@ function rowDriverInSpine(state: DuxState, root: EditorRoot): string | null {
           ...(state.spine?.sessions.find((s) => s.id === root.sessionId)?.tabs ?? []).map(
             (tab) => tab.input_owner,
           ),
-          ...terminals
-            .filter((t) => t.owner.kind === "session" && t.owner.session_id === root.sessionId)
+          ...terminalsForOwner(terminals, { kind: "session", sessionId: root.sessionId })
             .map((t) => t.input_owner),
         ]
   return owners.find((owner) => owner !== undefined && owner !== "") ?? null

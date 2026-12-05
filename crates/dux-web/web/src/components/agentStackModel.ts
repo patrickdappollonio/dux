@@ -12,6 +12,7 @@ import {
 import { reorderById } from "@/lib/reorder"
 import type { StackMemory } from "@/lib/stackMemory"
 import type { DuxState } from "@/lib/store"
+import { terminalsForOwner } from "@/lib/terminals"
 import type { AgentTabView, SessionView, TerminalView } from "@/lib/types"
 
 import type { SelectedTarget } from "./terminalAreaModel"
@@ -74,9 +75,7 @@ export function agentStackModel(ctx: {
   const phone = ctx.surface === "phone"
   const { target, session } = ctx
   const sessionId = session.id
-  const own = ctx.terminals
-    .filter((t) => t.owner.kind === "session" && t.owner.session_id === sessionId)
-    .slice()
+  const own = terminalsForOwner(ctx.terminals, { kind: "session", sessionId })
     .sort((a, b) => a.sort_order - b.sort_order)
   // A drag just made shows at once; the server's order replaces it.
   const ordered = ctx.pendingTerminalOrder ? reorderById(own, ctx.pendingTerminalOrder) : own

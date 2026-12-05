@@ -31,6 +31,7 @@ import {
   useDux,
 } from "@/lib/store"
 import type { SelectedTarget } from "@/lib/store"
+import { terminalsForOwner } from "@/lib/terminals"
 import { cn } from "@/lib/utils"
 
 import { swapTheaterGlyphs } from "./theaterFlightParts"
@@ -203,9 +204,10 @@ function PartSwitchButton({
   const watching = useAgentRowWatch(sessionId).watched
   const session = spine?.sessions.find((s) => s.id === sessionId)
   if (!isMobile || watching || session === undefined) return null
-  const terminals = (spine?.terminals ?? []).filter(
-    (t) => t.owner.kind === "session" && t.owner.session_id === session.id,
-  )
+  const terminals = terminalsForOwner(spine?.terminals ?? [], {
+    kind: "session",
+    sessionId: session.id,
+  })
   const view: PhoneView = target.kind === "terminal" ? "terminals" : "agent"
   const shown = phoneSwitch(view, session, terminals)
   if (shown === null) return null
