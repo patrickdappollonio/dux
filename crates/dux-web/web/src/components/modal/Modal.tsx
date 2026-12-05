@@ -50,14 +50,11 @@ export function Modal(props: ModalProps) {
   // A Back that arrived while busy, answered once the modal is free: a way out,
   // or with no history entry of its own the step's Back.
   const backWaits = useRef<"leave" | "step" | null>(null)
-  // Why the row the modal's action changes may not be changed from here.
   const [rowReason, setRowReason] = useState<string | null>(null)
-  // The last control focused in the form outside its footer, where Keep
-  // editing gives focus back: the Cancel that raised the question is not where
-  // the person was.
+  // Last focused control outside the footer, so "Keep editing" restores focus
+  // there rather than on Cancel.
   const editing = useRef<HTMLElement | null>(null)
 
-  /** Takes a way out, and says whether the modal is closing. */
   const leave = (reason: ModalCloseReason): boolean => {
     if (busy) {
       if (reason === "back") backWaits.current = "leave"
@@ -136,10 +133,8 @@ export function Modal(props: ModalProps) {
           // False leaves focus where it is; true would move it to the popup's
           // first control. Only a popup whose parts have not mounted gets that.
           initialFocus={() => (placeFocus.current === null ? true : (placeFocus.current() ?? false))}
-          // A field's own Enter (or a text area's Ctrl/Cmd-Enter) runs the
-          // caller's submit, which the footer's gate never sees: while the
-          // modal or its submit is busy, or its change may not be made from
-          // here, it runs nothing.
+          // Field Enter submits bypass the footer button's gate, so block them while
+          // the modal or submit is busy or writes are locked.
           onKeyDownCapture={(event) => {
             // An Enter that ends an IME composition is the composition's: it
             // reaches no caller's handler, and its default stays so it commits.
@@ -198,8 +193,6 @@ export function Modal(props: ModalProps) {
   )
 }
 
-// Whether Enter on this element can be a submit: in a field, or with Ctrl or Cmd
-// in a text area, where a plain Enter is a line break.
 function submitsOnEnter(
   target: EventTarget,
   keys: { ctrlKey: boolean; metaKey: boolean },
@@ -208,8 +201,7 @@ function submitsOnEnter(
   return target instanceof HTMLInputElement
 }
 
-// Asks the row's answer in a component of its own, mounted only for a modal
-// that names a row, so a modal that names none asks nothing.
+// Separate component so `useReason` runs only when the modal names a row.
 function RowChangeReason({
   row,
   useReason,
@@ -225,8 +217,6 @@ function RowChangeReason({
   return null
 }
 
-// The modal's own action, disabled with the reason its change may not be made
-// from here while it has one.
 function withRowReason(props: ModalProps, reason: string | null): ModalProps {
   if (reason === null) return props
   switch (props.kind) {
@@ -253,16 +243,12 @@ function footerActions(props: ModalProps): readonly ModalAction[] {
   }
 }
 
-// The popup's contents. A component of its own so that it mounts with the
-// popup, and its layout effect runs after everything in the body has mounted.
-//
-// A cover and a card are the same elements in the same places with other
-// classes, so a switch of layout under an open modal remounts nothing.
+// Separate component so layout effects run after popup mount; card and cover
+// share the same tree so layout switches preserve body state.
 function ModalParts(
   props: ModalProps & {
     phone: boolean
     leave: (reason: ModalCloseReason) => boolean
-    /** Handed the function that says what takes focus now, on every render. */
     onFocusTarget: (target: () => HTMLElement | null) => void
   },
 ) {
@@ -278,7 +264,6 @@ function ModalParts(
   const back = frame?.back
   const step = frame?.step
   const callerSafeRef = kind === "picker" ? undefined : props.safeRef
-  // A computer's picker, and a report that asks for it, close from the corner.
   const corner = !cover && (kind === "picker" || (kind === "report" && props.closeAt === "corner"))
   const target = () => {
     const popup = header.current?.closest<HTMLElement>('[data-slot="dialog-content"]')
@@ -300,7 +285,6 @@ function ModalParts(
   })
   const height = frame?.height ?? "content"
   const last = useRef<{ open: boolean; step: string | undefined; height: string } | null>(null)
-  // The card's height as last painted, read when the step changes.
   const shownHeight = useRef(0)
   useLayoutEffect(() => {
     const was = last.current
@@ -311,14 +295,8 @@ function ModalParts(
       return
     }
     const stepChanged = was !== null && was.open && was.step !== step
-    // On open the popup places focus itself, unless a control inside already
-    // took it; that case and a change of step are placed here.
-    // A card keeps the height it had across a change of step, in both
-    // directions, so the list or the button under the pointer does not jump; a
-    // step with more to show scrolls inside it. A step that names a height other
-    // than the one before takes its own. The card's max-height still caps it to
-    // the window, and a resize of the window lets go of the held height so the
-    // card is measured again for the step it shows.
+    // Hold the card's height across same-height step changes so controls do not
+    // jump; also re-place focus on step change or when a child grabbed it on open.
     if (stepChanged && !cover && popup instanceof HTMLElement) {
       if (height !== was.height) popup.style.height = ""
       else if (shownHeight.current > 0) popup.style.height = `${shownHeight.current}px`
@@ -345,12 +323,8 @@ function ModalParts(
     return () => window.removeEventListener("resize", release)
   }, [open, cover])
 
-  // The body's scroll position, kept across a switch between card and cover.
-  // The browser clamps it wherever the other presentation has less to scroll
-  // (a tall cover often has nothing to), and the switch back would otherwise
-  // start at the top. The scroll events that clamping fires arrive frames
-  // later and are not the person's, so after a switch none is kept until the
-  // person next wheels, touches, presses or types.
+  // Preserve scrollTop across card/cover switches: browser clamp events fire
+  // frames later, so ignore scroll updates until the next user input.
   const keptScroll = useRef(0)
   const switching = useRef(false)
   const wasCover = useRef(cover)
@@ -380,9 +354,8 @@ function ModalParts(
     scroller.scrollTop = keptScroll.current
   }, [cover])
 
-  // In a cover, a field that takes focus is brought into the part of the body
-  // on screen, and brought back whenever the cover shrinks under it: the soft
-  // keyboard arrives after the focus, and the cover is what it shrinks.
+  // Keep focused inputs visible in a cover: the soft keyboard arrives after
+  // focusin and shrinks the popup, so re-reveal on popup resize too.
   useEffect(() => {
     const scroller = body.current
     const popup = header.current?.closest<HTMLElement>('[data-slot="dialog-content"]')
@@ -416,7 +389,6 @@ function ModalParts(
     safeLabel === null ? null : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
 
   const actions = footerActions(props)
-  // A report's destructive action starts the row, apart from its Close.
   const leading = kind === "report" ? actions.filter((a) => a.tone === "destructive") : []
   const hasFooter = kind === "picker" ? props.doors !== undefined : safe !== null || actions.length > 0
   const hasBody = props.children !== undefined && props.children !== null && props.children !== false
@@ -427,9 +399,8 @@ function ModalParts(
   const description = props.description ? (
     <DialogDescription className="text-pretty">{props.description}</DialogDescription>
   ) : null
-  // The description says what the modal is for, so it comes before a search or
-  // a toolbar on both presentations. A cover with neither lets it scroll with
-  // the body, under the title row; with one, it stays above it.
+  // On a cover, description scrolls with the body unless pinned above a search
+  // field or toolbar.
   const coverAbove = cover && (hasSearch || Boolean(frame?.toolbar))
   const bodyDescription = !cover || coverAbove ? null : kind === "picker" && description ? (
     <div className="px-2 pt-1 pb-2">{description}</div>
@@ -579,7 +550,6 @@ function ModalParts(
   )
 }
 
-// What scrolls a modal's body: the list's scroll area where it has one.
 function scrollerOf(body: HTMLElement | null): HTMLElement | null {
   if (body === null) return null
   return body.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? body
@@ -593,9 +563,8 @@ function ModalSearchField({
   inputRef: Ref<HTMLInputElement>
 }): ReactNode {
   return (
-    // Plain text on purpose (the shared field is never a search-type input):
-    // Escape here closes the modal, and a native clear on it would swallow
-    // the first one.
+    // Plain text on purpose: a search-type input adds a native clear that
+    // swallows the first Escape instead of closing the modal.
     <SearchField
       inputRef={inputRef}
       value={search.value}

@@ -11,13 +11,8 @@ import {
 import { beginLayoutGesture, endLayoutGesture } from "@/lib/layoutGesture"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 
-// The drag half of the shared divider mechanism, for the dividers dux drives
-// itself, deliberately mirroring what react-resizable-panels 4.11.2 does for the
-// Changes separator so the two gestures feel the same. The press is acquired on
-// the document, in the capture phase, by testing the pointer against the
-// divider's grab band rather than by hit-testing the element, so nothing painted
-// over the divider can swallow it; the move is a delta from the press point, so
-// the divider does not teleport under a finger that landed off centre.
+// Mirrors react-resizable-panels 4.11.2: captures document pointer events
+// against the grab band rather than element hit-testing so overlays cannot swallow drags.
 
 export interface DividerDragHandlers {
   /** The press was accepted; snapshot whatever the delta will be measured from. */
@@ -34,8 +29,7 @@ export interface DividerDragHandlers {
 
 const CURSOR_STYLE_ID = "dux-divider-cursor"
 
-// One document-wide cursor rule, shared by every divider that asks for it, so
-// two dividers hovered in sequence cannot leave a stale rule behind.
+// Shared across mounted dividers so sequential hovers cannot orphan the cursor style.
 const cursorClaims = new Set<symbol>()
 
 function syncCursorStyle() {
@@ -62,30 +56,14 @@ function claimCursor(owner: symbol, claimed: boolean) {
   syncCursorStyle()
 }
 
-// The held paint, written by dux on both dividers. The attribute is always
-// present rather than added and removed, so a parity test can tell which
-// elements take part in the paint. See DIVIDER_HELD_ATTR.
+// Kept present as on/off rather than toggled off so tests can identify every
+// divider participating in held-state styling.
 function paintHeld(el: HTMLElement | null, held: boolean) {
   el?.setAttribute(DIVIDER_HELD_ATTR, held ? DIVIDER_HELD_ON : DIVIDER_HELD_OFF)
 }
 
-/**
- * Publish the held paint on a divider dux does not drive: the Changes pane's
- * separator, which react-resizable-panels drags itself. It paints and brackets
- * and nothing else, so the drag, the layout and the persistence stay with the
- * library; acquisition is the shared `dividerPressHits` against the same grab
- * band the library claims, so both dividers light on the same presses.
- *
- * dux watches the pointer for a gesture it does not own because 4.11.2 has no
- * `pointercancel` listener: a touch the browser takes away leaves the library's
- * own `data-separator` latched at `active`, and a paint keyed on that attribute
- * stays lit until the next press.
- *
- * The bracket is the layout gesture. The terminal pane's debounce coalesces only
- * the moves inside one quiet window, so a finger that pauses mid-drag would buy
- * a refit at a geometry it is passing through; holding from press to release
- * pays for one fit at the width the drag settles on.
- */
+/** Publishes held paint and layout-gesture bracketing for a react-resizable-panels
+ * separator (4.11.2 has no pointercancel listener, so its own active state can stick). */
 export function useDividerHeld(): React.RefObject<HTMLDivElement | null> {
   const ref = React.useRef<HTMLDivElement | null>(null)
   const coarse = useIsCoarsePointer()
@@ -109,9 +87,8 @@ export function useDividerHeld(): React.RefObject<HTMLDivElement | null> {
     }
 
     const onPointerDown = (event: PointerEvent) => {
-      // Deliberately not gated on `defaultPrevented`: the library's own document
-      // listener runs in the same capture phase and may already have claimed the
-      // press, and this one only paints.
+      // Deliberately skips defaultPrevented (unlike useDividerDrag): the panel
+      // library's capture listener may claim the press first, and this only paints.
       if (heldPointer !== null) return
       if (event.pointerType === "mouse" && event.button > 0) return
       if (!dividerPressHits(ref.current, event, minWidth)) return
@@ -132,8 +109,7 @@ export function useDividerHeld(): React.RefObject<HTMLDivElement | null> {
     document.addEventListener("pointerdown", onPointerDown, true)
     document.addEventListener("pointerup", onPointerEnd, true)
     document.addEventListener("pointercancel", onPointerEnd, true)
-    // A capture lost without a pointerup ends the gesture too: the element goes
-    // away, or the browser hands the pointer to something else.
+    // lostpointercapture covers unmounts or OS capture handoffs that emit no pointerup.
     el?.addEventListener("lostpointercapture", onPointerEnd as EventListener)
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true)
@@ -143,7 +119,6 @@ export function useDividerHeld(): React.RefObject<HTMLDivElement | null> {
         "lostpointercapture",
         onPointerEnd as EventListener,
       )
-      // A hold must not outlive the listeners that would have released it.
       unhold()
     }
   }, [coarse])
@@ -151,18 +126,12 @@ export function useDividerHeld(): React.RefObject<HTMLDivElement | null> {
   return ref
 }
 
-/**
- * Wire an element up as a draggable divider. Returns the ref to put on it.
- */
 export function useDividerDrag(
   handlers: DividerDragHandlers,
 ): React.RefObject<HTMLDivElement | null> {
   const ref = React.useRef<HTMLDivElement | null>(null)
   const coarse = useIsCoarsePointer()
 
-  // The handlers close over live state and are re-created on every render of the
-  // owning component, so they are read through a ref and the listeners below are
-  // installed once.
   const handlersRef = React.useRef(handlers)
   React.useEffect(() => {
     handlersRef.current = handlers
@@ -177,8 +146,6 @@ export function useDividerDrag(
     let startX = 0
     let lastDeltaX = 0
 
-    // Which presses belong to this divider: the shared rule, so the two
-    // dividers cannot disagree about what counts as landing on one.
     const hits = (event: PointerEvent | MouseEvent) =>
       dividerPressHits(ref.current, event, minWidth)
 
@@ -200,8 +167,6 @@ export function useDividerDrag(
 
     const onPointerDown = (event: PointerEvent) => {
       if (event.defaultPrevented) return
-      // A second finger arriving mid-drag is not a second divider gesture. The
-      // first pointer owns the divider until it ends.
       if (activePointer !== null) return
       if (event.pointerType === "mouse" && event.button > 0) return
       if (!hits(event)) return
@@ -211,9 +176,7 @@ export function useDividerDrag(
       lastDeltaX = 0
       handlersRef.current.onGrab?.()
       const el = ref.current
-      // `focusVisible: false`, as react-resizable-panels 4.11.2 asks for it on
-      // its own separator: focus still moves, so a drag can be carried on from
-      // the keyboard, but a press leaves no focus ring beside the line.
+      // Moves keyboard focus without showing a focus ring on pointer press.
       el?.focus({ preventScroll: true, focusVisible: false })
       el?.setPointerCapture?.(event.pointerId)
       claimCursor(owner, true)
@@ -222,15 +185,12 @@ export function useDividerDrag(
 
     const onPointerMove = (event: PointerEvent) => {
       if (activePointer === null) {
-        // Not dragging: the document cursor follows the band, the way the panel
-        // library's does, so it appears before the pointer reaches the line.
+        // Show resize cursor across the wider grab band while hovering.
         claimCursor(owner, event.pointerType === "mouse" && hits(event))
         return
       }
       if (event.pointerId !== activePointer) return
-      // A release over another window, over browser chrome, or swallowed by a
-      // native drag never reaches this document, so the first move that reports
-      // no buttons ends the gesture where it stands, as the library does.
+      // End drag if pointerup was lost outside the window or swallowed by a native drag.
       if (event.pointerType === "mouse" && event.buttons === 0) {
         finish()
         return
@@ -251,15 +211,11 @@ export function useDividerDrag(
       handlersRef.current.onCancel?.()
     }
 
-    // Capture can be lost without a pointerup (the element is removed, or the
-    // browser hands the pointer elsewhere); the gesture is over either way.
     const onLostCapture = (event: PointerEvent) => {
       if (activePointer === null || event.pointerId !== activePointer) return
       finish()
     }
 
-    // The pointer left the document entirely, so nothing is hovered any more.
-    // Without this the resize cursor stays claimed over the whole page.
     const onPointerLeave = () => {
       if (activePointer !== null) return
       claimCursor(owner, false)

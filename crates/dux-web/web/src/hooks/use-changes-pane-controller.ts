@@ -20,16 +20,12 @@ import {
 } from "@/lib/store"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 
-// How many animation frames a re-shown Changes pane may wait for the panel
-// library to publish its layout. In 4.11.2 the normal answer arrives on the
-// first frame; the rest is bounded headroom.
+/** Max animation frames to wait for react-resizable-panels to publish layout
+ * after re-showing (normally resolves on frame 1 in 4.11.2). */
 export const CHANGES_PANE_HEAL_FRAMES = 5
 
 interface GestureState {
   pointerDown: boolean
-  // The pointer the press in progress came from. A release or cancel from any
-  // other pointer (a second finger, or a release another module sends) is not
-  // this gesture's end.
   pointerId: number | undefined
   collapseArmed: boolean
   pointerMoved: boolean
@@ -40,11 +36,8 @@ interface GestureState {
   lastOpenPercent: number
 }
 
-/**
- * Own the timing-sensitive interaction state around react-resizable-panels'
- * Changes pane: the library-facing event targets, capture phases and scheduling
- * primitives all live here rather than spread across the shell.
- */
+/** Manages drag, collapse, and reshow-heal state for the react-resizable-panels
+ * Changes pane, returning its mount size, ref, and resize handlers. */
 export function useChangesPaneController(showChanges: boolean) {
   // `defaultSize` is consumed in the render that mounts the panel. Re-read the
   // remembered value during the hidden -> shown render, not one effect later.
@@ -71,9 +64,8 @@ export function useChangesPaneController(showChanges: boolean) {
     lastOpenPercent: mountPercent,
   })
 
-  // The panel library can retain a cached zero-width layout after the panel is
-  // hidden. Its imperative handle is not reliably registered until a later
-  // frame and throws while missing, so retry for a bounded number of frames.
+  // react-resizable-panels can cache a zero-width layout across hide/show and
+  // throws before its handle registers, so poll getSize() for a few frames.
   useEffect(() => {
     const reshown = showChanges && !wasShowingRef.current
     wasShowingRef.current = showChanges
@@ -125,9 +117,8 @@ export function useChangesPaneController(showChanges: boolean) {
     }
   }, [showChanges, mountPercent])
 
-  // Committing from pointerup itself would unmount the separator before the
-  // panel library's document-capture listener finishes. A macrotask preserves
-  // the original listener order and lets the library finish first.
+  // Defer collapse via macrotask so react-resizable-panels' document-capture
+  // pointerup listener finishes before the separator unmounts.
   const scheduleCollapseCommit = () => {
     if (collapseCommitRef.current !== null) return
     collapseCommitRef.current = window.setTimeout(() => {
@@ -168,7 +159,6 @@ export function useChangesPaneController(showChanges: boolean) {
   // bad zero-width report can arrive later; the next pointerdown resets it.
   useEffect(() => {
     const onDown = (event: Event) => {
-      // A press on the sign-in gate's page is no gesture on the panes it hides.
       if (isInGateLayer(event.target)) return
       const gesture = gestureRef.current
       const point = event as PointerEvent
@@ -225,9 +215,8 @@ export function useChangesPaneController(showChanges: boolean) {
       })
     }
 
-    // A drag the sign-in gate interrupts can have its release land on the
-    // gate, where `onDown`'s guard and the library both ignore it; forget it,
-    // or a layout change after the next sign-in would be booked to it.
+    // Clear in-progress drag state if the sign-in gate interrupts it, since
+    // the release can land on the gate and leave pointerDown stuck.
     const stopGateReset = onGateUp(() => {
       const gesture = gestureRef.current
       gesture.pointerDown = false
@@ -302,9 +291,8 @@ export function useChangesPaneController(showChanges: boolean) {
   return { mountPercent, panelRef, onLayoutChange, onResize }
 }
 
-// Close the pane a narrow window opened whenever the layout is anything else,
-// the phone's included. Called above the shell switch: `DesktopShell` is not
-// mounted while the phone layout shows, and coming back from it starts closed.
+/** Resets the narrow-layout Changes pane when leaving narrow desktop layout;
+ * mount above the shell switch so phone transitions still run it. */
 export function useNarrowChangesPaneReset(): void {
   const narrow = useIsNarrowComputerLayout()
   useEffect(() => {

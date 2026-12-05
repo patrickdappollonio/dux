@@ -12,20 +12,15 @@ import { renderProse } from "@/lib/prose"
 import { notifyWarning } from "@/lib/notify"
 import { closeDiscard, discardFile, useDux } from "@/lib/store"
 
-// Confirmation before discarding an unstaged file's changes, which cannot be
-// undone. The copy distinguishes the outcomes: a tracked file is restored from its
-// last committed state, an untracked file is permanently DELETED.
 export function ConfirmDiscardFileDialog() {
   const { discardTarget, changes } = useDux()
 
-  // Trust the changes slice only when it belongs to the discard target's session.
   const live =
     discardTarget !== null && changes.sessionId === discardTarget.sessionId
       ? changes.unstaged.find((f) => f.path === discardTarget.path)
       : undefined
-  // The dialog says what it opened on and that is what a click confirms, so a
-  // row that has since become something else (a folder turned repository by
-  // `git init`) is not quietly re-worded one click from a different delete.
+  // Close with a warning if the target's kind or count changed since opening,
+  // rather than silently re-wording a confirmation under the user's click.
   const changedKind =
     discardTarget !== null && live !== undefined && changedSinceOpened(discardTarget.row, live)
   useEffect(() => {
@@ -35,8 +30,6 @@ export function ConfirmDiscardFileDialog() {
   }, [changedKind, discardTarget, live])
   const path = discardTarget?.path ?? ""
   const untracked = discardTarget?.untracked ?? false
-  // A folded folder is deleted whole and a repository of its own with its
-  // history; the wording is the row the dialog opened on.
   const row = discardTarget?.row
   const kind = row?.kind
   const bareKept = bareRepositoriesKept(
@@ -55,8 +48,6 @@ export function ConfirmDiscardFileDialog() {
     <Modal
       kind="confirm"
       open={discardTarget !== null && !changedKind}
-      // Closes when the file leaves the unstaged list, rather than lingering on
-      // a stale path whose restore-versus-DELETE copy may now be wrong.
       vanished={live === undefined}
       onClose={closeDiscard}
       row={discardTarget && { sessionId: discardTarget.sessionId }}

@@ -12,28 +12,13 @@ import { chip, prose, renderProse } from "@/lib/prose"
 import { verdictSentenceNow } from "@/lib/tabVerdict"
 import type { AgentTabView } from "@/lib/types"
 
-// What a stopped agent shows while its terminals run. Opening it never starts
-// it: the band takes the place of its tab strip and says so, and wherever the
-// agent part is on screen beside the dock it gets the short card instead of
-// the full one, whose tip and large logo would crowd the dock.
-
-// The band's buttons keep their 28px box: a 40px filled Start looked oversized.
-// A finger gets the 40px from an invisible tap area instead, taller only
-// (inset-y, never inset-x), so the two buttons' tap areas stay the band's 12px
-// gap apart and cannot overlap. It is 7px above and below, measured from inside
-// the 1px border. Under a coarse pointer the band is 44px tall (see
-// StoppedAgentBand), so the whole 40px sits inside it, clear of the dock
-// divider below.
+// Vertical-only 7px hit-area expansion reaches 40px touch height inside the
+// 44px coarse band (clear of the dock divider) without narrowing the 12px gap.
 const BAND_BUTTON =
   "h-7 shrink-0 relative after:absolute after:-inset-y-[7px] after:inset-x-0 after:hidden max-md:after:block pointer-coarse:after:block"
 
-/**
- * The band in place of a stopped agent's tab strip. It carries the agent's
- * Start unless the short card beside the dock carries it; beside another tab's
- * card both are on screen, the card's starting that tab alone. A first tab
- * whose last run ended badly shows how it ended, with the run's last output
- * one click away.
- */
+/** Top band replacing a stopped agent's tab strip, showing its last failure
+ * and an optional Start control when no short card carries one. */
 export function StoppedAgentBand({
   sessionId,
   slotTab,
@@ -85,10 +70,7 @@ export function StoppedAgentBand({
   )
 }
 
-/**
- * The agent part's card while it shares the screen with its terminals: a small
- * duck, one line, how resume works, and Start.
- */
+/** Compact stopped-agent card shown beside a running terminal dock. */
 export function StoppedAgentShortCard({
   sessionId,
   tab,

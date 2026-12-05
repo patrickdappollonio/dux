@@ -5,27 +5,13 @@ import { type ComponentProps, type ReactNode, type Ref, useId } from "react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-// A shape, a tone, an optional icon, words and optional buttons. The caller
-// chooses only those and the few named choices below; the border and fill
-// strength, the spacing, the touch floor on the buttons and what a screen
-// reader is told all belong to this component, so two notices cannot drift
-// apart by accident. There is no prop for a class or a style.
-//
-// Shapes: a strip hangs across a pane (editor, Changes pane), a banner hangs
-// across the whole app above its header, a box sits inside a dialog or card.
-// Tones: warning, danger and info are the three meanings; neutral is the plain
-// card surface for a notice that is a note about the app's own state.
-//
-// What a notice means to a screen reader is one named choice, `announce`:
-// "alert" interrupts, "status" is read politely when it appears, "static" is a
-// note that is there when the surface renders and is not read out. Left unset a
-// danger notice is an alert and any other is a status.
+// Shared notice surface (pane strip, app banner, or inline box) with fixed
+// styling and ARIA roles; callers pass semantic props rather than classes.
 
 export type NoticeShape = "strip" | "banner" | "box"
 export type NoticeTone = "warning" | "danger" | "info" | "neutral"
 export type NoticeAnnounce = "alert" | "status" | "static"
-// "strong" is for the notice that is the app's loudest word of its kind (the
-// open-to-everyone banner, the question that must be answered).
+// "strong" heightens border and fill contrast for critical banners and prompts.
 export type NoticeEmphasis = "normal" | "strong"
 // The one place a notice is asked to hang: flush under a pane card's header.
 export type NoticePlacement = "under-card-header"
@@ -34,7 +20,6 @@ interface ToneLook {
   frame: string
   strongFrame?: string
   icon: string
-  // The colour of a title or lead sentence.
   heading: string
 }
 
@@ -70,21 +55,18 @@ const ROLE: Record<NoticeAnnounce, "alert" | "status" | "note"> = {
 
 const PLACEMENT: Record<NoticePlacement, string> = { "under-card-header": "-mt-4" }
 
-// The one button height rule: the 40px floor on a coarse pointer, and on a
-// narrow screen too inside a pane or dialog. A banner's neighbours are only its
-// own words and a gap of 2, so with a mouse the default height stands.
+// 40px touch floor on coarse pointers (and narrow panes/dialogs); banner
+// buttons only border text and a gap, so fine pointers keep default height.
 const TOUCH_FLOOR = "max-md:min-h-10 pointer-coarse:min-h-10"
 const BANNER_TOUCH_FLOOR = "pointer-coarse:min-h-10"
 
 export interface NoticeAction {
   label: string
   onSelect: () => void
-  // "quiet" is the dismiss next to a main answer; "danger" is the answer that
-  // throws the user's text away.
+  // "quiet" for secondary dismiss, "danger" for destructive actions.
   look?: "default" | "quiet" | "danger"
   icon?: LucideIcon
   disabled?: boolean
-  // Focus on mount, for the notice whose safe answer should have it.
   autoFocus?: boolean
   buttonRef?: Ref<HTMLButtonElement>
   testId?: string
@@ -99,20 +81,17 @@ export interface NoticeProps
   announce?: NoticeAnnounce
   emphasis?: NoticeEmphasis
   icon?: LucideIcon
-  // The icon in another tone's colour, for a neutral card whose icon is the
-  // only loud part.
+  // Overrides the icon color independently of the notice tone.
   iconTone?: NoticeTone
-  // A bold first line over the words, for a notice that says what happened and
-  // then what it means.
+  // Bold heading line rendered above the body.
   title?: ReactNode
   // A bold first sentence run into the words, in the tone's heading colour.
   lead?: ReactNode
   children: ReactNode
-  // A row the notice holds under its words, full width (a checkbox that goes
-  // with the warning).
+  // Full-width content rendered below the body in box shape.
   below?: ReactNode
   actions?: readonly NoticeAction[]
-  // A close control on a strip's trailing end, for a notice that can be put away.
+  // Adds a trailing dismiss button in strip and banner shapes.
   onDismiss?: () => void
   placement?: NoticePlacement
 }
@@ -184,8 +163,6 @@ export function Notice({
       aria-hidden
       className={cn(
         "shrink-0",
-        // A banner's icon is larger and left off a phone, where the words need
-        // the width.
         banner ? "hidden size-5 md:block" : "size-4",
         stacked && "mt-0.5",
         iconColor,

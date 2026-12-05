@@ -22,17 +22,8 @@ import { ownerSessionId } from "@/lib/terminalOwner"
 import { spineListsTerminal } from "@/lib/terminals"
 import type { TerminalOwnerRef } from "@/lib/store"
 
-// The terminal's own actions, the twin of `AgentActionsMenu`. Never rendered on
-// its own: `PaneMenuBody` is the menu and this is the group inside it about the
-// terminal, so the pane's input group lives in that wrapper, above these rows.
-//
-// The wrapper uses it as the whole body of a project or standalone terminal's
-// menu, and as a labelled group beneath an agent's actions when the pane is one
-// of that agent's companion terminals.
-//
-// Streaming the terminal is the row's own click and is deliberately not
-// repeated here. Close stays in the menu rather than becoming an inline X, so
-// the destructive action keeps its confirm flow and misclick-safe treatment.
+/** Menu group for a terminal's actions, rendered inside `PaneMenuBody` alone
+ * or beneath `AgentActionsMenu` for a companion terminal. */
 export function TerminalActionsMenu({
   terminalId,
   owner,
@@ -48,10 +39,6 @@ export function TerminalActionsMenu({
    * names that line rather than saying it a second time. */
   reasonAbove?: MenuReasonHandle
 }) {
-  // The editor's root is the directory this terminal was SPAWNED in, and a
-  // terminal owned by an agent is sent to that agent's editor instead: same
-  // worktree, and the agent's editor is the one with the git surface.
-  // `editorRootForTarget` is what decides that.
   const editorRoot = editorRootForTarget({ kind: "terminal", terminalId, owner })
   // A terminal just created is on screen before the workspace lists it, and
   // its close confirm has nothing to confirm until then, so Close… waits.
@@ -60,26 +47,19 @@ export function TerminalActionsMenu({
   // Close… closes every tab of a terminal row, through one confirmation.
   const row = terminals?.find((t) => t.id === terminalId)?.row
   const closeRow = row !== undefined && row.tab_count > 1 ? row.id : null
-  // Closing changes the row the terminal belongs to: its agent's, or its own.
   const sessionId = ownerSessionId(owner)
   const changeReason = usePartChangeReason()(
     sessionId !== null ? { sessionId } : { terminalId },
   )
-  // Said here unless a menu above already says it: an agent's terminal sits
-  // under the agent's menu, which says it at its head, and Close… names that.
   const closeReason = useMenuReason(reasonAbove === undefined ? changeReason : null)
   return (
     <DropdownMenuGroup>
-      {/* Inside the group rather than above it: the primitive's label part reads
-          its group from context, and the grouping is also what a screen reader
-          announces the heading as. Always present: under an agent's actions an
-          unlabelled Close… reads as closing the agent, and a terminal's own menu
-          carries the same heading so the two cannot say different things. */}
+      {/* Placed inside `DropdownMenuGroup` so the primitive binds the heading
+          context and keeps `Close…` scoped under "Terminal" in agent menus too. */}
       <DropdownMenuLabel>{MENU_GROUP_LABELS.terminal}</DropdownMenuLabel>
       {editorEntries ? (
         <>
-          {/* The in-app overlay is desktop-only, so on a phone its item would be a
-              dead no-op and the row is hidden rather than offered. */}
+          {/* Hidden on phones where the in-app editor overlay does not exist. */}
           <DropdownMenuItem
             className="max-md:hidden"
             onClick={() => openEditor(editorRoot)}
@@ -102,8 +82,6 @@ export function TerminalActionsMenu({
           </DropdownMenuItem>
         </>
       ) : null}
-      {/* Neutral color per the destructive convention: the `…` plus
-          ConfirmDeleteTerminalDialog are the danger signal. */}
       {listed ? (
         <>
           <DropdownMenuItem

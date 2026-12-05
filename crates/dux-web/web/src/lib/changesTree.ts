@@ -1,30 +1,18 @@
-// React-free state for the Changes pane's expanded folders.
-//
-// A folded folder row can be expanded to show what is inside it, one level at
-// a time, each level asked of the server when it is opened. What is expanded,
-// and what each expanded folder was last seen to hold, lives here as an
-// immutable map per agent: every transition returns a new map (or the same one
-// when nothing moved), so the pane can hold it in state and memoize on it.
-//
-// A folder's key is its section and its path: the same folder can be a row on
-// both sides (staged whole in part), and the two expand independently.
+// Immutable per-agent expansion map for folded Changes-pane folders (keyed by `section:path`
+// so staged and unstaged expand independently; unchanged transitions return the input map).
 
 import type { ChangesSection } from "./changesWindow"
 import type { ChangedFileView } from "./types"
 
-// One expanded folder.
 export interface FolderNode {
-  // What the folder's row said when its children were last asked for. A
-  // listing that moves it (a count, the fingerprint, what it holds) asks again.
+  /** Row fingerprint snapshot when children were last fetched; changes trigger a refetch. */
   signature: string
-  // What is inside, one level deep, or null until the first answer lands.
+  /** One level of loaded children, or null until the first fetch settles. */
   children: ChangedFileView[] | null
-  // Why the first answer failed, shown in place of the children.
+  /** Initial-load failure shown in place of children. */
   error: string | null
-  // Why a later, quiet refresh failed: the children stay on screen, and the
-  // folder's row says quietly that they could not be brought up to date.
+  /** Quiet-refresh failure shown on the folder row while existing children stay visible. */
   refreshError: string | null
-  // A request for this folder is in flight.
   loading: boolean
 }
 
@@ -36,13 +24,12 @@ export function folderKey(section: ChangesSection, path: string): string {
   return `${section}:${path}`
 }
 
-// Whether a row can be expanded: a folded folder. A repository of its own and
-// a worktree of this repository are not looked inside.
+/** True only for folded folders; nested repositories and linked worktrees are not expanded. */
 export function isExpandable(file: ChangedFileView): boolean {
   return file.kind === "directory"
 }
 
-// What about a folder row, when it moves, means its children may have too.
+/** Stable signature of folder-row fields whose change indicates children should be refetched. */
 export function folderSignature(row: ChangedFileView): string {
   return [
     row.status,
@@ -62,7 +49,6 @@ function withNode(exp: Expansions, key: string, node: FolderNode): Expansions {
   return next
 }
 
-// Open `row`, which starts loading its children.
 export function expandFolder(
   exp: Expansions,
   section: ChangesSection,
@@ -77,8 +63,7 @@ export function expandFolder(
   })
 }
 
-// Close a folder, forgetting it and every folder opened inside it: collapsing
-// drops the children from memory, and opening it again asks afresh.
+/** Collapses a folder and forgets its expanded subtree from memory. */
 export function collapseFolder(
   exp: Expansions,
   section: ChangesSection,
@@ -96,8 +81,7 @@ export function collapseFolder(
   return next ?? exp
 }
 
-// The answer for a folder landed. An answer for a folder no longer expanded
-// (collapsed while it was asked for) changes nothing.
+/** Applies fetched children for an expanded folder; no-op if collapsed while in flight. */
 export function settleFolder(
   exp: Expansions,
   section: ChangesSection,
@@ -107,9 +91,7 @@ export function settleFolder(
   return settleFolderAndReconcile(exp, section, path, children).next
 }
 
-// A request for a folder failed. With nothing loaded yet the reason is shown in
-// place of the children; with children already on screen they stay, and the
-// folder's row carries the reason quietly.
+/** Records a fetch failure as `error` before first load, or `refreshError` while keeping existing children. */
 export function failFolder(
   exp: Expansions,
   section: ChangesSection,
@@ -127,7 +109,6 @@ export function failFolder(
   })
 }
 
-// Ask for a folder again, after a failure.
 export function retryFolder(
   exp: Expansions,
   section: ChangesSection,
@@ -139,11 +120,7 @@ export function retryFolder(
   return withNode(exp, key, { ...node, loading: true, error: null, refreshError: null })
 }
 
-// Every child row shown under the expanded folders among `rows` (a section's
-// listing, or the part of it a filter shows), and under the folders expanded
-// inside those, in no particular order. These are real rows a user can select
-// and act on. Only folders reachable through shown parents count: an
-// expansion whose parent is collapsed or gone holds nothing on screen.
+/** All loaded descendant rows reachable through expanded folders in `rows` (excludes orphaned expansions). */
 export function loadedChildren(
   exp: Expansions,
   section: ChangesSection,
@@ -166,16 +143,11 @@ export function loadedChildren(
 
 export interface ReconcileResult {
   next: Expansions
-  // Folders to ask for again, quietly: their rows moved.
+  /** Folders whose signature changed and need a quiet refetch. */
   refetch: { section: ChangesSection; path: string }[]
 }
 
-// Check the expanded folders among `rows` against those rows, and the folders
-// expanded inside each against its own children, recursively. A folder whose
-// row is gone or is no longer a folded folder is forgotten; one whose row moved
-// is marked to be asked for again, keeping its children on screen, and what is
-// expanded inside it waits for that answer, which is checked the same way when
-// it lands. Every folder reached is recorded in `reached`.
+// Walks expanded rows recursively, recording `reached` and queueing moved folders for refetch.
 function reconcileAmong(
   next: Map<string, FolderNode>,
   section: ChangesSection,
@@ -191,11 +163,10 @@ function reconcileAmong(
     reached.add(key)
     const signature = folderSignature(row)
     if (signature !== node.signature) {
-      // A failure shown in place of the children gives way to the new
-      // request; children on screen stay until its answer lands.
+      // Clears any prior initial-load error while keeping already-loaded children visible.
       next.set(key, { ...node, signature, loading: true, error: null })
       refetch.push({ section, path: row.path })
-      // What is expanded inside waits for the new answer, untouched.
+      // Keep expanded descendants marked reached until this parent's refetch settles.
       for (const other of next.keys()) {
         if (other.startsWith(`${key}/`)) reached.add(other)
       }
@@ -205,7 +176,6 @@ function reconcileAmong(
   }
 }
 
-// Forget every expansion not reached from the rows, with everything under it.
 function dropUnreached(
   next: Map<string, FolderNode>,
   reached: Set<string>,
@@ -222,13 +192,8 @@ function sameExpansions(a: Expansions, b: Map<string, FolderNode>): boolean {
   return true
 }
 
-// Bring the expanded folders in line with a new listing. A folder is kept only
-// while it is reachable: a row of the listing, or a folder among the children
-// of a kept, expanded parent. A folder whose row is gone, or is no longer a
-// folded folder, is forgotten with everything under it; a folder whose row
-// moved is asked for again, keeping its old children on screen until the
-// answer lands, and the folders expanded inside it are checked against that
-// answer (see `settleFolderAndReconcile`).
+/** Reconciles expansions against a new listing, dropping unreachable folders and
+ *  queueing moved folders for refetch (their descendants wait for `settleFolderAndReconcile`). */
 export function reconcileExpansions(
   exp: Expansions,
   staged: readonly ChangedFileView[],
@@ -244,10 +209,8 @@ export function reconcileExpansions(
   return { next: sameExpansions(exp, next) ? exp : next, refetch }
 }
 
-// A folder's children landed: settle them, then check the folders expanded
-// inside it against the NEW children, recursively. One that is gone is
-// forgotten with its subtree (so nothing hidden stays checked or counted, and
-// it comes back folded); one whose row moved is asked for again.
+/** Settles a folder's fetched children and reconciles its expanded subtree against them,
+ *  dropping vanished descendants and queueing moved ones for refetch. */
 export function settleFolderAndReconcile(
   exp: Expansions,
   section: ChangesSection,

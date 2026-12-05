@@ -13,7 +13,6 @@ function preview(content: string) {
   return render(<MarkdownPreview content={content} root={root} path="a.md" />)
 }
 
-// Each row of the front-matter table as [key, value].
 function tableRows(): Array<[string, string]> {
   const rows = Array.from(document.querySelectorAll("tbody tr"))
   return rows.map((row) => {

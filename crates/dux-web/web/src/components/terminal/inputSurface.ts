@@ -1,11 +1,3 @@
-// Everything that puts a byte into the PTY on the user's behalf, and everything
-// that decides where the caret goes afterwards. Pane-adjacent rather than part
-// of the lifecycle: none of it is tied to the terminal's lifetime.
-//
-// The routing rule is a pair of standalone functions rather than methods,
-// because the pane needs it before this hook has run. Every refocus goes through
-// `focusTypingSurfaceIn` and every keyboard-state question through
-// `typingSurfaceHasFocusIn`; there is no second implementation of either.
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { Terminal } from "@xterm/xterm"
 
@@ -36,16 +28,13 @@ import type { LiveSettings } from "./liveValues"
 import type { ModifierLatch, OwnershipVerdict } from "./channels"
 import { writeInputWithLandingEffects, writeSoftNewline } from "./constants"
 
-/// The three things "where does typing go" is answered from.
 export type TypingSurfaceRefs = {
   live: LiveSettings
   composeInputRef: { current: HTMLTextAreaElement | null }
   termRef: { current: Terminal | null }
 }
 
-// Hand a full-screen app one page of scrolling in the shape it asked for: wheel
-// events while it tracks the mouse, the PgUp/PgDn key otherwise. The alt-screen
-// has no scrollback of its own, so this is what a page key means there.
+// Alt-screen apps have no local scrollback, so paging forwards input to the app.
 export function forwardPageToApp(
   term: Terminal,
   pty: PtySocket | null,
@@ -55,9 +44,8 @@ export function forwardPageToApp(
     pty?.sendInput(new TextEncoder().encode(pageKeySeq(up ? "up" : "down")))
     return
   }
-  // Replayed as real wheel events so xterm encodes them the way the app asked
-  // (see `lib/termmouse.ts`); with no finger to take a point from, the
-  // terminal's centre stands in for one.
+  // Replayed as DOM wheel events so xterm encodes the active mouse protocol;
+  // the terminal centre supplies coordinates when paging from a button.
   const element = term.element
   if (!element) return
   const lines = Math.max(1, term.rows - 1)
@@ -70,8 +58,6 @@ export function forwardPageToApp(
   )
 }
 
-// Where typing focus belongs right now: the compose textarea while the compose
-// bar is up, xterm's hidden textarea otherwise.
 export function focusTypingSurfaceIn(refs: TypingSurfaceRefs): void {
   if (refs.live.current.composeActive && refs.composeInputRef.current) {
     refs.composeInputRef.current.focus()
@@ -80,9 +66,7 @@ export function focusTypingSurfaceIn(refs: TypingSurfaceRefs): void {
   }
 }
 
-// Whether the active typing surface holds focus right now. Accessory-key
-// handlers read it at tap time and refocus only when it was already focused: a
-// key tap must never change the soft keyboard's state.
+// Accessory handlers read this before acting so tapping a key leaves the soft keyboard state unchanged.
 export function typingSurfaceHasFocusIn(refs: TypingSurfaceRefs): boolean {
   const active = document.activeElement
   if (active === null) return false
@@ -92,17 +76,7 @@ export function typingSurfaceHasFocusIn(refs: TypingSurfaceRefs): boolean {
   return active === (refs.termRef.current?.textarea ?? null)
 }
 
-/// May an automatic focus move happen right now? Focusing summons the soft
-/// keyboard, so every condition waits for the pane to have reconciled:
-///
-///   - `ownershipConfirmed` is the server's answer; `isOwner` alone is the
-///     foreground guess taken before the handshake.
-///   - the replay for the current attach epoch must be on screen, or the
-///     keyboard covers a placeholder.
-///   - an IME composition in flight is never interrupted, or the half-typed
-///     text and its candidate popup are destroyed.
-///
-/// Automatic moves only: a user tapping the box focuses it themselves.
+// Gates automatic focus moves (which raise the soft keyboard); user taps bypass this.
 export function typingFocusAllowed(ctx: {
   isOwner: boolean
   ownershipConfirmed: boolean
@@ -115,31 +89,18 @@ export function typingFocusAllowed(ctx: {
   return !ctx.composing
 }
 
-/// Whether a layer over the page hides this element from the person right now.
-/// An open modal dialog or menu marks everything outside it `aria-hidden`,
-/// without `inert`, so the browser would still let a script focus in there; the
-/// sign-in gate makes the app `inert`.
+// Open dialogs and menus set aria-hidden without inert, so scripts can still
+// focus behind them; treat both as hiding the element.
 export function hiddenUnderModal(el: Element | null): boolean {
   return el?.closest('[aria-hidden="true"], [inert]') != null
 }
 
-/// Once per attach, not once per epoch: `typingFocusAllowed` is a permission,
-/// not an occasion, and its `replayApplied` input flips on every socket reopen.
-/// `attach` names what a move is owed for (the target, plus which typing surface
-/// is up), so a reconnect onto the same one is silent.
-///
-/// Two rules on top of that:
-///
-///   - Losing ownership forgets, so a take-over after a demotion still focuses.
-///   - A refusal is not a consumption: a move blocked by an in-flight IME
-///     composition leaves the memory alone, or the attach loses its one move.
+// Automatic focus fires once per attach key so reconnects do not re-raise the
+// soft keyboard; losing ownership resets the memory, while a blocked move keeps it.
 export function nextTypingFocus(ctx: {
-  /// `typingFocusAllowed` for this same commit.
   allowed: boolean
   isOwner: boolean
-  /// What a move would be owed FOR, as an opaque key.
   attach: string
-  /// What the pane last moved the keyboard for, or null.
   focusedFor: string | null
 }): { focus: boolean; focusedFor: string | null } {
   if (!ctx.allowed) {
@@ -154,24 +115,17 @@ export function nextTypingFocus(ctx: {
 export type InputSurfaceDeps = TypingSurfaceRefs & {
   ptyRef: { current: PtySocket | null }
   ownership: OwnershipVerdict
-  /// This page drove the pty when its socket lost the server, and has not
-  /// heard the server since: a refused send says it is not connected rather
-  /// than that another device drives.
+  // True while reconnecting after driving this PTY, so refused sends report
+  // disconnection instead of another driver.
   awaitingServer: boolean
-  /// The pane target this draft belongs to: an agent tab id or a terminal id.
-  /// Drafts are keyed by it, so switching agents keeps each pane's own text.
+  // Agent tab id or terminal id used to key the compose draft in the store.
   targetId: string
 }
 
 export type InputSurface = {
-  /// The latch's visible state, for the accessory bar's highlight.
   ctrl: boolean
   alt: boolean
-  /// The latch channel, whose only writer is this unit.
   mods: ModifierLatch
-  /// The compose draft. It lives in the store, keyed by target id, so it
-  /// survives the bar unmounting, the pane remounting on a reconnect, and a
-  /// `pagehide`/`pageshow` round trip.
   composeText: string
   setComposeText: (value: string) => void
   focusTypingSurface: () => void
@@ -193,9 +147,8 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
   const focusTypingSurface = () => focusTypingSurfaceIn(refs)
   const typingSurfaceHasFocus = () => typingSurfaceHasFocusIn(refs)
 
-  // Sticky (one-shot latched) soft-keyboard modifiers. The state drives the
-  // highlight; the ref mirrors it for the lifecycle's stable `onData` closure,
-  // which would capture a stale value. The channel is the only writer of both.
+  // State drives the highlight; the ref mirrors it for long-lived input
+  // closures that would otherwise capture stale modifier flags.
   const [ctrl, setCtrl] = useState(false)
   const [alt, setAlt] = useState(false)
   const modsRef = useRef({ ctrl: false, alt: false })
@@ -213,9 +166,8 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
 
   const composeText = composeDraft(useDux(), targetId)
   const setComposeText = (value: string) => setComposeDraft(targetId, value)
-  // Where the caret should land after a programmatic draft splice: a controlled
-  // textarea re-renders and the browser parks the caret at the end of the new
-  // value. Null means no pending placement; ordinary typing never sets it.
+  // Target caret offset after a programmatic draft splice; controlled textarea
+  // updates otherwise move the caret to the end.
   const pendingComposeCaretRef = useRef<number | null>(null)
   useEffect(() => {
     const caret = pendingComposeCaretRef.current
@@ -224,12 +176,6 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
     composeInputRef.current?.setSelectionRange(caret, caret)
   }, [composeText, composeInputRef])
 
-  // Right-click pastes the browser clipboard, gated on ownership. `readText`
-  // needs a secure context; the shared reader toasts a hint when it is refused.
-  //
-  // The destination is the typing surface, not always the terminal: while the
-  // message box is up a right-click joins the draft, or the clipboard goes on
-  // the wire behind an unsent draft.
   function onRightClickPaste() {
     if (!ownership.read()) return
     if (live.current.composeActive && composeInputRef.current !== null) {
@@ -240,28 +186,19 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
     if (term) void pasteIntoTerm(term, focusTypingSurface)
   }
 
-  // Splice text into the compose draft at the caret. Shared by everything that
-  // puts text there without typing it (a picked macro, a pasted
-  // image's path), so the caret handling and the refocus cannot drift.
   function insertComposeText(text: string) {
-    // Read up front, once: the splice below may run more than once and must
-    // splice the same way each time. `insertIntoComposeDraft` appends on null.
     const el = composeInputRef.current
     const selectionStart = el === null ? null : el.selectionStart
     const selectionEnd = el === null ? null : el.selectionEnd
     const { next, caret } = insertIntoComposeDraft(
-      // Read at CALL time, not off this render's closure: the sink is registered
-      // once and outlives every keystroke after it.
+      // Read live from the store: upload sinks close over this callback across keystrokes.
       peekComposeDraft(targetId),
       selectionStart,
       selectionEnd,
       text,
     )
-    // Applied by the caret-placement effect once the new value reaches the DOM.
-    // The store write is idempotent, so a double invoke splices once.
     pendingComposeCaretRef.current = caret
     setComposeText(next)
-    // The draft the text just joined is where editing continues.
     focusTypingSurface()
   }
 
@@ -306,13 +243,8 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
       return false
     }
     writeInputWithLandingEffects(termRef.current, ptyRef.current, writes[0])
-    // The send is committed once the body is written, so the delayed CR is a
-    // bare PTY write with no further effects. It goes down the connection the
-    // body went down or nowhere: it is skipped when the pane has unmounted (its
-    // cleanup nulls `ptyRef`), when the socket has dropped, and when it has
-    // reconnected in between, since the socket object reconnects in place: the
-    // body may have been lost with the old connection, and a lone Enter on the
-    // new one would submit whatever else was on the line.
+    // Skip the delayed CR if the socket reconnected in place (openSerial changed):
+    // the body may have been lost and a lone Enter would submit unrelated input.
     if (writes.length > 1) {
       const pty = ptyRef.current
       const connection = pty?.openSerial
@@ -327,12 +259,7 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
   }
 
   function sendSeq(seq: string) {
-    // Full sequences rather than single chars, so they bypass `applyModifiers`;
-    // a latched Alt still prefixes ESC, and Ctrl on a non-char key is consumed.
-    // Owner-gated: a bar key is input like any other.
     if (!ownership.read()) return
-    // Captured before acting: the refocus below must run only when the typing
-    // surface had focus at tap time.
     const keepFocus = typingSurfaceHasFocus()
     const latch = mods.read()
     const out = latch.alt ? ESC + seq : seq
@@ -348,10 +275,6 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
     sendSeq(arrowSeq(dir, app))
   }
 
-  // The accessory bar's soft-newline key, since a soft keyboard cannot produce
-  // Shift-Enter. Owner-gated, and it consumes any armed latch because a raw
-  // newline does not combine with one. Shares `writeSoftNewline` with the
-  // physical Shift-Enter handler so both land input identically.
   function sendNewline() {
     if (!ownership.read()) return
     const keepFocus = typingSurfaceHasFocus()
@@ -374,30 +297,18 @@ export function useInputSurface(deps: InputSurfaceDeps): InputSurface {
     if (keepFocus) focusTypingSurface()
   }
 
-  // Scroll the xterm viewport from the accessory bar. On the normal buffer these
-  // drive xterm's own scrollback; on the alt-screen there is none, so PgUp/PgDn
-  // forward a page to the app itself: wheel events while it tracks the mouse,
-  // the keys otherwise.
-  //
-  // Scrolling is a read gesture, so it drops focus and lets the soft keyboard
-  // go: on iOS the textarea stays focused after a keyboard swipe-down, so a
-  // later tap on a focus-retaining button pops it back up. The input keys keep
-  // focus instead; the split is input versus page-scroll, not row versus row.
   function onScroll(dir: ScrollDir) {
     const term = termRef.current
     if (!term) return
     const up = dir === "pageUp"
     const altScreen = term.buffer.active.type !== "normal"
-    // Forwarding is input, so it is owner-gated; a watcher falls through to the
-    // local scroll, which is a no-op on the alt-screen.
     if (altScreen && ownership.read()) {
       forwardPageToApp(term, ptyRef.current, up)
     } else {
       term.scrollPages(up ? -1 : 1)
     }
-    // Only a touch device has a soft keyboard to dismiss; without the gate a
-    // narrow-window mouse user silently loses terminal focus when paging. A
-    // page-scroll is a reading gesture on either typing surface.
+    // Dismiss the soft keyboard on touch devices (on iOS the textarea stays
+    // focused after swipe-down) without taking focus from desktop mouse users.
     if (navigator.maxTouchPoints > 0) {
       term.textarea?.blur()
       composeInputRef.current?.blur()

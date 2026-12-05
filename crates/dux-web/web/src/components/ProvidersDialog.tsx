@@ -98,9 +98,8 @@ const DESCRIPTION = (
 
 const SHIPPED_CHANGED_LABEL = "Changed from what dux ships:"
 
-// The agent providers editor: list and detail side by side on a computer; on a
-// phone the list, then one provider's form as a second step. Nothing is written
-// until Save sends the whole set.
+// Agent providers editor dialog; all edits stay in a local draft until Save
+// writes the whole set.
 export function ProvidersDialog() {
   const { providersDialogOpen } = useDux()
   const life = useModalLifetime(providersDialogOpen)

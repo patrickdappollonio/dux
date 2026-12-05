@@ -158,7 +158,6 @@ describe("MoveEntryDialog", () => {
     expect(moveHere().hasAttribute("disabled")).toBe(true)
   })
 
-  // A sibling whose name merely shares a prefix is a legitimate destination.
   it("accepts a sibling folder whose name shares a prefix with the source", async () => {
     const props = renderDialog({ target: { path: "src", isDir: true } })
     await waitFor(() => screen.getByRole("button", { name: /^src-old$/ }))

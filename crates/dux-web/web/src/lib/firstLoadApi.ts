@@ -1,8 +1,5 @@
-// HTTP client for the two first-load screens: dismissing one, and fetching the release notes
-// for the app menu's "What's new…" entry. Both stamp the per-connection id so the server routes
-// each operation's status back to the initiating client. Dismissal is shared rather than
-// per-browser: it writes `last_seen_version`, the same row the TUI reads, which is why this
-// feature keeps no localStorage flag.
+// Dismissal writes the server's shared `last_seen_version` (also read by the TUI), not localStorage.
+// Each request stamps the connection id so the server routes status back to this client.
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { getConnectionId } from "./connection"
@@ -28,8 +25,7 @@ export class ReleaseNotesFetchError extends Error {
 }
 
 export const firstLoadApi = {
-  // Record the running version as seen and drop the pending screen. Called only when the user
-  // closes an automatic screen; an on-demand open from the app menu deliberately does not.
+  // Records the running version as seen; called for automatic screens, not on-demand app-menu opens.
   dismiss: async (): Promise<void> => {
     let resp: Response
     try {
@@ -49,9 +45,8 @@ export const firstLoadApi = {
     }
   },
 
-  // Fetch this build's release notes. May take a moment (the server fetches from GitHub behind
-  // a cache), so callers show a loading state. `ui.disable_release_notes` suppresses only the
-  // automatic screen, never this.
+  // May wait on a cached GitHub fetch, so callers show a loading state.
+  // `ui.disable_release_notes` suppresses only the automatic screen, not this endpoint.
   fetchReleaseNotes: async (): Promise<ReleaseNotesView> => {
     let resp: Response
     try {

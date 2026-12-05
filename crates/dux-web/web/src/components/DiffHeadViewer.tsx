@@ -12,11 +12,8 @@ interface DiffHeadViewerProps {
   banner: string
 }
 
-// A read-only view of the head of git's own patch, for a file too large for the
-// diff editor to hold. A plain text model with the `diff` language rather than
-// the DiffEditor: there are no two sides here, only the patch git printed, and
-// asking Monaco to diff a file this size is what the ceiling exists to avoid.
-// Default export so it lazy-loads as its own chunk (see EditorBody).
+// Read-only patch view for files past the diff-editor size ceiling, avoiding
+// a two-sided Monaco diff; default-exported for lazy chunk loading.
 export default function DiffHeadViewer({ text, banner }: DiffHeadViewerProps) {
   const modelRef = useRef<MonacoEditor.ITextModel | null>(null)
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
@@ -54,8 +51,6 @@ export default function DiffHeadViewer({ text, banner }: DiffHeadViewerProps) {
       )}
       <div className="min-h-0 flex-1">
         <Editor
-          // vs-dark plus real diff colours; see defineDiffTheme. The web UI is
-          // dark-only (main.tsx force-adds `.dark`), so there is one to define.
           {...DIFF_THEME_PROPS}
           value={text}
           language="diff"

@@ -208,7 +208,6 @@ function fireSessionsChanged() {
   })
 }
 
-// A spine with a session-slot tab (s1) and one extra tab (b2) whose liveness varies.
 function spineWithExtraTab(b2Live: boolean) {
   return {
     projects: [{ id: "p1", name: "Repo" }],
@@ -345,7 +344,6 @@ describe("store agent-tab lifecycle", () => {
       (u, init) => u === "/api/v1/sessions/s1/tabs" && init?.method === "POST",
     )
     expect(post).toBeDefined()
-    // The in-flight guard cleared once the create resolved.
     expect(mod.getSnapshot().createTabInFlight).not.toContain("s1")
   })
 
@@ -409,7 +407,6 @@ describe("store agent-tab lifecycle", () => {
     })
     mod.closeTab("s1", "b2")
     await tick()
-    // Selection snapped back to the session-slot tab immediately (not left on the dead id).
     expect(mod.getSnapshot().selectedTarget).toEqual({
       kind: "agent",
       sessionId: "s1",
@@ -459,7 +456,6 @@ describe("store agent-tab lifecycle", () => {
     })
     mod.closeTab("s1", "b2")
     await tick()
-    // Selection landed on the session-slot tab, never bounced back to "b2".
     expect(mod.getSnapshot().selectedTarget).toEqual({
       kind: "agent",
       sessionId: "s1",
@@ -701,9 +697,9 @@ describe("store agent-tab lifecycle", () => {
   // the CLOSED tab, so a spine retires it by no longer listing that tab, and a
   // further promotion somebody else made cannot pin a dead answer here.
 
-  // A three-tab agent whose slot is `slot` and whose tabs are `ids`, in strip
-  // order. Written straight into `spineBody`, which is what the next workspace
-  // fetch answers with.
+  // An agent whose slot is `slot` and whose tabs are `ids`, in strip order.
+  // Written straight into `spineBody`, which is what the next workspace fetch
+  // answers with.
   function seedTabs(slot: string, ids: string[]) {
     spineBody = {
       projects: [{ id: "p1", name: "Repo" }],

@@ -119,9 +119,6 @@ describe("FileInfoDialog", () => {
     expect(screen.getByText("../elsewhere/real.txt")).toBeTruthy()
   })
 
-  // The entry was ALREADY gone when the panel opened: the very first fetch is
-  // a 404, and the dialog dismisses itself rather than sitting there
-  // describing something that is not there.
   it("closes itself when its target was already gone at open time", async () => {
     stubFetch(() => ({ status: 404, text: "no such entry in the worktree" }))
     const onClose = vi.fn()

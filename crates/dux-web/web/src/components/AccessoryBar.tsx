@@ -5,38 +5,23 @@ import { Button } from "@/components/ui/button"
 import { DUX_TERMINAL_FONT_STACK } from "@/lib/terminalFont"
 import { cn } from "@/lib/utils"
 
-// A viewport page-scroll intent from the PgUp/PgDn keys, driving xterm's scroll
-// API directly: the mobile scrollbar is a slim target that jumps a long way.
+// Drives the xterm viewport scroll rather than sending PgUp/PgDn to the PTY.
 export type ScrollDir = "pageUp" | "pageDown"
 
-// Two rows of touch targets for the keys a soft keyboard cannot produce at all.
-// Presentational only: it decides layout and emits intents, while every behavior
-// behind them lives in TerminalPane and lib/termkeys.
-
 interface AccessoryBarProps {
-  // Fire-and-forget key intents. The parent maps these to PTY byte sequences,
-  // applying any latched Alt prefix and consulting cursor-key mode for arrows.
   onEsc: () => void
   onTab: () => void
-  // Insert a soft newline (LF / Ctrl-j): the touch equivalent of Shift-Enter,
-  // which no soft keyboard can produce.
   onNewline: () => void
   onArrow: (dir: "up" | "down" | "left" | "right") => void
-  // Viewport scroll intents for the second row. The parent scrolls the xterm
-  // viewport (not the PTY) so the user can read back without the scrollbar.
   onScroll: (dir: ScrollDir) => void
-  // Sticky modifier latches and their toggles. The bar reflects the latched
-  // state; the parent owns it and clears it one-shot after the next keystroke.
   ctrl: boolean
   alt: boolean
   onToggleCtrl: () => void
   onToggleAlt: () => void
 }
 
-// Every bar button preventDefaults on pointerdown, so the press never shifts focus
-// off the typing surface and a tap preserves the soft-keyboard state as it was.
-// That contract is the input keys'; the page-scroll keys share the handler and then
-// blur deliberately, to dismiss the keyboard for reading.
+// `preventDefault` keeps focus (and the soft keyboard) on the typing surface;
+// page-scroll handlers blur explicitly afterward.
 function keyDown(handler: () => void) {
   return (event: React.PointerEvent) => {
     event.preventDefault()
@@ -52,8 +37,7 @@ function keyClick(handler: () => void) {
   }
 }
 
-// The soft-newline key's glyph, drawn rather than typed: a bare "⇧↵" label renders
-// unevenly across platforms. Stroked in currentColor to match the lucide icons.
+// Drawn as SVG because a bare "⇧↵" glyph renders inconsistently across platforms.
 function ShiftEnterIcon() {
   return (
     <svg
@@ -74,9 +58,8 @@ function ShiftEnterIcon() {
   )
 }
 
-// One key cell, at the 40px thumb-target floor. Text labels take the BUNDLED
-// terminal stack, deliberately not the user's configured family: these caps are
-// dux's own chrome rather than terminal content.
+// Uses the bundled terminal stack rather than the user's configured font
+// because key caps are app chrome, not terminal output.
 function KeyButton({
   label,
   ariaLabel,
@@ -87,8 +70,6 @@ function KeyButton({
   label?: string
   ariaLabel?: string
   pressed?: boolean
-  // The key's intent, fired once per activation: on pointerdown for a real press,
-  // and on a detail-0 click for keyboard activation.
   onActivate: () => void
   children?: React.ReactNode
 }) {
@@ -102,8 +83,6 @@ function KeyButton({
       style={{ fontFamily: DUX_TERMINAL_FONT_STACK }}
       className={cn(
         "h-10 min-w-0 flex-1",
-        // Latched modifiers get an accent fill so the active state is
-        // unmistakable on a glance. Accent tokens, never raw colors.
         pressed && "bg-primary text-primary-foreground hover:bg-primary/80",
       )}
     >
@@ -123,14 +102,12 @@ export function AccessoryBar({
   onToggleCtrl,
   onToggleAlt,
 }: AccessoryBarProps) {
-  // Two stacked rows, gapped so a fat-finger tap on one does not catch the other.
-  // Safe-area insets are NOT applied here: the mobile root pads its own bottom.
+  // No bottom safe-area padding here: MobileApp pads the shell root.
   return (
     <div
       data-debug-box="key-rows"
       className="flex shrink-0 flex-col gap-1.5 border-t bg-background px-1 py-1"
     >
-      {/* Row one: modifier / special keys sent to the program. */}
       <div className="flex items-center gap-1">
         <KeyButton label="Esc" onActivate={onEsc} />
         <KeyButton label="Tab" onActivate={onTab} />
@@ -148,12 +125,8 @@ export function AccessoryBar({
           <ShiftEnterIcon />
         </KeyButton>
       </div>
-      {/* Row two: navigation. The four cursor arrows (sent to the program, keep
-          focus) and PgUp/PgDn (scroll the xterm viewport, blur to dismiss the
-          keyboard; see onScroll) do OPPOSITE things to focus, so a divider with
-          breathing room separates the two clusters: a mistap on PgUp while
-          aiming for → would otherwise yank the keyboard away (misclick-safe
-          spacing). */}
+      {/* Divider separates cursor arrows (keep keyboard focus) from PgUp/PgDn
+          (blur keyboard) so a mistap does not dismiss the keyboard. */}
       <div className="flex items-center gap-1">
         <KeyButton ariaLabel="Left" onActivate={() => onArrow("left")}>
           <ArrowLeft />

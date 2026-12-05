@@ -11,28 +11,21 @@ import {
 
 import { isTruncated } from "@/hooks/use-truncated"
 
-/// How much room beyond an exact fit the names need beside a standing control.
-/// It absorbs the sub-pixel gap between a box's width and the whole-pixel
-/// truncation test, which could otherwise flip a control at the boundary width.
+/** Extra clearance (px) beyond exact fit to absorb sub-pixel rounding
+ * between layout widths and integer truncation checks at boundaries. */
 export const FOLD_SLACK_PX = 8
 
 export type FoldMeasure = {
-  /// Some name's own text is cut off right now.
   truncated: boolean
-  /// The names' natural width; meaningful only while none of them is cut off.
+  /** Natural width of the names; valid only when `!truncated`. */
   namesWidth: number
-  /// The width the names' row has now.
   rowWidth: number
-  /// Each control's width with the gap before it, in fold order, as last seen
-  /// on screen; null for one never seen.
+  /** Control widths including preceding gap in fold order; null if unmeasured. */
   widths: (number | null)[]
 }
 
-/// How many controls, counted in fold order, are folded after this measurement.
-/// A cut-off name folds one more. Otherwise the answer is the fewest folded
-/// that leave the names, the standing controls and the slack inside the row the
-/// names would have with every control folded, which is the same whatever is
-/// folded now, so each width has one resting state.
+/** Computes the next fold count from a measurement: folds one more if
+ * truncated, else the minimum count that fits names, standing controls, and slack. */
 export function nextFoldCount(count: number, m: FoldMeasure): number {
   const n = m.widths.length
   if (m.truncated) return Math.min(count + 1, n)
@@ -49,88 +42,56 @@ export function nextFoldCount(count: number, m: FoldMeasure): number {
   return n
 }
 
-/// How a control tells the row that something it opened is open, so the fold
-/// stays as it is until that closes.
+/** Ref-counted lock that freezes folding while a control's popup is open; `acquire()` returns its release. */
 export type FoldHold = { acquire: () => () => void }
 
 export const FoldHoldContext = createContext<FoldHold | null>(null)
 
-/// Holds the fold of the header this is inside for as long as `open`, and
-/// after it until the returned function is called, which the popup calls from
-/// its "close finished" callback so the fold waits for the focus hand-back (the
-/// hold ends a task after that call).
-/// Outside such a header it does nothing. It lets go when its component
-/// unmounts, so a popup that is torn down cannot leave the fold held.
+/** Freezes ancestor header folding while `open` and until the returned settle
+ * callback fires (no-op outside `FoldHoldContext`; auto-releases on unmount).
+ * @returns Callback for the popup's close-finished event to release after focus hand-back.
+ */
 export function useFoldHold(open: boolean): () => void {
   const hold = useContext(FoldHoldContext)
   const [lingering, setLingering] = useState(false)
   if (open && !lingering) setLingering(true)
   const held = open || lingering
   useLayoutEffect(() => (hold && held ? hold.acquire() : undefined), [hold, held])
-  // A task later, not at once: a popup hands focus back to the control it
-  // opened from as it finishes closing, and a control folded before that
-  // would take the focus down with it.
+  // Yield one macrotask so the closing popup returns focus to its trigger
+  // before folding can unmount that trigger.
   return useCallback(() => {
     setTimeout(() => setLingering(false), 0)
   }, [])
 }
 
-// Folds a row's controls away one at a time, in the order of `items`, whenever
-// the names beside them would be cut off. The row's children are the names'
-// boxes, and inside them the elements marked `data-fold-name` are the ones whose
-// own text truncates. Each control is measured through the element `itemRef`
-// hands it. The row is re-measured when a control folds or unfolds, when
-// `watch` changes (pass the names' text), when the row is resized, which covers
-// the window, a dragged divider and a side panel opening or closing, and when
-// web fonts finish loading; nothing is measured on an ordinary re-render.
-//
-// While something a control opened is open (see `FoldHoldContext`) the fold does
-// not change: a control is never taken from under its own popover or dialog, nor
-// a row from under an open menu. The widths are still read, and the fold settles
-// to the layout's one resting state once the last hold lets go.
-//
-// A folded control's width is remembered from when it was last on screen, and
-// the width can change while it is away: a web font arriving, browser zoom. So
-// either of those forgets every remembered width and puts every control back for
-// one measurement, before paint, which is the one time all of them can be read.
-//
-// `count` is null until the first measurement, while every control is on
-// screen so its width can be read; the measurement runs before the browser
-// paints, so the row is never seen in that state. A new set of `items`, or
-// `enabled` turning on or off, goes back to null, because the remembered widths
-// are no longer theirs; while a hold is up that waits for it to end.
+/** Progressively folds `items` when `[data-fold-name]` descendants of `rowRef`
+ * truncate, re-measuring on resize, font load, zoom, and `watch` changes. */
 export function useFoldToFit({
   enabled: wantEnabled,
   items: wantItems,
   watch,
   focusOnFold,
 }: {
-  /// Off where there is nowhere to fold into; nothing is then folded.
   enabled: boolean
-  /// The controls that can fold, the first to fold first.
+  /** Control keys in fold order (first folds first). */
   items: readonly string[]
   watch: string
-  /// Where focus goes when a control folds while it holds it.
+  /** Fallback focus target if a focused control folds. */
   focusOnFold?: React.RefObject<HTMLElement | null>
 }): {
-  /// Whether `item` is folded now; false for every item until it has been
-  /// measured, so a control is on screen for its first measurement.
+  /** True if `item` is folded; false until first measurement. */
   isFolded: (item: string) => boolean
-  /// Measured at least once, so what stands will stay standing at this width.
+  /** True once initial layout measurement has completed. */
   settled: boolean
   rowRef: React.RefObject<HTMLDivElement | null>
   itemRef: (item: string) => (el: HTMLElement | null) => void
-  /// Provide this to the header's controls, for `useFoldHold`.
+  /** Value for `FoldHoldContext.Provider`. */
   hold: FoldHold
 } {
   const holds = useRef(0)
-  // Whether a hold is up, as state so that rendering can ask.
   const [holding, setHolding] = useState(false)
-  // The set of controls and the on/off flag the fold works with. They follow
-  // what the caller passes, except while a hold is up: then the fold is
-  // measured and drawn for the set it had, so a control that joins stands and
-  // one that leaves is gone, and the rest keep their place until the last hold
-  // lets go and the new set is measured from scratch.
+  // Snapshots `items`/`enabled` while a hold is active so prop changes defer
+  // re-measurement until all holds release.
   const [applied, setApplied] = useState({
     items: wantItems,
     enabled: wantEnabled,
@@ -187,7 +148,6 @@ export function useFoldToFit({
     return ref
   }, [])
 
-  // Forget remembered widths when the set of controls changes.
   useLayoutEffect(() => {
     widths.current.clear()
   }, [layout])
@@ -215,7 +175,6 @@ export function useFoldToFit({
         (item) => widths.current.get(item) ?? null,
       ),
     }
-    // A hold keeps the fold where it is; the widths above are still read.
     if (holds.current > 0) return
     setState((s) => {
       const count = nextFoldCount(s.count ?? 0, m)
@@ -241,8 +200,7 @@ export function useFoldToFit({
     }
   }, [isFolded, focusOnFold])
 
-  // Every control back on screen for one measurement, since a folded control's
-  // remembered width may no longer be its width.
+  // Temporarily unfolds all controls (`count: null`) so stale cached widths re-measure.
   const remeasureAll = useCallback(() => {
     if (holds.current > 0) {
       stale.current = true
@@ -253,7 +211,6 @@ export function useFoldToFit({
     setState((s) => (s.count === null ? s : { ...s, count: null }))
   }, [])
 
-  // A hold ending is a measurement, after any font or zoom change it deferred.
   useLayoutEffect(() => {
     if (released > 0 && holds.current === 0 && stale.current) remeasureAll()
   }, [released, remeasureAll])
@@ -271,8 +228,7 @@ export function useFoldToFit({
     return () => observer.disconnect()
   }, [measure])
 
-  // Browser zoom changes every width at once, and the row's own resize is
-  // already measuring, so it is the pixel ratio that says the widths moved.
+  // Browser zoom shifts text/control widths; detect it via devicePixelRatio changes.
   useEffect(() => {
     let ratio = window.devicePixelRatio
     const onResize = () => {
@@ -284,8 +240,7 @@ export function useFoldToFit({
     return () => window.removeEventListener("resize", onResize)
   }, [remeasureAll])
 
-  // A web font arriving changes the names' and the controls' widths without
-  // resizing the row.
+  // Web fonts finishing load can alter text widths without resizing the row.
   useEffect(() => {
     const fonts = typeof document === "undefined" ? undefined : document.fonts
     if (!fonts?.addEventListener) return

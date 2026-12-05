@@ -34,9 +34,8 @@ interface Draft {
   env: EnvEdit
 }
 
-// One tri-state PATCH body: only the fields that changed (the server leaves an
-// omitted field untouched), with `null` clearing a scalar back to the
-// inherited default.
+// Tri-state PATCH body: omit unchanged fields; send `null` to clear a scalar
+// back to the inherited default.
 function settingsPatch(project: ProjectView, draft: Draft): PatchProjectBody {
   const patch: PatchProjectBody = {}
 
@@ -92,8 +91,6 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
   const env = envEdit(project?.env ?? {}, openedEnv, envText)
   const patch =
     project === undefined ? {} : settingsPatch(project, { provider, autoReopen, startup, env })
-  // Counted as the other forms count: one per setting, and the environment
-  // per variable and per line Save leaves out.
   const changes = Object.keys(patch).filter((field) => field !== "env").length + env.edits
   const leftOutNote = envLeftOutNote(env.leftOut)
 
@@ -114,8 +111,6 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
     <Modal
       kind="form"
       open={open}
-      // A project removed while the dialog is open closes it; a rejected save,
-      // by contrast, deliberately keeps it open.
       vanished={open && project === undefined}
       onClose={closeProjectSettings}
       onClosed={onClosed}

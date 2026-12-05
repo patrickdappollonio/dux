@@ -167,7 +167,6 @@ describe("an agent's clipboard copy", () => {
     handlers[52](HELLO)
     await settle()
     expect(setData).toHaveBeenCalledWith("text/plain", "hello")
-    // No element was created to take focus, and focus never left the surface.
     expect(createElement).not.toHaveBeenCalled()
     expect(surface.focus).not.toHaveBeenCalled()
     expect(state.active).toBe(surface)
@@ -384,7 +383,6 @@ describe("the blocked-copy toast", () => {
     await settle()
     expect(toast.success).not.toHaveBeenCalled()
     expect(toast.error).not.toHaveBeenCalled()
-    // The newer toast's own Copy still works and still reports on its id.
     pressAction(toast.warning)
     finish()
     await settle()

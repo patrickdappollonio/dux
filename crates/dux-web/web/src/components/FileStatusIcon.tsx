@@ -11,12 +11,6 @@ import { fileStatusMeta, type FileStatusKind } from "@/lib/changedFiles"
 import { cn } from "@/lib/utils"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 
-// One marker for a file's git status, shared by the changes pane and the
-// editor's tree and search so it reads identically everywhere. The glyphs are
-// GitHub's Octicons diff icons, colored GitHub-style, so the status is
-// recognizable rather than an invented mapping. `fileStatusMeta` maps the raw
-// status to a kind and label; the Records below map the kind to its icon and
-// color, so adding a kind is a compile error until both are supplied.
 const ICONS: Record<FileStatusKind, typeof DiffAddedIcon> = {
   modified: DiffModifiedIcon,
   added: DiffAddedIcon,
@@ -29,9 +23,6 @@ const ICONS: Record<FileStatusKind, typeof DiffAddedIcon> = {
   other: FileIcon,
 }
 
-// Colors mirror GitHub's diff palette and the +/- line-count colors used in the
-// same row: added/untracked green, deleted red, modified/type-change amber,
-// renamed/copied blue, conflict orange. `other` stays neutral.
 const COLORS: Record<FileStatusKind, string> = {
   modified: "text-dux-git-modified",
   added: "text-dux-added",
@@ -44,11 +35,7 @@ const COLORS: Record<FileStatusKind, string> = {
   other: "text-muted-foreground",
 }
 
-// `tooltip` defaults to true, which is what every ordinary site wants. It is
-// turned OFF only where the marker cannot own its own hover: the changes pane
-// stacks it under the selection checkbox and makes it pointer-transparent, so
-// the tooltip moves out to the slot around both and this one would be dead
-// weight (and a second popup on the same 20px box).
+// Set `tooltip={false}` when a parent slot owns the hover target (e.g. stacked under a checkbox).
 export function FileStatusIcon({
   status,
   tooltip = true,

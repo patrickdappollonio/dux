@@ -136,7 +136,6 @@ describe("useWorkingCue", () => {
     const frameClass = frame().className
 
     rerender(<Probe working={false} />)
-    // The pulse is gone before anything is painted.
     expect(pulsing()).toBe(false)
     // The frame's style did not change at all, so nothing can restart the
     // bounce: the same animation is told to end with its current iteration,
@@ -218,7 +217,6 @@ describe("useWorkingCue", () => {
     expect(newPulse.animation.startTime).toBe(1000)
     // The ease back from the stop does not fight the resumed pulse.
     expect(fade.cancel).toHaveBeenCalled()
-    // The bounce itself is never re-anchored.
     expect(bounce.clockWrites).toEqual([])
   })
 
@@ -376,7 +374,6 @@ describe("a working glyph without the bounce", () => {
     const frame = () => container.querySelector("[data-slot='working-glyph']")!
     const ease = stubGlyphEase(container.querySelector("svg")!)
     rerender(<WorkingGlyph icon={Bot} working={false} bounce={false} look={ATTENTION} />)
-    // The pulse yields at once and the glyph eases back from where it was.
     expect(container.querySelector("svg")!.getAttribute("class")).not.toContain("animate-working-pulse")
     expect(ease.animate).toHaveBeenCalledTimes(1)
     expect(frame().className).not.toContain("text-cyan-100")

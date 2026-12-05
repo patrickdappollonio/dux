@@ -1,8 +1,3 @@
-// The agent-name controls every dialog that takes an agent's name shares: the
-// name input with its pet-name spinner, and the "Use randomized pet name"
-// checkbox. Each dialog hands in its own value and actions, so none can drift
-// on how a name is typed or sanitized.
-
 import { type ChangeEvent, type CompositionEvent, type KeyboardEvent, useState } from "react"
 
 import { Spinner } from "@/components/Spinner"
@@ -16,12 +11,9 @@ interface AgentNameInputProps {
   /** Receives the raw text; the store sanitizes it. */
   onChange: (raw: string) => void
   onSubmit: () => void
-  /** What the input shows while empty; left out where a label says what it takes. */
   placeholder?: string
-  /** A generated name is on its way: the field waits and shows the spinner. */
   generating: boolean
   autoFocus: boolean
-  /** The `FormGroup` wiring that names the input and reads its help and error with it. */
   field: TextBoxWiring
 }
 
@@ -45,10 +37,8 @@ export function AgentNameInput({
     const sanitized = sanitizeAgentName(raw)
     if (sanitized === raw) return
     const next = Math.max(0, caret - (raw.length - sanitized.length))
-    // Writing the sanitized value puts the caret at the end. React writes it
-    // before this event's dispatch returns, so a microtask puts the caret back
-    // before the next key can arrive; a later callback (an animation frame)
-    // lands after a fast typist's next key and moves the caret back past it.
+    // React flushes the sanitized value before dispatch ends, moving the caret
+    // to the end; restore it in a microtask so fast typing beats the next key.
     queueMicrotask(() => input.setSelectionRange(next, next))
   }
 

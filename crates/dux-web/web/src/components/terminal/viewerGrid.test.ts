@@ -98,7 +98,6 @@ describe("useViewerGrid", () => {
     vi.useRealTimers()
   })
 
-  // A minimal socket double: the machine only ever calls `connect()` on it.
   function fakePty(): { connect: () => void; connects: () => number } {
     let connects = 0
     return {

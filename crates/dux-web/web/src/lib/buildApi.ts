@@ -1,35 +1,24 @@
-// Which run of which build of dux the tab is talking to, read when the tab loads and
-// again while it is trying to reconnect. A changed answer means a hard reload, since
-// a tab that survives a restart runs the old interface against a new server.
-//
-// Two fields because neither alone is enough: `version` is the literal
-// "development" for every untagged build, so only `process`, minted once per server
-// run, moves after a rebuild and restart.
-//
-// Deliberately narrow: this identifies the run, never a schema or data shape.
-// The read also names which dux the run belongs to (`instance`), which the page
-// weighs separately (`duxInstance.ts`): a different dux is not a restart.
+// Reads the server's build/run identity (`version` + per-run `process`, since untagged builds
+// share `"development"`) and `instance` id (checked separately by `duxInstance.ts`).
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { withDeadline } from "./deadline"
 
 export interface ServerIdentity {
-  /** The binary's display version ("vX.Y.Z", or "development"). */
+  /** Binary display version ("vX.Y.Z" or "development"). */
   version: string
-  /** The server RUN, minted once per process. */
+  /** Per-process run id (moves on rebuild/restart even when version stays "development"). */
   process: string
-  /** Which dux this is, kept across its restarts; null when it did not say. */
+  /** Instance id preserved across restarts, or null when omitted. */
   instance: string | null
 }
 
-// Reads the server's identity, answering `null` for anything that is not the
-// document. Null means unknown, which `serverChanged` treats as no evidence.
-// Throws the auth interruption when the sign-in gate stopped the read.
+/** Reads `/api/v1/build`, returning null on non-2xx, invalid payloads, or network/timeout errors.
+ *  Re-throws auth interruptions so callers do not treat a gated read as unknown. */
 export async function fetchServerIdentity(): Promise<ServerIdentity | null> {
   try {
-    // One deadline over the whole read, body included: a reopened app socket
-    // waits on this answer, so a stalled one must end as unknown.
+    // Deadline covers headers and JSON body so a stalled read resolves as unknown.
     return await withDeadline(reconnectAttemptTimeoutMs(), async (signal) => {
       const resp = await apiFetch("/api/v1/build", {
         credentials: "same-origin",
@@ -44,17 +33,12 @@ export async function fetchServerIdentity(): Promise<ServerIdentity | null> {
       return { version, process, instance: typeof instance === "string" ? instance : null }
     })
   } catch (e) {
-    // A read the sign-in gate stopped was never answered by anyone, so it is
-    // neither "unknown" nor a completed check: the caller must not treat it as
-    // having talked to the server.
     rethrowAuthInterruption(e)
     return null
   }
 }
 
-// Whether the server answering now is a different run or build from the one the tab
-// loaded against. An unknown side is never a change: reloading because dux could not
-// ask would throw the tab away exactly when the network is flaky.
+/** True when both identities are known and either `version` or `process` differs. */
 export function serverChanged(
   baseline: ServerIdentity | null,
   current: ServerIdentity | null,

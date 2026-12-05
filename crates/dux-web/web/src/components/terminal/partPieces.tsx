@@ -22,18 +22,14 @@ import type { TerminalPartProps } from "@/components/TerminalStack"
 type TerminalPaneSurfaceProps = {
   /// The part's pty id, marked on its box so the stack can find it.
   partId: string
-  /// The stack paints this part's take-over card over every part, so the part
-  /// paints none of its own.
+  // True when the stack renders the take-over card, suppressing this part's own.
   cardInStack: boolean
-  /// The take-over card is over this part, painted here or by the stack: the
-  /// terminal under it leaves the tab order and the accessibility tree.
+  // True when covered by a take-over card (here or in the stack), making the host inert.
   underCard: boolean
   /// What the take-over card says the device would drive.
   cardKind: TerminalPartProps["kind"]
-  /// Off screen, the part keeps a real box the size of the stack's and is
-  /// hidden, never shrunk.
+  // When false, the part stays full-size and invisible rather than collapsing.
   onScreen: boolean
-  /// A press anywhere on the part makes it the typing target.
   onPress: () => void
   kind: TerminalPartProps["kind"]
   dragActive: boolean
@@ -81,10 +77,8 @@ export function TerminalPaneSurface({
   ownerPresent,
   takeOver,
 }: TerminalPaneSurfaceProps) {
-  // The pane's box is not itself the clip: the terminal, its covers and the
-  // drop overlay are clipped by an inner layer, while the stack's overlay
-  // layer sits over the stack's box beside it. (A dormant tab has no pane, and
-  // its shell paints the overlay in the column instead.)
+  // Clipping lives on the inner wrapper below so the stack's overlay layer
+  // can sit over this box without being clipped.
   return (
     <div
       className={
@@ -94,9 +88,8 @@ export function TerminalPaneSurface({
       }
       data-stack-part={partId}
       onPointerDownCapture={onPress}
-      // A drag the pane took is judged once, at its first enter: the rest of
-      // it is the pane's whatever the pane would say of a new one, or its
-      // leave or drop would be refused and its overlay would outlive it.
+      // Judge a drag once at depth 0; once accepted, subsequent enter/over/drop
+      // events stay accepted so the drop overlay cannot be stranded open.
       onDragEnter={(event) => {
         if (dragDepthRef.current === 0 && !upload.paneAcceptsFileDrag(event)) return
         event.preventDefault()
@@ -129,8 +122,8 @@ export function TerminalPaneSurface({
           possibly larger grid; an overflow reaching a scrolling ancestor oscillates the layout. */}
       <div className="absolute inset-0 overflow-hidden">
         {dragActive ? <FileDropOverlay kind={kind} /> : null}
-        {/* The padding is on this host and never on the container xterm opens into: the fit
-            addon reads that container's border-box height, padding included, and grids a row nobody sees. */}
+        {/* Padding sits on this host, not xterm's container: FitAddon measures border-box
+            height including padding and would otherwise grid a clipped row. */}
         <div
           ref={hostRef}
           data-debug-box="xterm-host"

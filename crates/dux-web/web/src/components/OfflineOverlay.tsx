@@ -7,9 +7,8 @@ import { Button } from "@/components/ui/button"
 import type { ReconnectPlanEvent } from "@/lib/reconnectingSocket"
 import { reconnect, useDux } from "@/lib/store"
 
-// The same ASCII "dux" wordmark `public/offline.html` shows, so the modal and the
-// service-worker page read as one. Left-aligned in an inline-block, or centering
-// shears each line independently.
+// Shared with `public/offline.html` so the modal matches the service-worker
+// page; left-aligned in an inline-block so lines do not center independently.
 const DUX_ART = `       ░██
        ░██
  ░████████ ░██    ░██ ░██    ░██
@@ -18,42 +17,23 @@ const DUX_ART = `       ░██
 ░██   ░███ ░██   ░███  ░██  ░██
  ░█████░██  ░█████░██ ░██    ░██ `
 
-/// How often the countdown re-reads the clock. One second, because that is the
-/// resolution it shows and the sampling starts from the moment the countdown
-/// itself does.
 const COUNTDOWN_SAMPLE_MS = 1000
 
-// Whole seconds until the next attempt, floored at zero. Wall clock, not a tick
-// count, so the number is right however the render cadence behaves; ceiling, so
-// the last visible second is "1 s" rather than a "0 s" that lingers.
+// Ceiling so the last visible second reads "1 s" rather than a lingering "0 s".
 function secondsUntil(at: number, now: number): number {
   return Math.max(0, Math.ceil((at - now) / 1000))
 }
 
-/// Seconds as the overlay says them: a number and a unit, never "a few".
 function secs(ms: number): string {
   return `${Math.round(ms / 1000)} s`
 }
 
-/// The attempt count in words, because a budget of one is a real config.
 function attemptsWord(n: number): string {
   return n === 1 ? "1 attempt" : `${n} attempts`
 }
 
-/// The line that carries the countdown, mounted fresh for every attempt.
-///
-/// Hidden from assistive technology, and the live region below says the same
-/// attempt without the seconds: a polite region holding a number that changes
-/// once a second re-announces the whole sentence once a second, for as long as
-/// the outage lasts.
-///
-/// KEYED ON `at` BY ITS CALLER, and that key is the whole design. The clock
-/// cannot be read during a render, so the moment a countdown starts has to come
-/// from somewhere; a clock ticking in the parent is stale by however long the
-/// previous face was on screen, which after a connecting face that sat out its
-/// ten second deadline meant a first frame reading "Retrying in 11 s". A new
-/// attempt is a new key, so this remounts and reads the clock in its own state
-/// initializer, at the moment it is actually showing.
+// Caller keys on `at` so each attempt remounts and samples the clock fresh;
+// aria-hidden keeps per-second ticks out of the polite live region below.
 function CountdownLine({ prefix, at }: { prefix: string; at: number }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -63,14 +43,7 @@ function CountdownLine({ prefix, at }: { prefix: string; at: number }) {
   return <p aria-hidden>{`${prefix} Retrying in ${secondsUntil(at, now)} s.`}</p>
 }
 
-/// What the overlay says, derived from the socket's own plan. Three faces: one
-/// for the gap between attempts, one for an attempt in flight, and one for a
-/// loop that has ended. The button is in all three and is always instant, so
-/// there is no face without a way out.
-///
-/// `counter` is the line that moves, and `at` on it is when the next attempt is
-/// due, which is what the countdown counts to; `stable` is the sentence that
-/// stays put for the whole face.
+// Derived display copy for the current reconnect phase; `counter.at` is the next-attempt timestamp.
 type OverlayFace = {
   title: string
   spinner: boolean
@@ -106,9 +79,7 @@ function copyFor(plan: ReconnectPlanEvent | null): OverlayFace {
       button,
     }
   }
-  // Waiting, and the pre-plan window: after the first drop but before the socket
-  // has published anything there is no attempt to count, so the overlay says the
-  // half it does know rather than inventing a number.
+  // Before the first reconnect plan arrives, omit the attempt counter rather than guessing.
   const countable = plan !== null && plan.attempt >= 1 && plan.nextAttemptAt !== null
   return {
     title,
@@ -127,9 +98,8 @@ function copyFor(plan: ReconnectPlanEvent | null): OverlayFace {
   }
 }
 
-// The sticky offline state avoids flicker between retries. Reconnection is
-// budgeted while visible and parked while hidden; the button resets the budget
-// and attempts at once, in every face.
+// Full-screen reconnect modal; stays mounted on the sticky `offline` flag so
+// brief connecting blips between retries do not flicker.
 export function OfflineOverlay() {
   const { offline, reconnectPlan } = useDux()
   if (!offline) return null
@@ -167,10 +137,8 @@ export function OfflineOverlay() {
               at={face.counter.at}
             />
           ) : null}
-          {/* What is SPOKEN. A counter with no countdown behind it is plain text
-              and lives here; one that ticks is drawn above and repeated here
-              without its seconds, so the attempt is announced once per attempt
-              rather than once per second. */}
+          {/* Live region announces attempt changes once per attempt; ticking
+              counters render visually above and repeat here without seconds. */}
           <div id="offline-overlay-desc" aria-live="polite" className="space-y-1">
             {face.counter === null ? null : face.counter.at === null ? (
               <p>{face.counter.text}</p>

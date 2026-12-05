@@ -103,7 +103,6 @@ describe("noCommitsCopy", () => {
   it("explains the repo has no commits and that an empty commit will be made", () => {
     const copy = noCommitsCopy()
     expect(copy.message).toContain("no commits")
-    // The commit is empty and leaves existing files untouched/untracked.
     expect(copy.note).toContain("empty")
   })
 })
@@ -118,7 +117,6 @@ describe("initRepoCopy", () => {
   })
 
   it("omits the seed clause entirely when there are no candidates", () => {
-    // Never promise a seed that will not happen.
     const copy = initRepoCopy([])
     expect(copy.note).not.toContain(".gitignore")
     expect(copy.note).toContain("git init")

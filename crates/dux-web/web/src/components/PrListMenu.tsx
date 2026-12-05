@@ -14,10 +14,7 @@ import type { PrView } from "@/lib/types"
 /** `ui.hide_finished_pull_requests` as the menu shows it, and its flip. */
 export type FinishedPrsToggle = { hidden: boolean; onToggle: () => void }
 
-// The list behind the banner's `⋯` and the phone chip: every shown pull
-// request in the agent's order, each a link to it, then the way into the Pull
-// requests dialog. One body, so the desktop dropdown and the phone sheet (the
-// same primitive at phone width) cannot list them differently.
+// Shared pull-request menu items used by both the desktop banner dropdown and the phone chip sheet.
 export function PrListMenuItems({
   prs,
   onManage,

@@ -85,11 +85,9 @@ describe("shouldFireNotification gating", () => {
     expect(
       shouldFireNotification({ ...base, permission: "default" })
     ).toBe(false)
-    // Foregrounded (visible AND focused): suppress.
     expect(
       shouldFireNotification({ ...base, hidden: false, hasFocus: true })
     ).toBe(false)
-    // Visible but unfocused still fires.
     expect(
       shouldFireNotification({ ...base, hidden: false, hasFocus: false })
     ).toBe(true)
@@ -103,8 +101,6 @@ describe("leadingEdgeAllowed", () => {
     expect(leadingEdgeAllowed(Number.NEGATIVE_INFINITY, 0, 1000)).toBe(true)
   })
 })
-
-// --- registerAgentNotifications: parser wiring, gating, throttles ---
 
 interface StubTerm {
   term: Terminal
@@ -248,13 +244,11 @@ describe("registerAgentNotifications", () => {
   it("OSC 52 writes the clipboard under focused/always, never under off", () => {
     const { term, handlers } = stubTerm()
     docState.hasFocus = true
-    // off: consumed, no write.
     const off = registerAgentNotifications(term, baseOpts({ clipboardMode: () => "off" }))
     expect(handlers[52]("c;aGVsbG8=")).toBe(true)
     expect(writeText).not.toHaveBeenCalled()
     off()
 
-    // focused: writes.
     const { term: t2, handlers: h2 } = stubTerm()
     registerAgentNotifications(t2, baseOpts({ clipboardMode: () => "focused" }))
     expect(h2[52]("c;aGVsbG8=")).toBe(true)
@@ -287,8 +281,6 @@ describe("registerAgentNotifications", () => {
     expect(FakeNotification.instances).toHaveLength(1)
   })
 
-  // And the case an operator actually reaches for: turning notifications off
-  // suppresses them whatever the clipboard is set to.
   it("web_notifications off suppresses notifications whatever the clipboard mode is", () => {
     const { term, handlers } = stubTerm()
     registerAgentNotifications(

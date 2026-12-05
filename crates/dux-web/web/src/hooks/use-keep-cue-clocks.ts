@@ -5,10 +5,8 @@ import {
   WORKING_PULSE_NAME,
 } from "@/hooks/use-working-cue"
 
-// How long after a reorder the moved pills' clocks are corrected: Chromium
-// replaces the animations a moved element gets more than once over its first
-// frames, and a start time set on a replaced one is lost. Frames as well as
-// time, so a page that is not painting steadily still gets its corrections.
+// Window to keep re-syncing moved animations: Chromium can replace a moved
+// element's CSS animations across its first frames; bounds both time and frames.
 const CORRECT_MS = 120
 const CORRECT_FRAMES = 8
 
@@ -24,21 +22,10 @@ function cueAnimations(el: Element): CSSAnimation[] {
     )
 }
 
-/**
- * Keeps a working pill on the shared working-cue clock when its strip is
- * reordered. Moving an element in the DOM ends and restarts its CSS animations
- * (measured in Chromium: the moved pill's bounce and pulse start over while its
- * unmoved neighbours run on), which would put the bounce off the shared clock.
- * So the start time each pill's cue was on is remembered at every commit, and when the order changes it is handed back to the pill that
- * moved, the way the collapsed sidebar hands the clocks across its own swap.
- *
- * Only while the pill is still in the working cycle the clock was read from: a
- * bounce that has begun settling is sized to end against its own start, so
- * moving that would end it at once, and a cue that went away and came back is a
- * new cycle on a clock of its own. Either way the pill is let go.
- *
- * `orderKey` changes when the pills' order does. Put the returned ref on the
- * strip's element and `data-cue-key` on each pill.
+/** Preserves shared working-cue animation `startTime` across DOM reorders
+ * (Chromium restarts CSS animations on moved nodes); skips settling/stopped cues.
+ * @param orderKey Changes whenever the pill order changes.
+ * @returns Ref for the strip element; each pill carries `data-cue-key`.
  */
 export function useKeepCueClocks(orderKey: string) {
   const root = useRef<HTMLElement | null>(null)
@@ -78,9 +65,7 @@ export function useKeepCueClocks(orderKey: string) {
     const seen = new WeakSet<Element>()
     const until = performance.now() + CORRECT_MS
     let frames = 0
-    // Frames do not run while the page is hidden, so a window opened before the
-    // page was hidden would resume after it and force a clock held from before
-    // onto a cue that has since stopped and started again. Hiding ends it.
+    // Cancel correction on tab hide so paused rAF cannot stamp a stale clock onto a later cycle.
     const onVisibility = () => {
       if (!document.hidden) return
       document.removeEventListener("visibilitychange", onVisibility)
@@ -96,8 +81,7 @@ export function useKeepCueClocks(orderKey: string) {
         const animations = cueAnimations(pill)
         const bounce = animations.find((a) => a.animationName === WORKING_BOUNCE_NAME)
         if (!bounce) {
-          // Its cue went away: the clock it was on belongs to a cycle that is
-          // over, and a cue that comes back is a new one on a clock of its own.
+          // Cue ended mid-window; release pill so any later restart keeps its own clock.
           if (seen.has(pill)) released.add(pill)
           continue
         }

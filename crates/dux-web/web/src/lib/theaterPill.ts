@@ -1,11 +1,5 @@
-// The floating pill's geometry and gesture, as pure rules: where a rectangle may
-// sit inside another, when a press stops being a tap, and what a stored position
-// must look like to be believed. None of it is rendering.
-//
-// The position is remembered per device under one key, not per pane: a corner
-// the user cleared is a fact about how they hold the device rather than about
-// which agent they were looking at. It is a viewer convenience, so it lives in
-// `localStorage` and every access degrades quietly.
+// Pure geometry, gesture classification, and device-local persistence for the floating theater pill.
+// Stored per device (not per pane) in `localStorage` so preferred corner follows how the user holds it.
 
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "./dragActivation"
 
@@ -15,40 +9,31 @@ export const THEATER_PILL_POSITION_KEY = "dux:theater-pill-position"
 /** The latch behind the once-per-device "hold the grip" hint. */
 export const THEATER_PILL_HINT_KEY = "dux:theater-pill-hint"
 
-/// How far the default resting place sits off the surface's edges, in pixels.
-/// Equal to Tailwind's `3.5` spacing step (0.875rem at the 16px root).
+/** Default edge inset in px (matches Tailwind spacing `3.5` / 0.875rem). */
 export const THEATER_PILL_MARGIN = 14
 
-/// The grip's own width, a per-axis relaxation of the 40px floor argued at the
-/// button itself. It must stay equal to the button's class, which a test pins.
+/** Grip width in px (per-axis 40px relaxation argued on the button; pinned by `TheaterPill.test.tsx`). */
 export const THEATER_PILL_GRIP_W_PX = 18
 
-/// The gap between the pill's controls, Tailwind's `gap-0.5`.
+/** Gap between the pill's controls in px (Tailwind `gap-0.5`). */
 export const THEATER_PILL_ROW_GAP_PX = 2
 
-/// The width the cluster gains leaving the flap and gives back on the way home:
-/// the grip plus its gap. The docked flap reserves no space for it, so anything
-/// measuring the pill mid-flight for a resting place must add it back.
+/** Extra width (px) the pill adds for the grip + gap once settled; mid-flight
+ * measurements of the gripless cluster add this to compute the resting box. */
 export const THEATER_PILL_GRIP_SLOT_PX =
   THEATER_PILL_GRIP_W_PX + THEATER_PILL_ROW_GAP_PX
 
-/// The class the collapsed slot is expressed by, shared by the component that
-/// applies it and the measurement that has to know it is applied.
+/** Class marking the collapsed grip slot during flight. */
 export const PILL_GRIPLESS_CLASS = "dux-pill-gripless"
 
-/// How far one arrow-key press moves the pill. Nudging is the keyboard's only
-/// way to clear an occluded corner, so the step is small enough to place the
-/// pill precisely and large enough to cross a pane on a held key.
+/** Arrow-key nudge step in px for moving the pill via keyboard. */
 export const THEATER_PILL_NUDGE_PX = 16
 
-/// How far a finger has to slide on the grip before the pill lifts. No hold
-/// gates it, unlike the sidebar's reorder drag: the grip is nothing but a drag
-/// handle, so only tap versus drag is left to decide. Wider than the mouse's
-/// slop because a finger wobbles on contact.
+/** Touch slide threshold (px) to lift the pill; no long-press hold because the
+ * grip is a dedicated drag handle. */
 export const THEATER_PILL_TOUCH_DISTANCE = TOUCH_DRAG_ACTIVATION.tolerance
 
-/// How far a mouse has to pull before the press becomes a drag. A plain click
-/// stays a click, exactly like the reorder drags.
+/** Mouse pull distance (px) before a press becomes a drag. */
 export const THEATER_PILL_MOUSE_DISTANCE = MOUSE_DRAG_ACTIVATION.distance
 
 /** A point in the surface's own coordinate space: the pill's top-left corner. */
@@ -57,24 +42,18 @@ export interface PillPosition {
   y: number
 }
 
-/** Just the two numbers a clamp needs from a rectangle. */
 export interface PillSize {
   width: number
   height: number
 }
 
 function clampAxis(value: number, span: number): number {
-  // A surface too small to hold the pill has no room to give, so the pill goes
-  // to the origin and overhangs rather than being pushed off the near edge too.
+  // Pin to origin when the surface is narrower than the pill rather than pushing past the near edge.
   if (span <= 0) return 0
   return Math.min(Math.max(value, 0), span)
 }
 
-/**
- * Keep the pill wholly inside the surface. Every mover (the drag, the arrow
- * keys, the restore, the resize observer) ends here, so whatever moved the pill
- * leaves every one of its buttons reachable.
- */
+/** Clamps `pos` so the pill stays wholly inside `surface`. */
 export function clampPillPosition(
   pos: PillPosition,
   surface: PillSize,
@@ -86,11 +65,7 @@ export function clampPillPosition(
   }
 }
 
-/**
- * Where the pill sits before anybody has moved it: the bottom-right corner, the
- * thumb's on a held device and the one an agent CLI is least likely to be
- * drawing something that must be read in.
- */
+/** Default resting corner (bottom-right, inset by `THEATER_PILL_MARGIN`). */
 export function defaultPillPosition(
   surface: PillSize,
   pill: PillSize,
@@ -105,14 +80,8 @@ export function defaultPillPosition(
   )
 }
 
-/**
- * The position a freshly measured pill takes: the remembered one where there is
- * one, the default corner otherwise, and either way inside today's surface.
- *
- * `null` when the surface has no size yet: a pane that has not been laid out
- * cannot be clamped into honestly, so the caller keeps its CSS default rather
- * than jumping the pill to the origin for a frame.
- */
+/** Resolves the pill position (clamped stored position or default corner), or
+ * `null` while the surface is unmeasured so the caller keeps its CSS default. */
 export function resolvePillPosition(
   stored: PillPosition | null,
   surface: PillSize,
@@ -124,11 +93,7 @@ export function resolvePillPosition(
     : defaultPillPosition(surface, pill)
 }
 
-/**
- * One arrow-key press, or `null` for any other key. `null` rather than the
- * unchanged position, so the caller can tell what to swallow: every other key
- * on a focused grip still belongs to the page.
- */
+/** Moves the pill by one arrow-key step (clamped), or returns `null` for non-arrow keys. */
 export function nudgePillPosition(
   pos: PillPosition,
   key: string,
@@ -149,25 +114,17 @@ export function nudgePillPosition(
   return moved ? clampPillPosition(moved, surface, pill) : null
 }
 
-/** What one press on the grip has turned out to be, so far. */
 export type PillGestureVerdict = "pending" | "lift" | "tap"
 
 export interface PillGestureInput {
-  /// The pointer event's own `pointerType`.
   pointerType: string
-  /// How far the pointer has travelled from where it landed, in pixels.
+  /** Pointer travel from press start, in pixels. */
   travel: number
-  /// Whether the press has been released (or cancelled by the browser).
+  /** True once the press ended or was cancelled. */
   ended: boolean
 }
 
-/**
- * Tap or drag? One gate for both pointer kinds, and it is travel: the pill lifts
- * once the pointer passes the slop, and the pointer kind only chooses how much
- * slop that is. Nothing waits on a clock, because the grip is a dedicated drag
- * handle with no second gesture to disambiguate from. A press that ends first is
- * a plain tap and does nothing.
- */
+/** Classifies a grip press purely by pointer-type travel slop (no hold timer). */
 export function classifyPillGesture(input: PillGestureInput): PillGestureVerdict {
   if (input.ended) return "tap"
   const slop =
@@ -177,8 +134,7 @@ export function classifyPillGesture(input: PillGestureInput): PillGestureVerdict
   return input.travel >= slop ? "lift" : "pending"
 }
 
-// Storage can be absent or throw outright (private mode, a browser set to block
-// site data). Both degrade to "nothing remembered".
+// Degrades to null when localStorage is unavailable or throws (e.g. private mode).
 function storage(): Storage | null {
   try {
     return typeof localStorage === "undefined" ? null : localStorage
@@ -187,8 +143,7 @@ function storage(): Storage | null {
   }
 }
 
-/// Nothing legitimate is this far into a surface; anything beyond it is a
-/// corrupted or hand-edited value rather than a position this app wrote.
+// Upper bound rejecting corrupted or hand-edited localStorage coordinates.
 const MAX_STORED_COORDINATE = 100_000
 
 function validCoordinate(value: unknown): value is number {
@@ -200,11 +155,8 @@ function validCoordinate(value: unknown): value is number {
   )
 }
 
-/**
- * Read a stored position out of its JSON, refusing anything that is not one.
- * Everything unbelievable falls back to the default corner rather than being
- * clamped: clamping a lie still puts the pill somewhere the user never put it.
- */
+/** Parses a stored JSON position, returning `null` for invalid or out-of-range
+ * values so callers fall back to the default corner instead of clamping junk. */
 export function parsePillPosition(raw: string | null): PillPosition | null {
   if (!raw) return null
   let parsed: unknown
@@ -238,16 +190,12 @@ export function writePillPosition(pos: PillPosition): void {
       JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) }),
     )
   } catch {
-    // Storage refused. The pill still moves for the life of the page; only the
-    // memory is lost, which is the cheap half.
+    // Ignore storage failures; the pill still moves for the life of the page.
   }
 }
 
-/**
- * Should the "hold the grip" hint fire on this device? A storage that cannot
- * answer reads as "already shown": without the latch the hint would fire on
- * every entry into theater, and nagging is the worse failure.
- */
+/** Reports whether the one-time drag hint is pending; returns `false` when
+ * storage is unreadable so it does not re-fire on every theater entry. */
 export function readPillHintPending(): boolean {
   try {
     const store = storage()
@@ -258,12 +206,11 @@ export function readPillHintPending(): boolean {
   }
 }
 
-/** Never hint on this device again. Best-effort. */
+/** Records that the drag hint has been shown on this device. Best-effort. */
 export function markPillHintShown(): void {
   try {
     storage()?.setItem(THEATER_PILL_HINT_KEY, "shown")
   } catch {
-    // See `readPillHintPending`: a storage that refuses writes also refuses
-    // reads, so the hint is already suppressed.
+    // Unreadable storage already suppresses the hint in `readPillHintPending`.
   }
 }

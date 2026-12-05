@@ -1,6 +1,4 @@
-// The favicon blink's clock, run in a dedicated worker. The page asks for one
-// wake at a time; each request replaces the last. The page decides what to show,
-// this only says "now". See `faviconBlink.ts` for why the clock lives here.
+// Dedicated-worker wake clock for `faviconBlink.ts`; each `set` replaces the last.
 
 type Request = { type: "set"; id: number; delay: number } | { type: "clear" }
 

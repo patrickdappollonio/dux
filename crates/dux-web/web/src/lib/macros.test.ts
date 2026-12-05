@@ -138,7 +138,6 @@ describe("macroTextPreview", () => {
   })
 
   it("truncates by character (not byte) and appends an ellipsis", () => {
-    // Multi-byte glyphs: truncation must split on char boundaries, never bytes.
     const text = "🦆".repeat(10)
     const out = macroTextPreview(text, 4)
     expect([...out]).toHaveLength(5) // 4 ducks + ellipsis

@@ -55,7 +55,6 @@ const { FileTree } = await import("./FileTree")
 const { changedStatusLookup } = await import("@/lib/changedFiles")
 const { vanishedDirPaths } = await import("@/lib/fileTreeFreshness")
 
-// A promise the test resolves when it wants the response to land.
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((r) => {
@@ -316,12 +315,11 @@ describe("FileTree", () => {
   })
 
   // A real browser double-click fires click, click, THEN dblclick, in that
-  // order, not just a single doubleclick event. The comment above FileTree's
-  // `onOpen` prop claims the two preceding `onClick`s are "harmless" because
-  // `openFile` (lib/editorTabs.ts) is idempotent for an already-open path; this
-  // exercises that actual three-event sequence rather than only the synthetic
-  // `fireEvent.doubleClick` shortcut used above, so a regression that makes the
-  // preceding clicks NOT harmless (e.g. clobbering the pin) would be caught.
+  // order, not just a single doubleclick event. FileTree's `onOpen` contract
+  // relies on `openFile` (lib/editorTabs.ts) being idempotent for an
+  // already-open path; this exercises that actual three-event sequence rather
+  // than only the synthetic `fireEvent.doubleClick` shortcut used above, so a
+  // regression that makes the preceding clicks clobber the pin would be caught.
   it("a real click, click, dblclick sequence calls onOpen with the preview opens first, then the pin call", async () => {
     treeMock.mockImplementation((_sid, d) =>
       Promise.resolve({ dir: d, entries: d === "" ? [file("main.ts")] : [] }),
@@ -477,7 +475,6 @@ describe("FileTree", () => {
     )
     expect(await screen.findByText("file-000.txt")).toBeTruthy()
 
-    // The scroller must be the tree's own ScrollArea viewport.
     const viewport = container.querySelector<HTMLDivElement>(
       '[data-slot="scroll-area-viewport"]',
     )

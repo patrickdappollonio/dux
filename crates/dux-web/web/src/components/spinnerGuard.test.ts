@@ -25,7 +25,6 @@ import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 
-// The component and the frames it draws.
 const HOME = new Set(["components/Spinner.tsx", "lib/spinnerFrames.ts"])
 
 const PATTERNS: { what: string; re: RegExp }[] = [

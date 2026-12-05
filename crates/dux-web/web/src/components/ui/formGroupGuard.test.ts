@@ -92,7 +92,6 @@ export function tagAt(code: string, at: number): string {
   return code.slice(at)
 }
 
-/** The opening tags of the elements named in `names`, whole, with where each starts. */
 function tags(code: string, names: string): { at: number; text: string }[] {
   const start = new RegExp(`<(?:${names})(?![\\w-])`, "g")
   return [...code.matchAll(start)].map((m) => ({ at: m.index, text: tagAt(code, m.index) }))

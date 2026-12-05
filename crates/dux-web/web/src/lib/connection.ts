@@ -1,11 +1,5 @@
-// The per-connection id the server assigns on `/ws` connect, delivered as the first frame. It
-// lives in its own module so the socket layer and the REST clients, which stamp it as
-// `X-Connection-Id`, can reach it without a circular import; scoping an operation to this id
-// routes its status back to the client that started it.
-//
-// Null until the first `connected` frame, and cleared again when the socket drops, so a REST
-// action fired during the reconnect window cannot stamp a dead id whose status reaches nobody.
-// Callers omit the header while it is null, and the server then broadcasts to every client.
+// Holds the `/ws` connection id in its own module to avoid socket/REST import cycles.
+// Cleared to null while disconnected so REST calls omit `X-Connection-Id` rather than routing to a dead socket.
 let connectionId: string | null = null
 
 // The last id this tab held, kept across a drop: the next events socket names it
@@ -34,12 +28,10 @@ export function noteConnectionIdPending(): void {
   pendingTimer = setTimeout(settlePending, CONNECTION_ID_WAIT_MS)
 }
 
-/// Whether a terminal socket should hold its open for the id right now.
 export function awaitingConnectionId(): boolean {
   return pendingTimer !== null
 }
 
-/// Subscribe to the wait ending, either way. Returns the unsubscribe.
 export function onConnectionIdSettled(wake: () => void): () => void {
   waiters.add(wake)
   return () => {

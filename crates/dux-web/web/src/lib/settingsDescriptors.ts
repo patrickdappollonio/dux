@@ -1,16 +1,5 @@
-// Data model for the Preferences modal (`CustomizeWebappDialog.tsx`), which
-// renders from `SETTINGS` rather than per-field JSX. The rules this list
-// respects:
-//
-// - Each `description` is prose adapted from the `config_schema()` table in
-//   `crates/dux-tui/src/config.rs`; keep the two in step.
-// - The exposed set is curated, not exhaustive: a field belongs here only when
-//   it is safe, portable, and low blast-radius. `settingsDescriptors.test.ts`
-//   pins the exposed key set, not the description strings.
-// - `ui.upload_directory` stays out: editing a path in a free-text row needs a
-//   directory picker this dialog does not have.
-// - A user preference is a row here, never an app-menu item; the menu carries
-//   actions and dialogs.
+// Preferences modal descriptors (`CustomizeWebappDialog.tsx`); descriptions
+// mirror `config_schema()` in `crates/dux-tui/src/config.rs` (curated safe subset).
 
 import type { Bootstrap } from "./bootstrapApi"
 import {
@@ -18,9 +7,8 @@ import {
   MIN_TERMINAL_FONT_SIZE,
 } from "./terminalFont"
 
-/** Which surface a row affects. Every row is saved to `config.toml`, so a web
- * row applies in every browser. `signin` is the web login every browser goes
- * through, which is neither the web's preference nor the terminal app's. */
+/** Which surface a setting affects; `signin` is the shared web login
+ * gate rather than a per-surface preference. */
 export type SettingSurface = "signin" | "web" | "both" | "tui"
 
 export type SettingControl =
@@ -32,9 +20,8 @@ export type SettingControl =
   | { kind: "enum-dynamic"; source: "available_providers" }
   | { kind: "favicon" }
   | { kind: "text"; maxLen: number }
-  /** The password fields and their strength meter. Its value never lives in
-   * the generic form state: the dialog holds the typed passwords separately and
-   * sends them only through the `"password"` write target. */
+  /** Password fields and strength meter; held outside generic form state
+   * and submitted only through the `"password"` write target. */
   | { kind: "password" }
 
 export type SettingValue = boolean | number | string
@@ -69,24 +56,17 @@ export interface SettingDescriptor {
    *   goes to the auth endpoint and is never part of the settings PATCH or a
    *   reset. */
   writeTarget: "settings" | "identity" | "changesPane" | "github" | "tailscale" | "password"
-  /** True when the config field is the negative of what this row shows, so that
-   * every row can be phrased positively. `read` returns the value as shown and
-   * `buildWrites` flips it back once, immediately before the wire, so the
-   * unchanged-row skip compares shown value to shown value. Bool rows only. */
+  /** Bool rows whose config field is inverted relative to the positive label;
+   * `read` returns the shown value and `buildWrites` flips it before the wire. */
   inverted?: boolean
   /** True when a running terminal app reads the saved value at once, from the
    * engine the save writes to, rather than at its next config reload. */
   liveInTerminalApp?: boolean
-  /** Why this run of the server cannot honour the value until it restarts, or
-   * `null` when it can. A locked row stays editable and shows this sentence
-   * instead of `description`, so the user knows a change only applies on the
-   * next run. The server saves a value for a locked row for the next run and
-   * says so in its reply, and a reset drafts it like any other row. */
+  /** Reason the current server run cannot apply changes until restart, or
+   * `null`; locked rows stay editable and save for the next run. */
   lockedBy?: (b: Bootstrap) => string | null
-  /** Reads the current value out of the live Bootstrap document, falling back
-   * to `default` when an older server omits the field. For the `"changesPane"`
-   * row this is not the effective value the dialog shows; the override-aware
-   * `changesPaneVisible()` in `store.ts` is. */
+  /** Reads the current value from `Bootstrap` (falling back to `default`).
+   * For `"changesPane"`, the dialog uses `changesPaneVisible()` in `store.ts`. */
   read: (b: Bootstrap) => SettingValue
   /** False when this server does not publish the field and `read` falls back
    * to something other than `default`: the row then counts as unchanged. */
@@ -453,9 +433,7 @@ export const SETTINGS: SettingDescriptor[] = [
     // NOT "settings": see the writeTarget doc above. Saving the value is
     // only half of it; the other half moves a live listener.
     writeTarget: "tailscale",
-    // `--no-tailscale` wins over the config for as long as the run lasts,
-    // so the listener would refuse every value but "no" this run. The row stays
-    // editable: the value is saved for the next run.
+    // `--no-tailscale` overrides config for this run; edits still save for next run.
     lockedBy: (b) =>
       b.tailscale_forced_no
         ? "This run of dux was started with `--no-tailscale`, so the Tailscale address stays unbound however this is set. Your choice is saved and used the next time dux starts without that flag."
@@ -483,7 +461,6 @@ export const SETTINGS: SettingDescriptor[] = [
     surface: "both",
     topic: "agents",
     control: { kind: "bool" },
-    // Shown as "show it" while the config field says "disable it".
     inverted: true,
     default: true,
     writeTarget: "settings",
@@ -566,7 +543,6 @@ export function allSettingDescriptors(): SettingDescriptor[] {
   return SETTINGS
 }
 
-/** The descriptors filed under `topic`, in list order. */
 export function topicSettings(topic: SettingTopic): SettingDescriptor[] {
   return SETTINGS.filter((d) => d.topic === topic)
 }

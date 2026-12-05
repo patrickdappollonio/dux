@@ -9,12 +9,8 @@ import {
 import { chip, renderProse, type Prose } from "@/lib/prose"
 import { useDux } from "@/lib/store"
 
-// The parts every guarded confirmation shares (see `useAttachedOverride`).
-
-/** Who the server named, listed under the dialog's body. Nothing until then.
- * It appears only after the user pressed the action and the server refused,
- * while focus moves to Cancel, so it is one alert region: the reason is read,
- * not just the button focus lands on. */
+/** Lists devices blocking a refused action as a `role="alert"` region so
+ * screen readers announce the refusal when focus moves back to Cancel. */
 export function AttachedSection({
   blockers,
 }: {

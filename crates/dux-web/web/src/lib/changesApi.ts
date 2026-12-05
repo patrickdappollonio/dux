@@ -1,27 +1,19 @@
-// HTTP client for a session's changed files: a plain same-origin GET, re-issued
-// when a `session.changes` event arrives, with a per-session `rev` the store uses
-// to drop out-of-order responses.
-//
-// A non-2xx is thrown as a `ChangesFetchError` carrying the HTTP status.
+// HTTP client for session changed-files and folded-folder children with request deadlines.
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { changesRequestTimeoutMs } from "./connectionTiming"
 import type { ChangedFileView } from "./types"
 
-// The changed-files payload, and the one source the store trusts.
 export interface SessionChangesResponse {
   rev: number
   staged: ChangedFileView[]
   unstaged: ChangedFileView[]
 }
 
-// A failed changed-files fetch; `status` is 0 for a transport failure with no
-// response. A 404 means the session is gone and the slice clears; anything else is
-// retryable and surfaces a Refresh control.
+/** Failed changes fetch; `status` is 0 on transport/timeout failures (404 means session gone). */
 export class ChangesFetchError extends Error {
   readonly status: number
-  // The parsed `Retry-After` (seconds) on a 409 git-lock/rebase response, when
-  // present. Advisory: the poller self-heals via events regardless.
+  /** Advisory `Retry-After` (seconds) from a 409 git-lock/rebase response, or null. */
   readonly retryAfter: number | null
 
   constructor(message: string, status: number, retryAfter: number | null = null) {
@@ -38,8 +30,7 @@ function parseRetryAfter(raw: string | null): number | null {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null
 }
 
-// The caller gave the request up (a reset superseded it). Nothing to show: the
-// fetch that replaced it answers for the pane.
+/** Raised when a caller's AbortSignal supersedes the request (suppressed from UI errors). */
 export class ChangesFetchAborted extends Error {
   constructor() {
     super("The changed-files request was superseded.")
@@ -47,12 +38,8 @@ export class ChangesFetchAborted extends Error {
   }
 }
 
-// `signal` lets the caller abandon the request; it rejects with
-// `ChangesFetchAborted`. The request's own deadline, `[server]
-// changes_request_timeout_seconds` read when the request starts, rejects with a
-// `ChangesFetchError` (status 0) that says what happened. A half-open
-// connection never settles, and without the deadline the pane would sit loading
-// forever.
+/** Fetches a session's changed files; caller abort rejects with `ChangesFetchAborted`,
+ *  while `changes_request_timeout_seconds` expiry rejects with `ChangesFetchError` (status 0). */
 export async function fetchChanges(
   sessionId: string,
   signal?: AbortSignal,
@@ -66,17 +53,13 @@ export async function fetchChanges(
   )
 }
 
-// One level of a folded folder, as the server lists it.
 export interface FolderChildrenResponse {
   dir: string
   side: "staged" | "unstaged"
   children: ChangedFileView[]
 }
 
-// The contents of the folded folder `dir` on `side`, one level deep, held to
-// the same deadline and abort rules as `fetchChanges`. A refusal (a folder the
-// listing no longer shows) arrives as a `ChangesFetchError` carrying the
-// server's sentence.
+/** Fetches one level of a folded folder under the same abort and deadline rules as `fetchChanges`. */
 export async function fetchFolderChildren(
   sessionId: string,
   dir: string,
@@ -93,9 +76,6 @@ export async function fetchFolderChildren(
   )
 }
 
-// A same-origin GET answered as JSON, abandoned on `signal` (rejecting with
-// `ChangesFetchAborted`) or on the changes deadline (rejecting with a
-// `ChangesFetchError` whose words `timeoutMessage` writes).
 async function fetchJsonWithDeadline<T>(
   url: string,
   signal: AbortSignal | undefined,
@@ -112,8 +92,6 @@ async function fetchJsonWithDeadline<T>(
   const forward = () => controller.abort()
   if (signal?.aborted) controller.abort()
   else signal?.addEventListener("abort", forward)
-  // Whatever stopped the request, say which: the caller's abort is silent, the
-  // deadline is an error with words for the pane.
   const stopped = (fallback: ChangesFetchError): Error => {
     if (timedOut) return new ChangesFetchError(timeoutMessage(deadlineMs / 1000), 0)
     if (controller.signal.aborted) return new ChangesFetchAborted()
@@ -125,8 +103,7 @@ async function fetchJsonWithDeadline<T>(
       resp = await apiFetch(url, { credentials: "same-origin", signal: controller.signal })
     } catch (e) {
       rethrowAuthInterruption(e)
-      // The request never reached the server (offline, DNS, CORS). Status 0 so
-      // the caller treats it as retryable, not a 404 "session gone".
+      // Status 0 marks transport failures retryable rather than a 404 "session gone".
       throw stopped(new ChangesFetchError("Could not reach the server.", 0))
     }
     if (!resp.ok) {

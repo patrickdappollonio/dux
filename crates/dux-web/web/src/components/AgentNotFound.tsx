@@ -5,10 +5,6 @@ import { EmptyState } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { navigateUp } from "@/lib/store"
 
-// What a URL naming an agent this workspace does not have renders. Saying so is
-// the point: quietly showing the hub would leave the address bar naming an agent
-// that is not on screen. Built as the shared empty state, so it
-// reads as part of the app rather than an error page.
 export function AgentNotFound({ sessionId }: { sessionId: string }) {
   return (
     <EmptyState
@@ -23,10 +19,6 @@ export function AgentNotFound({ sessionId }: { sessionId: string }) {
           .
         </>
       }
-      // Through `navigateUp`, which rewrites this entry rather than pushing
-      // home on top of it: leaving a bad address is a correction, and pushing
-      // would leave the dead end one Back away. Up pushes everywhere else,
-      // where it moves between two real positions.
       actions={
         <Button
           variant="outline"

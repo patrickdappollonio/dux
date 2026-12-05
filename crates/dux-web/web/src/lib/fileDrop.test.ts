@@ -423,8 +423,7 @@ describe("pastePayload", () => {
     })
 
     it("lexes to exactly ONE token, which is the path, for every input", () => {
-      // Not required by the brief for this form, but it is the same property
-      // and it is the reason Codex accepts this form at all.
+      // Same single-token property Codex requires for this form.
       for (const path of Object.values(AWKWARD)) {
         const escaped = pastePayload(path, "backslash_escaped").slice(0, -1)
         expect(posixLex(escaped)).toEqual([path])

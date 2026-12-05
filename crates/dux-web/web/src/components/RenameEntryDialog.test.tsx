@@ -126,7 +126,6 @@ describe("RenameEntryDialog while it closes", () => {
       <RenameEntryDialog target={{ path: "src/a/old.ts", isDir: false }} isDirty {...props} />,
     )
     holdCloseAnimations()
-    // The parent clears the target, and the file it named is no longer dirty.
     rerender(<RenameEntryDialog target={null} isDirty={false} {...props} />)
     expect(screen.getByText("Save or discard changes in this file before renaming.")).toBeTruthy()
     expect((screen.getByDisplayValue("old.ts") as HTMLInputElement).disabled).toBe(true)

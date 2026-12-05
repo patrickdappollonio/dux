@@ -1,24 +1,5 @@
-/**
- * A test fixture, not shipped code: nothing under `components/` or `lib/`
- * imports it, so it never reaches a bundle. It exists because jsdom cannot open
- * a real xterm (no canvas) and the thing under test is what xterm does with a
- * mouse event.
- *
- * It transcribes the mouse pipeline of the installed `@xterm/xterm` 6: the
- * `bindMouse` dispatcher on `CoreBrowserTerminal`, `MouseService`'s coordinate
- * helpers, and `CoreMouseService`'s protocol restrictions and encoding table,
- * checked against a running terminal in `tools/preview-env`.
- *
- * Deliberately faithful to the parts that bite:
- *  - `getMouseReportCoords` measures the screen element, subtracts its CSS
- *    padding, clamps into the canvas and divides by the measured cell size,
- *    yielding a zero-based cell; `triggerMouseEvent` rejects an out-of-grid cell
- *    and only afterwards makes the cell one-based.
- *  - `X10` reports presses only and strips modifiers; `VT200` drops motion; the
- *    wheel is bound only for a protocol whose event mask has bit 16.
- *  - the `DEFAULT` encoding goes out on `onBinary`, everything else on `onData`,
- *    so a pane subscribing only to `onData` drops X10 reports entirely.
- */
+/** Test-only transcription of `@xterm/xterm` 6's mouse pipeline (`bindMouse`,
+ * `MouseService`, `CoreMouseService`) for jsdom tests where real xterm lacks a canvas. */
 
 export type MouseProtocol = "NONE" | "X10" | "VT200" | "DRAG" | "ANY"
 export type MouseEncoding = "DEFAULT" | "SGR" | "SGR_PIXELS"
@@ -105,16 +86,13 @@ export interface XtermMouseModelOptions {
   paddingTop?: number
   /** Emits an SGR-family report. */
   onData: (data: string) => void
-  /** Emits a DEFAULT (X10) report. Its bytes are NOT the same channel. */
+  /** Emits a DEFAULT (X10) report (separate channel from `onData`). */
   onBinary: (data: string) => void
   /** Called on `mousedown`, mirroring xterm's own focus grab. */
   onFocus?: () => void
 }
 
-/**
- * Installs the model on `options.element` and returns a handle whose
- * `protocol`/`encoding` can be moved the way a DECSET from the app moves them.
- */
+/** Installs the mouse model on `options.element` and returns protocol/encoding setters. */
 export function installXtermMouseModel(options: XtermMouseModelOptions) {
   const state = {
     protocol: "NONE" as MouseProtocol,
@@ -192,9 +170,8 @@ export function installXtermMouseModel(options: XtermMouseModelOptions) {
     })
   }
 
-  // xterm registers `mouseup` on the document from inside its `mousedown`
-  // handler, and only for a protocol whose mask has the up bit: a release
-  // dispatched at the element alone is never seen, and X10 reports no release.
+  // xterm binds `mouseup` on `document` inside `mousedown` only when the protocol
+  // mask includes bit 2 (so element-only releases are ignored and X10 emits no release).
   const documentMouseUp = (ev: Event) => {
     report(ev as MouseEvent)
     doc.removeEventListener("mouseup", documentMouseUp)
@@ -214,8 +191,7 @@ export function installXtermMouseModel(options: XtermMouseModelOptions) {
 
   return {
     setProtocol(p: MouseProtocol) {
-      // xterm's `activeProtocol` setter throws on an unknown name, and so does
-      // this: there is no fallback state to be in.
+      // Match xterm's `activeProtocol` setter, which throws on unknown names.
       if (!PROTOCOLS[p]) throw new Error(`unknown protocol "${p}"`)
       state.protocol = p
     },

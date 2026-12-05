@@ -1,25 +1,5 @@
-/**
- * Selecting terminal text with a FINGER.
- *
- * A browser synthesizes mouse events for a TAP and nothing else, so xterm's own
- * selection service, driven entirely by `mousedown`/`mousemove`/`mouseup`, never
- * sees a touch drag. The native browser selection is not an alternative either:
- * xterm's CSS sets `user-select: none` on `.xterm`, and the only descendant that
- * opts back in is the hidden `.xterm-accessibility-tree`. dux therefore drives
- * xterm's OWN selection model through the public
- * `Terminal.select(column, row, length)`, so the highlight, `getSelection()` and
- * the copy path all behave as they do for a mouse.
- *
- * `select()` is a forward start-plus-length and the length WRAPS (in
- * `@xterm/xterm` 6.0.0 `SelectionModel.finalSelectionEnd` divides it by `cols`
- * and adds the quotient to the start row), so an anchor-to-focus span is
- * `(endRow - startRow) * cols + (endCol - startCol)` once the caller has ordered
- * the two ends, which `selectionSpan` does.
- *
- * Everything here is a function over plain data; `TerminalPane` is the thin
- * applicator and the only place that reads real xterm state, through the public
- * `buffer.active.getLine(y)`.
- */
+/** Touch selection drives `Terminal.select(col, row, length)` directly because
+ * xterm's mouse selection ignores touch drags and `.xterm` sets `user-select: none`. */
 
 /** A zero-based grid cell. `row` is whatever space the caller is working in. */
 export interface Cell {
@@ -35,25 +15,13 @@ export interface ScreenRect {
   height: number
 }
 
-/** The terminal's grid size. */
 export interface GridSize {
   cols: number
   rows: number
 }
 
-/**
- * The cell under a client point.
- *
- * Measured against the `.xterm-SCREEN` rect, never the pane container: the
- * container includes the scrollbar gutter, so dividing it by the column count
- * inflates every cell and the error accumulates across the row. `.xterm-screen`
- * carries no padding of its own and is sized exactly to the canvas, so
- * `width / cols` is the real cell width.
- *
- * The result is CLAMPED into the grid rather than refused, so a finger that
- * wanders off the edge mid-drag extends the selection to the edge cell, as a
- * mouse drag out of the window does.
- */
+/** Maps a client point to a clamped grid cell; pass `.xterm-screen`'s rect
+ * (the pane container includes the scrollbar gutter and skews column width). */
 export function pointToCell(
   point: { clientX: number; clientY: number },
   rect: ScreenRect,
@@ -74,14 +42,8 @@ function clamp(value: number, low: number, high: number): number {
   return Math.min(Math.max(value, low), Math.max(low, high))
 }
 
-/**
- * One cell of a buffer row, as the public `IBufferCell` reports it. `width` is 2
- * for a wide glyph, 0 for the CONTINUATION cell after it, 1 otherwise; `chars`
- * is empty for a continuation cell and for a cell never written.
- *
- * Which glyphs are wide is xterm's answer, under the Unicode 11 table every
- * pane selects: CJK, the fullwidth forms and emoji are the two-cell case.
- */
+/** One cell from xterm's `IBufferCell`: `width` is 2 for a wide glyph, 0 for
+ * its continuation cell, 1 otherwise (`chars` is `""` when empty or width 0). */
 export interface RowCell {
   chars: string
   width: number
@@ -93,12 +55,7 @@ export interface BufferLineLike {
   getCell(x: number): { getChars(): string; getWidth(): number } | undefined
 }
 
-/**
- * One buffer row as plain data, the single bridge between xterm and the pure
- * rules below. `getCell` returns `undefined` past the end of the line, which
- * becomes a blank cell rather than a hole, so a row is always exactly `length`
- * cells long and any column index is safe to use.
- */
+/** Extracts a buffer row into dense `RowCell` data, filling missing cells as blanks. */
 export function rowCells(line: BufferLineLike | undefined): RowCell[] {
   if (!line) return []
   const cells: RowCell[] = []
@@ -112,12 +69,7 @@ export function rowCells(line: BufferLineLike | undefined): RowCell[] {
   return cells
 }
 
-/**
- * The word-separator set: xterm's own default `wordSeparator`, character for
- * character, because a long press and a desktop double-click are the same intent
- * on the same pane and must pick the same word. dux never sets the option, so
- * this is what the mouse path uses.
- */
+/** Matches xterm's default `wordSeparator` so touch long-press and mouse double-click pick the same word. */
 export const DEFAULT_WORD_SEPARATORS = " ()[]{}',\"`"
 
 /** A half-open column range on one buffer row. */
@@ -126,7 +78,7 @@ export interface WordRange {
   endColExclusive: number
 }
 
-/** A resolved glyph: the column it STARTS at, and how many columns it occupies. */
+/** A resolved glyph's starting column and cell width. */
 export interface Glyph {
   col: number
   width: number
@@ -152,27 +104,14 @@ export function glyphAt(cells: readonly RowCell[], col: number): Glyph {
   return { col: start, width: Math.max(cells[start].width, 1) }
 }
 
-/**
- * The word occupying `col`, in COLUMNS, on ONE physical row. Working in columns
- * rather than string indexes is what makes wide glyphs fall out for free.
- *
- * Two shapes match xterm's `_getWordAt` on purpose:
- *  - a blank run expands to the whole run, so a press in the gap between two
- *    words selects the gap rather than nothing;
- *  - a NON-blank separator selects only itself, because xterm's expansion
- *    checks the neighbours and never the starting cell.
- *
- * A word that WRAPPED onto the next physical line needs `wordSpanAt`, which
- * composes this one.
- */
+/** Returns the word column range on one row, matching xterm's `_getWordAt`
+ * (blank runs expand; other separators select only themselves). For wraps use `wordSpanAt`. */
 export function wordRangeAt(
   cells: readonly RowCell[],
   col: number,
   separators: string = DEFAULT_WORD_SEPARATORS,
 ): WordRange {
-  // A column past the end of the row has no word: an empty range rather than a
-  // clamp onto the last cell, so the caller selects nothing instead of
-  // something the finger was not on.
+  // Return an empty range instead of clamping so out-of-row presses select nothing.
   if (col < 0 || col >= cells.length) {
     return { startCol: col, endColExclusive: col }
   }
@@ -205,32 +144,20 @@ function isBlank(cell: RowCell): boolean {
 }
 
 function isSeparator(cell: RowCell, separators: string): boolean {
-  // Never a separator on a continuation cell: it carries no characters, and
-  // treating it as one would cut every wide glyph in half.
+  // Width-0 continuation cells have empty chars but belong to the preceding wide glyph.
   if (cell.width === 0) return false
   return isBlank(cell) || separators.includes(cell.chars)
 }
 
-/** One physical buffer row, plus whether it CONTINUES the row above it. */
+/** One physical buffer row and whether it wraps from the row above. */
 export interface WrappedRow {
   cells: readonly RowCell[]
   /** xterm's public `IBufferLine.isWrapped`. */
   isWrapped: boolean
 }
 
-/**
- * The word occupying a cell, FOLLOWED across wrapped lines.
- *
- * A terminal breaks a long line across physical rows marked `isWrapped`, and
- * xterm's double-click follows it, so a long press must too: the two gestures
- * share a separator set precisely to pick the same word, and the archetypal
- * long-press target is a long file path, which is exactly what wraps.
- *
- * The join is decided at the SEAM, one cell either side of the break: the word
- * continues only when the last cell of the upper row and the first of the lower
- * one are both non-separators. A blank run never chases a wrap, because a gap
- * that reaches the edge of the screen is still just a gap.
- */
+/** Returns the word at `(row, col)`, expanding across `isWrapped` row breaks
+ * when both seam cells are non-separators; blank runs do not cross wraps. */
 export function wordSpanAt(
   lineAt: (row: number) => WrappedRow | undefined,
   row: number,
@@ -261,14 +188,7 @@ export function wordSpanAt(
   }
 }
 
-/**
- * The start of a word chased BACKWARDS into the rows it wrapped from, given the
- * start it has on its own physical row.
- *
- * A row only continues the one above it when it starts at column 0 and says it
- * `isWrapped`, and the join holds only while the last cell above is not a
- * separator.
- */
+/** Extends a word's start backwards across `isWrapped` rows above it. */
 export function wordStartAcrossWraps(
   lineAt: (row: number) => WrappedRow | undefined,
   startRow: number,
@@ -289,13 +209,7 @@ export function wordStartAcrossWraps(
   return { row, col }
 }
 
-/**
- * The end of a word chased FORWARDS into the rows it wraps onto, given the end
- * it has on its own physical row.
- *
- * The word can only continue when it reaches the right edge of its row and the
- * row below says it continues this one with a non-separator in its first cell.
- */
+/** Extends a word's end forwards across `isWrapped` rows below it. */
 export function wordEndAcrossWraps(
   lineAt: (row: number) => WrappedRow | undefined,
   endRow: number,
@@ -323,11 +237,8 @@ export interface SelectSpan {
   length: number
 }
 
-/**
- * Whether a forward span covers any cell with text in it, stopping at the
- * first one. Cheaper than building the selected string, which matters because
- * a drag asks on every move; a row the buffer does not have counts as blank.
- */
+/** Reports whether a forward span covers any non-blank cell, stopping at the
+ * first hit to avoid building the selected string on every touchmove. */
 export function spanHasText(
   rowAt: (row: number) => readonly RowCell[] | undefined,
   span: SelectSpan,
@@ -351,10 +262,7 @@ export function spanHasText(
   return false
 }
 
-/**
- * A word pinned to absolute buffer rows. Two rows rather than one, because a
- * word can run over a wrapped line, so its ends are independent positions.
- */
+/** A word anchored to absolute buffer rows (start and end rows differ when wrapped). */
 export interface AnchorWord {
   startRow: number
   startCol: number
@@ -408,13 +316,8 @@ export function selectionSpan(
   }
 }
 
-/**
- * How far to scroll so a selection can run past the edge of the viewport.
- *
- * ONE row per move, never a magnitude, for the reason `dragWheelReport` caps a
- * forwarded flick: a touchmove fires at 60-120Hz, so a magnitude would rocket
- * through the scrollback the instant the finger crossed the edge.
- */
+/** Returns a single-row scroll direction (`-1 | 0 | 1`) for out-of-viewport drags;
+ * capped to one row per touchmove (60-120Hz) like `dragWheelReport`. */
 export function edgeAutoScroll(clientY: number, rect: ScreenRect): -1 | 0 | 1 {
   if (clientY < rect.top) return -1
   if (clientY > rect.top + rect.height) return 1

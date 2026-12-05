@@ -15,10 +15,7 @@ import {
 } from "@/lib/store"
 import { rootKey, type EditorRoot } from "@/lib/editorRoot"
 
-// The code-editor tab strip: editor tabs are pure client state (see
-// lib/editorTabs.ts), not server-sourced. Renders only when the session has at least one tab; with
-// zero tabs the body's "Select a file" empty state covers it, so this returns
-// null rather than an empty bar.
+// Client-only tab strip; returns null when empty so the editor body's empty state takes over.
 export function EditorTabsStrip({ root }: { root: EditorRoot }) {
   const { editorTabs } = useDux()
   const state = editorTabs[rootKey(root)]
@@ -78,7 +75,6 @@ function EditorTabPill({
         icon={<FileTreeIcon kind={fileIconKind(tab.path)} />}
         label={basename}
         italic={tab.preview}
-        // Always shows the close ✕; the dot appears beside it when dirty.
         marker={tab.dirty && <UnsavedDot />}
         trailing={
           <button
@@ -88,11 +84,8 @@ function EditorTabPill({
               e.stopPropagation()
               onClose()
             }}
-            // max-md:size-8 is a 32px tap area inside the phone pill's 36px height.
-            // A tablet keeps the 20px box and an invisible 10px margin takes the tap
-            // area to 40px tall and 30px wide, reaching up, down and right only: a
-            // margin over the name or dirty dot would turn a select into a close,
-            // with no confirm on a clean tab.
+            // Tap target stops at the left edge (32px on phones, 30×40px via ::after on tablets):
+            // extending over the tab name or dirty dot would turn a select into an unconfirmed close.
             className="relative flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground after:absolute after:-inset-y-2.5 after:-right-2.5 after:left-0 after:hidden hover:text-foreground max-md:size-8 md:pointer-coarse:after:block"
           >
             <X className="size-3.5" />

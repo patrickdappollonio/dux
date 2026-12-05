@@ -51,9 +51,8 @@ export interface StatusBarEditor extends EditorStatusSource {
 function useEditorCursorStatus(
   editor: StatusBarEditor | null,
 ): EditorCursorStatus | null {
-  // Tagged with the editor it was read from, so a reading left over from a
-  // previous editor (the last file, before the pane swapped) is never painted
-  // for the new one while its first read is still to come.
+  // Tagged with its source editor so a previous editor's reading is not painted
+  // during the render before the new editor's effect runs.
   const [reading, setReading] = useState<{
     editor: StatusBarEditor
     status: EditorCursorStatus | null
@@ -77,13 +76,8 @@ function useEditorCursorStatus(
   return editor !== null && reading?.editor === editor ? reading.status : null
 }
 
-// The open file's path, which copies itself when pressed. It ellipsizes at the
-// start, so the file's name always shows. The copy is confirmed in a toast:
-// nothing on screen changes when the clipboard does.
-//
-// Its neighbours are the dirty dot and the read-only label, both plain text,
-// so under a fine pointer it keeps the bar's own height; a finger gets the
-// 40px floor on both axes (the bar grows to match on the vertical one).
+// Under 40px tall with a fine pointer because its neighbours (dirty dot and
+// read-only label) are inert text; coarse pointers get the 40px floor.
 function PathCopyButton({ path }: { path: string }) {
   function copy(): void {
     void copyToClipboard(path).then((ok) => {
@@ -111,9 +105,6 @@ function PathCopyButton({ path }: { path: string }) {
   )
 }
 
-// Hidden on a phone, where the bar keeps only the path, the dirty dot, the
-// read-only label, an image's dimensions and the encoding selector: the facts
-// a phone user acts on, and the one control that has no other home there.
 const DESKTOP_ONLY = "max-md:hidden"
 
 export function EditorStatusBar({
@@ -127,29 +118,20 @@ export function EditorStatusBar({
   plan: StatusBarPlan
   editor: StatusBarEditor | null
   languageLabel: string
-  // What the language picker lists and does, handed to the same list the
-  // phone fold's sheet renders so the two cannot drift.
   languagePicker: {
     choices: readonly LanguageChoice[]
     current: string | undefined
     onPick: (id: string | null) => void
-    // Where focus goes when the picker is taken away while it is open (an
-    // image tab), so it does not drop to the page body.
+    // Focus target if the language picker unmounts while open.
     fallbackFocus?: () => HTMLElement | null
   }
-  // The encoding menu's rows (reopen, save with). Shown while the plan names
-  // an encoding, on every screen: this selector is their only home.
   encodingItems?: React.ReactNode
-  // The local editors to open the file in, and whether one is opening now.
-  // Null leaves the selector out: the editor is only offered where it can open.
   localEditor?: { items: React.ReactNode; opening: boolean } | null
 }) {
   const status = useEditorCursorStatus(plan.editing ? editor : null)
   const [languageOpen, setLanguageOpen] = useState(false)
-  // Closed with the picker when the bar stops offering it (an image tab, or
-  // no file), so it never comes back open by itself on the next text file.
+  // Reset while hidden so switching back to a text file does not reopen it.
   if (!plan.language && languageOpen) setLanguageOpen(false)
-  // Set while the picker is open, read when it is taken away.
   const languageWasOpen = useRef(false)
   function changeLanguageOpen(open: boolean): void {
     languageWasOpen.current = open
@@ -163,9 +145,7 @@ export function EditorStatusBar({
     if (at === null || at === document.body) fallbackFocus?.()?.focus()
   }, [plan.language, fallbackFocus])
   return (
-    // One fixed height whatever it carries, so the content above it never
-    // jumps as items come and go. A finger, at any width, gets the 40px
-    // floor: the encoding selector is on the bar on a phone too.
+    // Fixed height prevents layout shift as bar items appear and disappear.
     <div className="flex h-6.5 shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground pointer-coarse:h-10">
       {plan.path !== null && (
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -230,13 +210,8 @@ export function EditorStatusBar({
               <SimpleTooltip content={`File encoding: ${plan.encoding}`}>
                 <DropdownMenuTrigger
                   render={
-                    // Under the 40px floor on the vertical axis for a fine
-                    // pointer only: above it is the editor surface, where a
-                    // stray click only moves the caret, and the selectors
-                    // beside it are kept apart by the bar's 12px gap. A
-                    // finger at any width gets the floor (the bar grows to
-                    // match), and the label keeps it wider than 40px on the
-                    // other axis.
+                    // Under 40px tall for fine pointers only: editor surface above
+                    // (inert caret move), 12px gap beside; coarse pointers get h-10.
                     <Button
                       variant="ghost"
                       size="xs"
@@ -258,19 +233,14 @@ export function EditorStatusBar({
         )}
         {plan.language && (
           <span className={cn("inline-flex", DESKTOP_ONLY)}>
-            {/* A popover rather than a menu: its search field would fight a
-                menu's typeahead and focus handling. Same trigger, same place,
-                and it opens upward like the selectors beside it. */}
+            {/* Popover instead of DropdownMenu: the search input fights a menu's
+                typeahead and focus handling. */}
             <Popover open={languageOpen} onOpenChange={changeLanguageOpen}>
               <SimpleTooltip content={`Syntax language: ${languageLabel}`}>
                 <PopoverTrigger
                   render={
-                    // Ghost and under the 40px floor on the vertical axis for
-                    // a fine pointer only: above it is the editor surface,
-                    // where a stray click only moves the caret, and the
-                    // selectors beside it are kept apart by the bar's 12px
-                    // gap. A finger at desktop width gets the floor (the bar
-                    // grows to match).
+                    // Under 40px tall for fine pointers only: editor surface above,
+                    // 12px gap beside; coarse pointers get h-10.
                     <Button
                       variant="ghost"
                       size="xs"
@@ -310,9 +280,8 @@ export function EditorStatusBar({
               <SimpleTooltip content="Open this file in an editor on the machine dux runs on">
                 <DropdownMenuTrigger
                   render={
-                    // Ghost and under the 40px floor on the vertical axis for
-                    // a fine pointer only, for the language picker's reasons:
-                    // the editor surface above, the bar's 12px gap beside.
+                    // Under 40px tall for fine pointers only: editor surface above,
+                    // 12px gap beside; coarse pointers get h-10.
                     <Button
                       variant="ghost"
                       size="xs"

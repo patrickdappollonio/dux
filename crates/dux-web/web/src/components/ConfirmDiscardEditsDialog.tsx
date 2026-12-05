@@ -2,9 +2,8 @@ import { Modal } from "@/components/modal/Modal"
 import { renderProse, type Prose } from "@/lib/prose"
 import { unsavedChangesLabel } from "@/lib/unsavedChanges"
 
-// Closing a form with unsaved changes asks first: they exist only in that
-// form. `holder` opens the sentence, as in "The macros have", and `leaves`
-// names what discarding leaves as it was.
+// `holder` starts the sentence (e.g. "The macros have"); `leaves` names what
+// discarding leaves unchanged.
 export function ConfirmDiscardEditsDialog({
   open,
   holder,

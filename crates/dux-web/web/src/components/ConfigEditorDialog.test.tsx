@@ -5,8 +5,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { DuxState } from "@/lib/store"
 import { PASSWORD_EDIT_REFUSAL } from "@/lib/configApi"
 
-// Override `useDux` (seeded config-editor state) and spy the actions, while
-// every other store export stays intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()

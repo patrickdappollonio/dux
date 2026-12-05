@@ -11,7 +11,6 @@ import { SessionsApiError, existingBranchConflict, sessionsApi } from "./session
 // + parsed message. The store-level toast-on-error and optimistic-overlay
 // behaviour is exercised in `restActionsStore.test.ts` / `storeSpine.test.ts`.
 
-// A fetch double that records the most recent call and serves a canned response.
 function stubOkFetch(status = 200, jsonBody: unknown = {}) {
   const fetchMock = vi.fn(async () => ({
     ok: status >= 200 && status < 300,
@@ -24,7 +23,6 @@ function stubOkFetch(status = 200, jsonBody: unknown = {}) {
   return fetchMock as unknown as ReturnType<typeof vi.fn>
 }
 
-// Pull apart the [url, init] of the last fetch call for assertions.
 function lastCall(fetchMock: ReturnType<typeof vi.fn>) {
   const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit]
   return {
@@ -327,7 +325,6 @@ describe("projectsApi", () => {
     const c = lastCall(fetchMock)
     expect(c.url).toBe("/api/v1/projects/p1")
     expect(c.method).toBe("PATCH")
-    // `startup_command` is omitted (untouched); `auto_reopen_agents` is null (clear).
     expect(c.body).toEqual({
       provider: "codex",
       auto_reopen_agents: null,

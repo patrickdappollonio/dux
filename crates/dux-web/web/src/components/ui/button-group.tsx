@@ -1,13 +1,5 @@
-// Vendored from shadcn/ui (button-group). The child selectors below square the
-// inner corners and collapse the shared border. Three deviations, all forced by
-// base-ui rather than radix: the Separator import path, ButtonGroupText using a
-// plain div, and the orientation selectors counting siblings rather than using
-// :first-child and :last-child. While a base-ui menu or popover is open, its
-// trigger and its portal render hidden spans in place (focus guards on both
-// sides of the trigger, and the portal's own guards and its aria-owns span), so
-// upstream's selectors would square a trigger's outer corners for as long as its
-// popup is open. "Not first" is therefore "follows a child that is not one of
-// those spans" and "not last" is "is followed by a child that is not one".
+// Vendored from shadcn/ui, adapted for base-ui: orientation selectors ignore
+// base-ui's injected focus-guard and aria-owns spans instead of using :first/:last-child.
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 

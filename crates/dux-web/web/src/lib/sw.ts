@@ -1,7 +1,5 @@
-// Service-worker registration for dux's offline-fallback PWA support: pure progressive
-// enhancement, so every failure is swallowed silently. Gated on `window.isSecureContext`
-// because service workers register only on secure origins, and dux is frequently served over
-// plain HTTP on a LAN address, where the API is present but registration would reject.
+// Best-effort PWA offline support; plain-HTTP LAN origins reject registration
+// even when the API is present.
 export function registerServiceWorker(): void {
   if (!("serviceWorker" in navigator) || !window.isSecureContext) {
     return;

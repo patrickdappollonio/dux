@@ -156,8 +156,6 @@ afterEach(async () => {
 
 type Store = typeof import("./store")
 
-// Serve `spine` from the workspace route, announce a change, and wait for the
-// refetch to be applied.
 async function pushSpine(mod: Store, spine: unknown): Promise<void> {
   const prev = mod.getSnapshot().spine
   currentSpine = spine

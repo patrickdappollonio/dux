@@ -11,18 +11,11 @@ import {
 
 export { MOBILE_BREAKPOINT } from "@/lib/shellLayout"
 
-/**
- * Whether this device shows the phone layout, for a caller that is not a
- * component. It reads the same answer as the hook (lib/shellLayout.ts), so
- * the two can never disagree. Outside a browser it is the desktop one.
- */
+/** Non-hook check for whether the active shell layout is phone (false outside a browser). */
 export function isMobileViewport(): boolean {
   return currentShellLayout() === "phone"
 }
 
-// `useSyncExternalStore` rather than state mirrored in an effect: the live value
-// is read during render (no initial `undefined` flash, no synchronous
-// `setState`) and the `false` server snapshot keeps it SSR-safe.
 export function useIsMobile() {
   return React.useSyncExternalStore(subscribeShellLayout, isMobileViewport, () => false)
 }
@@ -37,7 +30,6 @@ export function useIsPhoneDevice(): boolean {
   return React.useSyncExternalStore(subscribeShellLayout, isPhoneDevice, () => false)
 }
 
-/** Whether the computer layout is shown narrower than the breakpoint, live. */
 export function useIsNarrowComputerLayout(): boolean {
   return React.useSyncExternalStore(subscribeShellLayout, isNarrowComputerLayout, () => false)
 }

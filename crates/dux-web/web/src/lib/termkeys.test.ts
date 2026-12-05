@@ -24,7 +24,6 @@ import {
   TAB,
 } from "./termkeys"
 
-// Default runtime context: the input owner with no latch armed.
 const OWNER = { isOwner: true, ctrlLatched: false, altLatched: false }
 
 // Builds the minimal shape `softNewline` reads, defaulting to a bare Enter
@@ -491,7 +490,6 @@ describe("classifyClipboardKey", () => {
     expect(
       classifyClipboardKey(ev({ ctrlKey: true, altKey: true, code: "KeyV", keyCode: 86 })),
     ).toBe("passthrough")
-    // Ctrl-1 is not a clipboard chord.
     expect(classifyClipboardKey(ev({ ctrlKey: true, code: "Digit1", keyCode: 49 }))).toBe(
       "passthrough",
     )

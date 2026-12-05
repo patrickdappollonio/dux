@@ -79,7 +79,6 @@ import {
 } from "@/lib/appMenu"
 import { addProjectMenuItems, newMenuItems } from "@/lib/creationMenus"
 
-// Depth-first walk of every entry in the tree, submenu children included.
 function walk(entries: AppMenuEntry[]): AppMenuEntry[] {
   return entries.flatMap((e) =>
     e.kind === "submenu" ? [e, ...walk(e.entries)] : [e],
@@ -118,10 +117,6 @@ describe("appMenuModel", () => {
     ])
   })
 
-  // THE ANTI-DRIFT PIN for the creation submenus: their entries are the same
-  // shared lists the launcher's New dialog reads (creationMenus.ts), so
-  // the cog menu and the sidebar cannot disagree about labels, icons, order, or
-  // gating.
   it("titles the Projects entry as a dialog and gives it the board icon", () => {
     const entry = appMenuModel(ctx).find((e) => e.id === "projects")
     if (entry?.kind !== "item") throw new Error("projects is not an item")
@@ -129,6 +124,9 @@ describe("appMenuModel", () => {
     expect(entry.icon).toBe(FolderKanban)
   })
 
+  // Creation submenus read the same shared lists as the launcher's New dialog
+  // (`creationMenus.ts`), so the cog menu and sidebar cannot disagree on labels,
+  // icons, order, or gating.
   it("builds the creation submenus from the shared sidebar lists", () => {
     // `run` is a fresh closure per construction, so compare everything else;
     // the run behavior itself is pinned by the store-routing test below.

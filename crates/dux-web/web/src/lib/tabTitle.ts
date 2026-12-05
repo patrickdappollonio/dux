@@ -1,9 +1,5 @@
-// The browser-tab title: where this tab is, so a strip of dux tabs (and the
-// browser's own tab search) can tell them apart the way their addresses would.
-//
-// The most specific part comes first because browsers cut a tab title off at
-// the right: "<file> · <root> · Editor — <instance>". Building the title is
-// pure and split from reading the store, so each position is tested on its own.
+// Most specific part comes first because browsers truncate tab titles from the
+// right: "<file> · <root> · Editor — <instance>".
 
 import { sessionLabel } from "./agentWorkspace"
 import { slotTabIdOf, tabLabels, type PendingSlotTab } from "./agentTabs"
@@ -15,16 +11,14 @@ import type { Spine } from "./workspaceApi"
 
 // What the tab is looking at, already reduced to the names the UI shows.
 export type TabPosition =
-  // The workspace with nothing selected (the hub, home, or a spine not yet
-  // loaded): the instance title alone.
+  // Nothing selected (hub, home, or spine not yet loaded).
   | { kind: "home" }
   // An agent, with the docked terminal typing goes to (or the address names)
   // and the provider tab on screen when it is not the agent's first.
   | { kind: "agent"; agent: string; tab: string | null; terminal: string | null }
   // A project or standalone terminal.
   | { kind: "terminal"; terminal: string }
-  // The editor, in-page or in a tab of its own. `root` is null only while the
-  // spine that names it has not arrived.
+  // `root` is null only while the spine that names it has not arrived.
   | { kind: "editor"; root: string | null; file: string | null; dirty: boolean }
   | { kind: "not-found"; what: "agent" | "terminal" }
 
@@ -32,8 +26,7 @@ const PART_SEPARATOR = " · "
 const INSTANCE_SEPARATOR = " — "
 const DIRTY_MARK = "● "
 
-// A name is user text: a tab title stops at a newline, so whitespace runs
-// collapse to one space, as the instance title's do.
+// Browsers truncate tab titles at a newline, so collapse whitespace runs.
 function clean(part: string): string {
   return part.replace(/\s+/g, " ").trim()
 }
@@ -77,8 +70,6 @@ export function tabTitle(
   return formatTabTitle(base, attentionCount)
 }
 
-// The store fields the position is read from, narrowed so the derivation can
-// be tested without the store.
 export interface TabPositionInput {
   spine: Spine | null
   selectedTarget:
@@ -99,8 +90,7 @@ function agentName(spine: Spine | null, sessionId: string): string | null {
   return session ? sessionLabel(session) : null
 }
 
-// A terminal is named by the label it was opened with, as its row is, never by
-// its live title, which churns with whatever runs in it.
+// Uses the opening label rather than the churning live terminal title.
 function terminalName(spine: Spine | null, terminalId: string): string | null {
   return spine?.terminals.find((t) => t.id === terminalId)?.label ?? null
 }

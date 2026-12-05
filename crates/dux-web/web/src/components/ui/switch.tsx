@@ -2,13 +2,8 @@ import { Switch as SwitchPrimitive } from "@base-ui/react/switch"
 
 import { cn } from "@/lib/utils"
 
-// A settings toggle is visually a switch, not a checkbox, and base-ui ships
-// one, so we wrap it rather than reusing Checkbox. The visible switch is the
-// same on every device; at phone width
-// and under a coarse pointer an invisible 10px margin per side widens its tap
-// area to 38px tall (measured from inside its 1px border), under the floor on
-// that axis: in Preferences the rows above and below it are text, and the
-// nearest other control is 44px or more away.
+// Touch tap area is 38px tall (18px inner box + 10px per side), under the 40px
+// floor: Preferences neighbours above/below are inert text, >=44px from other controls.
 function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
   return (
     <SwitchPrimitive.Root

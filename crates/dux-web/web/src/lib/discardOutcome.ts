@@ -1,12 +1,5 @@
-// What a discard did, in words, for the one toast every discard raises.
-//
-// A destructive act is always confirmed once it lands, and a folded folder
-// makes the row count a poor measure of what went: one row can be 28,747 files,
-// or a whole repository with its history. The single-row dialog and the bulk
-// bar both word their toast here, so the two cannot describe the same act
-// differently. The single-row sentences are the engine's own `DiscardFile`
-// statuses (dux-core `engine::command`), which reach the terminal UI but not
-// the browser's route, built again here with the file count added.
+// Shared discard/stage outcome prose for single-row and bulk toasts; single-row
+// sentences mirror `DiscardFile` in dux-core's `engine::command`, with file counts added.
 
 import {
   changedFileCount,
@@ -20,10 +13,7 @@ import type { DiscardConfirmation, LeftOut } from "@/lib/git"
 import { chip, joinProse, prose, type Prose } from "@/lib/prose"
 import type { ChangedFileView } from "@/lib/types"
 
-/**
- * What a stage left out, as a sentence, or null when it left nothing out. The
- * terminal UI's folder stage says the same.
- */
+/** Sentence for repositories/worktrees skipped by a stage, mirroring the TUI; null if none. */
 export function leftOutNotice(report: LeftOut): string | null {
   const repositories = report.left_out_repositories ?? 0
   const worktrees = report.left_out_worktrees ?? 0
@@ -40,7 +30,6 @@ export function leftOutNotice(report: LeftOut): string | null {
   return `Staged without the repositories inside: left out ${joinWords(parts)}, which staging would record as links to repositories, not as files.`
 }
 
-/** How many files the checked `paths` of one section stand for. */
 export function selectedFileCount(
   paths: ReadonlySet<string>,
   files: readonly ChangedFileView[],
@@ -56,22 +45,17 @@ export function selectedFileCount(
     found += 1
     if (actsOn(file)) count += changedFileCount(file)
   }
-  // A checked path that already left the list still counts as one, the way
-  // the bar counted it before folders existed.
+  // Checked paths missing from the current list still count as 1 each.
   return count + (paths.size - found)
 }
 
-/** What the user confirms by discarding `row`, as the server is told it. */
 export function discardConfirmation(row: ChangedFileView): DiscardConfirmation {
   if (row.kind === "directory") return { kind: row.kind, files: deletableFileCount(row) }
   return { kind: row.kind ?? "file" }
 }
 
-/**
- * The toast for discarding `rows` successfully. `deleted` is the server's
- * count of what each folder actually took, which wins over the row's count:
- * a folder can lose files while its dialog is open.
- */
+/** Toast prose for a completed discard; server `deleted` counts override
+ * row counts in case a folder changed while the dialog was open. */
 export function discardOutcome(
   rows: readonly ChangedFileView[],
   deleted: Readonly<Record<string, number>> = {},
@@ -141,7 +125,6 @@ export function discardLeftOutReason(file: ChangedFileView): Prose | null {
   return null
 }
 
-// What a row is, in the words a changed-kind notice uses.
 function whatItIs(file: ChangedFileView): string {
   switch (file.kind) {
     case "directory":
@@ -155,9 +138,6 @@ function whatItIs(file: ChangedFileView): string {
   }
 }
 
-// The notice for a discard dialog that closed because a row it was opened on
-// changed kind underneath it: what was confirmed is no longer what is there,
-// so nothing is deleted and the user looks again.
 export function changedWhileOpen(before: ChangedFileView, now: ChangedFileView): Prose {
   const name = before.kind || now.kind ? `${before.path}/` : before.path
   const what =
@@ -167,17 +147,13 @@ export function changedWhileOpen(before: ChangedFileView, now: ChangedFileView):
   return prose`${chip(name)} changed while the dialog was open: ${what}. Nothing was deleted; look at it again before deleting it.`
 }
 
-// Whether a row a discard dialog opened on is no longer what it confirmed: a
-// different kind, or a folder that would now delete more files. A folder that
-// holds fewer is still the folder the user meant, and the server reports what
-// actually went.
+// Invalidates confirmation if kind changed or a folder gained files; a shrunk
+// folder still deletes less than confirmed and the server reports the actual count.
 export function changedSinceOpened(before: ChangedFileView, now: ChangedFileView): boolean {
   if (now.kind !== before.kind) return true
   return now.kind === "directory" && deletableFileCount(now) > deletableFileCount(before)
 }
 
-// The first row of `openedOn` whose live row in `live` is now a different
-// kind, with that live row; null when none changed.
 export function firstChangedKind(
   openedOn: readonly ChangedFileView[],
   live: readonly ChangedFileView[],
@@ -191,10 +167,7 @@ export function firstChangedKind(
   return null
 }
 
-// The delete dialogs' sentence naming the bare repositories a folder delete
-// keeps, with the files they hold (counted in the row, because to git they
-// are ordinary files). Up to three are named as chips and the rest counted;
-// null when there are none. `where` is "it" for one folder, "them" for many.
+// Names bare repositories kept on folder delete (git counts their files in the row).
 export function bareRepositoriesKept(
   bare: readonly string[],
   files: number,
@@ -230,9 +203,6 @@ export function stageLeftOutReason(file: ChangedFileView): Prose | null {
   return null
 }
 
-// The notice for the selected rows a bulk action left out, with why, or null
-// when it left none out. Those rows did not move, and nothing else on screen
-// says so.
 export function bulkLeftOutNotice(reasons: readonly Prose[]): Prose | null {
   if (reasons.length === 0) return null
   return prose`${reasons.length} selected ${reasons.length === 1 ? "row was" : "rows were"} left out: ${joinProse(

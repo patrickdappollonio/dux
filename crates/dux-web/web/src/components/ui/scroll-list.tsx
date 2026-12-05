@@ -3,37 +3,13 @@ import * as React from "react"
 import { useScrollEdgesOf } from "@/hooks/use-scroll-edges"
 import { cn } from "@/lib/utils"
 
-/**
- * A list's scrolling container: the box that scrolls, the shadow at the start
- * and at the end that says more of the list is hidden past that edge, and
- * nothing about what a row looks like. Any child is a row; `ScrollListRows`
- * holds a run of them with the list's spacing, its semantics and, for a
- * listbox, its keyboard movement.
- *
- * The shadow is the `[data-scroll-list-fade]` mask in index.css: the edge with
- * content past it dissolves rather than being cut flat. The mask spares what is
- * not a row (a scrollbar the box shows, a focus ring the box draws), and the
- * same depth is the box's scroll padding, so a row scrolled into view lands
- * clear of it; `reveal="flush"` is for a list sized to whole rows, which must
- * rest on a row boundary and not a shadow's depth above one.
- *
- * `scroll="own"` renders the box. `scroll="enclosing"` is for a list that
- * scrolls inside a box something else owns: the list renders a plain block and
- * puts the shadow on the nearest ancestor that scrolls, for as long as it is
- * mounted. That is a box of its own list kind (the list then does nothing, the
- * box already has its shadow), a scroll area viewport, a modal's body (or the
- * scroll area the body scrolls in, the rule the modal uses to find its
- * scroller), or any other element whose `overflow-y` is `auto` or `scroll`.
- * Several enclosing lists may share one box, which keeps its shadow until the
- * last of them goes. A list with no scrolling ancestor has nothing to shadow,
- * says so in the console and renders without one.
- */
+/** Scrollable list container with [data-scroll-list-fade] edge masks.
+ * `scroll="own"` owns the box; `scroll="enclosing"` marks the nearest scrolling ancestor. */
 export type ScrollListProps = { children?: React.ReactNode } & (
   | {
       scroll: "own"
-      /** `fill` grows into the room it is given; `peek` is capped at about
-       * three and a half rows so the next one peeks; a number of pixels is a
-       * height the caller measured, and undefined until it has. */
+      /** "fill" takes remaining flex height, "peek" caps at ~3.5 rows, or an
+       * explicit measured pixel height (undefined until measured). */
       height: "fill" | "peek" | { px: number | undefined }
       /** `gutter` keeps a stable scrollbar gutter pulled into the space beside
        * the list, so the rows still line up with what is above them. */
@@ -55,10 +31,8 @@ const MORE_ABOVE = "data-more-above"
 const MORE_BELOW = "data-more-below"
 const SCROLLBAR_VAR = "--dux-list-fade-bar"
 
-/** The `peek` height: a cap of three and a half project shortcut rows, and the
- * room the same rows are held while they load. A shortcut row is 2.25rem with a
- * fine pointer and 2.75rem (its 44px floor) on a phone or under a finger;
- * `--rows` is how many rows are coming. */
+/** Caps peek lists at 3.5 shortcut rows (2.25rem fine, 2.75rem coarse/mobile);
+ * `heldForCount` sizes a loading placeholder from the `--rows` CSS variable. */
 export const PEEK = {
   cap: "max-h-[8.75rem] max-md:max-h-[9.625rem] pointer-coarse:max-h-[9.625rem]",
   held: "h-[8.75rem] max-md:h-[9.625rem] pointer-coarse:h-[9.625rem]",
@@ -127,10 +101,6 @@ function OwnBox({
 
 type Scroller = HTMLElement | "own" | null
 
-// The box an enclosed list scrolls in: the nearest ancestor that is one, the
-// way a browser would scroll it. A modal's body is found by its slot rather
-// than its styles, and a modal's scroller is the scroll area around the body
-// when it has one.
 function enclosingScroller(list: HTMLElement): Scroller {
   for (let el = list.parentElement; el !== null; el = el.parentElement) {
     if (el.hasAttribute(OWN_BOX)) return "own"
@@ -179,10 +149,8 @@ function EnclosedList({ children }: { children?: React.ReactNode }) {
     }
   }, [found])
 
-  // Attributes and a custom property and never a class: the box's owner
-  // re-renders its own class names (a modal's body changes them between card
-  // and cover) and would drop one added here, while what it never set is left
-  // alone.
+  // Uses data attributes and a CSS variable rather than classes so ancestor
+  // re-renders (e.g. a modal body updating its className) do not clobber them.
   React.useLayoutEffect(() => {
     if (scroller === null) return
     mark(scroller)
@@ -198,9 +166,8 @@ function EnclosedList({ children }: { children?: React.ReactNode }) {
   return <div ref={setList}>{children}</div>
 }
 
-/** Where a key moves a listbox's current row, or null for a key that does not
- * move it. `at` is -1 while no listed row is current, and the move then starts
- * from the first row. */
+/** Next listbox index for a navigation key, or null if unhandled.
+ * `at === -1` (no active row) starts from the first row. */
 export function scrollListMoveTarget(key: string, at: number, count: number): number | null {
   switch (key) {
     case "ArrowDown":
@@ -216,12 +183,8 @@ export function scrollListMoveTarget(key: string, at: number, count: number): nu
   }
 }
 
-/**
- * A run of rows: their spacing, what a screen reader is told they are, and for
- * a listbox the arrow keys, Home and End. The caller keeps which row is current
- * (`at`) and decides what a move does, selecting and focusing the row it is
- * handed; the rows are children, drawn as the caller draws them.
- */
+/** Row wrapper for spacing, list/listbox semantics, and keyboard navigation
+ * (ArrowUp/Down, Home, End); the caller owns active index `at` and focus. */
 export type ScrollListRowsProps = {
   /** `none`: rows meet; `tight` and `normal`: 2px and 4px between rows. */
   gap: "none" | "tight" | "normal"

@@ -1,6 +1,3 @@
-// The Macros dialog's working copy: every edit, addition, delete and reorder
-// lands here, and only Save sends the list on.
-
 import { macroMatchesSurface, type EditedMacro, type MacrosEdit } from "@/lib/macros"
 import type { MacroSurface, MacroView } from "@/lib/types"
 
@@ -15,8 +12,6 @@ export function seedDraft(edit: MacrosEdit): DraftMacro[] {
   return edit.macros.map((macro, key) => ({ ...macro, key }))
 }
 
-// The editing session as it stands, to save or to set aside: names trimmed,
-// as Save writes them, and the macro with `selectedKey` as the one on screen.
 export function draftToEdit(
   items: DraftMacro[],
   baseline: MacroView[],
@@ -37,8 +32,7 @@ export function draftToEdit(
   }
 }
 
-// Whether this row differs from what is saved: new, or any field changed. A
-// name differing only in surrounding spaces is not a change, since Save trims it.
+// Whitespace-only name edits are ignored because Save trims names.
 export function isModified(item: DraftMacro, baseline: MacroView[]): boolean {
   if (item.origin === null) return true
   const saved = baseline[item.origin]
@@ -50,8 +44,7 @@ export function isModified(item: DraftMacro, baseline: MacroView[]): boolean {
   )
 }
 
-// How many unsaved changes the footer reports: one per new or edited macro,
-// one per deleted macro, and one for the order when saved macros moved.
+// Reordering saved macros counts as a single change regardless of how many moved.
 export function changeCount(items: DraftMacro[], baseline: MacroView[]): number {
   let count = items.filter((item) => isModified(item, baseline)).length
   const kept = items.flatMap((item) => (item.origin === null ? [] : [item.origin]))
@@ -60,7 +53,6 @@ export function changeCount(items: DraftMacro[], baseline: MacroView[]): number 
   return count
 }
 
-// The list Save sends, in draft order, names trimmed.
 export function draftToMacros(items: DraftMacro[]): MacroView[] {
   return items.map(({ name, text, surface }) => ({ name: name.trim(), text, surface }))
 }
@@ -81,8 +73,7 @@ export function removeItem(items: DraftMacro[], key: number): DraftMacro[] {
   return items.filter((item) => item.key !== key)
 }
 
-// Moves the row `activeKey` to where `overKey` is. Returns `items` itself for
-// a drop that moves nothing, so a caller can tell.
+// Returns `items` unchanged by reference when the drop is a no-op.
 export function moveItem(items: DraftMacro[], activeKey: number, overKey: number): DraftMacro[] {
   const from = items.findIndex((item) => item.key === activeKey)
   const to = items.findIndex((item) => item.key === overKey)
@@ -120,8 +111,6 @@ export function addItem(items: DraftMacro[], surface: MacroSurface): DraftMacro[
   return [...items, { name: "", text: "", surface, key: nextKey(items), origin: null }]
 }
 
-// The filter a macro is listed under: Agent and Terminal each include the
-// macros shown on both, as the picker on that kind of pane would list them.
 export function matchesFilter(surface: MacroSurface, filter: MacroFilter): boolean {
   return filter === "all" || macroMatchesSurface(surface, filter)
 }

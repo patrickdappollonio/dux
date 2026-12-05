@@ -13,30 +13,19 @@ import { formatFrontMatterValue, splitFrontMatter } from "@/lib/frontMatter"
 import type { EditorRoot } from "@/lib/editorRoot"
 
 interface MarkdownPreviewProps {
-  // The current editor buffer (so the preview reflects unsaved edits).
   content: string
-  // The session whose worktree backs the relative-image proxy.
   root: EditorRoot
-  // The markdown file's worktree path: relative image `src`s resolve against its
-  // directory. Null when no file is open (relative images then aren't rewritten).
   path: string | null
 }
 
-// Rendered markdown for the editor's preview toggle, lazy-loaded and styled from
-// theme tokens. Previewed markdown is NOT author-trusted and the preview runs in
-// dux's own origin, so embedded HTML is rendered through rehype-raw and then
-// sanitized on GitHub's schema: sanitize must run AFTER raw. rehype-slug gives
-// every heading a GitHub-style id, which sanitize then clobber-prefixes.
+// Untrusted markdown rendered in dux's origin; sanitization runs after raw HTML and heading slugs.
 export default function MarkdownPreview({
   content,
   root,
   path,
 }: MarkdownPreviewProps) {
-  // The preview's own scroll container, which a fragment link scrolls within.
   const scrollerRef = useRef<HTMLDivElement>(null)
 
-  // Rewrite a relative image `src` to the worktree asset proxy, so it resolves
-  // against the markdown file's directory rather than the SPA's URL.
   function transformUrl(url: string, key: string): string {
     if (key === "src" && path !== null) {
       const proxied = markdownAssetUrl(root, path, url)
@@ -45,9 +34,7 @@ export default function MarkdownPreview({
     return defaultUrlTransform(url)
   }
 
-  // Open links in a new tab by delegation rather than a custom `a` renderer: a
-  // click in the preview must never navigate the SPA away. Keyboard activation
-  // arrives here too, since Enter on a focused link dispatches a click.
+  // Delegated click handler catches links in raw HTML too so nothing navigates the SPA.
   function onLinkClick(e: MouseEvent<HTMLDivElement>): void {
     const anchor = (e.target as HTMLElement).closest("a")
     if (!anchor) return
@@ -68,9 +55,7 @@ export default function MarkdownPreview({
     window.open(anchor.href, "_blank", "noopener,noreferrer")
   }
 
-  // Front matter renders as a table above the prose, its values as React text
-  // so they are escaped. `splitFrontMatter` owns the extraction rather than
-  // remark-frontmatter, which would also strip a SECOND `--- … ---` block.
+  // Extracted manually rather than via remark-frontmatter, which also strips later --- blocks.
   const front = splitFrontMatter(content)
   const body = front === null ? content : front.body
 
@@ -112,8 +97,6 @@ export default function MarkdownPreview({
               {front.rows.map((row, index) => (
                 <tr key={`${row.key}-${index}`}>
                   <th scope="row">{row.key}</th>
-                  {/* A long unbroken value (a URL, a hash) must wrap rather
-                      than push the table past its column. */}
                   <td className="break-words whitespace-pre-wrap">
                     {formatFrontMatterValue(row.value)}
                   </td>
@@ -123,8 +106,6 @@ export default function MarkdownPreview({
           </table>
         )}
         {front !== null && front.unreadable !== null && (
-          // The block was stripped from the body, so text this reader produced
-          // no rows for is shown verbatim instead of disappearing.
           <pre>
             <code>{front.unreadable}</code>
           </pre>

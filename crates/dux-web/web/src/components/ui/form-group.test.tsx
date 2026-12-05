@@ -26,7 +26,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-// The ids of what describes `el`, in order, read as the words they point at.
 function descriptions(el: HTMLElement): string[] {
   return (el.getAttribute("aria-describedby") ?? "")
     .split(/\s+/)

@@ -66,7 +66,6 @@ describe("reorderById", () => {
   })
 
   it("keeps unnamed items in their original slots", () => {
-    // Only a and c are named; b is unnamed and keeps its middle slot.
     expect(reorderById(items(["a", "b", "c"]), ["c", "a"])).toEqual(
       items(["c", "b", "a"]),
     )

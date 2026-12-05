@@ -17,14 +17,8 @@ import {
 import { closeProjects, openAddProject, useDux } from "@/lib/store"
 import type { ProjectView, SidebarGroup } from "@/lib/types"
 
-// The Projects list, opened from the app menu: every project and every orphaned
-// group, each with its whole project menu. It is where a project with no agents
-// is managed, which otherwise only the New agent picker could reach.
-//
-// Project dialogs (Delete, Remove, Check out default branch, Change base
-// branch, Project info, Project settings, Worktrees) open OVER the list, so
-// closing one lands back on it; an item that takes the user somewhere else (a
-// new agent, a new terminal) closes the list first, through `onLeave`.
+// Manageable list of all projects and orphaned groups; project dialogs open
+// over this list, while actions that navigate away close it via `onLeave`.
 export function ProjectsDialog() {
   const { projectsDialogOpen } = useDux()
   const life = useModalLifetime(projectsDialogOpen)
@@ -34,8 +28,6 @@ export function ProjectsDialog() {
   ) : null
 }
 
-// A row of the list before it is drawn: a live project, or an orphaned group
-// (agents whose project record is gone), which offers only Remove project….
 type Entry =
   | { id: string; kind: "project"; project: ProjectView }
   | { id: string; kind: "orphan"; group: SidebarGroup }
@@ -57,10 +49,7 @@ function ProjectsBody({ open, onClosed }: { open: boolean; onClosed: () => void 
     return [...projects, ...orphans]
   }, [spine])
 
-  // The recency order is snapshotted at open, the way the New agent picker's
-  // is, so a spine update cannot slide a row out from under the pointer; the
-  // rows themselves stay live, so a removed project disappears. Orphans have no
-  // instant of their own and follow the projects.
+  // Snapshot row order on open so live updates do not shift rows under the pointer.
   const [frozenIds] = useState(() => [
     ...orderProjectsByRecency(spine?.projects ?? [], sessions).map(
       (project) => project.id,
@@ -94,8 +83,6 @@ function ProjectsBody({ open, onClosed }: { open: boolean; onClosed: () => void 
       label,
       detail: (
         <DetailLine>
-          {/* The folder's tail is what tells two projects apart, so the path
-              gives way at its start and the hover says all of it. */}
           <StartTruncatedText text={project.path} className="font-mono" tooltip />
           {project.path_missing ? <Warning>{PROJECT_FOLDER_MISSING}</Warning> : null}
           <span className="flex shrink-0 items-center gap-1">

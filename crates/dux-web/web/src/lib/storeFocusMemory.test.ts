@@ -12,7 +12,7 @@ import type { Spine } from "./workspaceApi"
 // Per-agent "remember last-focused tab": `selectSession` restores an agent's
 // remembered tab (SessionView.last_focused_tab) by routing through `selectTab`
 // when the remembered tab is still a live extra tab, and `selectTab` persists
-// every explicit switch via `PUT .../focused-tab` (fire-and-forget, J3/J4).
+// every explicit switch via `PUT .../focused-tab` (fire-and-forget).
 // An explicit boot deep-link (#/agent/<id>/tab/<other>) still wins over the
 // remembered tab; `restoreDeepLink` is untouched by this feature.
 
@@ -231,9 +231,6 @@ describe("selectSession restores the remembered tab", () => {
   })
 
   it("an explicit boot deep-link still wins over the remembered tab", async () => {
-    // The session remembers t2, but the boot URL explicitly deep-links to a
-    // DIFFERENT tab (t3): the deep link must win (restoreDeepLink runs first
-    // and is untouched by the focus-memory feature).
     const mod = await loadStore("#/agent/s1/tab/t3", [
       {
         id: "s1",

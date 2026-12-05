@@ -822,6 +822,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&EventReaction::SettingsChanged);
         if self.background_server_is_serving() {
             self.ask_companion_for_tailscale_mode(mode);
             return;
@@ -1940,6 +1941,186 @@ pub(crate) mod tests {
                 .reactions
                 .contains(&"SettingsChanged".to_string()),
             "the browsers must be told to refetch their bootstrap document"
+        );
+    }
+
+    /// Every preference toggle and sort change that rides the browsers'
+    /// bootstrap document tells connected browsers at once.
+    #[test]
+    fn every_browser_visible_config_toggle_and_sort_here_tells_the_browsers() {
+        for command in [
+            "toggle-remove-git-pane",
+            "toggle-always-show-tabs",
+            "toggle-nerd-font-icons",
+            "toggle-tab-to-agent",
+            "toggle-randomized-pet-name-default",
+            "toggle-pr-banner-position",
+            "sort-agents",
+        ] {
+            let mut app = test_app(default_bindings());
+            let (companion, recorded) = FakeCompanion::serving();
+            app.companion = Some(companion);
+
+            app.execute_command(command)
+                .unwrap_or_else(|err| panic!("{command}: {err:#}"));
+
+            let reactions = recorded.lock().expect("not poisoned").reactions.clone();
+            assert!(
+                reactions.contains(&"SettingsChanged".to_string()),
+                "{command}: expected SettingsChanged for browsers, got {reactions:?}"
+            );
+        }
+    }
+
+    /// Tailscale mode, macro edits/deletions and global environment saves all
+    /// ride the browsers' bootstrap document, so changing any of them here
+    /// tells connected browsers; a rolled-back global env save does not.
+    #[test]
+    fn changing_tailscale_macros_and_global_env_here_tells_the_browsers() {
+        // Tailscale mode.
+        let mut app = test_app(default_bindings());
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+        app.save_and_apply_tailscale_mode(dux_core::config::TailscaleMode::No);
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "tailscale mode change must tell the browsers"
+        );
+
+        // Macro save and delete.
+        let mut app = test_app(default_bindings());
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+        app.open_edit_macros();
+        if let PromptState::EditMacros { editing, .. } = &mut app.prompt {
+            *editing = Some(crate::app::MacroEditState {
+                id: None,
+                name_input: crate::app::text_input::TextInput::with_text("greet".to_string()),
+                text_input: crate::app::text_input::TextInput::with_text("hello".to_string()),
+                surface: crate::config::MacroSurface::Both,
+                focus: crate::app::MacroEditFocus::Save,
+            });
+        }
+        app.save_macro_edit();
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "saving a macro must tell the browsers"
+        );
+
+        recorded.lock().expect("not poisoned").reactions.clear();
+        if let PromptState::EditMacros { pending_delete, .. } = &mut app.prompt {
+            *pending_delete = Some(crate::app::PendingMacroDelete {
+                name: "greet".to_string(),
+                focus: crate::app::ConfirmFocus::Confirm,
+            });
+        }
+        app.resolve_confirm_delete_macro(crate::app::ConfirmAnswer::Confirm);
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "deleting a macro must tell the browsers"
+        );
+
+        // Global env save.
+        let mut app = test_app(default_bindings());
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+        app.open_configure_global_env();
+        if let PromptState::ConfigureGlobalEnv { input, .. } = &mut app.prompt {
+            input.set_text("FOO=bar".to_string());
+        }
+        app.apply_configure_global_env().expect("save global env");
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "saving global env must tell the browsers"
+        );
+
+        // A failed global env save rolls back memory, so nothing changed for browsers.
+        recorded.lock().expect("not poisoned").reactions.clear();
+        app.engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer(
+            &app.engine.paths.config_path,
+        );
+        app.open_configure_global_env();
+        if let PromptState::ConfigureGlobalEnv { input, .. } = &mut app.prompt {
+            input.set_text("BAZ=qux".to_string());
+        }
+        app.apply_configure_global_env().expect("failed global env");
+        assert!(
+            !recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "a rolled-back global env save must not tell browsers settings changed"
+        );
+    }
+
+    /// Reordering the agent list switches `ui.agent_sort` to manual, so the
+    /// first reorder from a computed sort tells browsers to refetch bootstrap;
+    /// a second reorder once already manual does not emit a redundant notice.
+    #[test]
+    fn reordering_the_list_onto_manual_sort_here_tells_the_browsers() {
+        let mut app = test_app(default_bindings());
+        let first_id = app.engine.sessions[0].id.clone();
+        let mut second = app.engine.sessions[0].clone();
+        second.id = "s2".to_string();
+        second.slot_tab_id = "s2".to_string();
+        second
+            .workspace
+            .as_managed_mut()
+            .expect("managed")
+            .branch_name = "feat/two".to_string();
+        app.engine.session_store.create_session(&second).unwrap();
+        app.engine.sessions.push(second);
+        app.engine.config.ui.agent_sort = "name".to_string();
+        app.rebuild_left_items();
+
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+        let baseline = vec![
+            crate::app::LeftRow::Agent(first_id.clone()),
+            crate::app::LeftRow::Agent("s2".to_string()),
+        ];
+        let swapped = vec![
+            crate::app::LeftRow::Agent("s2".to_string()),
+            crate::app::LeftRow::Agent(first_id),
+        ];
+
+        app.apply_list_order(&baseline, &swapped, &swapped[0]);
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "flipping sort to manual must tell browsers to refetch bootstrap"
+        );
+
+        recorded.lock().expect("not poisoned").reactions.clear();
+        app.apply_list_order(&swapped, &baseline, &baseline[0]);
+        assert!(
+            !recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "reordering while already on manual sort changes no config setting"
         );
     }
 

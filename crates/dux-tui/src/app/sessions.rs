@@ -2205,7 +2205,7 @@ impl App {
             return Ok(());
         }
 
-        let options = self.change_agent_provider_options(&session);
+        let options = self.change_agent_provider_options(&session, &session.provider);
 
         // Single-provider skip (judgment call, documented in the doc comment
         // above): with exactly one configured provider a radio list is pure
@@ -3348,9 +3348,25 @@ impl App {
         None
     }
 
+    fn configured_tab_provider<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        tab_id: &TabIdRef,
+    ) -> &'a ProviderKind {
+        if self.engine.is_slot_tab(session, tab_id) {
+            return &session.provider;
+        }
+        self.engine
+            .agent_tabs
+            .get(tab_id)
+            .filter(|tab| tab.session_id == session.id)
+            .map_or(&session.provider, |tab| &tab.provider)
+    }
+
     fn change_agent_provider_options(
         &self,
         session: &AgentSession,
+        current: &ProviderKind,
     ) -> Vec<ChangeAgentProviderOption> {
         self.engine
             .config
@@ -3363,7 +3379,7 @@ impl App {
                 let supports_resume = cfg.supports_session_resume();
                 let resume_available = supports_resume && session.has_started_provider(&provider);
                 ChangeAgentProviderOption {
-                    is_current: provider == session.provider,
+                    is_current: provider == *current,
                     provider,
                     supports_resume,
                     resume_available,
@@ -3384,12 +3400,14 @@ impl App {
         self.input_target = InputTarget::None;
         self.fullscreen_overlay = FullscreenOverlay::None;
         let tab_id = self.focused_tab_id(&session.id);
+        let current = self.configured_tab_provider(&session, TabIdRef::new(&tab_id));
+        let options = self.change_agent_provider_options(&session, current);
         self.prompt = PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
             session_id: session.id.clone(),
             tab_id,
             session_label: session.display_label(),
             worktree_path: session.directory().to_string(),
-            options: self.change_agent_provider_options(&session),
+            options,
             selected: 0,
             mode: ChangeAgentProviderMode::Retarget,
         });
@@ -4044,6 +4062,12 @@ impl App {
         // (success or rollback error); surface that and do NOT set a trailing Busy,
         // which would never clear (the work already completed).
         let reaction = self.engine.apply(Command::PersistGlobalEnv { env })?;
+        if matches!(
+            &reaction,
+            dux_core::engine::EventReaction::Status(status) if status.tone == StatusTone::Info
+        ) {
+            self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
+        }
         self.apply_reaction(reaction);
         Ok(())
     }
@@ -13386,6 +13410,109 @@ mod tests {
 
         assert_eq!(app.engine.sessions[1].status, SessionStatus::Detached);
         assert_resting_on_the_tips_screen(&mut app);
+    }
+
+    fn open_provider_picker_and_read_marks(app: &mut App, expected_tab_id: &str) -> Vec<String> {
+        app.open_change_agent_provider_prompt();
+        match &app.prompt {
+            PromptState::ChangeAgentProvider(prompt) => {
+                assert_eq!(prompt.tab_id, expected_tab_id);
+                prompt
+                    .options
+                    .iter()
+                    .filter(|o| o.is_current)
+                    .map(|o| o.provider.as_str().to_string())
+                    .collect()
+            }
+            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
+        }
+    }
+
+    fn select_provider_in_open_picker(app: &mut App, provider: &str) {
+        match &mut app.prompt {
+            PromptState::ChangeAgentProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|o| o.provider.as_str() == provider)
+                    .expect("provider option");
+            }
+            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
+        }
+        app.apply_change_agent_provider();
+    }
+
+    #[test]
+    fn change_agent_provider_picker_marks_and_retargets_extra_tab_against_its_own_provider() {
+        let mut app =
+            test_app_with_sessions(vec![make_session("s1", "claude", "/tmp/w1")], Vec::new());
+        let session = app.engine.sessions[0].clone();
+        app.engine
+            .session_store
+            .create_session(&session)
+            .expect("persist session");
+        seed_tab(&mut app, "t1", "s1", "codex", 1);
+        let tab = app
+            .engine
+            .agent_tabs
+            .get(TabIdRef::new("t1"))
+            .expect("seeded extra tab")
+            .clone();
+        app.engine
+            .session_store
+            .insert_agent_tab(&tab)
+            .expect("persist extra tab");
+        app.rebuild_left_items();
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(0)))
+            .expect("select s1");
+
+        app.set_focused_tab("s1", "s1-slot");
+        assert_eq!(
+            open_provider_picker_and_read_marks(&mut app, "s1-slot"),
+            vec!["claude"]
+        );
+
+        app.set_focused_tab("s1", "t1");
+        assert_eq!(
+            open_provider_picker_and_read_marks(&mut app, "t1"),
+            vec!["codex"],
+            "extra tab picker must mark the extra tab's provider as current"
+        );
+        select_provider_in_open_picker(&mut app, "codex");
+        assert!(
+            app.status.text().contains("already uses codex"),
+            "confirming extra tab's current provider must refuse: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            app.engine.agent_tabs[TabIdRef::new("t1")].provider.as_str(),
+            "codex"
+        );
+
+        app.open_change_agent_provider_prompt();
+        select_provider_in_open_picker(&mut app, "claude");
+        assert!(
+            app.status.text().contains("will use claude next launch"),
+            "switching extra tab to first tab's provider must succeed: {}",
+            app.status.text()
+        );
+        assert_eq!(
+            app.engine.agent_tabs[TabIdRef::new("t1")].provider.as_str(),
+            "claude"
+        );
+        let persisted_tabs = app
+            .engine
+            .session_store
+            .load_extra_agent_tabs()
+            .expect("load extra tabs");
+        let persisted_t1 = persisted_tabs
+            .iter()
+            .find(|t| t.id == "t1")
+            .expect("persisted t1");
+        assert_eq!(persisted_t1.provider.as_str(), "claude");
     }
 
     /// Killing the agent under the cursor from the running-processes list sends

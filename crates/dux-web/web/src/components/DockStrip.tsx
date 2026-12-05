@@ -28,14 +28,7 @@ import type { RowBlock } from "@/lib/paneCover"
 import { terminalTitle } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
 
-// An agent's terminal dock strip: one pill per terminal of the agent, in the
-// dock's order, the same pills the provider tab strip draws. A pill's glyph
-// pulses and bounces while its terminal runs, a click brings that terminal to
-// the front, a drag along the strip reorders the dock, and its ⋯ holds that
-// terminal's own actions. The + opens another terminal, and on a computer the
-// strip's right end carries the layout controls; a phone shows one part at a
-// time and has none. While this device does not drive the agent, the +, the
-// reorder and every pill's actions are disabled, as on the agent's tab strip.
+// An agent's sortable terminal dock strip with per-terminal actions and desktop layout controls.
 export function DockStrip({
   sessionId,
   terminals,
@@ -127,9 +120,8 @@ function DockControls({
           <Plus className="size-4" />
         </TabStripButton>
       </ExplainedWhenDisabled>
-      {/* The layout controls sit at the strip's far end, apart from the + by
-          the free space between, so a press meant for one cannot land on the
-          other. On a tablet 16px between them keeps their tap areas apart. */}
+      {/* Pushed to the far end away from +; 16px tablet gap keeps layout
+          controls' 40px tap areas from overlapping. */}
       {layout !== undefined && onLayoutAction !== undefined ? (
         <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 md:pointer-coarse:gap-4">
           {layoutControls(layout).map((control) => (

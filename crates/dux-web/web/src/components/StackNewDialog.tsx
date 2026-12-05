@@ -22,19 +22,12 @@ import { addTab, createTerminal, useDux } from "@/lib/store"
 import { cn } from "@/lib/utils"
 import type { SessionView } from "@/lib/types"
 
-// The desktop pane header's New tab…: the first of the pane's controls, in the
-// outline family and at the height token Theater and Macros share, on an agent's
-// pane only, since a project or standalone terminal has no agent to add to. It
-// asks what to add rather than adding a tab outright, because a terminal in the
-// dock is the other half of the same question. When the header folds it into
-// the pane's menu, that row opens the same dialog. While this device does not
-// drive the agent it is disabled with the reason, as Macros… beside it is.
+// Desktop pane-header trigger for StackNewDialog; disabled while another device drives the row.
 export function NewTabButton({ session }: { session: SessionView }) {
   const [adding, setAdding] = useState(false)
   const block = useAgentChangeBlock(session)
   const device = useRowDriverLabel({ sessionId: session.id })
-  // Mounted whatever the button shows, so the dialog hears the block arrive
-  // while it is open and closes for good.
+  // Kept mounted while disabled so an open dialog closes if ownership changes.
   const dialog = (
     <StackNewDialog session={session} open={adding} onClose={() => setAdding(false)} />
   )
@@ -57,9 +50,7 @@ export function NewTabButton({ session }: { session: SessionView }) {
   )
 }
 
-// What New tab… asks: another of this agent's tabs, on its default provider,
-// or another terminal in its dock. It runs exactly what the agent's own menu
-// runs, and another provider stays in that menu's New agent tab….
+// Picker to add a default-provider agent tab or a dock terminal to an agent.
 export function StackNewDialog({
   session,
   open,
@@ -70,8 +61,7 @@ export function StackNewDialog({
   onClose: () => void
 }) {
   const { spine, bootstrap, createTabInFlight } = useDux()
-  // The header's controls stay as they are while this is open and until its
-  // close has finished, so it is never taken from under a person.
+  // Holds header folding until close finishes so the trigger does not vanish mid-flow.
   const settleFold = useFoldHold(open)
   // The take-over card coming up closes the dialog for good; a device still
   // waiting to hear who drives keeps it open with its rows disabled.
@@ -150,8 +140,6 @@ function NewRow({
       type="button"
       disabled={disabled}
       onClick={onActivate}
-      // The rows sit 2px apart with nothing else between them, and each is at
-      // least 56px tall, well over the touch floor.
       className={cn(
         "flex min-h-14 w-full items-center gap-3 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
         FOCUS_RING,

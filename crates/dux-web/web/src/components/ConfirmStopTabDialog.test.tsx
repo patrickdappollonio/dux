@@ -5,8 +5,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView } from "@/lib/types"
 
-// Override `useDux` so the dialog reads our seeded spine and stop target, and
-// spy the two store calls the dialog makes; the other real exports stay.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()

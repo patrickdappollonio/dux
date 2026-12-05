@@ -21,23 +21,19 @@ export function dragCarriesFiles(
 export type SavedFile = {
   requestedName: string
   savedName: string
-  /// The absolute path, which is what the user needs when the path was not sent.
+  // Absolute path, shown when the path was not sent.
   path: string
-  /// The folder, already shortened with `~` by the server (which is the machine
-  /// whose home directory it is).
+  // Server-shortened with `~` relative to the host's home directory.
   folderLabel: string
 }
 
-/// What became of one dropped file. The toast reads these in the order the files
-/// were dropped, which is also the order their paths are sent.
+// Outcome per dropped file, kept in drop/send order.
 export type DropOutcome =
-  /// Saved, and the path was written to an open socket we own. Nothing
-  /// acknowledges a PTY write, so this means sent, never that it arrived.
+  // Saved and written to an owned socket (PTY writes are unacknowledged).
   | ({ kind: "sent" } & SavedFile)
-  /// Saved, but the path was not sent: we do not hold input, or the socket was
-  /// closed. Carries the full path so the user can reach the file by hand.
+  // Saved, but not sent (no input ownership or closed socket); path shown to user.
   | ({ kind: "saved-not-sent"; reason: string } & SavedFile)
-  /// Never saved. The reason is the server's own words, not a generic one.
+  // Not saved; `reason` is the server's own words.
   | { kind: "refused"; requestedName: string; reason: string }
 
 /// Why the files after one refused because another device drives the row were
@@ -48,9 +44,7 @@ export const NOT_SENT_SAME_REASON = "not sent, for the same reason"
 /// sentence so "try ... again" cannot be assembled out of two unrelated ones.
 const ADVISES_RETRY = /\btry\b[^.!?]*\bagain\b/i
 
-/// Why an upload was refused, in words the user can act on, from the HTTP status
-/// and whatever the server said. The server's own words win where it has any;
-/// this only adds what they do not already say.
+// Formats an upload refusal, preserving the server's message and adding retry guidance on 503.
 export function dropRefusalReason(status: number, detail: string): string {
   const said = detail.trim()
   // 0 is the transport failure `uploadDroppedFile` reports when `fetch` rejected.
@@ -58,14 +52,12 @@ export function dropRefusalReason(status: number, detail: string): string {
     return said || "the server could not be reached"
   }
   if (status === 503) {
-    // The server-side wait is bounded, so this means no upload slot came free.
     if (!said) {
       return "the server was busy with other uploads, so it was not saved; try the drop again in a moment"
     }
     // dux's own 503 body already advises a retry; the tail would say it twice.
     if (ADVISES_RETRY.test(said)) return asClause(said)
-    // A finished sentence cannot take a comma-spliced clause, so the tail becomes
-    // its own sentence and only a fragment gets the comma.
+    // Complete sentences take a new sentence instead of a comma-spliced clause.
     if (/[.!?]$/.test(said)) {
       return `${said} It was not saved; try the drop again in a moment`
     }
@@ -74,51 +66,38 @@ export function dropRefusalReason(status: number, detail: string): string {
   return said || `the server refused the upload (${status})`
 }
 
-/// How the destination is described, which is a property of the whole drop
-/// rather than of one file.
 export type DropContext = {
-  /// Only for the wording. Both kinds report the real folder the server sent for
-  /// each saved file; the kind decides the fallback name when the server sent
-  /// none, and whether several folders in one drop are explained.
+  // Controls fallback folder wording and whether multi-folder scatter is explained.
   kind: "agent" | "terminal"
-  /// Which verb the report uses. `"sent"` (the default) means written to the
-  /// PTY; `"draft"` means spliced into the compose bar, where nothing has gone
-  /// to the agent yet.
+  // "sent" (default) = written to PTY; "draft" = inserted into compose bar.
   delivery?: "sent" | "draft"
   /// Set only when the batch is one long text paste dux turned into a document,
   /// and then it is that paste's character count, which leads the report.
   pastedTextChars?: number
 }
 
-/// "sent its path" / "added its path to your message", for one file.
 function deliveredOne(ctx: DropContext): string {
   return ctx.delivery === "draft"
     ? "added its path to your message"
     : "sent its path"
 }
 
-/// The same, for several.
 function deliveredMany(ctx: DropContext): string {
   return ctx.delivery === "draft"
     ? "added their paths to your message"
     : "sent their paths"
 }
 
-/// The negative form, used by the stranded-file rung.
 function notDelivered(ctx: DropContext): string {
   return ctx.delivery === "draft" ? "not added" : "not sent"
 }
 
 export type DropToast = {
   tone: "success" | "warning" | "error"
-  /// The sentence with every file name, path and folder marked as a name, which
-  /// is what the toast draws.
+  // Chip-marked sentence rendered by the toast.
   prose: Prose
-  /// The same sentence spelled as plain text.
   message: string
-  /// Whether this report waits for the user instead of for a clock. The bar is
-  /// deliberately high (see `NotifyOptions.sticky` in `lib/notify.ts`): recovery
-  /// happens outside the toast, or something may have been lost.
+  // True only when recovery requires acting outside the toast or data could be lost.
   sticky: boolean
 }
 
@@ -137,48 +116,32 @@ const DRAG_DROP_PASTE_FORMS: readonly DragDropPasteForm[] = [
   "backslash_escaped",
 ]
 
-/// One pane's paste inputs, mirroring `dux_core::viewmodel::DropPasteView` field
-/// names. The two resolve together, never separately: they answer the same
-/// question, which CLI is on the other end of this paste.
+// Mirrors `dux_core::viewmodel::DropPasteView`; resolved together per CLI.
 export type DropPasteProfile = {
-  /// One of the `DragDropPasteForm` names, normalized server-side. Typed as a
-  /// plain string because it arrives off the wire, and validated on use.
+  // `DragDropPasteForm` name from the wire; validated on use.
   form: string
-  /// The file name of the command being run, not the provider's block name: a
-  /// provider's name is free text, so `[providers.codex] command =
-  /// "something-else"` is not Codex.
+  // Executable basename, not provider block name (which is user-chosen free text).
   command_name: string
 }
 
-/// `bootstrap.provider_drop_paste`, keyed by provider name: what config says now,
-/// `undefined` on an older server. The fallback for a pane with no live process,
-/// refreshed by `config.changed`, the event that can change it.
+// `bootstrap.provider_drop_paste` by provider name; fallback when no process is live.
 export type ConfiguredDropPaste = Record<string, DropPasteProfile> | undefined
 
-/// What a drop is landing on. An agent tab has a launched profile (`undefined`
-/// when nothing is live) and a configured fallback; a terminal has neither.
 export type DropPasteTarget =
   | {
       kind: "agent"
-      /// `AgentTabView.drop_paste`: what this tab's live process launched with,
-      /// or null/undefined when nothing is live.
+      // `AgentTabView.drop_paste` from the live process, or null/undefined if dormant.
       launched: DropPasteProfile | null | undefined
-      /// The tab's effective provider name, used only to look up the configured
-      /// fallback when nothing is live.
+      // Effective provider name, used only to look up config when dormant.
       provider: string | undefined
     }
   | { kind: "terminal" }
 
-/// The form a plain terminal always gets, whatever the provider settings say.
-/// dux permits `$`, a backtick, a space, a semicolon, a quote and parentheses in
-/// a path, and a shell would split or expand a bare one; inside POSIX single
-/// quotes nothing is special. A non-POSIX `[terminal] command` (PowerShell, fish)
-/// gets no form of its own until someone has measured one.
+// Plain terminals always single-quote so shells do not split or expand `$`, backticks,
+// spaces, or metacharacters; non-POSIX shells are not yet measured separately.
 export const TERMINAL_PASTE_FORM: DragDropPasteForm = "single_quoted"
 
-/// The one profile that applies to a pane, or `undefined` when nothing names it.
-/// The tab's launched profile wins over config, so a config edit takes effect at
-/// that tab's next launch. A terminal has neither; see `TERMINAL_PASTE_FORM`.
+// Launched profile wins over config so config edits apply on the tab's next launch.
 export function dropPasteProfileFor(
   configured: ConfiguredDropPaste,
   target: DropPasteTarget,
@@ -189,9 +152,7 @@ export function dropPasteProfileFor(
   return configured?.[target.provider]
 }
 
-/// Which form the pane being dropped on needs. A terminal is decided first; an
-/// unnamed provider, an older server or a form name this client does not know
-/// falls back to `bare` rather than being trusted into somebody's prompt.
+// Unknown or absent forms fall back to `bare` rather than passing unvalidated strings.
 export function dragDropPasteFormFor(
   configured: ConfiguredDropPaste,
   target: DropPasteTarget,
@@ -201,16 +162,8 @@ export function dragDropPasteFormFor(
   return DRAG_DROP_PASTE_FORMS.find((f) => f === name) ?? "bare"
 }
 
-/// How many characters of pasted text a CLI still reads as a possible file path,
-/// keyed by the command's file name: Codex's composer files a paste over its own
-/// 1000 character threshold away as large content before it looks for a path.
-///
-/// Keyed by the command, not by form (which a terminal shares without sharing
-/// the limit) and not by provider name (free text that need not match its
-/// command). The server publishes the command's file name, so a full path
-/// resolves like a bare one. A command absent from this table has no limit, and
-/// this is a measurement of a third-party CLI rather than a setting: add an
-/// entry only once someone has measured it.
+// Max pasted chars a CLI still treats as a file path, keyed by command basename
+// (Codex files pastes >1000 chars as large content before checking for paths).
 const COMMAND_ATTACHMENT_CHAR_LIMITS: Record<string, number> = {
   codex: 1000,
 }
@@ -226,16 +179,12 @@ export function attachmentCharLimitFor(
   return COMMAND_ATTACHMENT_CHAR_LIMITS[command] ?? null
 }
 
-/// What a pane needs to turn one saved file into one paste. The two are resolved
-/// together and never derived from each other; see `DropPasteProfile`.
 export type DropPastePlan = {
   form: DragDropPasteForm
   /// `null` means unlimited, not "zero".
   charLimit: number | null
 }
 
-/// Resolve both halves for one drop target, from the one profile that applies to
-/// it, so they can never come from two different CLIs.
 export function dragDropPasteFor(
   configured: ConfiguredDropPaste,
   target: DropPasteTarget,
@@ -246,21 +195,15 @@ export function dragDropPasteFor(
   }
 }
 
-/// Whether this payload is too long for the receiving CLI to read as a file path.
-/// Takes the whole payload, since the quoting and trailing space are pasted too,
-/// and counts characters rather than UTF-16 units, because that is what the CLI
-/// counts. A `null` limit refuses nothing.
+// Checks the full pasted payload (quoting and trailing space included) in code
+// points rather than UTF-16 units, matching what the CLI counts.
 export function pasteExceedsAttachmentLimit(
   payload: string,
   limit: number | null,
 ): boolean {
-  // Strictly greater: a payload of exactly the limit still gets looked at.
   return limit !== null && [...payload].length > limit
 }
 
-/// Why a saved file's path was held back, in the words the stranded-file toast
-/// shows after "the path was not sent: ". That toast still reports the path in
-/// full, which is how the user hands it to the agent themselves.
 export function tooLongToAttachReason(limit: number): string {
   return (
     `the path is longer than this agent reads as a file path ` +
@@ -269,36 +212,20 @@ export function tooLongToAttachReason(limit: number): string {
   )
 }
 
-/// The characters `backslashEscaped` protects: whitespace, the quoting and
-/// expansion characters, the shell's operators, and the glob characters. ASCII
-/// only on purpose: escaping every CJK codepoint would make the prompt
-/// unreadable for the users most likely to have one, for no lexical gain.
+// ASCII-only: escaping non-ASCII codepoints adds noise for no shell-lexing gain.
 const SHELL_SIGNIFICANT = /[\s"#$&'()*;<>?[\\\]`{|}~]/g
 
-/// Wrap in double quotes, escaping all four characters a double-quoted string
-/// gives meaning to: `"`, `\`, `$` and a backtick. Shell lexing removes the
-/// backslash again, so escaping all four is lossless and stays safe if the paste
-/// ever reaches something that evaluates what it reads rather than lexing it.
+// Escapes `, $, ", and \ so double-quoted paths stay lossless under shell lexing and eval.
 function doubleQuoted(path: string): string {
   return `"${path.replaceAll(/[\\"$`]/g, (c) => `\\${c}`)}"`
 }
 
-/// No quotes; escape each shell-significant character on its own.
 function backslashEscaped(path: string): string {
   return path.replace(SHELL_SIGNIFICANT, (c) => `\\${c}`)
 }
 
-/// What to paste for one saved file: the path in the given form, one trailing
-/// space, and no newline, which would submit a half-written prompt. One file per
-/// paste, because these CLIs attach only when the whole paste is that one path.
-///
-/// The measured per-CLI table is on `dux_core::config::WebDragDropPaste`. Claude
-/// Code and OpenCode read the whole string, so `bare` is right, and single
-/// quoting breaks Claude Code on a path holding an apostrophe; Codex lexes with
-/// POSIX rules and accepts one token only, so it needs `single_quoted`. Known
-/// limitations: a path containing a backslash is mangled by Claude Code and
-/// OpenCode in every form, and OpenCode strips quotes off both ends rather than
-/// one matching pair. Length is answered by `pasteExceedsAttachmentLimit`.
+// Formats one path with a trailing space and no newline (which would submit the
+// prompt); see `dux_core::config::WebDragDropPaste` for the per-CLI behaviour table.
 export function pastePayload(path: string, form: DragDropPasteForm): string {
   switch (form) {
     case "single_quoted":
@@ -312,18 +239,14 @@ export function pastePayload(path: string, form: DragDropPasteForm): string {
   }
 }
 
-/// Every distinct folder the saved files landed in, in the order they were hit.
 function foldersOf(saved: SavedFile[]): string[] {
   return [...new Set(saved.map((s) => s.folderLabel).filter(Boolean))]
 }
 
-/// One phrase for where the drop went, or empty when the files landed in more
-/// than one folder and no single phrase is true. Callers then use
-/// `folderBreakdown`.
+// Single destination phrase, or empty when files scattered across folders.
 function folderPhrase(saved: SavedFile[], ctx: DropContext): Prose {
   const folders = foldersOf(saved)
   if (folders.length === 1) return [chip(folders[0])]
-  // An empty label from the server still needs something true to say.
   if (folders.length === 0) {
     return ctx.kind === "agent"
       ? ["the agent's upload folder"]
@@ -332,8 +255,6 @@ function folderPhrase(saved: SavedFile[], ctx: DropContext): Prose {
   return []
 }
 
-/// The per-folder listing used when one phrase cannot cover the drop, grouped by
-/// folder so three files in two folders read as two clauses instead of three.
 function folderBreakdown(saved: SavedFile[], ctx: DropContext): Prose {
   if (folderPhrase(saved, ctx).length > 0) return []
   const order: string[] = []
@@ -363,16 +284,12 @@ function folderBreakdown(saved: SavedFile[], ctx: DropContext): Prose {
   return prose` ${why} did not all land together: ${joinProse(clauses, ", ")}.`
 }
 
-/// `to <somewhere>` when one phrase covers the drop, and nothing when it does
-/// not, because `folderBreakdown` then says it properly.
 function toPhrase(saved: SavedFile[], ctx: DropContext): Prose {
   const where = folderPhrase(saved, ctx)
   return where.length === 0 ? [] : prose` to ${where}`
 }
 
-/// The stranded files that share a reason, grouped, in the order the reasons
-/// were first hit. Uploads are sequential, so one drop can genuinely strand
-/// files for two different reasons and neither may be dropped.
+// Groups stranded files by reason in first-seen order (sequential uploads can hit distinct causes).
 function strandedByReason(
   notSent: (SavedFile & { reason: string })[],
 ): { reason: string; files: SavedFile[] }[] {
@@ -385,8 +302,6 @@ function strandedByReason(
   return groups
 }
 
-/// Stranded files named with their full paths, since the user has to find them
-/// by hand. Capped, with the remainder counted rather than dropped silently.
 function strandedList(files: SavedFile[]): Prose {
   const named = joinProse(
     files
@@ -399,17 +314,14 @@ function strandedList(files: SavedFile[]): Prose {
     : named
 }
 
-/// End a sentence with exactly one terminator. A server's reason is already a
-/// whole sentence and a reason dux writes itself is not, and both go through the
-/// same templates.
+// Server reasons are full sentences while dux's own are fragments; normalize to one terminator.
 export function endSentence(text: string): string {
   const trimmed = text.trimEnd()
   if (trimmed === "") return trimmed
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
 
-/// Drop a trailing terminator from a reason that is about to be embedded inside
-/// a clause or a pair of parentheses, where a full stop would land mid-sentence.
+// Strips trailing periods before embedding a reason inside a clause or parentheses.
 export function asClause(text: string): string {
   return text.trimEnd().replace(/\.+$/, "")
 }
@@ -426,18 +338,13 @@ function reasonList(items: { requestedName: string; reason: string }[]): Prose {
   )
 }
 
-/// The renamed-file note, applied to every saved file at every rung: a file that
-/// was renamed and whose path never went out is one the user must find by hand
-/// under a name they were never told.
 function renameNote(saved: SavedFile[], ctx: DropContext): Prose {
   const renamed = saved.filter((s) => s.requestedName !== s.savedName)
   if (renamed.length === 0) return []
-  // Named, never counted: a count does not say what the file is now called.
   if (renamed.length > MAX_NAMED_FILES) {
     const where = folderPhrase(renamed, ctx)
     const listedIn: Prose = where.length === 0 ? ["the folders above"] : where
-    // Not "already existed": an agent's upload folder renames to clean a name
-    // up as well as to step around a clash.
+    // Avoids "already existed": upload folders also rename to sanitize filenames.
     return prose` ${renamed.length} were saved under different names, which are listed in ${listedIn}.`
   }
   const pairs = joinProse(
@@ -447,7 +354,6 @@ function renameNote(saved: SavedFile[], ctx: DropContext): Prose {
   return prose` ${pairs}.`
 }
 
-/// A rung's report: the sentence, and its plain spelling beside it.
 function dropToast(
   tone: DropToast["tone"],
   sticky: boolean,
@@ -456,16 +362,7 @@ function dropToast(
   return { tone, sticky, prose: sentence, message: proseText(sentence) }
 }
 
-/// The one toast for a whole drop, so a handful of files cannot bury the screen.
-/// The rung is the first that applies, so a bad outcome is never reported good:
-///
-///   1. nothing saved               -> error
-///   2. anything saved but not sent -> warning, naming those files' full paths
-///   3. anything refused            -> warning
-///   4. otherwise                   -> success
-///
-/// Every rung with a saved file also says what a renamed file is now called, and
-/// which folder each file went to when they did not all go to the same one.
+// One toast per drop, picking the worst rung so failures are never reported as success.
 export function dropToastFor(
   outcomes: DropOutcome[],
   ctx: DropContext,
@@ -477,17 +374,12 @@ export function dropToastFor(
   )
   return dropToast(
     report.tone,
-    // Sticky: dux cancelled the paste, so a text paste that saved nothing
-    // survives only on the clipboard and the recovery line is the way back.
+    // Sticky on total failure: the cancelled paste survives only on the clipboard.
     report.sticky || !anySaved,
     prose`${pastedTextLead(ctx.pastedTextChars, anySaved, ctx)}${report.prose}${PASTED_TEXT_RECOVERY}`,
   )
 }
 
-/// The sentence in front of every rung when the "files" were one long text
-/// paste. It states the size, which is what the user can act on. The verb
-/// follows whether anything was saved and the destination follows
-/// `ctx.delivery`, or the lead-in contradicts the rung printed after it.
 function pastedTextLead(
   chars: number,
   saved: boolean,
@@ -501,9 +393,7 @@ function pastedTextLead(
   return `That paste was ${chars} characters, so dux ${verb} it as a file rather than ${instead}. `
 }
 
-/// The way back, appended to every rung of a filed-away text paste: dux cancels
-/// the paste event, so on a failing rung this is the whole recovery. The chord
-/// names both platforms rather than sniffing one, matching the docs.
+// Names both platforms rather than sniffing one, matching the docs.
 const PASTED_TEXT_RECOVERY =
   ' Your text is still on the clipboard: press Ctrl+Shift+v (Cmd+Shift+v on a Mac) to paste it as text, or change when this happens under "Save long pastes as a file" in Preferences.'
 
@@ -516,7 +406,6 @@ function savedFilesToast(
   const refused = outcomes.filter((o) => o.kind === "refused")
   const savedFiles: SavedFile[] = [...sent, ...notSent]
 
-  // 1. Nothing saved.
   if (savedFiles.length === 0) {
     if (refused.length === 1) {
       return dropToast(
@@ -536,14 +425,10 @@ function savedFilesToast(
     )
   }
 
-  // 2. Something saved whose path never went out: we do not hold input, or the
-  // socket was closed. This is the rung where the user finds the file by hand.
   if (notSent.length > 0) {
     const groups = strandedByReason(notSent)
     const alsoRefused: Prose =
       refused.length > 0 ? prose` ${reasonList(refused)} was not saved at all.` : []
-    // One reason for all of them is the only case where a single "not sent:
-    // <why>" clause is true of every stranded file.
     const head =
       groups.length === 1
         ? prose`Saved${toPhrase(savedFiles, ctx)}, but the path was ${notDelivered(ctx)}: ${endSentence(groups[0].reason)} The file is at ${strandedList(groups[0].files)}.`
@@ -555,14 +440,12 @@ function savedFilesToast(
           )}.`
     return dropToast(
       "warning",
-      // Sticky: nothing else on screen names the path of a file that is on disk
-      // and was never given to the agent.
+      // Sticky: nothing else on screen names the stranded file's disk path.
       true,
       prose`${head}${alsoRefused}${renameNote(savedFiles, ctx)}${folderBreakdown(savedFiles, ctx)}`,
     )
   }
 
-  // 3. Everything that saved was sent, but something was refused outright.
   if (refused.length > 0) {
     const total = outcomes.length
     return dropToast(
@@ -573,7 +456,6 @@ function savedFilesToast(
     )
   }
 
-  // 4. Everything worked.
   if (savedFiles.length === 1) {
     const one = savedFiles[0]
     const where = toPhrase(savedFiles, ctx)
@@ -590,10 +472,7 @@ function savedFilesToast(
   )
 }
 
-/// The toast id one drop lives on: its per-file spinners and its final report,
-/// so the final replaces that spinner in place. Minted per drop, because two
-/// overlapping drops sharing an id paint over each other's report, and shared by
-/// both drop surfaces, so neither can mint an id the other is using.
+// Per-drop toast id shared across drop surfaces so concurrent drops do not overwrite each other.
 let fileDropSeq = 0
 export function nextFileDropToastId(): string {
   fileDropSeq += 1

@@ -32,8 +32,6 @@ import {
   useDux,
 } from "@/lib/store"
 
-// The sentence a pull request's offer opens with: the clone, the clone with
-// some projects unchecked, or the add of a folder that already is a checkout.
 function offerBody(pr: CloneProjectPr, folder: string) {
   const number = pr.offer.number
   if (pr.folder === "checkout") return addExistingOfferProse(folder, pr.repository, number)
@@ -42,12 +40,6 @@ function offerBody(pr: CloneProjectPr, folder: string) {
     : cloneOfferProse(pr.repository, number)
 }
 
-// Clone a repository as a new project and start its first agent, or, in
-// pull-request mode, offer the pull request's repository: clone it (or add the
-// folder that already holds it) and start the agent on the pull request. The
-// server answers a refused check with its sentence, which stays on screen with
-// the dialog open; a started clone closes it, and the progress and the one
-// final ride the status toasts from there.
 export function CloneProjectDialog() {
   const open = useDux().cloneProject !== null
   const life = useModalLifetime(open)
@@ -55,7 +47,6 @@ export function CloneProjectDialog() {
 }
 
 function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => void }) {
-  // The form as it was when the close began, kept while the close animates.
   const form = useHeldWhileClosed(open, useDux().cloneProject)
   const destinationRef = useRef<HTMLInputElement | null>(null)
   if (!form) return null
@@ -89,8 +80,7 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
             : "Paste the address of a git remote, a GitHub page from your browser, or just owner/repo. dux clones its default branch, adds it as a project and starts an agent there. It never asks for a password: the credentials and ssh keys you already use in a shell are the ones it uses."}
         </>
       }
-      // The address is the pull request's and read-only in a pull request's
-      // offer, so the folder is the first field there is to type in.
+      // Address is read-only in PR mode, so focus starts on the destination folder.
       initialFocus={pr ? destinationRef : undefined}
       submit={{
         label: !pr
@@ -139,7 +129,6 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
           />
         )}
       </FormGroup>
-      {/* The rules are a note rather than help, so they sit under the box as in the other agent-name fields. */}
       <FormGroup
         layout="stacked"
         control="single"
@@ -184,7 +173,6 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
   )
 }
 
-// Why the dialog's button is held, or null when it may be pressed.
 function cloneRefusal(
   url: string,
   path: string,
@@ -203,9 +191,6 @@ function cloneRefusal(
     : "Tick Create a review copy to go ahead."
 }
 
-// What the dialog says about a review copy, for the name as it stands: the
-// warning and the box while a copy will be needed, the refusal while no name
-// is free, and nothing otherwise.
 function PullRequestReviewCopy({ pr, name }: { pr: CloneProjectPr; name: string }) {
   const shown = reviewCopyShown(pr, name)
   if (shown.state === "needed") {

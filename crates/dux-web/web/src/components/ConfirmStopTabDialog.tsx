@@ -7,8 +7,6 @@ import { closeDetachesAgent, tabProseLabel } from "@/lib/agentTabs"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import { closeStopTab, stopTab, useDux } from "@/lib/store"
 
-// Confirmation before stopping a tab: the tab stays in the strip, dormant, so
-// unlike ConfirmCloseTabDialog it names no successor and deletes nothing.
 export function ConfirmStopTabDialog() {
   const { stopTabTarget, spine } = useDux()
 
@@ -18,8 +16,6 @@ export function ConfirmStopTabDialog() {
   const tab = stopTabTarget
     ? session?.tabs.find((t) => t.id === stopTabTarget.tabId)
     : undefined
-  // Named as the terminal UI's dialog names them: the tab by its strip label,
-  // the agent by its display name.
   const tabLabel =
     session && tab ? (tabProseLabel(session.tabs, tab.id) ?? tab.provider) : ""
   const agentLabel = session ? sessionLabel(session) : ""

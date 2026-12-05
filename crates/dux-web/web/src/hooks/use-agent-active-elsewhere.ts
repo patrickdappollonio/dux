@@ -23,9 +23,8 @@ import {
 } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 
-/// Why this device may not change an agent right now, or null when it may. A
-/// mounted pane of the row hears a hand-over or a take-over at once, so its
-/// answer wins over the spine's, which can only say that another device drives.
+/** Returns why this device cannot modify a row, or null if allowed; a mounted
+ * pane's live `rowAnswer` takes precedence over the spine fallback. */
 export function agentChangeBlock(
   rowAnswer: RowBlock | null | undefined,
   spineAnswer: () => boolean,
@@ -43,8 +42,6 @@ export function useAgentChangeBlock(
   return agentChangeBlock(rowAnswer, () => sessionActiveElsewhere(state, session))
 }
 
-/// The same answer for an agent known by id, whose session the spine may not
-/// list yet: its mounted panes answer, and the spine only once it lists it.
 export function useAgentChangeBlockById(sessionId: string): RowBlock | null {
   const state = useDux()
   const rowAnswer = useAgentRowWatch(sessionId).block
@@ -55,8 +52,6 @@ export function useAgentChangeBlockById(sessionId: string): RowBlock | null {
   )
 }
 
-/// The same answer by id for a surface that subscribes selectively, so it
-/// re-renders when the answer changes rather than on every store change.
 export function useAgentChangeBlockSelective(
   sessionId: string | null,
 ): RowBlock | null {
@@ -66,10 +61,8 @@ export function useAgentChangeBlockSelective(
   return agentChangeBlock(rowAnswer, () => spineElsewhere)
 }
 
-/// Why this page may not write the files under an editor root, or null when
-/// it may: the agent's answer for an agent's root, the terminal row's own for a
-/// terminal's. A standalone editor tab writes as the page that opened it, so
-/// where the spine says another device drives, the server says whether that is its opener.
+/** Returns why this page cannot write under `root`, or null if allowed;
+ * standalone editor tabs ask the server whether the spine driver is their opener. */
 export function useEditorRootChangeBlock(root: EditorRoot): RowBlock | null {
   const state = useDux()
   const rowAnswer = useRowWatch(rowKeyOfTarget(root)).block
@@ -93,7 +86,6 @@ export function useEditorRootChangeBlock(root: EditorRoot): RowBlock | null {
   }
 }
 
-/// The driver the spine names for a root's row, or null when it names none.
 function rowDriverInSpine(state: DuxState, root: EditorRoot): string | null {
   const terminals = state.spine?.terminals ?? []
   const owners =
@@ -110,14 +102,11 @@ function rowDriverInSpine(state: DuxState, root: EditorRoot): string | null {
   return owners.find((owner) => owner !== undefined && owner !== "") ?? null
 }
 
-/// The spine's word on whether another device drives an agent, false while the
-/// spine does not list it.
 function agentActiveElsewhere(state: DuxState, sessionId: string | null): boolean {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   return session !== undefined && sessionActiveElsewhere(state, session)
 }
 
-/// The same answer for every agent of a list, by session id.
 export function useAgentChangeBlocks(
   sessions: readonly SessionView[],
 ): Map<string, RowBlock | null> {
@@ -134,17 +123,13 @@ export function useAgentChangeBlocks(
   )
 }
 
-/// An agent or a terminal of a project that another device drives, by name,
-/// with that device's label when a mounted pane of it heard which.
+/** Project agent or terminal driven by another device, with its label if known. */
 export interface DrivenElsewhere {
   kind: "agent" | "terminal"
   name: string
   device: string | null
 }
 
-/// Every agent and project terminal of `projectId` this page can tell another
-/// device drives: a change to the project would change their rows, which the
-/// server refuses.
 export function useProjectDrivenElsewhere(projectId: string | null): DrivenElsewhere[] {
   const state = useDux()
   useRowWatch(null)
@@ -162,8 +147,7 @@ export function useProjectDrivenElsewhere(projectId: string | null): DrivenElsew
       name: sessionLabel(session),
       device: rowDriverLabel(state, { sessionId: session.id }),
     }))
-  // One entry per terminal row, named after its first tab: another device
-  // drives the whole row, never one tab of it.
+  // Fold to one entry per terminal row, since ownership applies to the whole row.
   const terminals = foldTerminalRows(state.spine?.terminals ?? [])
     .filter((t) => t.owner.kind === "project" && t.owner.project_id === projectId)
     .map((t) => ({ t, row: terminalRowKeyOf(t.id) }))
@@ -180,8 +164,6 @@ export function useProjectDrivenElsewhere(projectId: string | null): DrivenElsew
   return [...agents, ...terminals]
 }
 
-/** A project dialog's disabled confirm's hint while another device drives an
- * agent or a terminal of the project. */
 export function drivenElsewhereHint(driven: readonly DrivenElsewhere[]): string | null {
   if (driven.length === 0) return null
   if (driven.length > 1) {
@@ -192,16 +174,11 @@ export function drivenElsewhereHint(driven: readonly DrivenElsewhere[]): string 
   return `${who} is driving ${part.kind === "agent" ? "an agent" : "a terminal"} of this project. Take it over on this device first.`
 }
 
-/// Why a menu's entries that change the agent are disabled right now, said once
-/// at the head of the menu.
 export function agentChangeBlockReason(block: RowBlock, device: string | null = null): string {
   return changeBlockReason(block, "agent", device)
 }
 
-/// The label of the device driving a part's row, as `rowDriverLabel` says it,
-/// re-read when a pane of any row hears a new driver. Selective, so the
-/// memoized Changes pane re-renders when the label moves and not on every
-/// store change.
+/** Selectively reads the driving device label for a row, updating on pane changes. */
 export function useRowDriverLabel(
   part: { sessionId: string } | { terminalId: string } | null,
 ): string | null {
@@ -215,8 +192,6 @@ export function useRowDriverLabel(
   })
 }
 
-/// Why controls that change an agent's or a terminal's row are disabled,
-/// naming the driving device when it is known.
 export function changeBlockReason(
   block: RowBlock,
   subject: "agent" | "terminal",
@@ -234,8 +209,6 @@ export function changeBlockReason(
   }
 }
 
-/// Why the + on a terminal row's strip is off while this device may not change
-/// the row, short enough for a hint.
 export function addToTerminalRowBlockHint(block: RowBlock, device: string | null): string {
   switch (block) {
     case "reconnecting":
@@ -249,9 +222,6 @@ export function addToTerminalRowBlockHint(block: RowBlock, device: string | null
   }
 }
 
-/// Why this page may not change one row right now, in words, or null when it
-/// may. Selective, so it re-renders when the answer moves and not on every
-/// store change.
 export function useRowChangeReason(
   part: { sessionId: string } | { terminalId: string } | null,
 ): string | null {
@@ -267,8 +237,6 @@ export function useRowChangeReason(
   })
 }
 
-/// Why this page may not change the row a part belongs to, in words, or null
-/// when it may.
 export function usePartChangeReason(): (
   part: { sessionId: string } | { terminalId: string },
 ) => string | null {
@@ -286,8 +254,6 @@ export function usePartChangeReason(): (
   }
 }
 
-/// Why an editor is read-only right now, said once at its head, for an agent's
-/// working copy or a terminal's folder.
 export function editorReadOnlyReason(
   block: RowBlock,
   subject: "agent" | "terminal",
@@ -305,7 +271,6 @@ export function editorReadOnlyReason(
   }
 }
 
-/// Why this device cannot start the agent right now, short enough for a band.
 export function startAgentBlockHint(block: RowBlock): string {
   switch (block) {
     case "reconnecting":
@@ -318,8 +283,6 @@ export function startAgentBlockHint(block: RowBlock): string {
   }
 }
 
-/// Why this device cannot add a tab or a terminal to the agent right now,
-/// naming the driving device when it is known.
 export function addToAgentBlockHint(block: RowBlock, device: string | null): string {
   switch (block) {
     case "reconnecting":

@@ -1,9 +1,5 @@
-// The reconnect-replay idempotency guard. Every open replays the whole scrollback as
-// one blob, tagged with a process-monotonic generation from the `connected`
-// handshake; a replay whose generation was already applied is dropped, so a
-// duplicate or a late blob from a torn-down forwarder cannot stack a second copy of
-// the scrollback on the buffer. A fresh generation per open makes every legitimate
-// reconnect strictly newer, so the guard is inert in normal operation.
+// Reconnect-replay idempotency guard: each open tags its scrollback replay
+// with a server-monotonic generation so duplicate or late blobs are dropped.
 
 export function shouldApplyReplay(
   gen: number | null | undefined,
@@ -12,10 +8,7 @@ export function shouldApplyReplay(
   // No generation on the wire (an older server that predates the tag): apply, so
   // the guard is backward-safe and never suppresses a legitimate replay.
   if (gen === null || gen === undefined) return true
-  // Nothing applied yet on this socket lifetime: the first replay always paints.
   if (lastAppliedGen === null) return true
-  // Otherwise only a strictly newer generation paints; an equal or older one is a
-  // duplicate or stale blob and is dropped.
   return gen > lastAppliedGen
 }
 

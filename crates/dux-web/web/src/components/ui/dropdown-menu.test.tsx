@@ -159,11 +159,9 @@ describe("DropdownMenuContent on mobile (innerWidth 500)", () => {
     renderMenu()
     await openRoot()
     const popup = popupEl()
-    // Full width, bottom-slide, top-rounded: the sheet look.
     expect(popup.className).toContain("w-full")
     expect(popup.className).toContain("rounded-t-2xl")
     expect(popup.className).toContain("data-open:slide-in-from-bottom")
-    // motion-reduce drops the slide (the whole enter/exit animation).
     expect(popup.className).toContain("motion-reduce:animate-none!")
     // The backdrop covers the uncovered top gap; tapping it is an outside
     // press, which is what dismisses (no click handler needed on it).
@@ -213,10 +211,8 @@ describe("DropdownMenuContent on mobile (innerWidth 500)", () => {
     await settle()
     const sub = subContentEl() as HTMLElement
     expect(sub).not.toBeNull()
-    // The sub-sheet is the same full-width sheet presentation.
     expect(sub.className).toContain("w-full")
     expect(sub.className).toContain("rounded-t-2xl")
-    // The Back row leads the sheet and is a real menu item.
     const back = backRowEl() as HTMLElement
     expect(back).not.toBeNull()
     expect(back.getAttribute("role")).toBe("menuitem")
@@ -231,7 +227,6 @@ describe("DropdownMenuContent on mobile (innerWidth 500)", () => {
     await settle()
     fireEvent.click(backRowEl() as HTMLElement)
     await settle()
-    // The submenu closed; the parent sheet is still up.
     expect(subContentEl()).toBeNull()
     expect(screen.getByText("Alpha")).toBeTruthy()
   })

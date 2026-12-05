@@ -1,35 +1,22 @@
-// Accumulated visible time, the only clock the connection machinery waits on: every
-// wait in the attach path asks how long the user has been looking at a stalled pane,
-// which a bare timer cannot answer. A hidden tab is throttled or frozen, and a
-// suspended page resumes believing hours passed.
-//
-// So the clocks sum `performance.now()` deltas across visible spans and pause while
-// hidden. `performance.now()` because it is monotonic: a clock adjustment cannot make
-// an elapsed reading go backwards or leap forward.
+// Monotonic visible-time clock (`performance.now()`) that pauses while the tab
+// is hidden so throttled or suspended pages do not falsely expire attach waits.
 
-/// One accumulator: the visible milliseconds already banked, plus the start of
-/// the visible span currently running (`null` while hidden).
+/** Banked visible ms plus the current visible span's start (`null` while hidden). */
 export type VisibleSpan = {
   banked: number
   runningSince: number | null
 }
 
-/// A fresh accumulator at zero. `visible` seeds whether a span is already
-/// running, so a clock created on a hidden page counts nothing until it returns.
 export function freshSpan(now: number, visible: boolean): VisibleSpan {
   return { banked: 0, runningSince: visible ? now : null }
 }
 
-/// The visible milliseconds elapsed so far: what is banked, plus the span still
-/// running (if any).
 export function elapsedVisibleMs(span: VisibleSpan, now: number): number {
   if (span.runningSince === null) return span.banked
   return span.banked + (now - span.runningSince)
 }
 
-/// Folds one visibility sample in: going hidden banks the running span, becoming
-/// visible starts a new one. A sample matching the current state is deliberately a
-/// no-op, since several return signals fire in one tick and would rebank the span.
+/** Updates the span on visibility changes; redundant same-state samples are no-ops. */
 export function afterVisibilitySample(
   span: VisibleSpan,
   now: number,
@@ -43,21 +30,16 @@ export function afterVisibilitySample(
   return { banked: span.banked + (now - span.runningSince), runningSince: null }
 }
 
-/// A live accumulator wired to `document`'s visibility.
 export type VisibleClock = {
-  /// Accumulated visible milliseconds since construction or the last `reset`.
+  /** Accumulated visible ms since construction or the last `reset`. */
   elapsedMs: () => number
-  /// Start a new epoch from zero. Every attach epoch gets one, because the
-  /// previous open's patience says nothing about this one's.
+  /** Starts a new epoch from zero. */
   reset: () => void
-  /// Detach the visibility listener. The reading is not frozen; the span it was
-  /// left in keeps running, which is what a disposed clock nobody reads costs.
+  /** Detaches the visibility listener without freezing the last span's reading. */
   dispose: () => void
 }
 
-/// Build a clock over `document.visibilityState`. A context with no document
-/// (a non-jsdom unit test, SSR) reads as visible, which is the same
-/// never-silently-suppress default `isForeground` takes.
+/** Tracks visible time via `document.visibilityState` (defaults to visible without `document`, like `isForeground`). */
 export function createVisibleClock(): VisibleClock {
   const visible = () =>
     typeof document === "undefined" || document.visibilityState === "visible"

@@ -20,7 +20,6 @@ function openingTag(src: string, marker: string, tag: string): string {
   return src.slice(start, end)
 }
 
-// Every quoted/template class string in `src` containing `needle`.
 function classStringsWith(src: string, needle: string): string[] {
   return (src.match(/(["`])(?:(?!\1)[^\n])*\1/g) ?? []).filter((s) =>
     s.includes(needle),

@@ -2,8 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen } from "@testing-library/react"
 
-// The card only calls `startDormantTab` from the store; stub it so we can render
-// in isolation and assert the docs link.
 vi.mock("@/lib/store", () => ({
   startDormantTab: vi.fn(),
   // Nothing drives the agent in these cases, so its Start is a live button.
@@ -92,7 +90,6 @@ describe("DormantTabCard", () => {
     expect(body).toMatch(/didn\u2019t start it again on its own/i)
     expect(body).toMatch(/Last output/)
     expect(body).toMatch(/already has an active writer/)
-    // Unchanged below the diagnosis.
     expect(body).toMatch(/most recent conversation/)
     expect(screen.getByText("Start session")).toBeTruthy()
   })

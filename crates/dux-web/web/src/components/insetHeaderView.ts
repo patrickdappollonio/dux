@@ -17,21 +17,17 @@ import {
   workspaceLocation,
 } from "@/lib/agentWorkspace"
 
-// What the desktop center-pane top bar names: the chips describing the pane's
-// subject, in the order they are drawn. Which chips exist and what each says
-// lives in `lib/headerSubject.ts`; this module decides which subject is asked.
+// Chooses the desktop pane header's subject; chip shapes and wording live in
+// `lib/headerSubject.ts`.
 
 type Spine = DuxState["spine"]
 
-// The facts describing one AGENT, whose own name is the primary chip.
 function agentFacts(
   spine: Spine,
   agent: SessionView,
   provider: string | undefined,
   terminalCount: number,
 ): AgentChipsInput {
-  // A standalone agent has no project; it names its FOLDER in the same slot
-  // instead, through the chip a standalone terminal already uses.
   const location = workspaceLocation(agent.workspace)
   const owningProject =
     location.kind === "project"
@@ -49,10 +45,6 @@ function agentFacts(
   }
 }
 
-// The owner's own chips plus that owner's terminals: the set `terminalTitle`
-// disambiguates against, and the set the sibling count counts. Chosen by an
-// exhaustive match on the terminal's owner, so a new kind of owner is a compile
-// error rather than a blank bar.
 function terminalOwnerContext(
   spine: Spine,
   focused: TerminalTarget,
@@ -61,8 +53,7 @@ function terminalOwnerContext(
   return matchOwner<{ chips: HeaderChip[]; siblings: TerminalView[] }>(
     focused.owner,
     {
-      // Never asked: an agent's own terminal is named by its agent's row (see
-      // `insetHeaderChips`), so it has no chips of its own here.
+      // Unreachable: session-owned terminals render under their agent's header row.
       session: () => ({ chips: [], siblings: [] }),
       project: (owner) => {
         const owningProject = spine?.projects.find(
@@ -81,10 +72,8 @@ function terminalOwnerContext(
           siblings: terminalsForOwner(allTerminals, owner),
         }
       },
-      // No owner to name, so the context names where the terminal is. The label
-      // comes off this terminal's own wire owner: every standalone terminal
-      // shares one client-side reference, which carries no id and no label, and
-      // only the terminal knows its directory.
+      // Client-side standalone refs carry no directory label, so read `cwd_label`
+      // off the terminal's wire owner.
       standalone: (owner) => {
         const siblings = terminalsForOwner(allTerminals, owner)
         const self = siblings.find((t) => t.id === focused.terminalId)
@@ -96,10 +85,7 @@ function terminalOwnerContext(
   )
 }
 
-// The chips for a focused terminal: its owner's, with the terminal's own chip
-// spliced in where a terminal chip always lands, after the branch and before the
-// assistant. Its value is the terminal's own title rather than a count, because
-// the terminal is the thing on screen.
+// Splices the focused terminal's chip before `assistant` to match `headerSubject.ts` order.
 function terminalChips(spine: Spine, focused: TerminalTarget): HeaderChip[] {
   const { chips, siblings } = terminalOwnerContext(spine, focused)
   const terminal = siblings.find((t) => t.id === focused.terminalId)
@@ -115,12 +101,8 @@ function terminalChips(spine: Spine, focused: TerminalTarget): HeaderChip[] {
   ]
 }
 
-// The header names the selected row of the agents list, never the part of it
-// that has focus: an agent with its terminal count whether typing goes to one
-// of its tabs or a terminal of its dock, and a project or standalone terminal,
-// which is a row of its own, by itself. `shownTabId` is the tab on top of the
-// agent's stack while its dock has focus. `terminalsHidden` drops the count,
-// for a device that does not drive the agent and is not shown it has any.
+/** Chips for the selected list row (a session terminal still shows its agent).
+ * `shownTabId` supplies the visible tab while the dock has focus; `terminalsHidden` omits the terminal count for non-drivers. */
 export function insetHeaderChips(
   spine: Spine,
   session: SessionView | undefined,
@@ -136,9 +118,7 @@ export function insetHeaderChips(
     if (!ownTerminal || session?.id !== ownerSessionId(selectedTarget.owner)) return []
   }
   if (!session) return []
-  // The assistant chip reflects the tab on top of the stack (an extra tab can
-  // run a different provider than the session-slot tab), not the session-slot
-  // tab's own provider.
+  // Extra tabs can run a different provider than `session.provider`.
   const tabOnTop = selectedTarget?.kind === "agent" ? selectedTarget.tabId : shownTabId
   const focusedTabProvider = session.tabs.find((t) => t.id === tabOnTop)?.provider
   const sessionTerminals = terminalsForOwner(spine?.terminals ?? [], {
@@ -155,16 +135,8 @@ export function insetHeaderChips(
   )
 }
 
-// What the pane menu is about, decided the same way the chips are: the agent
-// when one is behind the pane, the terminal itself when nothing is. A
-// session-owned terminal takes the agent's menu, and its own Close and editor
-// entries ride along as a labelled group because the menu is handed the pane as
-// well as the subject.
-//
-// Read off the target, not the selected session, which can still name the agent
-// a project terminal was reached from, and matched exhaustively on the owner so
-// a fourth kind must answer for itself rather than falling into the terminal
-// arm.
+/** Pane menu subject for `selectedTarget` (session-owned terminals use their agent).
+ * Reads `selectedTarget` rather than `session`, which can still hold a prior agent. */
 export function insetHeaderPaneSubject(
   spine: Spine,
   session: SessionView | undefined,

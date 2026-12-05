@@ -6,9 +6,6 @@ import type { ReactNode } from "react"
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { DuxState } from "@/lib/store"
 
-// Override `useDux` so the dialog reads our seeded bootstrap, and replace the
-// store actions the dialog dispatches with spies so we can assert the exact
-// body each posts. The rest of the real store exports stay intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -369,7 +366,6 @@ describe("CustomizeWebappDialog", () => {
     await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
     const [patch] = saveSettings.mock.calls[0]
     expect(patch.ui?.disable_automated_welcome_screen).toBe(true)
-    // Only the touched row is sent.
     expect(patch.ui?.disable_release_notes).toBeUndefined()
   })
 

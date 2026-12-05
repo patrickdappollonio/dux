@@ -27,7 +27,6 @@ import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 
-// The components that own the pieces.
 const HOME = new Set(["components/UnsavedDot.tsx", "components/IconTile.tsx", "components/ui/badge.tsx"])
 
 const classesOf = (group: string) => group.split(" ")

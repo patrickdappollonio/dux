@@ -8096,6 +8096,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         let state = if self
             .engine
             .config
@@ -8124,6 +8125,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         self.set_info(format!("PR banner moved to {pos} of agent pane."));
     }
 
@@ -8898,6 +8900,7 @@ impl App {
         let current = AgentSortMode::from_config_str(&self.engine.config.ui.agent_sort);
         let next = current.next_in_tui_cycle();
         self.engine.set_agent_sort(next.as_config_str());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         // No confirmation: the whole list reorders under the cursor, which is
         // a big and unmistakable change.
         self.rebuild_left_items();

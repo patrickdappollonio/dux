@@ -135,10 +135,10 @@ describe("ReconnectingSocket", () => {
     }
     sock.connect()
     expect(states).toEqual(["connecting"])
-    expect(sock.configured).toHaveLength(1) // configureSocket ran on the new ws
+    expect(sock.configured).toHaveLength(1)
     last().open()
     expect(states).toEqual(["connecting", "open"])
-    expect(sock.socketOpens).toBe(1) // onSocketOpen fired before onOpen
+    expect(sock.socketOpens).toBe(1)
     expect(opened).toBe(1)
   })
 
@@ -233,7 +233,6 @@ describe("ReconnectingSocket", () => {
     publishConnectionTiming({ reconnect_backoff_cap_seconds: 2 })
     const sock = new TestSocket("ws://x")
     sock.connect()
-    // 500, 1000, then clamped at 2000 forever.
     const delays = [500, 1000, 2000, 2000]
     let expected = 1
     for (const delay of delays) {
@@ -267,7 +266,6 @@ describe("ReconnectingSocket", () => {
       vi.advanceTimersByTime(10_000)
     }
     expect(states).not.toContain("failed")
-    // One cue per drop, and one fresh socket per drop.
     expect(reconnecting).toBe(20)
     expect(FakeWS.instances.length).toBe(21)
   })
@@ -322,8 +320,6 @@ describe("ReconnectingSocket", () => {
     sock.connect()
     const ws1 = last()
     ws1.open()
-    // A double connect() must NOT orphan ws1; it is detached and closed before
-    // ws2 is created, so ws1's later callbacks can't mutate shared state.
     sock.connect()
     const ws2 = last()
     expect(ws2).not.toBe(ws1)
@@ -341,14 +337,11 @@ describe("ReconnectingSocket", () => {
     sock.connect()
     const ws2 = last()
     expect(ws2).not.toBe(ws1)
-    // ws1's handlers were detached; a late open() is a no-op.
     ws1.onopen?.()
     expect(states).not.toContain("open")
   })
 })
 
-/// `document.visibilityState`, which decides whether a parking socket may
-/// schedule anything at all.
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
     value: state,
@@ -364,7 +357,6 @@ describe("parking while hidden (a PTY-only policy)", () => {
     sock.connect()
     last().triggerClose()
     vi.advanceTimersByTime(600000)
-    // Still the one socket the connect() made: a hidden page retries nothing.
     expect(FakeWS.instances.length).toBe(1)
     expect(vi.getTimerCount()).toBe(0)
     setVisibility("visible")
@@ -580,7 +572,6 @@ describe("the connect deadline", () => {
     sock.onConn = (s) => states.push(s)
     sock.connect()
     expect(FakeWS.instances).toHaveLength(1)
-    // Just short of the deadline: still waiting, still hopeful.
     vi.advanceTimersByTime(ATTEMPT_TIMEOUT_MS - 1)
     expect(FakeWS.instances).toHaveLength(1)
     vi.advanceTimersByTime(1 + RECONNECT_MIN_MS)
@@ -751,7 +742,6 @@ describe("the health settle window", () => {
       last().triggerClose()
       vi.advanceTimersByTime(delay)
     }
-    // A connection that actually stays up for three seconds.
     last().open()
     vi.advanceTimersByTime(3000)
     const before = FakeWS.instances.length
@@ -880,7 +870,6 @@ describe("the attempt budget", () => {
     const states: ConnState[] = []
     sock.onConn = (s) => states.push(s)
     sock.connect()
-    // Three attempts, each refused the moment it is made.
     last().triggerClose()
     vi.advanceTimersByTime(500)
     last().triggerClose()
@@ -888,7 +877,6 @@ describe("the attempt budget", () => {
     last().triggerClose()
     expect(FakeWS.instances).toHaveLength(3)
     expect(states.at(-1)).toBe("failed")
-    // Nothing is pending: no fourth attempt, ever, and no timer burning.
     expect(vi.getTimerCount()).toBe(0)
     vi.advanceTimersByTime(600_000)
     expect(FakeWS.instances).toHaveLength(3)

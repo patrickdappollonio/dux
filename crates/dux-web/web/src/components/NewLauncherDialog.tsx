@@ -32,13 +32,8 @@ import type { RowBlock } from "@/lib/paneCover"
 import type { SessionView } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// The launcher's New dialog: every way to create something, under three
-// captioned groups, each row saying in a sentence what it makes. The rows are
-// `newLauncherModel`, which reads the shared creation lists, so a row runs
-// exactly what the cog menu's copy of it runs.
-//
-// The launcher corner's menu opens the agent-picking step on its own; it then
-// has no list behind it to go back to.
+// Creation launcher dialog; can also open directly on the agent-picking step
+// for "New terminal for an agent" with no Back target.
 export function NewLauncherDialog() {
   const { newLauncherOpen, newLauncherStep } = useDux()
   const life = useModalLifetime(newLauncherOpen)
@@ -75,8 +70,6 @@ function Launcher({
         {...common}
         title="New terminal for an agent"
         description="Which agent's copy of the code should the command line open in?"
-        // Named after the dialog it returns to; absent when this step is the
-        // whole dialog.
         back={
           entry === "list"
             ? {
@@ -213,8 +206,6 @@ function LauncherRowButton({
       disabled={row.disabled}
       autoFocus={autoFocus}
       onClick={onActivate}
-      // The rows sit 2px apart with nothing else interactive between them, and
-      // each is at least 56px tall, well over the touch floor.
       className={cn(
         "flex w-full items-center gap-3 rounded-lg border border-transparent text-left transition-colors hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
         phone ? "min-h-16 px-2 py-2.5" : "min-h-14 px-2.5 py-2",
@@ -247,8 +238,6 @@ function LauncherRowButton({
   )
 }
 
-// Up and Down walk the rows the way a menu's arrows do, skipping the disabled
-// ones, and Home and End jump to either end. Tab still leaves the list.
 function moveFocusAmongRows(event: KeyboardEvent<HTMLElement>) {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"]
   if (!keys.includes(event.key)) return
@@ -274,16 +263,8 @@ function moveFocusAmongRows(event: KeyboardEvent<HTMLElement>) {
   rows[next]?.focus()
 }
 
-// The second step behind "New terminal for an agent": which agent's directory
-// the terminal opens in. Picking one opens it through the same action the
-// agent's own menu runs.
-//
-// A terminal joins its agent's row, so an agent this device may not change is
-// listed but cannot be picked, as its own New terminal is disabled. One nobody
-// drives can, unless a pane of its row is on this page: there its card asks
-// for a take-over first.
-//
-// `active` is false while the list step is on screen, and the agents are then not read.
+// State for the agent-picking step; blocked agents stay listed but unpickable
+// so each row can show its reason.
 function useAgentPick(active: boolean) {
   const { spine } = useDux()
   const [query, setQuery] = useState("")
@@ -381,8 +362,6 @@ function AgentPickRow({
   const { bootstrap, pendingSlotTab } = useDux()
   const device = useRowDriverLabel({ sessionId: session.id })
   const word = stateWord(session)
-  // The same flag the sidebar row's cue fires on, so the word pulses and
-  // carries its ellipsis exactly when it reads the busy word.
   const { working } = agentRowVisual(
     session.status,
     session.working,
@@ -418,8 +397,7 @@ function AgentPickRow({
         </span>
         <span className="flex min-w-0 items-baseline gap-1.5 text-xs text-muted-foreground group-disabled:opacity-50">
           <RowStateWord key={word.label} word={word} working={working} />
-          {/* The agent row's own separator: a dot, centered because a box
-              with no text has no baseline. */}
+          {/* Centered inside the baseline flex row because an empty box has no baseline. */}
           <span
             aria-hidden="true"
             className="size-1 shrink-0 self-center rounded-full bg-current opacity-50"
@@ -438,8 +416,6 @@ function AgentPickRow({
   )
 }
 
-// Where the terminal will open, home-collapsed: the worktree, or the standalone
-// agent's own folder behind the standalone star.
 function AgentFolder({ session }: { session: SessionView }) {
   return matchWorkspace(session.workspace, {
     managed: (w) => (

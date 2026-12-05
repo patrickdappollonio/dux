@@ -1,6 +1,5 @@
-// What a caller cannot write, checked by `tsc -b` in the build: each line under
-// a directive is a compile error, and a directive with no error under it is one.
-// Nothing imports this file, so none of it reaches the bundle.
+// Compile-time negative contract for `Modal` checked by `tsc -b`.
+// Unimported, so none of this reaches the bundle.
 import { FolderPlus } from "lucide-react"
 
 import { Modal } from "./Modal"

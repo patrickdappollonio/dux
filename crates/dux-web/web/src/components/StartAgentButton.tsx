@@ -8,11 +8,8 @@ import {
   useAgentChangeBlockById,
 } from "@/hooks/use-agent-active-elsewhere"
 
-/**
- * A Start for a stopped agent or one of its tabs. Starting changes the agent's
- * row, so while this device may not change it the button is disabled and says
- * why beside it: the short hint in a band's one line, the whole reason on a card.
- */
+/** Start button for a stopped agent or tab; disables with a `"hint"` or `"full"`
+ * reason while another device drives the row. */
 export function StartAgentButton({
   sessionId,
   onStart,

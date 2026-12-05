@@ -7074,7 +7074,7 @@ mod auth_warning_mode_tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let engine = engine_in(tmp.path());
         let config = engine.config.clone();
-        let (handle, _join) = engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let (console, sink) =
             crate::console::Console::test_capture(crate::console::Coloring::Colored);
         let runtime = tokio::runtime::Runtime::new().unwrap();

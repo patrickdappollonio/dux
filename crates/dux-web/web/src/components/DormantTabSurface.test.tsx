@@ -46,8 +46,6 @@ describe("DormantTabSurface", () => {
     expect(startDormantTab).toHaveBeenCalledWith("s1", "b2")
   })
 
-  // A tab whose last run ended badly is not at rest: it gets the card, with the
-  // ending and the output, because that is the whole reason it is waiting.
   it("shows the diagnosis card for a tab whose last run ended badly", () => {
     render(
       <DormantTabSurface

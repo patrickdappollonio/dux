@@ -10,8 +10,6 @@ import { chip, prose } from "@/lib/prose"
 import { closeAgentEnv, updateProjectSettings, useDux } from "@/lib/store"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 
-// Edit environment variables from an agent's menu. Env is project-scoped, so this
-// edits the agent's PROJECT env, layered over the global env, and the copy says so.
 export function AgentEnvDialog() {
   const { agentEnvTarget } = useDux()
   const open = agentEnvTarget !== null
@@ -26,9 +24,8 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   const { spine, agentEnvTarget } = useDux()
   // The agent this open is about, kept while the close animates.
   const [targetId] = useState(agentEnvTarget)
-  // The agent and its project as they were when the close began, kept while
-  // the close animates, so the settings a save just applied do not read as
-  // unchanged.
+  // Freeze session and project during close animation so a just-applied save
+  // does not flicker as unchanged before unmount.
   const session = useHeldWhileClosed(
     open,
     spine?.sessions.find((s) => s.id === targetId),
@@ -45,7 +42,6 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   const saving = useHeldWhileClosed(open, savingNow)
   const edit = envEdit(project?.env ?? {}, opened, text)
   const leftOutNote = envLeftOutNote(edit.leftOut)
-  // On a phone the text takes the height the covering dialog leaves.
   const phone = useIsMobile()
 
   async function handleSave() {
@@ -65,7 +61,6 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
     <Modal
       kind="form"
       open={open}
-      // The agent or its project removed while the dialog is open closes it.
       vanished={open && (session === undefined || project === undefined)}
       onClose={closeAgentEnv}
       onClosed={onClosed}

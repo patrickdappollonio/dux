@@ -65,13 +65,8 @@ function readSplitPercent(): number {
   )
 }
 
-// An agent's stack on a computer: the agent's tab with its strip on top and,
-// when it has terminals, a dock below with a strip of its own, split by a
-// divider. Either part can take the whole height and the other keeps only its
-// strip, and a part folded away stays mounted in a box the size it has in the
-// split, clipped, so its program never sees a sliver of a terminal. The layout,
-// the phone's view and the dock terminal in front are per-device browser state
-// (`lib/stackMemory.ts`), never config or SQLite.
+// Vertical split of an agent tab and its optional terminal dock; folded
+// parts stay mounted at split height and clipped so PTYs keep a real grid.
 export function AgentStack({
   model,
   session,
@@ -89,28 +84,19 @@ export function AgentStack({
 }) {
   const { sessionId, layout, dock, parts: on } = model
   const hasDock = dock.length > 0
-  // A device that does not drive the row sees the take-over card and nothing
-  // that says the agent has terminals: no dock strip, layout controls or
-  // divider, which is painted above the card, and the agent's strip only where
-  // an agent with no terminals would have one. The parts stay mounted where
-  // they are, so taking over brings the stack back exactly as it was.
+  // Non-drivers see the take-over card without dock chrome or divider; parts
+  // stay mounted so taking over restores the stack in place.
   const { watched: watching } = useAgentRowWatch(sessionId)
-  // The card covers the whole stack, below the agent's strip, whenever the
-  // agent has terminals, and what is under it leaves the tab order and the
-  // accessibility tree. With none, the agent's own part paints it in its box.
   const underCard = watching && hasDock
 
-  // Record how this opening laid the stack out, so it holds while the agent is
-  // worked in. A layout effect, so the frame painted is already the one held.
+  // Layout effect so the settled opening layout applies before first paint.
   const opening = model.openingToSettle
   useLayoutEffect(() => {
     if (opening !== null) settleStackOpening(sessionId, opening)
   }, [sessionId, opening])
 
-  // One answer for where typing goes. When the part the store names is folded
-  // away or has no live terminal, the stack routes typing to a part on screen,
-  // and the store is told the same, so the header's Macros, the top menu, the
-  // theater pill and the shell's cover read all act on that part too.
+  // Sync the effective typing target back to the store so controls outside
+  // the stack (header Macros, menus, theater pill) target the same PTY.
   const { chosenPtyId, typingPtyId } = model
   useLayoutEffect(() => {
     if (typingPtyId !== null && typingPtyId !== chosenPtyId) {
@@ -180,9 +166,7 @@ export function AgentStack({
       onScreen: on.dock,
     })
   }
-  // Only on screen: a card has no connection to keep alive while folded away.
-  // A stopped agent's first tab beside its dock gets the short card; any other
-  // dormant tab keeps its own card, whose Start is about that tab alone.
+  // Unlike live PTY parts above, cards unmount when folded away (no socket to preserve).
   const showCard = model.tab !== undefined && on.agent && model.agentCard !== null
   const agentCard = !showCard || model.tab === undefined ? null : model.agentCard === "short" ? (
     <StoppedAgentShortCard sessionId={sessionId} tab={model.tab} />
@@ -204,10 +188,8 @@ export function AgentStack({
           overlay={overlay}
           typingTarget={model.typingPtyId}
           onChooseTypingTarget={(ptyId) => chooseStackPart(sessionId, ptyId)}
-          // A stopped agent's stack is its dock terminal alone, under the
-          // agent's band or short card, and the card is the row's. It starts
-          // below the agent's strip, and covers a stopped agent's band, whose
-          // Start is the agent's.
+          // Start the take-over card below the tab strip, except when stopped so it
+          // also covers the stopped band's Start control.
           cardOverStack={hasDock}
           cardTopPx={underCard && !model.agentStopped ? agentHeaderPx : 0}
           arrange={(rendered, typingTarget) => (
@@ -229,8 +211,6 @@ export function AgentStack({
               dock={rendered.dock ?? null}
               agentOnScreen={on.agent}
               dockOnScreen={on.dock}
-              // Grey goes on the live terminal that typing does not go to, in
-              // the split only: a folded part is clipped anyway.
               greyAgent={
                 layout === "split" && rendered.agent !== undefined && typingTarget !== model.tabId
               }
@@ -287,9 +267,7 @@ function StackSplit({
   hasDock: boolean
   theater: boolean
   divider: boolean
-  /** The row's card covers the parts. */
   underCard: boolean
-  /** ...and the agent's header, which is a stopped agent's band. */
   headerUnderCard: boolean
   splitPercent: number
   onSplitPercent: (percent: number) => void
@@ -318,21 +296,12 @@ function StackSplit({
     dockHeader: dockHeaderPx,
   })
   const split = layout === "split" && hasDock
-  // Whether the sizes pushed below are the split's. Entering the split changes
-  // the panels' minimums, and the library re-checks the folded sizes it still
-  // holds against them before the push lands, snapping a part shut or up to
-  // its minimum and reporting that as a changed layout. Until the push, a
-  // reported layout is that leftover and never a release of the divider.
+  // Guards onLayoutChanged until setLayout pushes the split sizes, ignoring
+  // react-resizable-panels' intermediate clamp of the prior folded layout.
   const pushedSplit = useRef(false)
-  // Whether the group has taken in the dock panel, or its removal. A panel
-  // that has just mounted is counted by the group only in the group's next
-  // commit, and a layout naming two panels pushed before then makes the
-  // library throw. Setting this from the same layout-effect pass as the
-  // panel's own registration lands both in one re-render, in which the group,
-  // a child, registers the panel before the push below runs.
+  // Delays setLayout by one commit when the dock mounts or unmounts; the
+  // panel library throws if setLayout names an unregistered panel.
   const [groupHasDock, setGroupHasDock] = useState(hasDock)
-  // The library owns the sizes during a drag; every other change of layout or
-  // of a strip's height is pushed to it here.
   const agentSize = sizes.agent
   useLayoutEffect(() => {
     if (groupHasDock !== hasDock) {
@@ -363,8 +332,7 @@ function StackSplit({
     writeStoredPanePercent(DIVIDER_STORAGE_KEYS.stackAgentPercent, release.persist)
   }
 
-  // The box a part keeps while it is folded away: the height it has in the
-  // split, measured against the whole stack, so its program keeps a real grid.
+  // Container-query height keeps a folded PTY at its split size.
   const foldedBox = (share: number) =>
     ({ height: `${share}cqh` }) as React.CSSProperties
 
@@ -400,9 +368,6 @@ function StackSplit({
         </ResizablePanel>
         {hasDock ? (
           <>
-            {/* Theater draws no strip, the take-over card none of the dock,
-              * and the divider is the dock's strip while the strips are
-              * hidden. */}
             {divider ? <DockDivider disabled={!split} /> : null}
             <ResizablePanel
               id={DOCK_PANEL}
@@ -433,9 +398,6 @@ function StackSplit({
   )
 }
 
-// One part's box. On screen it fills what its panel leaves under the strip;
-// folded away it keeps its split height below the panel's edge, where the
-// panel clips it.
 function PartBox({
   onScreen,
   folded,
@@ -460,8 +422,7 @@ function PartBox({
         onScreen
           ? "relative flex min-h-0 w-full flex-1 flex-col"
           : "absolute inset-x-0 top-full flex flex-col",
-        // The part typing does not go to, on its terminal box only: its strip
-        // sits outside this box and stays as it is.
+        // Applied to the terminal box only so the tab strip stays un-dimmed.
         grey && NOT_TYPING_CLASS,
       )}
       style={onScreen ? undefined : folded}

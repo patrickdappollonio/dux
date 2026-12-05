@@ -1,13 +1,5 @@
-// What happens to text a program in a terminal pane copies (OSC 52) on its way
-// to the browser clipboard, and what the user is offered when the browser says
-// no.
-//
-// The browser only lets a page write the clipboard for a few seconds after the
-// user's last key press or click, so a copy the program sends later than that is
-// refused, and over plain HTTP the modern clipboard API does not exist at all.
-// The program already believes the text was copied, so a refusal must not lose
-// it: the user gets a toast holding the text, with a button whose press is a
-// fresh gesture the browser will accept.
+// Handles OSC 52 clipboard copies from terminal panes; when the browser refuses a write
+// (expired gesture or plain HTTP), holds the text in a sticky toast for a fresh click.
 
 import { useSyncExternalStore } from "react"
 
@@ -15,25 +7,16 @@ import { copyToClipboard } from "./clipboard"
 import { notifyError, notifySuccess, notifyWarning } from "./notify"
 import { chip, type Prose, prose } from "./prose"
 
-/// How much of the copied text the toast quotes, in characters.
 export const COPY_PREVIEW_CHARS = 60
 
-/// The copied text squeezed onto one short line for the toast: whitespace runs
-/// become one space, and anything past the cap becomes an ellipsis. Counts
-/// code points, so a cut never lands inside a character.
+/** Flattens whitespace and truncates `text` to `COPY_PREVIEW_CHARS` code points with an ellipsis. */
 export function copyPreview(text: string): string {
   const flat = Array.from(text.replace(/\s+/g, " ").trim())
   if (flat.length <= COPY_PREVIEW_CHARS) return flat.join("")
   return `${flat.slice(0, COPY_PREVIEW_CHARS).join("")}…`
 }
 
-/// Copy without taking focus from the user.
-///
-/// A program's copy arrives while the user is typing, into the terminal or into
-/// the message box, so the hidden-textarea fallback hands focus back to that
-/// element: a textarea keeps its caret and selection across the blur, so the
-/// draft is exactly as it was. The modern API is awaited and may finish after the
-/// user has moved on, so its copy leaves focus alone.
+/** Writes `text` to the clipboard without stealing focus from an active terminal or draft. */
 export function copyKeepingFocus(text: string): Promise<boolean> {
   return copyToClipboard(text, { keepFocus: true })
 }
@@ -55,15 +38,13 @@ function refusedMessage(source: string): Prose {
   return prose`Your browser refused to copy the text from ${chip(source)}, even from a button press. Press Show text to select it and copy it yourself.`
 }
 
-/// Raise the toast for a copy the browser refused. The toast's button closure is
-/// the only place the full text lives, so it lasts until a copy succeeds or the
-/// toast is dismissed.
+/** Raises a sticky warning toast holding `text` in its Copy action closure until
+ *  a retry succeeds or the user dismisses it. */
 export function reportBlockedCopy(paneTag: string, source: string, text: string): void {
   const id = blockedCopyToastId(paneTag)
   const generation = (blockedGenerations.get(paneTag) ?? 0) + 1
   blockedGenerations.set(paneTag, generation)
-  // Sticky: the program already counts the text as copied, so once this toast
-  // goes the text is somewhere only a copy from inside the program can reach.
+  // Sticky: the program already considers the text copied, so auto-dismissing would lose it.
   notifyWarning(blockedMessage(source, text), {
     id,
     sticky: true,
@@ -74,9 +55,8 @@ export function reportBlockedCopy(paneTag: string, source: string, text: string)
   })
 }
 
-/// The latest blocked copy per pane. A Copy press awaits the clipboard, and a
-/// newer blocked copy can take the pane's toast meanwhile; the older press's
-/// outcome must not replace that toast, or the newer text is lost with it.
+// Per-pane generation counter so a slow retry from an older blocked copy
+// does not overwrite a newer blocked-copy toast for the same pane.
 const blockedGenerations = new Map<string, number>()
 
 async function retryBlockedCopy(
@@ -100,7 +80,6 @@ async function retryBlockedCopy(
   })
 }
 
-/// What the show-text dialog is showing, if anything.
 export interface CopyTextView {
   source: string
   text: string

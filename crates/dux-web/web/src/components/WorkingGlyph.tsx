@@ -14,16 +14,11 @@ import {
 import type { ProviderMark } from "@/lib/providerMark"
 import { cn } from "@/lib/utils"
 
-// How a held look arrives once the glyph has landed: the color eases in, and
-// any animation the look carries (the attention blink) starts only after it,
-// so the landing reads as one movement rather than a step. The delay is
-// important because the look's `animate-*` class sets the `animation`
-// shorthand, which would otherwise reset it to zero.
+// Eases a held look in after landing; `!` keeps the 200ms delay from being
+// reset to zero by Tailwind's `animate-*` `animation` shorthand.
 const LANDED_LOOK_EASE =
   "transition-colors duration-200 ease-out [animation-delay:200ms]! motion-reduce:transition-none"
 
-// The glyph's source: a Lucide-style icon for a terminal or a part switch, or a
-// provider's own mark (or the robot) for a row that names a provider.
 type WorkingGlyphSource =
   | { icon: LucideIcon; mark?: undefined }
   | { mark: ProviderMark | null; icon?: undefined }
@@ -121,9 +116,8 @@ export function WorkingGlyph({
   // Held before the effects below read it, so an instance mounted in the same
   // commit as the one it replaces still finds that one's clock.
   useLayoutEffect(() => (cueKey === undefined ? undefined : holdCueClock(cueKey)), [cueKey])
-  // A cue running when the glyph mounts carries on from its other instance's
-  // clock; one that starts under a mounted glyph (seen at rest since it
-  // mounted) is a new one and starts at once, as the list's.
+  // Adopt another instance's clock only if pulsing on mount; a pulse that
+  // starts after mount begins a fresh clock.
   const pulseFresh = useRef(false)
   useLayoutEffect(() => {
     if (cueKey === undefined) return

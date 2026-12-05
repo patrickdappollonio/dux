@@ -12,29 +12,15 @@ import {
   theaterTransitionMs,
 } from "@/lib/theater"
 
-/**
- * The same one refit, for the other thing that moves a shell's top chrome: a
- * full-pane cover arriving or leaving while theater stays on. The mode does not
- * move, so `useTheaterGesture` above never sees it, and the chrome stack still
- * animates a height the terminal's box is measured against.
- *
- * Mounted by every shell whose top chrome a cover can move (the phone's pane
- * screens and the computer's own shell), and watching the chrome's own state so
- * a cover that changes nothing on screen buys no refit. Overlapping the mode's
- * own gesture is safe: the layout hold is depth counted.
- *
- * `armed` is the pane having published a verdict at all. A pane screen mounts
- * before its lazy pane resolves, so until then the chrome reads a default rather
- * than an answer, and the pane's first publish would otherwise buy a hold and a
- * refit for what the user only ever saw as initial state.
- */
+/** Holds terminal layout for one refit when top chrome visibility changes after `armed`
+ *  becomes true, covering full-pane cover changes where theater mode does not toggle. */
 export function useChromeGesture(chromeHidden: boolean, armed: boolean): void {
   const reducedMotion = usePrefersReducedMotion()
   const reducedRef = React.useRef(reducedMotion)
   React.useEffect(() => {
     reducedRef.current = reducedMotion
   }, [reducedMotion])
-  // The last state the user could have SEEN, null until the pane has answered.
+  // Last chrome state observed while armed; null until the pane publishes.
   const seen = React.useRef<boolean | null>(null)
   const gesture = React.useRef<LayoutGestureHandle | null>(null)
 
@@ -63,22 +49,8 @@ export function useChromeGesture(chromeHidden: boolean, armed: boolean): void {
   )
 }
 
-/**
- * One PTY refit per toggle.
- *
- * Mounted once per shell, above every piece of chrome that animates, and it
- * watches the mode rather than the chrome: however many stacks are collapsing,
- * the gesture is one hold and one release and the terminal is re-gridded once,
- * at the geometry the gesture settled on.
- *
- * A second toggle inside the window restarts the hold rather than ending it, so
- * the handle lives in a ref and only unmounting ends it early: releasing
- * mid-animation fits the terminal at a geometry it is only passing through.
- *
- * The first run is skipped deliberately: a page that opens in theater has no
- * transition to wait out, and holding the pane's very first fit would delay the
- * terminal's first paint for nothing.
- */
+/** Holds terminal layout for one refit across each theater mode toggle (skipping initial mount),
+ *  restarting the hold if toggled again mid-transition. */
 export function useTheaterGesture(): void {
   const { theater } = useDux()
   const reducedMotion = usePrefersReducedMotion()
@@ -107,8 +79,8 @@ export function useTheaterGesture(): void {
     })
   }, [theater])
 
-  // The only early end. A page teardown mid-transition must not leave a hold
-  // behind: every pane would stop fitting for the rest of the page's life.
+  // Cancel only on unmount (not on theater re-runs, which restart the hold)
+  // so teardown releases the global layout hold.
   React.useEffect(
     () => () => {
       gesture.current?.cancel()
@@ -118,20 +90,7 @@ export function useTheaterGesture(): void {
   )
 }
 
-/**
- * Escape leaves theater, and only where nothing else wants the keystroke.
- *
- * A document-level listener rather than a handler on the pane, so the exit works
- * from wherever focus happens to be; the one place it must not work is inside a
- * typing surface, where Escape is already the child's, which
- * `isTypingSurfaceElement` answers from the event's own target.
- *
- * Bubble phase, abstaining on an already-answered event: Base UI's dismiss hook
- * listens on the document too and calls `preventDefault` on the Escape that
- * closed a menu, a popover or a dialog, and reading that flag needs the bubble
- * phase. Waiting takes nothing from the child, which never sees a keystroke this
- * rule claims.
- */
+/** Exits theater mode on unhandled document-level Escape outside typing surfaces. */
 export function useTheaterEscape(): void {
   const { theater } = useDux()
 
@@ -157,19 +116,17 @@ export function useTheaterEscape(): void {
       armTheaterToggleFocus()
       exitTheater()
     }
+    // Bubble phase so Base UI dismiss hooks mark Escape defaultPrevented first.
     document.addEventListener("keydown", onKeyDown)
     return () => document.removeEventListener("keydown", onKeyDown)
   }, [theater])
 }
 
-// Where focus goes when the chrome moves: each direction destroys the control
-// that was just used, leaving a keyboard user on the document body. A
-// module-level flag rather than a ref threaded through both shells, because the
-// header toggle and the floating pill live in different subtrees and only one of
-// them exists at a time.
+// Module-level handoff flag because the header toggle and floating pill live
+// in separate subtrees and never mount at the same time.
 let toggleFocusArmed = false
 
-/** Ask the header toggle to take focus as soon as it comes back. */
+/** Arms the next theater toggle control (header toggle or pill) to take focus. */
 export function armTheaterToggleFocus(): void {
   toggleFocusArmed = true
 }
@@ -180,13 +137,8 @@ function consumeToggleFocus(): boolean {
   return armed
 }
 
-/**
- * A control taking focus back after an exit that was not its own press, once
- * the caller says it is `ready`. Only on an armed exit: a control that grabbed
- * focus on every mount would pull it out of the terminal on an ordinary page
- * load. The phone's docked flap stays mounted but hidden through the return
- * flight, which is why readiness is the caller's to state.
- */
+/** Focuses `ref` once `ready` is true if a theater toggle armed focus handoff
+ *  (lets callers wait until a mounted control is visible). */
 export function useTheaterToggleFocusWhen(
   ref: React.RefObject<HTMLElement | null>,
   ready: boolean,
@@ -198,18 +150,8 @@ export function useTheaterToggleFocusWhen(
   }, [ref, ready])
 }
 
-/**
- * The pill's exit button taking focus when the chrome leaves.
- *
- * It consumes the arm token: the press that turned the mode on destroyed the
- * control it was made on, and this is the control that replaced it. Consuming is
- * also what retires the token, which would otherwise stay armed for the whole
- * theater session and pull focus onto a later, unrelated flap.
- *
- * Unarmed, it takes focus only when nothing else holds it, so entering from a
- * menu or from a shared link must not pull focus out of a terminal the
- * user is about to type into.
- */
+/** Focuses the floating pill's exit button on mount when focus handoff is armed,
+ *  or when nothing else holds focus, consuming any armed handoff token. */
 export function useTheaterPillFocus(
   ref: React.RefObject<HTMLElement | null>,
 ): void {

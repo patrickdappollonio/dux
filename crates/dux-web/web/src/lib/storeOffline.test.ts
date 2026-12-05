@@ -133,7 +133,6 @@ describe("offline flag (full-screen offline modal signal)", () => {
     // open() re-emits "connecting" on every retry; the modal must stay up.
     mod.eventsSocket.onConn("connecting")
     expect(mod.getSnapshot().offline).toBe(true)
-    // ...and only the eventual reopen clears it.
     mod.eventsSocket.onConn("open")
     expect(mod.getSnapshot().offline).toBe(false)
   })
@@ -164,13 +163,11 @@ describe("manual reconnect() (the Retry button)", () => {
 
     mod.reconnect()
 
-    // A fresh events socket was opened (connect() constructs a new WebSocket)...
     expect(FakeWebSocket.instances.length).toBe(socketsBefore + 1)
-    // ...and the focused terminal pane is remounted so its PtySocket reconnects
+    // The focused terminal pane is remounted so its PtySocket reconnects
     // with a fresh budget; one Retry restores spine AND terminal.
     expect(mod.getSnapshot().terminalEpoch).toBe(epochBefore + 1)
 
-    // The reopened events socket clears the sticky offline flag.
     mod.eventsSocket.onConn("open")
     expect(mod.getSnapshot().offline).toBe(false)
   })

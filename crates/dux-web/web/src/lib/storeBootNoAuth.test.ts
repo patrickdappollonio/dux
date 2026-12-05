@@ -85,7 +85,6 @@ describe("no-auth boot", () => {
     await vi.waitFor(() => {
       expect(requestedUrls.length).toBeGreaterThan(0)
     })
-    // No /api/me call should have been made.
     expect(requestedUrls.some((u) => u.includes("/api/me"))).toBe(false)
   })
 

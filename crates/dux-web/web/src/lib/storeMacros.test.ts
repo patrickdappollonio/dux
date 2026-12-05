@@ -39,18 +39,11 @@ let bootstrapMacros: MacroView[] = []
 // When set, the bootstrap fetch fails so `state.bootstrap` stays null; the
 // window the saveMacros guard protects against.
 let failBootstrap = false
-// When set, the macros PUT returns a 400, exercising the reorder rollback path.
 let failMacrosPut = false
-// The bootstrap's `macros_version`, absent unless a test sets it.
 let bootstrapMacrosVersion: string | undefined
-// When set, the macros PUT answers the 409 a list that changed since is given.
 let staleMacrosPut = false
-// When set, the macros PUT waits for this promise before answering.
 let holdMacrosPut: Promise<void> | null = null
-// The version a successful macros PUT answers with, absent unless set.
 let savedMacrosVersion: string | undefined
-// When set, the global environment PUT answers the 409 a table that changed
-// since is given.
 let staleGlobalEnvPut = false
 
 function makeBootstrap(macros: MacroView[]): Bootstrap {
@@ -114,7 +107,6 @@ const fetchMock = vi.fn(async (url: string) => {
       headers: { get: () => null },
     } as unknown as Response
   }
-  // The macro editor persists via a REST PUT.
   if (u.includes("/api/v1/macros")) {
     if (holdMacrosPut) await holdMacrosPut
     if (staleMacrosPut) {
@@ -151,7 +143,6 @@ const fetchMock = vi.fn(async (url: string) => {
       headers: { get: () => null },
     } as unknown as Response
   }
-  // Anything else: empty 200.
   return {
     ok: true,
     status: 200,
@@ -243,7 +234,6 @@ function editOf(
   }
 }
 
-// The macros of the session the dialog is open on.
 function draftMacros(edit: MacrosEdit | null): MacroView[] | undefined {
   return edit?.macros.map(({ name, text, surface }) => ({ name, text, surface }))
 }
@@ -262,7 +252,6 @@ describe("store macros dialog", () => {
     const snap = mod.getSnapshot()
     expect(snap.macrosDialogOpen).toBe(true)
     expect(draftMacros(snap.macrosDraft)).toEqual(seed)
-    // The draft is a copy, not the same objects as the bootstrap slice.
     expect(snap.macrosDraft?.macros[0]).not.toBe(snap.bootstrap?.macros[0])
   })
 
@@ -451,7 +440,6 @@ describe("store macros commands", () => {
     const mod = await loadStore()
     mod.openMacrosDialog()
 
-    // The wholesale list preserves order and edits made in the dialog.
     const edited: MacroView[] = [
       { name: "Build", text: "cargo build --release", surface: "terminal" },
       { name: "Review", text: "review this", surface: "agent" },
@@ -466,7 +454,6 @@ describe("store macros commands", () => {
         body: JSON.stringify({ entries: edited, version: "v1" }),
       }),
     )
-    // Order is preserved exactly (wholesale replace, not a delta).
     const call = fetchMock.mock.calls.find(
       (c) => String(c[0]) === "/api/v1/macros",
     )
@@ -474,7 +461,6 @@ describe("store macros commands", () => {
       entries: MacroView[]
     }).entries
     expect(sent.map((m) => m.name)).toEqual(["Build", "Review", "New"])
-    // The dialog closes after dispatching the save.
     expect(mod.getSnapshot().macrosDialogOpen).toBe(false)
 
     // The list changed after the dialog read it: the dialog comes back with
@@ -611,7 +597,6 @@ describe("store macros commands", () => {
     )
     expect(putCall).toBeUndefined()
     expect(toast.error).toHaveBeenCalled()
-    // The dialog stays open so the user keeps their edits and can retry.
     expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
   })
 })

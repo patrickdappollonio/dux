@@ -4548,6 +4548,64 @@ impl Engine {
             && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
     }
 
+    /// Managed working-copy paths and current repository verdicts for `session_ids`.
+    /// Standalone folders and unknown ids are skipped.
+    pub fn managed_working_copies(
+        &self,
+        session_ids: &[String],
+    ) -> Vec<(String, PathBuf, crate::git::FolderRepoStatus)> {
+        session_ids
+            .iter()
+            .filter_map(|id| {
+                let session = self.sessions.iter().find(|s| s.id == *id)?;
+                let worktree = session.workspace.managed_worktree()?;
+                Some((
+                    id.clone(),
+                    PathBuf::from(worktree),
+                    self.folder_repo_status(id),
+                ))
+            })
+            .collect()
+    }
+
+    /// Apply a disk-existence verdict for a managed agent, returning whether its
+    /// effective status changed.
+    pub fn record_managed_worktree_status(
+        &mut self,
+        session_id: &str,
+        status: crate::git::FolderRepoStatus,
+    ) -> bool {
+        let Some(worktree) = self
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .and_then(|session| session.workspace.managed_worktree())
+            .map(PathBuf::from)
+        else {
+            return false;
+        };
+        let changed = self.folder_repo_status(session_id) != status;
+        self.folder_repo_statuses
+            .insert(session_id.to_string(), status);
+        if !changed {
+            return false;
+        }
+        self.update_branch_sync_sessions();
+        self.update_pr_sync_sessions();
+        if self.watched_session_id.as_deref() == Some(session_id) {
+            let watched = status.changes_panel_works().then_some(worktree);
+            self.watched_worktree
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone_from(&watched);
+            self.set_changed_files(Vec::new(), Vec::new());
+            if let Some(worktree) = watched {
+                self.spawn_changed_files_refresh(worktree);
+            }
+        }
+        true
+    }
+
     /// Ask, OFF the engine thread, what is at the directory an agent lives in,
     /// and post the answer back as [`WorkerEvent::FolderRepoStatusReady`].
     ///
@@ -9196,6 +9254,58 @@ mod tests {
             !engine.folder_repo_statuses.contains_key("sa1"),
             "the verdict is runtime state keyed by session id and goes with it"
         );
+    }
+
+    #[test]
+    fn managed_working_copies_lists_only_managed_agents_and_records_transitions() {
+        let (mut engine, _tmp) = test_engine();
+        engine.sessions.push(sample_session("s1", "p1", "feat"));
+        engine
+            .sessions
+            .push(sample_standalone_session("sa1", "/tmp/plain-sa1"));
+
+        let listed = engine.managed_working_copies(&[
+            "s1".to_string(),
+            "sa1".to_string(),
+            "missing".to_string(),
+        ]);
+        assert_eq!(
+            listed,
+            vec![(
+                "s1".to_string(),
+                PathBuf::from("/tmp/s1-worktree"),
+                crate::git::FolderRepoStatus::WorkingRepo,
+            )]
+        );
+
+        assert!(
+            !engine.record_managed_worktree_status("sa1", crate::git::FolderRepoStatus::Missing)
+        );
+        assert!(
+            !engine
+                .record_managed_worktree_status("missing", crate::git::FolderRepoStatus::Missing)
+        );
+        assert!(!engine.folder_repo_statuses.contains_key("sa1"));
+        assert!(!engine.folder_repo_statuses.contains_key("missing"));
+
+        assert!(
+            !engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::WorkingRepo),
+            "repeating the effective verdict is not a transition"
+        );
+        assert!(
+            engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing),
+            "moving to Missing is a transition"
+        );
+        assert!(engine.working_copy_missing("s1"));
+        assert!(
+            !engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::Missing),
+            "staying Missing is not a second transition"
+        );
+        assert!(
+            engine.record_managed_worktree_status("s1", crate::git::FolderRepoStatus::WorkingRepo),
+            "recovering to WorkingRepo is a transition"
+        );
+        assert!(!engine.working_copy_missing("s1"));
     }
 
     /// A standalone agent renames no branch, but its name follows the same

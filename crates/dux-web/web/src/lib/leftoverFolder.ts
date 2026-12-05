@@ -1,7 +1,5 @@
-// The sentences of the worktree manager's left-over folder delete dialog. Each
-// is dux-core's `leftover_folders` sentence of the same name, pinned word for
-// word by the shared prose fixture, so the terminal UI and the web say the
-// same thing about the same folder.
+// Worktree manager left-over folder delete dialog copy, mirroring `dux_core::leftover_folders`.
+// Wording parity with the TUI is pinned by the shared prose fixture.
 
 import { chip, type Prose } from "@/lib/prose"
 import { singleQuoted } from "@/lib/shellQuote"
@@ -18,11 +16,7 @@ const KNOWN_WHYS: ReadonlySet<string> = new Set<UndeletableBranchView["why"]>([
   "unchecked",
 ])
 
-// A left-over folder from the wire, with what an older server does not send
-// filled in: no branch it would keep, `left_by` read off the provenance (null
-// only for the manager's own removal), and a delete offered when there is a
-// folder or a branch to delete. A `why` this build does not know is worded as
-// a branch git could not check, naming that `why`, rather than left unworded.
+// Backfills fields omitted by older servers and maps unknown `why` values to `"unchecked"`.
 export function normalizeLeftover(wire: LeftoverFolderWire): LeftoverFolderView {
   return {
     ...wire,
@@ -38,7 +32,6 @@ export function normalizeLeftover(wire: LeftoverFolderWire): LeftoverFolderView 
   }
 }
 
-// The names as one list: "a", "a and b", "a, b and c".
 function namesProse(names: readonly string[]): Prose {
   return names.flatMap((name, index): Prose => {
     if (index === 0) return [chip(name)]
@@ -46,8 +39,6 @@ function namesProse(names: readonly string[]): Prose {
   })
 }
 
-// The dialog's title. With the folder gone the delete is about the kept
-// branches alone, so the title names them instead.
 export function leftoverDeleteTitle(
   folderPresent: boolean,
   branchCount: number,
@@ -58,8 +49,6 @@ export function leftoverDeleteTitle(
     : "Delete the kept branches?"
 }
 
-// What is deleted from disk, and why it was left there. `leftByAgent` is false
-// for a folder the worktree manager's own removal left.
 export function leftoverDeleteBodyProse(
   path: string,
   folderPresent: boolean,
@@ -78,7 +67,6 @@ export function leftoverDeleteBodyProse(
   ]
 }
 
-// What becomes of the kept branches, following the dialog's box.
 export function leftoverBranchFateProse(
   branches: readonly string[],
   willDelete: boolean,
@@ -93,8 +81,6 @@ export function leftoverBranchFateProse(
   return [one ? "The branch " : "The branches ", ...namesProse(branches), fate]
 }
 
-// Why a kept branch is not deleted, and how to delete it yourself, with the
-// command as one chip.
 export function leftoverKeptBranchProse(branch: UndeletableBranchView): Prose {
   const command = chip(`git branch -D ${singleQuoted(branch.name)}`)
   const lead: Prose = ["The branch ", chip(branch.name), " is kept: "]

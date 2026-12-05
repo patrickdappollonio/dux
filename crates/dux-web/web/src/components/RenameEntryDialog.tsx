@@ -14,8 +14,7 @@ export interface RenameEntryTarget {
 
 interface RenameEntryDialogProps {
   target: RenameEntryTarget | null
-  // True when `target`, or a descendant of it, has unsaved changes. It disables
-  // Confirm: renaming a dirty open file reloads it from disk and drops the draft.
+  /** True when target or any descendant has unsaved edits; disables Rename. */
   isDirty: boolean
   /** The entry has left the tree: the dialog closes itself. */
   vanished?: boolean
@@ -26,15 +25,13 @@ interface RenameEntryDialogProps {
   onSubmit: (newName: string) => Promise<void>
 }
 
-// Final path segment: "a/b/old.ts" -> "old.ts"; "old.ts" -> "old.ts".
 function finalSegment(path: string): string {
   const idx = path.lastIndexOf("/")
   return idx === -1 ? path : path.slice(idx + 1)
 }
 
-// Renaming an open file's tab retargets its `path` in place. Monaco's model is
-// keyed by the URI, so the new path loses undo history and view state; that is
-// accepted for a CLEAN tab, and the `isDirty` gate refuses a dirty one outright.
+// Retargeting an open tab's URI drops Monaco undo history and view state;
+// accepted for clean tabs, refused when unsaved edits exist.
 export function RenameEntryDialog({
   target,
   isDirty,

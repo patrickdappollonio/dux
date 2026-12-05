@@ -38,10 +38,8 @@ import type { EditorRoot } from "@/lib/editorRoot"
 
 const noop = () => {}
 
-// Each row's height in px, set inline on the row and used to position and
-// window the virtual list. A finger, or a phone's width, gets 32px, under the
-// 40px floor on purpose: a taller tree shows too few files, and a tap that lands
-// on the neighbouring row opens that file, one tap to undo with nothing lost.
+// Row heights in px for virtualization; touch uses 32px (below the 40px floor)
+// because a mis-tap on a neighbouring row only previews another file.
 const ROW_HEIGHT = 28
 const TOUCH_ROW_HEIGHT = 32
 const OVERSCAN = 10 // rows to render above/below the viewport
@@ -49,62 +47,37 @@ const OVERSCAN = 10 // rows to render above/below the viewport
 interface FileTreeProps {
   root: EditorRoot
   openPath: string | null
-  // path → raw git status code, for marking changed files and folders in the
-  // tree (see `changedStatusLookup`, which answers inside folded folders).
   changed: StatusLookup
-  // A file whose ancestor chain is fetched and expanded on mount, and on every
-  // later change, so a freshly created or deep-linked file is revealed.
+  // Ancestor chain fetched and expanded on mount only.
   initialPath: string | null
-  // Single click previews, double-click pins. A double-click also fires two
-  // preceding clicks, which is harmless because `openFile` (lib/editorTabs.ts)
-  // is idempotent for an already-open path.
+  // Double-click fires two preview calls before `{ pin: true }`; callers must handle idempotent re-opens.
   onOpen: (path: string, opts?: { pin?: boolean }) => void
-  // Right-click menu callbacks. Optional so a caller exercising unrelated
-  // behavior need not wire them; `EditorOverlay` provides every one.
   onNewFile?: (dir: string) => void
   onNewFolder?: (dir: string) => void
   onRename?: (path: string, isDir: boolean) => void
   onMove?: (path: string, isDir: boolean) => void
   onDelete?: (path: string, isDir: boolean) => void
   onInfo?: (path: string, isDir: boolean) => void
-  // Bump the nonce (with the affected dir(s)) to force a refetch of those
-  // directories after a create/rename/delete mutation lands.
+  // Force-refetches and expands `dirs` when `nonce` changes (after tree mutations).
   revalidate?: { dirs: string[]; nonce: number } | null
-  // A BACKGROUND refetch of already-loaded directories, for changes the tree
-  // did not make (an agent writing in the worktree). Unlike `revalidate` it
-  // expands nothing, shows no spinner, and a failure keeps the old listing:
-  // nobody asked for it, so nothing may move under the reader.
+  // Unlike `revalidate`, refetches `dirs` in place when `nonce` changes: no spinner,
+  // no auto-expansion, and failures silently keep the previous listing.
   refresh?: { dirs: readonly string[]; nonce: number } | null
-  // Fires when a `refresh` batch has settled, with the nonce it was armed
-  // with, so the caller can hold the next one of the same kind until this one
-  // is done.
+  // Fired with the batch's nonce when `refresh` settles, or on unmount if still in flight.
   onRefreshSettled?: (nonce: number) => void
-  // The directories whose listings are LOADED, reported up so the caller can
-  // decide WHICH of them to refresh without owning the cache itself. One still
-  // loading, or errored, has no listing a background refetch could keep.
+  // Reports resolved (non-loading, non-errored) cached directories after each commit.
   onLoadedDirsChange?: (dirs: string[]) => void
-  // The entries a background refetch found gone from a listing it replaced:
-  // what was on screen a moment ago and is no longer on disk.
+  // Paths removed from a previously loaded listing during a `refresh`.
   onEntriesGone?: (paths: string[]) => void
-  // Whether the server accepts uploads at all (`file_drop_max_bytes > 0`). With
-  // it off the tree does not highlight, accept a drop, or pretend it would work.
   fileDropEnabled?: boolean
-  // Things dropped onto the tree, with the worktree-relative directory they
-  // landed on ("" is the worktree root); the caller uploads and refreshes.
-  //
-  // It carries a `DroppedItems` rather than a `File[]` because a drop can also be
-  // a folder, which dux does not take. The tree is the only place that can see
-  // the `DataTransfer`, so it sorts the two apart and the caller reports both.
+  // `dir` is worktree-relative (`""` for root); `dropped` separates files from rejected folders.
   onFilesDropped?: (dir: string, dropped: DroppedItems) => void
-  // Why the right-click menu's writes are greyed out, or null when they work.
-  // A drop is still taken, so the browser does not open the file in place of
-  // the page, and `onFilesDropped` refuses it with the reason.
+  // Disables write menu items with this reason; drops are still intercepted so the browser won't navigate.
   writeBlocked?: string | null
 }
 
-// Which drop target is under the pointer, as a row identity rather than a
-// destination directory: a file row's destination is its parent, so several rows
-// and the root can resolve to `""` while only one may light up.
+// Sentinel drop-target key for the root filler: top-level files also target "",
+// so drop highlighting keys on row identity rather than destination directory.
 const ROOT_DROP_KEY = "\u0000root"
 
 export function FileTree({
@@ -128,11 +101,6 @@ export function FileTree({
   onFilesDropped,
   writeBlocked = null,
 }: FileTreeProps) {
-  // The picker behind "Upload here…". It feeds the same `onFilesDropped` the
-  // drag does, with the same per-row destination, so the two gestures cannot
-  // land in two places. `folders` is always empty (no `webkitdirectory` here,
-  // deliberately) and is passed rather than optional so the reporter keeps one
-  // shape.
   const { input: pickerInput, open: openFilePicker } = useFilePicker()
   const uploadInto = (dir: string) => {
     void openFilePicker().then((files) => {
@@ -144,29 +112,20 @@ export function FileTree({
   const [dirs, setDirs] = useState<Map<string, DirState>>(() => new Map())
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [dropKey, setDropKey] = useState<string | null>(null)
-  // The viewport arrives via a callback ref (state, not a plain ref) so the
-  // measuring effect below re-runs when it mounts; a mount-only effect would
-  // race the loading-spinner state and never attach.
+  // State (not a ref) so the ResizeObserver effect attaches when the viewport mounts.
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(400)
-  // The dirs already requested, loading, resolved or errored alike, so effects
-  // never auto-refetch one they have tried. Not cleared on failure (see the
-  // `.catch` below): only the Retry button refetches an errored dir.
+  // Dirs already requested (loading, loaded, or errored); kept on failure so
+  // effects do not retry in a loop (only Retry, revalidate, or collapse clears it).
   const requestedRef = useRef<Set<string>>(new Set())
-  // Unmount guard plus a per-dir request counter, so a stale response never
-  // overwrites fresher state.
   const unmountedRef = useRef(false)
   const requestTokenRef = useRef<Map<string, number>>(new Map())
-  // The cache as of the last render, for the background refresh: it compares a
-  // fresh listing against the one it is replacing, and it resolves long after
-  // the render that armed it.
+  // Latest directory cache for async background-refresh callbacks.
   const dirsRef = useRef<Map<string, DirState>>(new Map())
   const onEntriesGoneRef = useRef(onEntriesGone)
 
-  // The refresh batch this tree has taken on and not yet reported back, so an
-  // unmount can report it rather than leaving a caller gating the next one on
-  // a component that is gone.
+  // Unsettled refresh nonce, flushed to `onRefreshSettled` on unmount.
   const pendingRefreshRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -210,10 +169,7 @@ export function FileTree({
         .catch((e) => {
           if (unmountedRef.current || requestTokenRef.current.get(dir) !== token)
             return
-          // `dir` deliberately stays in `requestedRef`: dropping it makes the
-          // missing-ancestors effect below re-request an errored dir on every
-          // `dirs` change, retrying forever with no backoff. Only the Retry
-          // button, which calls `fetchDir` directly, refetches one.
+          // Keep marked as requested so ancestor effects do not retry failures in a loop.
           setDirs((prev) => {
             const next = new Map(prev)
             next.set(dir, {
@@ -228,10 +184,6 @@ export function FileTree({
     [root],
   )
 
-  // Refetch one already-loaded directory WITHOUT disturbing it: no loading
-  // sentinel (the old rows stay on screen and the scroll position with them),
-  // no expansion, and a failure leaves the listing exactly as it was, because
-  // this runs for changes the user did not ask about.
   const refetchInPlace = useCallback(
     (dir: string) => {
       const token = (requestTokenRef.current.get(dir) ?? 0) + 1
@@ -242,11 +194,8 @@ export function FileTree({
           if (unmountedRef.current || requestTokenRef.current.get(dir) !== token)
             return
           const before = dirsRef.current.get(dir)
-          // Gone from the cache means a collapse evicted it while this was in
-          // flight, and re-adding it would resurrect a subtree the user shut.
-          // Any other state takes the listing: this request superseded
-          // whatever was fetching the same dir, so dropping it would leave one
-          // still reading "Loading…" with nothing on its way.
+          // Skip if collapse evicted this dir while in flight; accept even if "loading"
+          // because this request superseded the earlier token.
           if (!before) return
           const gone =
             before.status === "loaded"
@@ -281,11 +230,8 @@ export function FileTree({
         .catch((e) => {
           if (unmountedRef.current || requestTokenRef.current.get(dir) !== token)
             return
-          // Deliberately silent while there is a listing on screen: it is still
-          // the best answer the tree has, and nobody pressed anything to
-          // provoke this. A dir that was still LOADING has nothing to fall back
-          // on, and this request superseded the one it was waiting for, so it
-          // gets the ordinary Retry row rather than a spinner forever.
+          // Keep an existing listing silently on error, but surface errors for a "loading"
+          // dir because this request superseded its original fetch.
           if (dirsRef.current.get(dir)?.status !== "loading") return
           setDirs((prev) => {
             const next = new Map(prev)
@@ -305,9 +251,6 @@ export function FileTree({
     dirsRef.current = dirs
   })
 
-  // The loaded directories, reported up for the caller's refresh policy. Only
-  // the resolved ones: a dir still loading, or errored, has no listing that a
-  // background refetch could keep.
   const loadedDirsKey = useMemo(
     () =>
       JSON.stringify(
@@ -318,8 +261,7 @@ export function FileTree({
       ),
     [dirs],
   )
-  // Both callbacks are read through refs so an inline arrow from the caller
-  // cannot re-fire these effects on every render of the editor.
+  // Read callbacks via refs so inline props do not re-trigger effects on re-render.
   const onLoadedDirsChangeRef = useRef(onLoadedDirsChange)
   const onRefreshSettledRef = useRef(onRefreshSettled)
   useLayoutEffect(() => {
@@ -328,16 +270,13 @@ export function FileTree({
     onRefreshSettledRef.current = onRefreshSettled
   })
 
-  // A LAYOUT effect, so the caller knows the loaded directories in the same
-  // commit that puts them on screen. A passive effect runs later, and a revisit
-  // (the window regaining focus) landing in between found no directories to
-  // refetch and was dropped without a trace.
+  // Layout effect so the caller learns the loaded directories in the same commit
+  // they paint, before a focus event can trigger a refresh against an empty list.
   useLayoutEffect(() => {
     onLoadedDirsChangeRef.current?.(JSON.parse(loadedDirsKey) as string[])
   }, [loadedDirsKey])
 
-  // Report a refresh still outstanding at unmount: a caller gating its next
-  // refresh on this one must not be left waiting for a component that is gone.
+  // Flush any in-flight refresh nonce on unmount so the caller's refresh gate does not stall.
   useEffect(() => {
     return () => {
       const pending = pendingRefreshRef.current
@@ -345,7 +284,6 @@ export function FileTree({
     }
   }, [])
 
-  // The background refresh: exactly the dirs the caller named, in place.
   useEffect(() => {
     if (!refresh) return
     const nonce = refresh.nonce
@@ -355,12 +293,10 @@ export function FileTree({
       if (pendingRefreshRef.current === nonce) pendingRefreshRef.current = null
       onRefreshSettledRef.current?.(nonce)
     })
-    // Only the nonce may retrigger this, exactly as for `revalidate` above.
+    // Only a nonce change retriggers this effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh?.nonce])
 
-  // Mount: fetch the root; when a deep-link target is present, also fetch and
-  // expand its ancestor chain so the opened file is revealed without clicks.
   useEffect(() => {
     const target = initialPath ?? ""
     const toLoad = dirsToLoadFor(target, requestedRef.current)
@@ -378,18 +314,13 @@ export function FileTree({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Gates the parent-refetch below to once per opened file however often the
-  // effect re-runs, which is what stops a refetch loop for a file that is not on
-  // disk at all. The missing-ancestors fetch is guarded separately, by
-  // `fetchDir` never clearing a failed dir from `requestedRef`.
+  // Limits the missing-file parent refetch to once per open path to avoid looping on absent files.
   const revealCheckedRef = useRef<string | null>(null)
   // One-shot per `openPath`: without the latch every `dirs` change re-adds the
   // ancestors to `expanded`, overriding a user who collapsed one. After the
   // initial reveal, the user's collapse wins.
   const autoExpandedRef = useRef<string | null>(null)
 
-  // Pull and expand the ancestors of an open file whose parents were never
-  // loaded. A parent that is loaded but does not list the file is refetched once.
   useEffect(() => {
     if (!openPath) return
     const missing = dirsToLoadFor(openPath, requestedRef.current)
@@ -415,16 +346,11 @@ export function FileTree({
     }
   }, [openPath, dirs, fetchDir])
 
-  // Post-mutation revalidation: force-refetch the affected dirs, bypassing
-  // `requestedRef` as the Retry button does, and expand each so a newly created
-  // entry is visible without another click.
   useEffect(() => {
     if (!revalidate) return
     for (const d of revalidate.dirs) {
       requestedRef.current.delete(d)
-      // `fetchDir` seeds `{ status: "loading" }` before it fetches, which the
-      // lint's call-graph tracing reads as a set-state-in-effect; it is the same
-      // escape hatch the Retry button uses.
+      // `fetchDir` sets loading state synchronously before the async request.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchDir(d)
     }
@@ -470,9 +396,6 @@ export function FileTree({
     [fetchDir, dirs, expanded],
   )
 
-  // Re-flattens the whole visible tree on any `dirs` or `expanded` change, at a
-  // cost linear in loaded nodes. Accepted: the list below is virtualized, so
-  // render work is bounded by the viewport, and collapse evicts subtrees.
   const rows = useMemo(() => flattenLazy(dirs, expanded), [dirs, expanded])
 
   const rootState = dirs.get("")
@@ -489,19 +412,8 @@ export function FileTree({
   )
   const visibleRows = rows.slice(firstVisible, lastVisible + 1)
 
-  // The native drag handlers one drop target needs, for the row identified by
-  // `key` delivering into `dir`.
-  //
-  // `stopPropagation` keeps a row and the root filler that wraps it from both
-  // claiming the drag: the bubbling event reaches the filler last, so the root
-  // would win every time and retarget a folder drop to the worktree root.
-  //
-  // `preventDefault` on dragover is required too, or the browser refuses the
-  // drop and navigates to the dropped file, throwing the editor away.
-  //
-  // Clearing on dragleave uses no depth counter: a leave fired while crossing
-  // into a child self-heals on the next dragover, so the worst case is one frame
-  // of missing highlight rather than a stuck one.
+  // `stopPropagation` stops row drops from bubbling to the root filler; `dragleave`
+  // skips a depth counter because crossing into a child self-heals on the next `dragover`.
   const dropHandlers = useCallback(
     (key: string, dir: string) => {
       if (!fileDropEnabled || !onFilesDropped) return {}
@@ -528,9 +440,7 @@ export function FileTree({
         onDrop: (e: React.DragEvent) => {
           if (!claim(e)) return
           setDropKey(null)
-          // Sorted here because this is the only place the `DataTransfer` is
-          // reachable, and reported even when it produced neither a file nor a
-          // folder, or letting go of a folder looks like letting go of nothing.
+          // Report even empty results: some browsers strip dropped folders from DataTransfer.
           onFilesDropped(
             dir,
             classifyDroppedItems(
@@ -544,15 +454,10 @@ export function FileTree({
     [fileDropEnabled, onFilesDropped],
   )
 
-  // The highlight on the row the drop would land in, as classes a caller can
-  // merge into what the element already carries, through tokens.
   const dropClass = (key: string) =>
     dropKey === key && "bg-primary/10 ring-1 ring-primary"
 
-  // Rows are windowed against the tree's own ScrollArea. Virtualizing against
-  // any other element breaks silently, since the window only moves on scroll
-  // events from the element it measures. The loading, error and empty states
-  // render inside the same ScrollArea so the viewport exists from first paint.
+  // Keep loading, error, and empty states inside ScrollArea so the viewport ref exists from first paint.
   return (
     <ScrollArea
       className="min-h-0 flex-1"
@@ -564,19 +469,14 @@ export function FileTree({
         setViewportHeight(e.currentTarget.clientHeight)
       }}
     >
-      {/* The picker's hidden input, mounted with the tree so a menu item's
-        * click reaches it synchronously: the browser's user activation is spent
-        * by the time a promise resolves. */}
+      {/* Mounted eagerly so menu clicks reach the hidden input within user activation. */}
       {pickerInput}
       <ContextMenu>
       <ContextMenuTrigger
         render={
           <div
             data-testid="file-tree-drop-surface"
-            // A right-click landing directly on this filler, rather than
-            // bubbling from a row's own trigger, opens the root menu.
-            // `min-h-full` covers the space below the last row so a click there
-            // still hits it, and a drop on that space means the worktree root.
+            // Fills the space below the last row so right-clicks and drops there target the worktree root.
             {...dropHandlers(ROOT_DROP_KEY, "")}
             className={cn("min-h-full rounded p-1", dropClass(ROOT_DROP_KEY))}
           />
@@ -591,7 +491,6 @@ export function FileTree({
         ) : rootState.entries.length === 0 ? (
           <EmptyState size="compact" title="No files in this worktree." />
         ) : (
-          /* Total-height spacer so the scrollbar reflects the full list. */
           <div style={{ height: totalHeight, position: "relative" }}>
         <ul
           style={{
@@ -611,14 +510,9 @@ export function FileTree({
                       <button
                         type="button"
                         onClick={() => toggle(row.path, row.expandable)}
-                        // This row's own trigger already opens its menu, so the
-                        // event must not bubble to the root trigger above and
-                        // open that one from the same right-click.
+                        // Prevent right-click from also opening the outer root context menu.
                         onContextMenu={(e) => e.stopPropagation()}
                         aria-expanded={expanded.has(row.path)}
-                        // Dropping on a folder puts the files in it, routed
-                        // through the same mapping the file row uses: two rows
-                        // answering the destination question separately drift.
                         {...dropHandlers(
                           row.path,
                           targetDirForCreate({ kind: "dir", path: row.path }),
@@ -698,9 +592,7 @@ export function FileTree({
               </li>
             ) : row.kind === "error" ? (
               <li key={row.path}>
-                {/* The whole row is the button, and it is exactly the row's
-                    height: the tree's rows are fixed and laid out by the
-                    virtualizer, so nothing here may be taller. */}
+                {/* Fixed to the virtualized row height (intentionally below the 40px touch floor). */}
                 <RetryButton
                   size="fill"
                   label="Failed to load. Retry"
@@ -722,11 +614,8 @@ export function FileTree({
                         type="button"
                         onClick={() => onOpen(row.path)}
                         onDoubleClick={() => onOpen(row.path, { pin: true })}
-                        // See the dir row's identical comment: stops this
-                        // row's right-click from also opening the root menu.
+                        // Prevent right-click from also opening the outer root context menu.
                         onContextMenu={(e) => e.stopPropagation()}
-                        // A file is not a place to put a file, so a drop here
-                        // targets the folder it is in, through the same mapping.
                         {...dropHandlers(
                           row.path,
                           targetDirForCreate({ kind: "file", path: row.path }),
@@ -764,8 +653,6 @@ export function FileTree({
                       )
                     }
                     canUpload={fileDropEnabled}
-                    // A file is not a place to put a file, so this targets the
-                    // folder the file is IN: the same mapping the drop uses.
                     onUpload={() =>
                       uploadInto(targetDirForCreate({ kind: "file", path: row.path }))
                     }

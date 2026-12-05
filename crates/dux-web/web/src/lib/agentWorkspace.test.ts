@@ -148,12 +148,6 @@ describe("agent workspace", () => {
     expect(label(folder("no_repo"))).toBe("folder ~/notes")
   })
 
-  // A workspace kind from a NEWER server never reaches the matcher: ingestion
-  // degrades it to the managed shape first (see workspaceApi's normalization
-  // and its own test). The throw stays because it is what makes a missing case
-  // a compile error, and it is asserted here as the last line of defence for a
-  // hand-built workspace that skipped ingestion, NOT as the behaviour a real
-  // newer server produces.
   // ── SHARED VECTORS with dux-core `model.rs`
   // `display_label_names_a_standalone_agent_after_its_folder` ────────────────
   //
@@ -196,6 +190,12 @@ describe("agent workspace", () => {
     expect(sessionLabel({ title: null, workspace: managed })).toBe("feature/x")
   })
 
+  // A workspace kind from a NEWER server never reaches the matcher: ingestion
+  // degrades it to the managed shape first (see workspaceApi's normalization
+  // and its own test). The throw stays because it is what makes a missing case
+  // a compile error, and it is asserted here as the last line of defence for a
+  // hand-built workspace that skipped ingestion, NOT as the behaviour a real
+  // newer server produces.
   it("refuses to guess at a workspace kind it has never heard of", () => {
     const future = { kind: "something-new" } as unknown as AgentWorkspaceWire
     expect(() =>

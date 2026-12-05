@@ -1,15 +1,5 @@
-// The shared item lists behind every creation surface: ways to create an agent
-// (plus the one terminal that belongs to nothing), and ways to add a project.
-// Pure data, no React at module scope.
-//
-// Every surface renders these lists, so none of them can drift on labels, icons,
-// order, gating, or the store action an item calls. The cog menu renders them
-// verbatim; the launcher's New dialog and the launcher corner's menu regroup
-// them under captions and word each one in a sentence (`newLauncherModel`),
-// which is presentation.
-//
-// The entries carry the same `kind` tag the app menu's own do, so `appMenu.ts`
-// splices them in without importing anything back (no module cycle).
+// Pure creation-menu data shared by the cog menu, New dialog, and launcher corner;
+// matches `appMenu.ts`'s `kind` tag so it can splice entries without an import cycle.
 
 import {
   Bot,
@@ -36,12 +26,9 @@ import {
 
 export interface CreationMenuAction {
   kind: "item"
-  /** Stable, test-facing id; unique across BOTH lists, because appMenu.ts
-   *  splices them into one tree whose ids must stay globally unique. */
+  /** Globally unique across all creation lists because `appMenu.ts` splices them into one tree. */
   id: string
-  /** Human title. Trailing "…" iff the item opens a dialog: every agent and
-   *  project variant does, and the standalone terminal deliberately does not,
-   *  because it opens the terminal immediately with nothing to confirm. */
+  /** Trailing "…" iff activating the item opens a dialog (`newLauncherModel` reads this). */
   title: string
   icon: LucideIcon
   run: () => void
@@ -54,37 +41,16 @@ export interface CreationMenuSeparator {
   id: string
 }
 
-/** A rendered row of a creation menu. There is no group-label kind: the cog's
- *  submenu titles already say what a heading would, and the New dialog adds its
- *  own captions through `newLauncherModel`. */
 export type CreationMenuItem = CreationMenuAction | CreationMenuSeparator
 
-/** The id of the plain "New agent…" item. */
 export const NEW_AGENT_PLAIN_ID = "new-agent-plain"
 
-/** What starting a standalone agent is: its icon and the store action that
- *  opens its dialog, which begins with a name step (dux creates a folder named
- *  after the agent) and offers choosing an existing folder instead. The "New
- *  standalone agent…" item and the New agent picker's footer both read it, so
- *  the second door cannot grow a second flow or a different glyph. */
+/** Shared by the "New standalone agent…" item and the New agent picker footer so both stay identical. */
 export const STANDALONE_AGENT_CREATION = {
   icon: FolderOpen,
   run: () => openStandaloneAgentPicker(),
 } as const satisfies { icon: LucideIcon; run: () => void }
 
-/**
- * The "New" menu, in the sidebar's order: the agent-creation variants, then a
- * rule, then the standalone terminal.
- *
- * Each agent variant opens the same picker armed with an intent, except the
- * from-PR one, which opens its dialog with no project because the reference
- * leads and dux resolves the project from it. It is gated on `gh` availability,
- * matching the per-project `⋯` menus.
- *
- * The standalone terminal belongs in this list rather than a row's `⋯` menu
- * because it is global and parameter-free, and this list is what gives it the
- * same home on every surface.
- */
 export function newMenuItems(ctx: {
   ghAvailable: boolean
 }): CreationMenuItem[] {
@@ -114,9 +80,7 @@ export function newMenuItems(ctx: {
       icon: FolderGit2,
       run: () => openNewAgentPicker("from_worktree"),
     },
-    // A standalone agent is still an agent, so it sits above the rule with the
-    // other agent variants: the rule separates agents from terminals, not the
-    // two things that belong to nothing.
+    // Above the separator because the rule divides agents from terminals.
     {
       kind: "item",
       id: "new-standalone-agent",
@@ -127,8 +91,6 @@ export function newMenuItems(ctx: {
     {
       kind: "item",
       id: "new-standalone-terminal",
-      // The location is spelled out because a menu item that opens a shell has
-      // to say where it lands, and home is the answer nobody guesses.
       title: "New standalone terminal in your home folder",
       icon: Terminal,
       run: () => createStandaloneTerminal(),
@@ -137,14 +99,8 @@ export function newMenuItems(ctx: {
   return items
 }
 
-/**
- * A creation list split at its separators into chunks, separator rows dropped,
- * so grouping stays presentation and this stays one list.
- *
- * Partitioning rather than filtering by id, so moving an item across the rule
- * moves it in the grouped presentation too. Empty chunks are kept, so a chunk's
- * position is stable whatever a gate hides.
- */
+/** Splits `items` on separators (dropping separator rows) while preserving
+ * empty chunks so chunk indices stay stable when gated items are hidden. */
 export function splitCreationGroups(
   items: CreationMenuItem[],
 ): CreationMenuAction[][] {
@@ -159,13 +115,6 @@ export function splitCreationGroups(
   return groups
 }
 
-/**
- * The add-project variants, in the sidebar's order. "Add project" and
- * "Initialize a repository" open the same picker: the intent only changes a
- * header hint, and the real action comes from the server's inspection, so either
- * row reaches either outcome. "Clone a repository" is the odd one out: it starts
- * from a remote address rather than a folder, so it opens its own dialog.
- */
 export function addProjectMenuItems(): CreationMenuItem[] {
   return [
     {
@@ -192,13 +141,9 @@ export function addProjectMenuItems(): CreationMenuItem[] {
   ]
 }
 
-/** The New dialog's one row that is not in the shared lists: it opens the
- *  agent-picking step (inside the dialog, or as a dialog of its own from the
- *  launcher corner's menu) rather than a store action. */
+/** Launcher-only row id; opens the agent-picking step rather than a direct store action. */
 export const NEW_AGENT_TERMINAL_ID = "new-terminal-for-agent"
 
-/** What a New dialog row does when activated: run a shared list's own action,
- *  or open the dialog's agent-picker step. */
 export type NewLauncherAction =
   | { kind: "run"; run: () => void }
   | { kind: "pick-agent" }
@@ -206,17 +151,13 @@ export type NewLauncherAction =
 export interface NewLauncherRow {
   id: string
   title: string
-  /** One plain sentence saying what the row makes, for someone who has not met
-   *  the word yet. */
+  /** Full sentence shown in the New dialog. */
   excerpt: string
   /** The title as a menu entry: a trailing "…" iff a dialog follows. */
   menuTitle: string
-  /** One short sentence for the launcher corner's menu, where the row sits
-   *  under its title in a narrow popup. Null for the one row the menu does not
-   *  list, because the corner's main half is that row. */
+  /** Short sentence for the launcher corner menu; null for the corner's primary row. */
   summary: string | null
   icon: LucideIcon
-  /** True when activating it opens a further step, which earns a chevron. */
   opensStep: boolean
   disabled: boolean
   /** What a disabled row is waiting for: a project, which its group's lead
@@ -234,10 +175,7 @@ export interface NewLauncherGroup {
   rows: NewLauncherRow[]
 }
 
-// The launcher's own words for the shared items, keyed by their ids: the New
-// dialog's title and sentence, and the shorter sentence the corner's menu shows.
-// The titles drop the menus' trailing "…" because the dialog's chevron already
-// says a step follows; `menuTitle` puts it back for the menu.
+// Titles omit trailing "…" because dialog rows show a chevron; `menuTitle` re-adds it.
 const LAUNCHER_COPY: Record<
   string,
   { title: string; excerpt: string; summary?: string }
@@ -290,22 +228,14 @@ const LAUNCHER_COPY: Record<
   },
 }
 
-// The agent variants that pick a project first, and so have nothing to offer in
-// a workspace with none.
 const NEEDS_A_PROJECT = new Set([
   NEW_AGENT_PLAIN_ID,
   "new-agent-from-pr",
   "new-agent-from-worktree",
 ])
 
-/**
- * The New dialog's groups, built from the shared lists so every row runs the
- * very action the cog menu's copy of it does.
- *
- * `projectCount` and `agentCount` are null until the spine arrives, and an
- * unloaded list is not a zero: only a confirmed zero leads with Projects and
- * disables the rows that would open a picker with nothing in it.
- */
+/** Builds the New dialog's groups from the shared menus; `null` counts mean
+ * the spine is still loading, so only a confirmed `0` disables rows or leads with Projects. */
 export function newLauncherModel(ctx: {
   ghAvailable: boolean
   projectCount: number | null
@@ -316,7 +246,6 @@ export function newLauncherModel(ctx: {
   const row = (entry: CreationMenuAction): NewLauncherRow => {
     const copy = LAUNCHER_COPY[entry.id]
     if (!copy) throw new Error(`New dialog has no words for ${entry.id}`)
-    // The shared lists' own contract: a trailing "…" means a dialog follows.
     const opensStep = entry.title.endsWith("…")
     return {
       id: entry.id,
@@ -378,15 +307,12 @@ export function newLauncherModel(ctx: {
     : [agents, terminals, projects]
 }
 
-/** The live state `newLauncherModel` reads from. */
 interface LauncherState {
   bootstrap: { gh_available?: boolean } | null
   spine: { projects: unknown[]; sessions: unknown[] } | null
 }
 
-// Each input on its own, as a primitive, so a component can subscribe to just
-// these through `useDuxSelector` and re-render only when one of them changes.
-// The counts stay null until the spine arrives.
+// Primitive selectors so `useDuxSelector` callers re-render only when a count or flag changes.
 export const selectGhAvailable = (state: LauncherState): boolean =>
   state.bootstrap?.gh_available ?? false
 export const selectProjectCount = (state: LauncherState): number | null =>
@@ -394,8 +320,6 @@ export const selectProjectCount = (state: LauncherState): number | null =>
 export const selectAgentCount = (state: LauncherState): number | null =>
   state.spine ? state.spine.sessions.length : null
 
-/** What `newLauncherModel` reads from the live state: `gh` availability and the
- *  two counts. */
 export function newLauncherContext(
   state: LauncherState,
 ): Parameters<typeof newLauncherModel>[0] {
@@ -406,11 +330,6 @@ export function newLauncherContext(
   }
 }
 
-/**
- * The launcher corner's two halves, from the New dialog's own groups: the main
- * half is the plain "New agent" row, and the menu is every other row, under the
- * same groups, in the same order, with the same gating.
- */
 export function launcherCornerModel(groups: NewLauncherGroup[]): {
   primary: NewLauncherRow
   menu: NewLauncherGroup[]

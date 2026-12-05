@@ -1,8 +1,6 @@
-// HTTP client for the resource-monitor read behind the Task Manager. Stats are polled rather
-// than pushed because the event bus names what changed and never carries the changed value.
-// The server single-flights and caches for a second, so browsers polling in step cost one walk.
+// HTTP client for Task Manager stats; polled because the event bus carries
+// invalidations only. The server single-flights and caches for 1s.
 
-// One process inside a sampled tree.
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 
 export interface ProcessInfoView {
@@ -17,25 +15,21 @@ export interface ProcessInfoView {
 
 // One sampled row. Mirrors `dux_core::viewmodel::ResourceStatsView`.
 export interface ResourceStatsView {
-  /** The spine id to join on: a tab id for `agent`, a terminal id for `terminal`. Null for
-   * the `dux` and `total` rows, which describe no single entity. Join on this, never `label`. */
+  /** Spine id to join on (tab id for `agent`, terminal id for `terminal`);
+   * `null` for `dux` and `total` rows. */
   id: string | null
   kind: "dux" | "agent" | "terminal" | "total"
-  /** Human-readable description from core. Display only; never parse it. */
+  /** Human-readable description from core, for display only. */
   label: string
   pid: number | null
-  /** A share of the whole machine: 100 is every core dux can use fully busy. It can read past
-   * 100, because the core count undercounts what the tree runs on (a fractional CPU quota is
-   * rounded down to whole cores, and short bursts under a quota can go over), besides plain
-   * sampling noise. Never clamp it. */
+  /** Share of machine CPU (100 = all usable cores busy); may exceed 100
+   * under fractional quotas, bursts, or sampling noise and is not clamped. */
   cpu_percent: number
   rss_bytes: number
   process_count: number
   children: ProcessInfoView[]
-  /** Whether the breakdown says anything the row does not, and so whether to offer an expand
-   * affordance. Read it; never re-derive from `children.length`, which is 1 for a leaf
-   * because `children` includes the row's own root. Core owns the rule
-   * (`ResourceStats::has_breakdown`) so this surface and the TUI cannot drift. */
+  /** From core (`ResourceStats::has_breakdown`): whether the breakdown adds
+   * detail beyond the row itself (`children` includes the root, so a leaf has 1). */
   has_breakdown: boolean
 }
 

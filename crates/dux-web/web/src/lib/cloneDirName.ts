@@ -1,20 +1,13 @@
-// The folder a clone of an address lands in, so the clone dialog can fill in
-// a destination while the user types. Twin of `clone_dir_name` in dux-core,
-// pinned by the shared fixture both suites read: for a spelling the clone
-// rewrites (owner/repo, host/owner/repo, a page pasted from a GitHub host) it
-// is the repository's name, the one the clone uses, and otherwise git's own
-// rule for the text as typed.
+// Mirrors `clone_dir_name` in dux-core (pinned by `clone_dir_name_cross_language.json`)
+// so the clone dialog previews the folder name the server will use.
 
-/** The hosts an address is read as GitHub's on: `github.com` always, plus
- * these. Mirrors `dux_core::gh::GithubHosts`, which the bootstrap document
- * carries as `github_hosts`. */
+/** Mirrors `dux_core::gh::GithubHosts` (`bootstrap.github_hosts`);
+ * `github.com` is always treated as a GitHub host in addition to `hosts`. */
 export type GithubHosts = { kind: "hosts"; hosts: string[] } | { kind: "name_rule" }
 
 export const GITHUB_COM_ONLY: GithubHosts = { kind: "hosts", hosts: [] }
 
-/** A `github_hosts` value as it arrived on the wire, made one this build
- * knows: a kind it has never heard of, or a malformed one, is github.com
- * alone, the narrowest reading. */
+/** Coerces a wire `github_hosts` value, falling back to `github.com`-only on unknown or malformed shapes. */
 export function normalizeGithubHosts(value: unknown): GithubHosts {
   if (typeof value === "object" && value !== null && "kind" in value) {
     if (value.kind === "name_rule") return { kind: "name_rule" }
@@ -68,10 +61,8 @@ function webHost(authority: string, scheme: string): string | null {
   return number === own ? lowered : `${lowered}:${number}`
 }
 
-// The repository's name when the clone rewrites `text`, null when the clone
-// hands it to git as typed. The twin of `typed_shape` in dux-core, rule for
-// rule; dux-core also asks the pull-request field's parser, and a test there
-// holds that the parser never reads one of these differently.
+// Mirrors `typed_shape` in dux-core; returns the repo name when the clone
+// rewrites `text`, or null when `text` goes to git as typed.
 function typedRepositoryName(text: string, hosts: GithubHosts): string | null {
   if (text === "" || !/^[\x21-\x7e]+$/.test(text) || text.includes("\\") || /^[/.~]/.test(text)) {
     return null
@@ -79,8 +70,6 @@ function typedRepositoryName(text: string, hosts: GithubHosts): string | null {
   const lowered = text.toLowerCase()
   const scheme = ["https", "http"].find((candidate) => lowered.startsWith(`${candidate}://`))
   const rest = text.slice(scheme === undefined ? 0 : scheme.length + "://".length)
-  // The page is everything before the first `?` or `#`; a fragment is what
-  // follows the first `#`.
   const cut = rest.search(/[?#]/)
   const page = cut === -1 ? rest : rest.slice(0, cut)
   const tail = cut === -1 ? "" : rest.slice(cut)
@@ -93,8 +82,7 @@ function typedRepositoryName(text: string, hosts: GithubHosts): string | null {
     if (page.includes("%") || (fragment?.includes("%") ?? false)) return null
     const host = webHost(page.split("/")[0] ?? "", scheme)
     if (host === null) return null
-    // Only a page on a GitHub host is rewritten; anything else, and an
-    // address that is exactly the repository, goes as typed.
+    // Rewrite only GitHub subpages/queries/fragments; plain repo URLs go as typed.
     if (!isGithubHost(hosts, host) || (segments.length <= 3 && tail === "")) return null
     path = segments.slice(1)
   } else {
@@ -104,9 +92,7 @@ function typedRepositoryName(text: string, hosts: GithubHosts): string | null {
     const host = looksLikeHost ? first.toLowerCase() : "github.com"
     path = looksLikeHost ? segments.slice(1) : segments
     const github = !looksLikeHost || isGithubHost(hosts, host)
-    // Only a GitHub host has a page to cut a query or a fragment off;
-    // elsewhere the text goes as typed. A colon is a port or scp, and an `@` a
-    // user: neither has a short form.
+    // Non-GitHub hosts keep queries/fragments; colons (port/scp) and `@` (user) have no short form.
     if ((!github && tail !== "") || /[:@]/.test(page)) return null
     if (looksLikeHost && !(host.includes(".") && host.split(".").every((label) => label !== ""))) {
       return null
@@ -123,13 +109,8 @@ function typedRepositoryName(text: string, hosts: GithubHosts): string | null {
   return repo
 }
 
-/**
- * The repository's name for a spelling the clone rewrites, asked with the same
- * hosts the server reads it with; otherwise git's own rule: trim, drop
- * trailing `/`, drop a trailing `.git`, drop trailing `/` again, and take what
- * follows the last `/` or `:` (the `:` is an scp-style address's separator).
- * Null when nothing usable is left.
- */
+/** Returns the repo name for a rewritten spelling, or git's own folder-name
+ * rule for raw URLs/scp addresses, or `null` when nothing usable remains. */
 export function cloneDirName(address: string, hosts: GithubHosts): string | null {
   const trimmed = address.trim()
   const repository = typedRepositoryName(trimmed, hosts)

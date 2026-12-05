@@ -1,31 +1,5 @@
-// Drives the favicon's attention blink: which frame to show and when, on the
-// sidebar row dot's period and two-dip shape with dips long enough for a
-// favicon to paint (`attentionPulse.ts`).
-//
-// WHY A WORKER. The favicon matters most in a tab you are NOT looking at, and
-// that is exactly where browsers throttle a page's timers:
-// - Chrome aligns a hidden page's timers to one wake per second, and after five
-//   minutes hidden (with a timer chain five deep and no audio) to one wake per
-//   minute ("intensive throttling", Chrome 88):
-//   https://developer.chrome.com/blog/timer-throttling-in-chrome-88
-// - MDN, setTimeout "Reasons for delays longer than specified": Firefox desktop
-//   holds inactive tabs to a 1 s minimum and Chrome applies the tiers above:
-//   https://developer.mozilla.org/en-US/docs/Web/API/Window/setTimeout
-// Those policies are written for the page's (Window) timers; neither page says
-// anything about dedicated workers, and the Chromium intent that shipped
-// intensive throttling scopes it to timers in Windows
-// (https://groups.google.com/a/chromium.org/g/blink-dev/c/8En_5DqV_fU). In
-// practice a dedicated worker's timers keep their cadence in a hidden tab (the
-// behaviour the `worker-timers` library is built on), and the tick they post
-// back arrives as a message, which timer throttling does not delay. So the clock
-// runs in a worker, with the page's own timers as the fallback when a worker
-// cannot be made.
-//
-// WHY TWO MODES. The favicon plays the full rhythm, hidden or not, whenever its
-// clock is the worker. Only a hidden page left on its own timers (no worker
-// could be made, or it failed) plays the `steady` on/off blink over the same
-// period, which still alternates on every wake of a clock held to one per
-// second, where the two quick dips would be sampled away.
+// Drives the favicon attention blink from a dedicated worker (hidden-tab Window
+// timers are throttled to >=1s), falling back to a steady on/off blink when throttled.
 
 import {
   attentionFrameAt,
@@ -43,7 +17,6 @@ export interface WakeTimer {
   keepsTimeWhenHidden(): boolean
 }
 
-/** A wake timer on the page's own `setTimeout`. */
 export function windowWakeTimer(): WakeTimer {
   let handle: ReturnType<typeof setTimeout> | undefined
   const clear = () => {
@@ -76,12 +49,10 @@ export function workerWakeTimer(): WakeTimer | null {
   } catch {
     return null
   }
-  // Each request gets a fresh id and only the latest one's tick fires, so a
-  // tick already in flight when the page moved on is dropped.
+  // Monotonic id drops stale in-flight worker ticks after set/clear.
   let seq = 0
   let wanted: { id: number; due: number; fire: () => void } | null = null
   let disposed = false
-  // Set once the worker has failed; from then on every wake runs here.
   let fallback: WakeTimer | null = null
   worker.onmessage = (ev: MessageEvent<{ type: string; id: number }>) => {
     if (disposed || fallback || ev.data?.type !== "tick") return
@@ -90,10 +61,8 @@ export function workerWakeTimer(): WakeTimer | null {
     wanted = null
     fire()
   }
-  // A script that cannot load (a 404, the network, a worker-src policy) fails
-  // after construction, asynchronously. Drop the worker and carry the pending
-  // wake over to the page's timers at its original due time, so the schedule
-  // continues and nothing the dead worker still delivers fires it twice.
+  // Worker script load failures surface asynchronously via onerror; switch to
+  // Window timers and carry any pending wake over at its original due time.
   const failOver = () => {
     if (disposed || fallback) return
     worker.terminate()
@@ -135,7 +104,6 @@ export function workerWakeTimer(): WakeTimer | null {
   }
 }
 
-/** The worker clock where one can be made, the page's timers otherwise. */
 export function createWakeTimer(): WakeTimer {
   return workerWakeTimer() ?? windowWakeTimer()
 }
@@ -147,11 +115,8 @@ export interface AttentionBlink {
   stop(): void
 }
 
-/**
- * Start blinking: shows the `on` frame at once, then each frame change on the
- * shared schedule. Frames are chosen from elapsed wall-clock time, so a late
- * wake shows the frame that is due now rather than replaying missed ones.
- */
+/** Start blinking on the shared wall-clock schedule, showing `on` immediately;
+ * late wakes jump to the current frame instead of replaying missed ones. */
 export function startAttentionBlink(opts: {
   timer: WakeTimer
   show: (frame: AttentionFrame) => void

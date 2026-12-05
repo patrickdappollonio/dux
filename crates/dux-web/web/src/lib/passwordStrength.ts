@@ -1,15 +1,5 @@
-// The password strength meter and the rules Preferences checks before it sends
-// a new password.
-//
-// The estimate is zxcvbn's (the zxcvbn-ts port, with its common and English
-// dictionaries), on the same 0-4 scale the server's Rust port scores on, so the
-// meter and the server's refusal speak the same numbers. The server is still
-// the one that decides: the two ports' dictionaries are close but not
-// identical, so a password the meter calls Good can come back refused, and the
-// refusal is shown as the server words it.
-//
-// The dictionaries are several megabytes, so they load on first use, in their
-// own chunk, rather than with the app.
+// Client-side zxcvbn-ts estimator (lazy-loaded due to dictionary size) on the server's 0-4 scale.
+// Server validation remains authoritative because the JS and Rust dictionaries differ slightly.
 
 import type { ZxcvbnFactory } from "@zxcvbn-ts/core"
 
@@ -24,9 +14,7 @@ export interface Strength {
   hint: string | null
 }
 
-/// The documented defaults of `minimum_password_length` and
-/// `minimum_password_score` in `[server.auth]`, used when the status does not
-/// report the configured values.
+// Fallbacks matching `[server.auth]` defaults when server status omits them.
 export const DEFAULT_MINIMUM_PASSWORD_LENGTH = 12
 export const DEFAULT_MINIMUM_PASSWORD_SCORE = 2
 
@@ -61,8 +49,7 @@ function loadFactory(): Promise<ZxcvbnFactory> {
         translations: en.translations,
       }),
   )
-  // A failed load (a dropped chunk) is retried on the next keystroke rather
-  // than remembered.
+  // Clear cached promise on chunk-load failure so the next keystroke retries.
   factory.catch(() => {
     factory = null
   })
@@ -88,11 +75,7 @@ export type PasswordWrite =
   | { kind: "invalid"; message: string }
   | { kind: "write"; current?: string; next: string }
 
-/// What Save does with the password fields: nothing (left empty), refuse with a
-/// sentence, or send. Only what the browser can know for certain is checked
-/// here: the current password is there, the length minimum, and the repeat.
-/// The strength score is the meter's to show and the server's to decide, so it
-/// never blocks a Save; a refusal comes back from the server and shows inline.
+/** Validates password draft fields before submit; leaves strength-score enforcement to the server. */
 export function passwordWrite(
   draft: PasswordDraft,
   ctx: { passwordSet: boolean; mins: PasswordMinimums },

@@ -23,9 +23,8 @@ export interface FieldWiring {
   "aria-invalid"?: true
 }
 
-/** The wiring of a control its words name but a press on them leaves alone.
- * An `<input>` or a `<textarea>` refuses it, and so does a wrapper typed `TextBoxWiring`;
- * a wrapper typed `FieldWiring` takes it, and only the development check sees a text box there. */
+/** Wiring for a control named by its label id without label-click activation.
+ * Incompatible capture/rows types reject <input>, <textarea>, and TextBoxWiring at compile time. */
 export interface NamedWiring extends FieldWiring {
   capture?: "a named control is not a text box"
   rows?: "a named control is not a text box"
@@ -34,38 +33,20 @@ export interface NamedWiring extends FieldWiring {
 /** What a wrapper around a text box takes: `FieldWiring` that a "named" field's does not fit. */
 export type TextBoxWiring = FieldWiring & { rows?: number }
 
-// "single" is one control a `<label>` points at, so a press on the words
-// reaches it; "named" is one control named by the words' id, which a press
-// leaves alone; "group" is a set of controls (a radio group) named by that id.
+// "single" uses <label htmlFor>; "named" links via aria-labelledby without
+// click activation; "group" links a control group whose label clicks focus its tab stop.
 export type FieldControl = "single" | "named" | "group"
 type WiringFor<C extends FieldControl> = C extends "named" ? NamedWiring : FieldWiring
 
-// A field is named by words drawn above or beside it, or, with none drawn, by a
-// name only a screen reader says. Neither may be missing: a label is a string or
-// an element, so a value that may be undefined, null or false does not compile.
-// The compiler cannot see an empty string, so the group reports one when drawn.
-// `optional` says after the label, and in the name, that the field may be left empty.
-// `helpAt` says where a bare field's help sits, "below" its control (the default) or
-// "above" it; a labelled field's help always sits between its label and its control.
 type FieldName =
   | { label: ReactElement | string; optional?: true; spokenName?: never; helpAt?: never }
   | { spokenName: string; label?: never; optional?: never; helpAt?: "above" | "below" }
 
-// One line about the current value. A "warning" one reads as the warning it is;
-// a `setting` one is that setting's config key in monospace, `lit` marking the
-// searched words in it. Only a setting's key is drawn so, never a name.
+// Value note line: plain/warning prose, or a setting's config key in monospace with optional search highlights.
 export type NoteLine =
   | { words: ReactNode; tone?: "warning"; setting?: never; lit?: never }
   | { setting: SettingDescriptor; lit?: readonly string[]; words?: never; tone?: never }
 
-// The layout decides where the note lines and the error go, never the width of
-// the screen. "side" keeps all of a field's words (label, help, notes, error)
-// in one block beside the control, and on a phone a "wide" control goes under
-// that whole block, so the notes are above it. "stacked" draws the label and
-// help, then the control, then the notes and the error under it (the help too
-// when no label is drawn to sit with); "fill" makes
-// the group and its control take the height left in a column, and "compact"
-// sets the label 4px above its control instead of 8px, for the fields of a `FormSection`.
 type FieldLayout =
   | { layout: "side"; width?: "compact" | "wide"; height?: never; density?: never; helpAt?: never }
   | { layout: "stacked"; height?: "content" | "fill"; density?: "regular" | "compact"; width?: never }
@@ -74,8 +55,6 @@ export type FormGroupProps<C extends FieldControl = FieldControl> = FieldName &
   FieldLayout & {
     control: C
     help?: ReactNode
-    // About the current value (a scope, what the chosen option means), a line
-    // each, in order, after the help. A line with no words is not drawn.
     notes?: readonly NoteLine[]
     error?: ReactNode
     errorAnnounce?: ErrorLineAnnounce
@@ -84,8 +63,7 @@ export type FormGroupProps<C extends FieldControl = FieldControl> = FieldName &
     invalid?: boolean
     // The words a screen reader hears for the dot that marks a changed value.
     changed?: string | null
-    // Controls on the field's row that act on its value: `before` it (reset,
-    // undo) and `after` it (a `⋯`).
+    // Action controls rendered on the control's row (e.g. reset before, menu after).
     before?: ReactNode
     after?: ReactNode
     children: (field: WiringFor<C>) => ReactNode
@@ -153,8 +131,6 @@ export function FormGroup<C extends FieldControl>(props: FormGroupProps<C>) {
       {props.optional ? <> <span className={FIELD_OPTIONAL_TEXT}>(optional)</span></> : null}
     </span>
   )
-  // Not `UnsavedDot` (the editor's glyph, with a tooltip): this dot says in words the value
-  // differs from its default. A side field's label always sits in this row, as wide as its words.
   const labelLine =
     labelEl !== null && (changed || props.layout === "side") ? (
       <div className="flex items-center gap-1.5">
@@ -175,7 +151,6 @@ export function FormGroup<C extends FieldControl>(props: FormGroupProps<C>) {
     </div>
   ) : null
   const noteEl = <NoteLines lines={noteLines} />
-  // A stacked field's error is the size of a dialog's sentences, a side or compact one's that of its help.
   const errorSize = props.layout === "stacked" && props.density !== "compact" ? "sm" : "xs"
   const errorEl = (
     <ErrorLine announce={errorAnnounce} size={errorSize} id={errorId}>
@@ -217,8 +192,8 @@ export function FormGroup<C extends FieldControl>(props: FormGroupProps<C>) {
     ) : (
       labelLine
     )
-  // Always drawn so the control keeps its place in the tree; with nothing on it and no
-  // height to take it is `display: contents`, which makes no box to change the layout.
+  // Wrapper stays mounted (via display: contents when unused) so toggling
+  // before/after/fill never remounts the control or drops its focus.
   const rowed = before != null || after != null || fill
   const row = (
     <div
@@ -273,7 +248,6 @@ export function FormSection({
   notes?: readonly NoteLine[]
   error?: ReactNode
   errorAnnounce?: ErrorLineAnnounce
-  // The fields, each a `FormGroup`; with none, the words stand alone.
   children?: ReactNode
 }) {
   const base = useId()
@@ -328,7 +302,6 @@ export function FormSection({
   )
 }
 
-// The note lines that have words, each with the id that describes a control by it.
 function drawnNotes(notes: readonly NoteLine[] | undefined, base: string) {
   return (notes ?? []).flatMap((line, i) =>
     line.setting === undefined && (line.words == null || line.words === false || line.words === "")
@@ -370,9 +343,6 @@ function ConfigKey({ text, lit }: { text: string; lit: readonly string[] }) {
   })
 }
 
-// The parts of the wiring the control under `root` does not carry. It is found
-// by its id (a single control) or by its name (a group), then each id of its
-// description and its invalid mark must be on it.
 function unwired(root: HTMLElement, field: FieldWiring): string[] {
   const attr = field["aria-label"] !== undefined ? "aria-label" : "aria-labelledby"
   const el =
@@ -395,7 +365,6 @@ function unwired(root: HTMLElement, field: FieldWiring): string[] {
   return missing
 }
 
-// Whether the control a "named" field wired is a box text is typed into.
 function namedTextBox(root: HTMLElement, field: FieldWiring): boolean {
   const attr = field["aria-label"] !== undefined ? "aria-label" : "aria-labelledby"
   const el = Array.from(root.querySelectorAll(`[${attr}]`)).find((e) => e.getAttribute(attr) === field[attr])
