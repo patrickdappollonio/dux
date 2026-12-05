@@ -74,6 +74,13 @@ pub struct PullRequestCloneTarget {
     pub number: u64,
 }
 
+impl PullRequestCloneTarget {
+    /// The repository as `host/owner/name`.
+    pub fn repository(&self) -> String {
+        format!("{}/{}", self.host, self.owner_repo)
+    }
+}
+
 /// What a clone confirmation shows: the target plus the address dux would
 /// clone from.
 #[derive(Clone, Debug, PartialEq, Eq)]

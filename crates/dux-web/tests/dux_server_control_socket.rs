@@ -7,8 +7,11 @@
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use dux_core::config::{DuxPaths, PlanAddr, ServerPlan, TailscaleMode};
+use dux_core::config::{PlanAddr, ServerPlan, TailscaleMode};
 use dux_core::lockfile::LockFileContents;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn get_over_socket(path: &std::path::Path, uri: &str) -> String {
     let mut stream = std::os::unix::net::UnixStream::connect(path).expect("connect");
@@ -35,14 +38,7 @@ fn dux_server_answers_on_its_control_socket_and_removes_it_on_exit() {
         <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
     )
     .unwrap();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::write(
         &paths.config_path,
         "[ui]\ngithub_integration = false\n\n[server]\ntailscale = \"no\"\ncontrol_socket = \"ctl.sock\"\n",

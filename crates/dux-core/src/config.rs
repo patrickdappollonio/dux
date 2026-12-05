@@ -5492,7 +5492,7 @@ pub fn apply_load_corrections(config: Config) -> Config {
 
 /// A setting's path as segments, from its names.
 fn key_path(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| (*name).to_string()).collect()
+    crate::config_keys::path_of(names)
 }
 
 /// A value a load (or the terminal UI's key resolution) uses in place of

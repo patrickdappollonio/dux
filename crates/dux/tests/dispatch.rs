@@ -202,7 +202,31 @@ fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() 
         (&["agents", "rm", "a"][..], 4, "", NOT_RUNNING),
         (&["agents", "remove", "a", "--yes"][..], 4, "", NOT_RUNNING),
         (
+            &["agents", "rename", "a", "b", "--yes"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["agents", "set", "a", "--auto-reopen"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
             &["agents", "tabs", "stop", "a", "t"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["agents", "tabs", "set", "a", "t", "--provider", "codex"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["projects", "set", "p", "--provider", "codex"][..],
             4,
             "",
             NOT_RUNNING,

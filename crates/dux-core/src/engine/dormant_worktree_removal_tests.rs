@@ -4,33 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::engine::Engine;
-use crate::engine::test_support::{sample_project, sample_session, test_engine};
+use crate::engine::test_support::{git, repo, sample_project, sample_session, test_engine};
 use crate::worktree_manager::RemovalAdmission;
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = crate::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--initial-branch=main"]);
-    git(&repo, &["config", "user.email", "t@example.com"]);
-    git(&repo, &["config", "user.name", "t"]);
-    std::fs::write(repo.join("f.txt"), "hi").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "init"]);
-    repo
-}
 
 fn agent_worktree(
     engine: &mut Engine,

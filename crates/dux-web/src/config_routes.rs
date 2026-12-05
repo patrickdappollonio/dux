@@ -1441,10 +1441,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "reading config.toml answered: {}",
+            String::from_utf8_lossy(&bytes)
+        );
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         v["content"].as_str().unwrap().to_string()
     }
@@ -2085,16 +2091,16 @@ mod tests {
     #[tokio::test]
     async fn set_settings_applies_the_defaults_group_end_to_end() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
+        let (status, reply) = answer(
+            &app,
+            json_req(
                 "PATCH",
                 "/api/v1/config/settings",
                 r#"{"defaults":{"enable_randomized_pet_name_by_default":true,"provider":"codex"}}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the PATCH answered: {reply}");
 
         let raw = read_raw_config_text(&app).await;
         assert!(

@@ -9,39 +9,22 @@
 use std::net::SocketAddr;
 
 use axum::Router;
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 
-fn session(id: &str, worktree: &str) -> dux_core::model::AgentSession {
-    let n = chrono::Utc::now();
-    dux_core::model::AgentSession {
-        id: id.to_string(),
-        slot_tab_id: format!("{id}-slot"),
-        provider: dux_core::model::ProviderKind::new("claude"),
-        title: None,
-        started_providers: Vec::new(),
-        desired_running: true,
-        auto_reopen_enabled: false,
-        status: dux_core::model::SessionStatus::Detached,
-        created_at: n,
-        updated_at: n,
-        last_focused_tab: None,
-        workspace: dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
-            project_id: "p1".to_string(),
-            project_path: None,
-            source_branch: "main".to_string(),
-            branch_name: "agent".to_string(),
-            initial_branch: "agent".to_string(),
-            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
-            worktree_path: worktree.to_string(),
-        }),
-    }
-}
+#[path = "support/editor_session.rs"]
+mod editor_session;
+use editor_session::session;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 #[tokio::test]
 async fn a_terminal_editor_cannot_write_into_a_worktree_being_removed() {
@@ -51,14 +34,7 @@ async fn a_terminal_editor_cannot_write_into_a_worktree_being_removed() {
     let worktree = repo.join(".worktrees").join("agent");
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::write(worktree.join("a.txt"), "a\n").unwrap();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     {
         let store = SessionStore::open(&paths.sessions_db_path).unwrap();

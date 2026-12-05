@@ -904,18 +904,22 @@ pub(crate) fn parse_auth_status(stdout: &str) -> Option<AuthStatusReading> {
     Some(reading)
 }
 
+/// Everything a `gh` run said, stderr then stdout, decoded lossily.
+fn combined_text(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout),
+    )
+}
+
 /// Whether `gh`'s own diagnostics say it did not understand the call, the only
 /// thing that selects the older-`gh` fallback; a call that ran and failed is
 /// transient. Old `gh` prints an `unknown …` message and leaves stdout empty.
 fn diagnostic_says_gh_cannot_do_this(output: &std::process::Output) -> bool {
     // Both streams are scanned: `gh` writes these to stderr, but a wrapper may
     // put one on stdout.
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout),
-    )
-    .to_ascii_lowercase();
+    let text = combined_text(output).to_ascii_lowercase();
     text.contains("unknown flag")
         || text.contains("unknown shorthand flag")
         || text.contains("unknown command")
@@ -976,12 +980,7 @@ fn auth_status_transient_reason(errors: &[String]) -> Option<String> {
 /// answer that decides against the user. Matched case-insensitively as a
 /// substring, because `gh` moves the surrounding punctuation between releases.
 fn plain_status_says_logged_out(output: &std::process::Output) -> bool {
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout),
-    )
-    .to_ascii_lowercase();
+    let text = combined_text(output).to_ascii_lowercase();
     text.contains("not logged in")
 }
 
@@ -993,11 +992,7 @@ const PLAIN_STATUS_TRANSIENT_MARKERS: &[&str] = &["failed to log in to"];
 /// The transient phrase this output carries, if any, as the diagnostic line it
 /// came from so the log can name the real reason.
 fn plain_status_transient_reason(output: &std::process::Output) -> Option<String> {
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout),
-    );
+    let text = combined_text(output);
     let carries_marker = |line: &str| {
         let lowered = line.to_ascii_lowercase();
         PLAIN_STATUS_TRANSIENT_MARKERS

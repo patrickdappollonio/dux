@@ -26,6 +26,9 @@ pub enum OperationKind {
     /// Creating an agent.
     #[serde(rename = "agent.create")]
     AgentCreate,
+    /// Renaming an agent, and its branch when asked.
+    #[serde(rename = "agent.rename")]
+    AgentRename,
     /// Deleting an agent.
     #[serde(rename = "agent.delete")]
     AgentDelete,
@@ -112,6 +115,7 @@ impl OperationKind {
             Self::ProjectAdd => "adding a project",
             Self::ProjectRemove => "removing a project",
             Self::AgentCreate => "creating an agent",
+            Self::AgentRename => "renaming an agent",
             Self::AgentDelete => "deleting an agent",
             Self::AgentStop => "stopping an agent",
             Self::AgentStart => "starting an agent",

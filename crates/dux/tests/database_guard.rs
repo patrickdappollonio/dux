@@ -147,6 +147,29 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "the remedy sentence a standalone agent's refusals end with",
     ),
     (
+        "dux_core::engine::rename_branch_note_prose",
+        Vetted::Function(
+            "crates/dux-core/src/engine/rename.rs",
+            "rename_branch_note_prose",
+        ),
+        "the note under the rename dialog's branch box, built as prose from what it is given",
+    ),
+    (
+        "dux_core::engine::BranchPushed",
+        Vetted::Data,
+        "whether a branch has a pushed copy; it has no code of its own",
+    ),
+    (
+        "dux_core::engine::BranchRename",
+        Vetted::Data,
+        "whether a rename also moves the git branch; it has no code of its own",
+    ),
+    (
+        "dux_core::provider::provider_not_configured",
+        Vetted::Function("crates/dux-core/src/provider.rs", "provider_not_configured"),
+        "formats the one refusal for a provider name that has no [providers] block",
+    ),
+    (
         "dux_core::engine::pull_requests::PR_FEATURE",
         Vetted::Data,
         "the words a standalone agent's pull-request refusal names the feature with",

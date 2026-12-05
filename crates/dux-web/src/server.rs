@@ -1146,6 +1146,24 @@ fn acquire_ws_permit(
     }
 }
 
+/// The 403 answering a WebSocket upgrade whose `Origin` is not this server's.
+pub(crate) fn cross_origin_upgrade_refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        "cross-origin WebSocket upgrade rejected",
+    )
+        .into_response()
+}
+
+/// The 503 answering a WebSocket upgrade whose connection class is at its cap.
+fn too_many_ws_connections() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too many WebSocket connections; try again shortly",
+    )
+        .into_response()
+}
+
 /// Which PTY a nested socket streams: an agent session's provider PTY, a companion
 /// terminal's, or an extra tab's.
 enum PtyTarget {
@@ -1340,11 +1358,7 @@ async fn ws_session_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     // Validate the session before the upgrade, length-bound first, so a bad id is a clean
     // 404 rather than a socket that opens and closes.
@@ -1364,11 +1378,7 @@ async fn ws_session_pty_upgrade(
         "/ws/sessions/:id/pty",
         "max_websocket_agent_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1397,11 +1407,7 @@ async fn ws_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
@@ -1410,9 +1416,12 @@ async fn ws_terminal_pty_upgrade(
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
     // An unknown terminal, one owned elsewhere, or a project terminal is a 404.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Session(&id)) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Session(&id))
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
@@ -1420,11 +1429,7 @@ async fn ws_terminal_pty_upgrade(
         "/ws/sessions/:id/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1453,22 +1458,21 @@ async fn ws_project_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     if state.engine.project_path(id.clone()).await.is_none() {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return crate::rest_common::unknown_project();
     }
     // An unknown terminal, a session-owned one, or another project's is a 404.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Project(&id)) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Project(&id))
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
@@ -1477,11 +1481,7 @@ async fn ws_project_terminal_pty_upgrade(
         "/ws/projects/:id/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1510,18 +1510,17 @@ async fn ws_standalone_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Standalone) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Standalone)
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
@@ -1530,11 +1529,7 @@ async fn ws_standalone_terminal_pty_upgrade(
         "/ws/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1609,11 +1604,7 @@ async fn ws_tab_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tab) {
         return (StatusCode::NOT_FOUND, "unknown tab").into_response();
@@ -1629,11 +1620,7 @@ async fn ws_tab_pty_upgrade(
             "/ws/sessions/:id/tabs/:tab/pty",
             "max_websocket_agent_connections",
         ) else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too many WebSocket connections; try again shortly",
-            )
-                .into_response();
+            return too_many_ws_connections();
         };
         return upgrade_pty_socket(
             PtyUpgrade {
@@ -1673,11 +1660,7 @@ async fn ws_tab_pty_upgrade(
         "/ws/sessions/:id/tabs/:tab/pty",
         "max_websocket_tab_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     let context = PtySocketContext::of(&state, peer.ip(), permit, &headers);
     ws.max_message_size(MAX_WS_MESSAGE_SIZE)
@@ -2667,11 +2650,7 @@ async fn ws_events_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_events_semaphore,
@@ -2679,11 +2658,7 @@ async fn ws_events_upgrade(
         "/ws/events",
         "max_websocket_events_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     let context = EventsSocketContext {
         engine: state.engine.clone(),
@@ -3809,8 +3784,10 @@ impl Drop for ClientCountGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dux_core::client::stated::{Failure, Stated};
 
     use crate::pty_owners::WriteClaim;
+    use crate::test_support::test_engine_handle;
     use tower::ServiceExt; // for `oneshot`
 
     #[test]
@@ -3863,25 +3840,6 @@ mod tests {
             Message::Close(None) => {}
             other => panic!("expected a plain close on shutdown, got {other:?}"),
         }
-    }
-
-    /// Boot a minimal headless engine handle for routing-only tests. The handle
-    /// just needs to exist: these tests assert on routing and the middleware
-    /// (host allowlist / origin check), which answer before the request would
-    /// reach the engine.
-    fn test_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.to_path_buf(),
-            config_path: tmp.join("config.toml"),
-            sessions_db_path: tmp.join("sessions.sqlite3"),
-            worktrees_root: tmp.join("worktrees"),
-            lock_path: tmp.join("dux.lock"),
-            socket_path: tmp.join("dux.sock"),
-        };
-        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        handle
     }
 
     async fn patch_project_provider(
@@ -4006,7 +3964,8 @@ mod tests {
     }
 
     /// A field saved to the database whose config.toml write failed is told
-    /// apart from one that was not saved, by its own status.
+    /// apart from one that was not saved, by its own status, and a program reads
+    /// that it is half saved.
     #[tokio::test]
     async fn project_patch_tells_a_half_saved_field_apart() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4015,17 +3974,254 @@ mod tests {
         let _ = std::fs::remove_file(&config);
         std::fs::create_dir(&config).unwrap();
 
-        let (status, message) =
-            patch_project_p1(router(handle), r#"{"startup_command":"make"}"#).await;
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"provider":"claude","startup_command":"make"}"#,
+        )
+        .await;
 
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{message}");
+        let message = String::from_utf8_lossy(&reply.body);
+        assert_eq!(reply.status, 500, "{message}");
         assert!(
             message.starts_with(
-                "The startup command for project \"p1\" was saved to the database, but \
+                "The default provider for project \"p1\" was saved to the database, but \
                  config.toml could not be updated"
-            ),
+            ) && message.ends_with("Not attempted: the startup command."),
             "{message}"
         );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::HalfSaved,
+                field: Some("provider".to_string()),
+                done: Vec::new(),
+                not_tried: vec!["startup_command".to_string()],
+            })
+        );
+    }
+
+    /// A save the engine took and never answered is the browser's 503 with
+    /// its advice, as it always was, and a program reads that its outcome is
+    /// unknown and which field was saved before it.
+    #[tokio::test]
+    async fn project_patch_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::SaveProjectSetting(
+                dux_core::wire::WireCommand::UpdateProjectStartupCommand { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"provider":"claude","startup_command":"make"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 503);
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "The server stopped answering before it said whether the startup command was saved, \
+             so it may or may not have been. Reopen Project settings to check what is saved now. \
+             Already saved before that: the default provider."
+        );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::NoAnswer,
+                field: Some("startup_command".to_string()),
+                done: vec!["provider".to_string()],
+                not_tried: Vec::new(),
+            })
+        );
+    }
+
+    /// A save that could not be handed to the engine answers the browser the
+    /// same 503, and a program reads that it was never sent.
+    #[tokio::test]
+    async fn project_patch_never_handed_to_the_engine_is_not_made() {
+        use crate::engine_actor::{Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        // The project lookup is the one request the engine takes.
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 503);
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "The server stopped answering before it said whether the startup command was saved, \
+             so it may or may not have been. Reopen Project settings to check what is saved now."
+        );
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
+    /// An agent change the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn session_patch_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(
+                dux_core::wire::WireCommand::ChangeAgentProvider { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1",
+            r#"{"auto_reopen":true,"provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "Only part of this request was applied. dux changed whether it reopens when dux \
+             starts and that stays changed; it did not change the provider. What stopped it: \
+             engine reply dropped"
+        );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::NoAnswer,
+                field: Some("provider".to_string()),
+                done: vec!["auto_reopen".to_string()],
+                not_tried: Vec::new(),
+            })
+        );
+    }
+
+    /// A followed rename the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn followed_rename_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
+                Pass::Drop
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// A followed rename that never reached the engine keeps the browser's 400
+    /// and sentence, and a program reads that nothing was changed.
+    #[tokio::test]
+    async fn followed_rename_never_handed_to_the_engine_is_not_sent() {
+        use crate::engine_actor::{Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
+    /// A tab change the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(
+                dux_core::wire::WireCommand::ChangeAgentTabProvider { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1/tabs/s1-slot",
+            r#"{"provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// PATCH `uri` with `body` and read the reply the way the command line does.
+    async fn patch_as_a_program(
+        app: Router,
+        uri: &str,
+        body: &'static str,
+    ) -> dux_core::client::transport::Response {
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PATCH")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect();
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap()
+            .to_vec();
+        dux_core::client::transport::Response {
+            status,
+            headers,
+            body,
+        }
     }
 
     /// The session PATCH applies the same up-front provider guard: for a resolvable
@@ -4325,18 +4521,11 @@ mod tests {
     /// paths need not exist: the spine projection reads in-memory engine state, not
     /// the filesystem.
     fn seeded_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        use dux_core::config::{DuxPaths, ProjectConfig};
+        use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
         let root = tmp.to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -7469,18 +7658,11 @@ mod tests {
     fn seeded_engine_handle_two_sessions(
         tmp: &std::path::Path,
     ) -> crate::engine_actor::EngineHandle {
-        use dux_core::config::{DuxPaths, ProjectConfig};
+        use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
         let root = tmp.to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();

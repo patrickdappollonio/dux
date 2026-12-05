@@ -259,6 +259,13 @@ impl BranchHistoryEntry {
             former_names: Vec::new(),
         }
     }
+
+    fn born(name: String, identity: Option<BranchIdentity>, tip: Option<String>) -> Self {
+        Self {
+            born_here: true,
+            ..Self::unrecorded(name, identity, tip)
+        }
+    }
 }
 
 /// A branch dux saw the agent's worktree on: its name, which ref it is (its
@@ -848,14 +855,7 @@ pub fn unasked_plan(
         history.retain(|entry| entry.name != managed.initial_branch);
         history.insert(
             0,
-            BranchHistoryEntry {
-                name: managed.initial_branch.clone(),
-                born_here: true,
-                identity: None,
-                tip: None,
-                first_seen_at: None,
-                former_names: Vec::new(),
-            },
+            BranchHistoryEntry::born(managed.initial_branch.clone(), None, None),
         );
     }
     let protected: Vec<String> = source_branch_is_protected(managed)
@@ -902,14 +902,7 @@ pub fn plan_branch_removal(
             .iter()
             .find(|entry| entry.name == current)
             .cloned()
-            .unwrap_or_else(|| BranchHistoryEntry {
-                name: current.to_string(),
-                born_here: false,
-                identity: None,
-                tip: None,
-                first_seen_at: None,
-                former_names: Vec::new(),
-            });
+            .unwrap_or_else(|| BranchHistoryEntry::unrecorded(current.to_string(), None, None));
         let answer = request.answer_for(BranchRole::Current, &entry.name);
         planner.plan(BranchRole::Current, &entry, answer);
     }
@@ -929,14 +922,7 @@ pub fn plan_branch_removal(
             .iter()
             .find(|(_, p)| *p == pin)
             .map_or(BranchRole::Other, |(role, _)| *role);
-        let entry = BranchHistoryEntry {
-            name: pin.name,
-            born_here: false,
-            identity: None,
-            tip: None,
-            first_seen_at: None,
-            former_names: Vec::new(),
-        };
+        let entry = BranchHistoryEntry::unrecorded(pin.name, None, None);
         planner.keep(role, &entry, KeptBecause::Unrecorded);
     }
     planner.plan
@@ -1008,14 +994,8 @@ pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> R
             } => {
                 let provenance = BranchProvenance::from_str(provenance);
                 if provenance == BranchProvenance::CreatedByDux {
-                    let entry = BranchHistoryEntry {
-                        name: later.name.clone(),
-                        born_here: true,
-                        identity: identity.clone(),
-                        tip: tip.clone(),
-                        first_seen_at: None,
-                        former_names: Vec::new(),
-                    };
+                    let entry =
+                        BranchHistoryEntry::born(later.name.clone(), identity.clone(), tip.clone());
                     if birth_is_duxs(repo, &entry, checked_out_here.as_deref(), *agent_created_at) {
                         Ok(())
                     } else {
@@ -1052,14 +1032,11 @@ pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> R
         if matches!(crate::git::resolve_branch_oid(repo, &kept.name), Ok(None)) {
             continue;
         }
-        let entry = BranchHistoryEntry {
-            name: kept.name.clone(),
-            born_here: false,
-            identity: kept.identity.clone(),
-            tip: kept.tip.clone(),
-            first_seen_at: None,
-            former_names: Vec::new(),
-        };
+        let entry = BranchHistoryEntry::unrecorded(
+            kept.name.clone(),
+            kept.identity.clone(),
+            kept.tip.clone(),
+        );
         // Current branch is checked out in this worktree, so skip sameness; for other
         // kept branches, report Replaced/Unconfirmed if another branch took the name.
         let sameness = if kept.role == BranchRole::Current {
@@ -1337,14 +1314,11 @@ impl BranchPlan {
     ) -> Self {
         let mut history = Vec::new();
         if !managed.initial_branch.is_empty() {
-            history.push(BranchHistoryEntry {
-                name: managed.initial_branch.clone(),
-                born_here: true,
-                identity: None,
-                tip: None,
-                first_seen_at: None,
-                former_names: Vec::new(),
-            });
+            history.push(BranchHistoryEntry::born(
+                managed.initial_branch.clone(),
+                None,
+                None,
+            ));
         }
         plan_branch_removal(
             &managed.branch_name,

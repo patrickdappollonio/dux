@@ -1,21 +1,11 @@
 //! Names with dots, key migrations in `get`, a `[server]` that is not a
 //! table, and providers already without a command.
+use super::test_support::{NoSecrets, paths_in};
 use super::*;
-
-fn temp_paths(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 fn get_all(body: &str, path: &str) -> String {
     let tmp = tempfile::tempdir().unwrap();
-    let paths = temp_paths(tmp.path());
+    let paths = paths_in(tmp.path());
     std::fs::write(&paths.config_path, body).unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let r = run_get(&[path.to_string()], &paths, &mut out, &mut err);
@@ -58,7 +48,7 @@ fn get_keys_says_what_the_terminal_ui_uses_after_its_key_migrations() {
     // Precondition: the terminal UI starts with this file and uses
     // toggle_fullscreen = ["ctrl-x"], with no exit_interactive.
     let tmp = tempfile::tempdir().unwrap();
-    let paths = temp_paths(tmp.path());
+    let paths = paths_in(tmp.path());
     std::fs::write(&paths.config_path, body).unwrap();
     let config = crate::config::ensure_config(&paths).expect("the terminal UI starts");
     crate::config::validate_keys(&config.keys).expect("its keys validate");
@@ -80,7 +70,7 @@ fn get_keys_says_what_the_terminal_ui_uses_after_its_key_migrations() {
 #[test]
 fn a_non_table_server_starts_as_it_did_at_7437238c() {
     let tmp = tempfile::tempdir().unwrap();
-    let paths = temp_paths(tmp.path());
+    let paths = paths_in(tmp.path());
     std::fs::write(&paths.config_path, "server = []\n").unwrap();
     let tui = crate::config::ensure_config(&paths)
         .map(|_| ())
@@ -101,23 +91,9 @@ fn a_non_table_server_starts_as_it_did_at_7437238c() {
     }
 }
 
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
-
 fn set_on(body: &str, key: &str, value: &str) -> (Result<()>, String) {
     let tmp = tempfile::tempdir().unwrap();
-    let paths = temp_paths(tmp.path());
+    let paths = paths_in(tmp.path());
     std::fs::write(&paths.config_path, body).unwrap();
     let mut out = Vec::new();
     let r = run_set(

@@ -4,23 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::engine::test_support::{sample_project, test_engine};
+use crate::engine::test_support::{git, sample_project, test_engine};
 use crate::engine::{Command, Engine};
 use crate::worker::{PullTarget, WorkerEvent};
 use std::fs;
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = crate::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 fn init(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();

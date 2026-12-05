@@ -1,8 +1,10 @@
 //! An auth setting written one level too high, or a password hash under
 //! a spelling with dashes or capitals, stops the start rather than letting
 //! dux serve without what the user meant to set.
-use dux_core::auth::{Password, hash_password};
 use dux_core::config::{DuxPaths, load_config};
+
+mod support;
+use support::hash;
 
 fn paths(dir: &std::path::Path) -> DuxPaths {
     DuxPaths {
@@ -13,13 +15,6 @@ fn paths(dir: &std::path::Path) -> DuxPaths {
         lock_path: dir.join("dux.lock"),
         socket_path: dir.join("dux.sock"),
     }
-}
-
-fn hash() -> String {
-    hash_password(&Password::new(
-        "correct horse battery staple veranda".into(),
-    ))
-    .expect("hash the test password")
 }
 
 /// `require = "everywhere"` written under `[server]` instead of `[server.auth]`

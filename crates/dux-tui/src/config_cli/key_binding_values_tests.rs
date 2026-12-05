@@ -1,31 +1,7 @@
 //! A value written as a `[keys]` binding is never printed.
+use super::test_support::{NoSecrets, paths_in};
 use super::*;
 use std::fmt::Write as _;
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
-
-fn paths(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 fn set(p: &DuxPaths, args: &[&str]) -> (Result<()>, String) {
     let mut out = Vec::new();
@@ -49,7 +25,7 @@ fn get(p: &DuxPaths, args: &[&str]) -> (String, String) {
 #[test]
 fn a_token_pasted_as_a_key_binding_is_never_printed() {
     let tmp = tempfile::tempdir().unwrap();
-    let p = paths(tmp.path());
+    let p = paths_in(tmp.path());
     let token = "ghp_SeCrEtToKeN1234567890";
     std::fs::write(&p.config_path, format!("[keys]\nquit = [\"{token}\"]\n")).unwrap();
     let (r, out) = set(&p, &["server.port", "4000"]);

@@ -4,11 +4,11 @@
 use axum::{
     Json, Router,
     extract::State,
-    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
 
+use crate::rest_common::engine_unavailable;
 use crate::server::AppState;
 
 /// The bootstrap read route.
@@ -28,10 +28,6 @@ async fn get_bootstrap(State(state): State<AppState>) -> Response {
                 state.tailscale_forced_no == crate::serve_legs::NoTailscaleFlag::Given;
             Json(view).into_response()
         }
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the engine is unavailable; retry shortly",
-        )
-            .into_response(),
+        None => engine_unavailable(),
     }
 }

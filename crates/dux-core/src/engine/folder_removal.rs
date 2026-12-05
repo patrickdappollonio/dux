@@ -125,6 +125,22 @@ impl Engine {
         }
     }
 
+    /// Drop finished removal workers and keep `spawned` when it started; an
+    /// error comes back for the caller to undo what it promised and report.
+    pub(crate) fn track_removal_worker(
+        &mut self,
+        spawned: std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> std::io::Result<()> {
+        self.removal_workers.retain(|worker| !worker.is_finished());
+        match spawned {
+            Ok(handle) => {
+                self.removal_workers.push(handle);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Let go of a folder dux created and keeps, on a worker.
     pub(crate) fn let_go_of_created_folder(
         &mut self,
@@ -134,12 +150,10 @@ impl Engine {
         let spawned = super::spawn_worker::spawn_engine_thread("dux-folder-let-go", move || {
             crate::agent_folders::let_go(&path, mark);
         });
-        self.removal_workers.retain(|worker| !worker.is_finished());
-        match spawned {
-            Ok(handle) => self.removal_workers.push(handle),
-            Err(err) => crate::logger::warn(&format!(
+        if let Err(err) = self.track_removal_worker(spawned) {
+            crate::logger::warn(&format!(
                 "could not start the work that removes a kept folder's marker file: {err}"
-            )),
+            ));
         }
     }
 
@@ -279,25 +293,21 @@ impl Engine {
                 resolved: op.resolve(&result),
             });
         });
-        self.removal_workers.retain(|worker| !worker.is_finished());
-        match spawned {
-            Ok(handle) => self.removal_workers.push(handle),
-            Err(err) => {
-                crate::logger::error(&format!("could not start the folder removal: {err}"));
-                self.forget_pending_folder_removal(&unstarted);
-                let _ = self.worker_tx.send(WorkerEvent::StatusOpCompleted {
-                    resolved: crate::engine::ResolvedFinal::new(
-                        key,
-                        kept_final(
-                            &label,
-                            &unstarted_path,
-                            &FolderKept::untouched(format!(
-                                "dux could not start the background work that deletes it ({err})"
-                            )),
-                        ),
+        if let Err(err) = self.track_removal_worker(spawned) {
+            crate::logger::error(&format!("could not start the folder removal: {err}"));
+            self.forget_pending_folder_removal(&unstarted);
+            let _ = self.worker_tx.send(WorkerEvent::StatusOpCompleted {
+                resolved: crate::engine::ResolvedFinal::new(
+                    key,
+                    kept_final(
+                        &label,
+                        &unstarted_path,
+                        &FolderKept::untouched(format!(
+                            "dux could not start the background work that deletes it ({err})"
+                        )),
                     ),
-                });
-            }
+                ),
+            });
         }
     }
 }

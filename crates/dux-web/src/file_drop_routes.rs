@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
 
-use crate::rest_common::id_within_bound;
+use crate::rest_common::{blocking_failed, id_within_bound};
 use crate::server::AppState;
 use dux_core::engine::RowChange;
 
@@ -385,11 +385,7 @@ async fn upload_dropped_file(
             axum::Json(body).into_response()
         }
         Ok(Err(e)) => unsaved_drop_response(&e),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("file drop task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("file drop", &e),
     }
 }
 
@@ -398,7 +394,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use axum::http::{Request, StatusCode};
-    use dux_core::config::{DuxPaths, ProjectConfig};
+    use dux_core::config::ProjectConfig;
     use dux_core::storage::SessionStore;
     use tower::ServiceExt;
 
@@ -464,14 +460,7 @@ mod tests {
             .unwrap();
         }
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -603,14 +592,7 @@ mod tests {
         let wt = root.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -1342,14 +1324,7 @@ mod tests {
         let elsewhere = wt.join("deep").join("nested");
         std::fs::create_dir_all(&elsewhere).unwrap();
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();

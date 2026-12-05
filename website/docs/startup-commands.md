@@ -102,6 +102,8 @@ You can edit both by hand, but you do not have to leave the app:
   environment variables…*, *Rerun startup command*, and *Startup command logs…*. A
   project's `⋯` menu carries *Startup command logs for all agents…*. Global env lives in
   the cog menu's Configuration submenu.
+- **From a shell:** `dux projects set <project> --startup-command <command>` sets the
+  startup command, and `dux projects set <project> --no-startup-command` clears it.
 
 *Rerun startup command* re-runs the command in one agent's worktree without recreating
 the agent. Reach for it after editing the command, or when a dependency install needs a

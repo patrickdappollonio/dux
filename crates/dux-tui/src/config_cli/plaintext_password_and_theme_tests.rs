@@ -1,32 +1,10 @@
 //! A plaintext password in the file is never printed, and `set` refuses a
 //! theme the terminal UI would replace with its default.
+use super::test_support::{NoSecrets, paths_in};
 use super::*;
 
 const S: &str = "PLAINSECRETzz9q";
 
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
 fn get_all(body: &str, args: &[&str]) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let paths = paths_in(tmp.path());

@@ -17,7 +17,8 @@ use super::{
     PrLookupFinalOutcome, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
     StartupCommandLogFocus, StartupCommandLogPrompt, TuiCheckoutInspectOutcome,
     TuiConfigReloadOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
-    build_visual_rows, manager_selectable_rows, selectable_project_worktree_indices,
+    build_visual_rows, manager_selectable_rows, project_display_name,
+    selectable_project_worktree_indices,
 };
 use crate::config::Config;
 use crate::keybindings::Action;
@@ -1005,7 +1006,7 @@ impl App {
         target_branch: &str,
         leading_branch: String,
     ) {
-        let display_name = project_display_name(path, name);
+        let display_name = project_display_name(name, path);
         let status_message = format!(
             "Checked out \"{target_branch}\" and added project \"{display_name}\" to workspace."
         );
@@ -1029,7 +1030,7 @@ impl App {
         setup: (bool, bool, Option<String>),
     ) {
         let (initialized_repo, seeded_gitignore, seed_warning) = setup;
-        let display_name = project_display_name(path, name);
+        let display_name = project_display_name(name, path);
         let repo = match (initialized_repo, seeded_gitignore) {
             (true, true) => RepoSetup::InitializedWithGitignore,
             (true, false) => RepoSetup::Initialized,
@@ -2225,18 +2226,6 @@ fn is_agent_exit_prune(
     }
     engine.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(&pty.id))
         || (pty.agent_detached && slot_before_prune == Some(pty.id.as_str()))
-}
-
-fn project_display_name(path: &str, name: &str) -> String {
-    if name.trim().is_empty() {
-        Path::new(path)
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("project")
-            .to_string()
-    } else {
-        name.trim().to_string()
-    }
 }
 
 /// What adding a project with an initial commit did to its folder first.
@@ -4691,5 +4680,46 @@ mod tests {
             "{:?}",
             app.tui_fallback_tabs
         );
+    }
+
+    /// The sentence after a checkout-then-add or an initial-commit add names the
+    /// project by its given name, or its folder's own name when none was given.
+    #[test]
+    fn the_add_project_follow_up_sentences_name_the_project_not_its_path() {
+        let cases = [("My App", "My App"), ("", "repo")];
+        for (name, shown) in cases {
+            for initial_commit in [false, true] {
+                let mut app = crate::app::test_support::test_app(
+                    crate::app::test_support::default_bindings(),
+                );
+                let path = "/home/u/src/repo".to_string();
+                let reaction = if initial_commit {
+                    EventReaction::AddProjectAfterInitialCommit {
+                        path,
+                        name: name.to_string(),
+                        branch: "main".to_string(),
+                        leading_branch: "main".to_string(),
+                        initialized_repo: false,
+                        seeded_gitignore: false,
+                        seed_warning: None,
+                        status_op_id: None,
+                    }
+                } else {
+                    EventReaction::AddProjectAfterBranchCheckout {
+                        path,
+                        name: name.to_string(),
+                        target_branch: "main".to_string(),
+                        leading_branch: "main".to_string(),
+                        status_op_id: None,
+                    }
+                };
+                app.apply_reaction(reaction);
+                let (_, message) = app.status.most_recent_tui().expect("a status");
+                assert!(
+                    message.contains(&format!("added project \"{shown}\" to workspace")),
+                    "initial_commit={initial_commit} name={name:?}: {message}"
+                );
+            }
+        }
     }
 }

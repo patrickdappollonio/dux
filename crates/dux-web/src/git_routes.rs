@@ -28,7 +28,9 @@ use dux_core::engine::RowChange;
 use dux_core::wire::WireCommand;
 use serde::Deserialize;
 
-use crate::rest_common::{RouteRejection, id_within_bound, scope_from_headers, unknown_session};
+use crate::rest_common::{
+    RouteRejection, blocking_failed, id_within_bound, scope_from_headers, unknown_session,
+};
 use crate::server::AppState;
 
 #[derive(Deserialize)]
@@ -297,12 +299,7 @@ pub(crate) async fn hold_paths(
     .await
     {
         Ok(holds) => holds,
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("hold task failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Err(e) => Err(blocking_failed("hold", &e).into()),
     }
 }
 
@@ -453,20 +450,34 @@ async fn begin_git_change(
     Ok((worktree, turn, hold))
 }
 
+/// [`begin_git_change`] for a change to a session's files.
+async fn begin_files_change(
+    state: &AppState,
+    session_id: String,
+) -> Result<
+    (
+        PathBuf,
+        dux_core::changes_lane::Turn,
+        dux_core::worktree_ops::WorktreeOpGuard,
+    ),
+    RouteRejection,
+> {
+    begin_git_change(
+        state,
+        session_id,
+        dux_core::worktree_ops::WorktreeOpKind::GitChange,
+        "change files in it",
+    )
+    .await
+}
+
 /// Take this request's place in `worktree`'s lane and wait for its turn, taken as the
 /// request arrives so every check sees the tree earlier changes left.
 async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, RouteRejection> {
     let ticket = dux_core::changes_lane::ticket(worktree);
     tokio::task::spawn_blocking(move || ticket.wait())
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("git task failed: {e}"),
-            )
-                .into_response()
-                .into()
-        })
+        .map_err(|e| blocking_failed("git", &e).into())
 }
 
 /// Run a blocking git closure off the reactor, mapping its result to a response error.
@@ -523,12 +534,7 @@ where
                 .into_response()
                 .into())
         }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Err(e) => Err(blocking_failed("git", &e).into()),
     }
 }
 
@@ -543,14 +549,7 @@ async fn stage(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        id,
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -632,12 +631,7 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
         )
             .into_response()
             .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Err(e) => Err(blocking_failed("git", &e).into()),
     }
 }
 
@@ -650,14 +644,7 @@ async fn discard(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        id,
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -750,14 +737,9 @@ fn is_a_link(path: &std::path::Path) -> bool {
 async fn off_runtime<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, RouteRejection> {
-    tokio::task::spawn_blocking(work).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
-            .into()
-    })
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| blocking_failed("git", &e).into())
 }
 
 /// Claim `target` for a delete that takes it whole, off the runtime since a removal
@@ -787,12 +769,7 @@ async fn claim_for_a_whole_delete(
         )
             .into_response()
             .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("claim task failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Err(e) => Err(blocking_failed("claim", &e).into()),
     }
 }
 
@@ -899,12 +876,7 @@ async fn partition_batch(
                 .into_response()
                 .into())
         }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Err(e) => Err(blocking_failed("git", &e).into()),
     }
 }
 
@@ -978,14 +950,7 @@ async fn files_op(
         )
             .into_response();
     }
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        session_id.clone(),
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone()).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -1042,14 +1007,7 @@ async fn file_op<F>(
 where
     F: FnOnce(PathBuf, String) -> anyhow::Result<()> + Send + 'static,
 {
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        session_id.clone(),
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone()).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -1104,11 +1062,7 @@ async fn commit(
         {
             Ok(p) => p,
             Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("git task failed: {e}"),
-                )
-                    .into_response();
+                return blocking_failed("git", &e);
             }
         };
     match preflight {
@@ -1271,14 +1225,7 @@ mod tests {
         run_git(&wt, &["add", "f.txt"]);
         run_git(&wt, &["commit", "-q", "-m", "init"]);
 
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -1360,13 +1307,16 @@ mod tests {
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {
-        let ok = dux_core::test_git::fixture_git()
+        let out = dux_core::test_git::fixture_git()
             .args(args)
             .current_dir(cwd)
-            .status()
-            .expect("spawn git")
-            .success();
-        assert!(ok, "git {args:?} failed");
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     fn sample_session(id: &str, worktree: &str) -> dux_core::model::AgentSession {
@@ -2735,7 +2685,14 @@ mod tests {
             ("stage", r#"{"path":"vendor"}"#),
             ("stage-files", r#"{"paths":["vendor"]}"#),
         ] {
-            run_git(&worktree, &["reset", "-q"]);
+            // The engine's own listing of the worktree holds `index.lock` in its lane turn.
+            let unstage_in = worktree.clone();
+            tokio::task::spawn_blocking(move || {
+                let _turn = dux_core::changes_lane::ticket(&unstage_in).wait();
+                run_git(&unstage_in, &["reset", "-q"]);
+            })
+            .await
+            .unwrap();
             let resp = app
                 .clone()
                 .oneshot(json_req(
@@ -3053,14 +3010,7 @@ mod tests {
         let scratch = wt.join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::write(scratch.join("notes.md"), "the standalone agent's work\n").unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();

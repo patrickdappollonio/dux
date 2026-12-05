@@ -6096,14 +6096,7 @@ fn refuse_root_or_git(
     let entry = entry_location(&target);
     let lands_on_root = matches!((&root, &entry), (Some(root), Some(entry)) if root == entry);
     let lands_in_git = match (&root, &entry) {
-        (Some(root), Some(entry)) => entry.strip_prefix(root).is_ok_and(|rel| {
-            rel.components().any(|component| {
-                component
-                    .as_os_str()
-                    .to_str()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
-            })
-        }),
+        (Some(root), Some(entry)) => entry.strip_prefix(root).is_ok_and(has_git_component),
         _ => false,
     };
     if lands_on_root || lands_in_git {
@@ -6812,10 +6805,7 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
     }
     // Never touch a git metadata directory: `.git` is rejected as ANY component,
     // because a nested repo's `.git` must be unreachable too; case-insensitively.
-    if rp
-        .iter()
-        .any(|c| c.to_str().is_some_and(|c| c.eq_ignore_ascii_case(".git")))
-    {
+    if has_git_component(rp) {
         anyhow::bail!("refusing to access the git directory: {rel_path}");
     }
     let joined = worktree.join(rel_path);
@@ -6839,11 +6829,7 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
                     .unwrap_or_else(|_| worktree.to_path_buf());
                 match target.strip_prefix(&root) {
                     Ok(rel) => {
-                        if rel.components().any(|comp| {
-                            comp.as_os_str()
-                                .to_str()
-                                .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
-                        }) {
+                        if has_git_component(rel) {
                             anyhow::bail!("refusing to access the git directory: {rel_path}");
                         }
                     }
@@ -6890,17 +6876,21 @@ fn lexically_normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// Whether `path` has a `.git` component, ignoring case.
+pub(crate) fn has_git_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+    })
+}
+
 /// True when `candidate`'s realpath lies inside a `.git` directory under the
 /// worktree, a nested one or one reached through a symlinked directory.
 pub(crate) fn resolves_into_git_dir(worktree: &Path, candidate: &Path) -> bool {
     match (worktree.canonicalize(), candidate.canonicalize()) {
-        (Ok(wt), Ok(c)) => c.strip_prefix(&wt).is_ok_and(|rel| {
-            rel.components().any(|comp| {
-                comp.as_os_str()
-                    .to_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
-            })
-        }),
+        (Ok(wt), Ok(c)) => c.strip_prefix(&wt).is_ok_and(has_git_component),
         _ => false,
     }
 }
@@ -8089,7 +8079,7 @@ mod tests {
     }
 
     fn init_test_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = init_test_repo_no_commit();
         let p = dir.path();
         let run = |args: &[&str]| {
             let out = test_support::git_command()
@@ -8104,11 +8094,20 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
-        run(&["init", "-b", "main"]);
-        run(&["config", "user.name", "test"]);
-        run(&["config", "user.email", "t@t"]);
         run(&["commit", "--allow-empty", "-m", "init"]);
         dir
+    }
+
+    /// A bare `remote.git` inside `repo`, registered as its `origin`; answers the
+    /// remote's path.
+    fn bare_origin(repo: &Path) -> PathBuf {
+        let remote = repo.join("remote.git");
+        run_git(repo, &["init", "--bare", remote.to_string_lossy().as_ref()]);
+        run_git(
+            repo,
+            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
+        );
+        remote
     }
 
     fn worktree_git(wt: &Path) -> impl Fn(&[&str]) + '_ {
@@ -12802,15 +12801,7 @@ mod tests {
             let ahead = head_commit(repo.path()).unwrap();
             assert_ne!(first, ahead, "test setup must separate the two commits");
 
-            let remote = repo.path().join("remote.git");
-            run_git(
-                repo.path(),
-                &["init", "--bare", remote.to_string_lossy().as_ref()],
-            );
-            run_git(
-                repo.path(),
-                &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-            );
+            bare_origin(repo.path());
             run_git(
                 repo.path(),
                 &[
@@ -12855,15 +12846,7 @@ mod tests {
         run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
         let ahead = head_commit(repo.path()).unwrap();
 
-        let remote = repo.path().join("remote.git");
-        run_git(
-            repo.path(),
-            &["init", "--bare", remote.to_string_lossy().as_ref()],
-        );
-        run_git(
-            repo.path(),
-            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-        );
+        bare_origin(repo.path());
         run_git(
             repo.path(),
             &["push", "origin", "refs/heads/main:refs/heads/main"],
@@ -12884,15 +12867,7 @@ mod tests {
     #[test]
     fn push_reads_an_option_looking_branch_as_a_ref_and_pushes_nothing_else() {
         let repo = init_test_repo();
-        let remote = repo.path().join("remote.git");
-        run_git(
-            repo.path(),
-            &["init", "--bare", remote.to_string_lossy().as_ref()],
-        );
-        run_git(
-            repo.path(),
-            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-        );
+        let remote = bare_origin(repo.path());
         run_git(repo.path(), &["branch", "unrelated"]);
         // A branch named `--all` reaches `push` through current_branch_opt, and
         // without `--` git reads it as the flag that pushes EVERY branch.
@@ -12924,15 +12899,7 @@ mod tests {
     #[test]
     fn push_reads_a_plus_leading_branch_as_a_ref_and_forces_nothing() {
         let repo = init_test_repo();
-        let remote = repo.path().join("remote.git");
-        run_git(
-            repo.path(),
-            &["init", "--bare", remote.to_string_lossy().as_ref()],
-        );
-        run_git(
-            repo.path(),
-            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-        );
+        let remote = bare_origin(repo.path());
         run_git(repo.path(), &["commit", "--allow-empty", "-m", "theirs"]);
         run_git(
             repo.path(),
@@ -16296,7 +16263,7 @@ mod tests {
         /// A repository with one committed file, so a status lookup has both a
         /// clean and a dirty case to report on.
         fn repo_with_commit() -> tempfile::TempDir {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = init_test_repo_no_commit();
             let p = dir.path().to_path_buf();
             let run = |args: &[&str]| {
                 let out = test_support::git_command()
@@ -16311,9 +16278,6 @@ mod tests {
                     String::from_utf8_lossy(&out.stderr)
                 );
             };
-            run(&["init", "-b", "main"]);
-            run(&["config", "user.name", "test"]);
-            run(&["config", "user.email", "t@t"]);
             std::fs::write(dir.path().join("tracked.txt"), "one\n").unwrap();
             run(&["add", "tracked.txt"]);
             run(&["commit", "-m", "init"]);

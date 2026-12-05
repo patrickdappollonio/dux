@@ -1112,16 +1112,7 @@ mod tests {
     /// invisible for those users.
     #[test]
     fn the_modal_refusal_flash_is_visible_in_every_loadable_theme() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-            root,
-        };
+        let (_dir, paths) = scratch_paths();
         let listings = discover_available(&paths);
         assert!(
             listings.len() > 1,
@@ -1144,16 +1135,7 @@ mod tests {
     /// the selection bar), in every theme dux can load.
     #[test]
     fn the_unavailable_selection_is_its_own_look_in_every_loadable_theme() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-            root,
-        };
+        let (_dir, paths) = scratch_paths();
         for listing in discover_available(&paths) {
             let theme = load(&listing.id, &paths)
                 .unwrap_or_else(|err| panic!("theme {} failed to load: {err}", listing.id));
@@ -1182,16 +1164,7 @@ mod tests {
     /// comparing resolved styles finds it.
     #[test]
     fn the_overlay_field_focus_is_visible_in_every_loadable_theme() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-            root,
-        };
+        let (_dir, paths) = scratch_paths();
         let listings = discover_available(&paths);
         assert!(
             listings.len() > 1,
@@ -1656,16 +1629,7 @@ variant = "dark"
         let dux_dark = load_from_str(DUX_DARK_TOML).expect("bundled dux-dark must parse");
         assert_eq!(dux_dark.standalone_location_fg, Color::Rgb(125, 150, 160));
 
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-            root,
-        };
+        let (_dir, paths) = scratch_paths();
         let listings = discover_available(&paths);
         assert!(
             listings.len() > 1,
@@ -1693,16 +1657,7 @@ variant = "dark"
     /// one.
     #[test]
     fn the_working_word_pulses_in_every_loadable_theme() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-            root,
-        };
+        let (_dir, paths) = scratch_paths();
         let listings = discover_available(&paths);
         assert!(listings.len() > 1, "expected more than one loadable theme");
         for listing in listings {

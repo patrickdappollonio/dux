@@ -2,6 +2,7 @@
 //! socket or an ephemeral loopback port, records each request and answers it
 //! with whatever the test's handler says, closing the connection after.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +24,10 @@ impl Seen {
     }
 }
 
+/// The build answer a stand-in dux serves when a test does not care about the
+/// version.
+pub(crate) const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+
 pub(super) enum Reply {
     /// These exact bytes, then close.
     Raw(String),
@@ -38,6 +43,21 @@ impl Reply {
     pub(super) fn json(status: u16, body: &str) -> Self {
         Reply::Raw(format!(
             "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    }
+
+    /// A plain-text reply carrying `headers`, the way a route answers a change it
+    /// could not wholly make.
+    pub(super) fn with_headers(status: u16, headers: &[(&str, String)], body: &str) -> Self {
+        let head = headers
+            .iter()
+            .fold(String::new(), |mut head, (name, value)| {
+                let _ = write!(head, "{name}: {value}\r\n");
+                head
+            });
+        Reply::Raw(format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: text/plain\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         ))
     }

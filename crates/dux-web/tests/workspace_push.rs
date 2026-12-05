@@ -12,15 +12,23 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use dux_core::config::{DuxPaths, ProjectConfig, ProviderCommandConfig};
+use dux_core::config::{ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::router;
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn sample_session(id: &str, project_id: &str, worktree: &str) -> dux_core::model::AgentSession {
     let now = chrono::Utc::now();
@@ -53,14 +61,7 @@ fn sample_session(id: &str, project_id: &str, worktree: &str) -> dux_core::model
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
@@ -95,18 +96,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     engine.config.terminal.args = vec![];
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

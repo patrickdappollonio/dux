@@ -221,6 +221,30 @@ pub fn unknown_session() -> Response {
     (StatusCode::NOT_FOUND, "unknown session").into_response()
 }
 
+/// The 503 returned when the engine actor is gone, so a dead engine is
+/// distinguishable from a real (possibly empty) payload.
+pub fn engine_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the engine is unavailable; retry shortly",
+    )
+        .into_response()
+}
+
+/// 404 for an unknown or over-length project id.
+pub fn unknown_project() -> Response {
+    (StatusCode::NOT_FOUND, "unknown project").into_response()
+}
+
+/// The 500 for a blocking task that panicked or was cancelled, naming the task.
+pub fn blocking_failed(what: &str, error: &tokio::task::JoinError) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("{what} task failed: {error}"),
+    )
+        .into_response()
+}
+
 /// Whether a wire outcome is a soft refusal returned through an error status.
 pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
     outcome
@@ -463,11 +487,14 @@ async fn dispatch_under_guard(
             record: outcome.operation.as_deref().cloned(),
             outcome,
         })),
-        Err(crate::engine_actor::WireError {
+        Err(crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
             attached: Some(blockers),
             ..
-        }) => Err(attached_refusal(&blockers).into()),
-        Err(error) => Ok(Err(error.message)),
+        })) => Err(attached_refusal(&blockers).into()),
+        Err(failure) => {
+            crate::row_asker::RowAsker::current().state_failure(failure.failure());
+            Ok(Err(crate::engine_actor::WireError::from(failure).message))
+        }
     }
 }
 
@@ -524,13 +551,22 @@ pub(crate) async fn require_configured_provider(
         )
             .into_response()
             .into()),
-        None => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the engine is unavailable; retry shortly",
-        )
-            .into_response()
-            .into()),
+        None => Err(engine_unavailable().into()),
     }
+}
+
+/// `response` carrying what came of a change it could not wholly make, in the
+/// headers a program reads; the body stays the sentence the browser shows.
+pub(crate) fn with_stated(
+    mut response: Response,
+    stated: &dux_core::client::stated::Stated,
+) -> Response {
+    for (name, value) in stated.headers() {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            response.headers_mut().insert(name, value);
+        }
+    }
+    response
 }
 
 /// Read the optional `Idempotency-Key` request header, trimmed and non-empty.

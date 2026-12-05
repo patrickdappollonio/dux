@@ -1,18 +1,8 @@
 //! A password line a user adds to the documented config.toml dux writes:
 //! at its very end, and inside its `[macros]`, the user-named map it used to
 //! end in. A string can never be a macro, so neither is a macro's name.
+use super::test_support::paths_in;
 use super::*;
-
-fn paths(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 /// dux's own documented file with `line` appended at its end.
 fn appended(line: &str) -> String {
@@ -65,7 +55,7 @@ fn a_password_hash_added_to_the_documented_file_never_starts_dux_server_without_
         inside("keys", &line),
     ] {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let p = paths(tmp.path());
+        let p = paths_in(tmp.path());
         std::fs::write(&p.config_path, &body).expect("seed");
         if let Ok(config) = dux_core::config::load_config(&p) {
             assert!(
@@ -89,7 +79,7 @@ fn a_plaintext_password_added_to_the_documented_file_is_found_and_never_printed(
         ("keys", inside("keys", &line)),
     ] {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let p = paths(tmp.path());
+        let p = paths_in(tmp.path());
         std::fs::write(&p.config_path, &body).expect("seed");
         let mut said = String::new();
         for table in ["macros", "keys", "server", "server.auth"] {
@@ -150,7 +140,7 @@ fn every_auth_setting_added_to_the_documented_file_is_read_or_stops_the_start() 
                     .and_then(|auth| auth.get(name))
                     .is_some_and(|written| written.as_str() == Some(value));
                 let tmp = tempfile::tempdir().expect("tempdir");
-                let p = paths(tmp.path());
+                let p = paths_in(tmp.path());
                 std::fs::write(&p.config_path, &body).expect("seed");
                 let starts = dux_core::config::load_config(&p).is_ok();
                 if !in_auth && starts {

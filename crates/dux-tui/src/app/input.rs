@@ -13468,8 +13468,8 @@ mod tests {
     use crate::editor::{DetectedEditor, EditorKind};
     use crate::keybindings::{Action, BINDING_DEFS, BindingScope, RuntimeBindings};
     use crate::model::{
-        AgentSession, ChangedFile, CompanionTerminalStatus, PrInfo, PrState, Project,
-        ProjectBranchStatus, ProviderKind, SessionStatus, SessionSurface,
+        AgentSession, CompanionTerminalStatus, PrInfo, PrState, Project, ProjectBranchStatus,
+        ProviderKind, SessionStatus, SessionSurface,
     };
     use crate::pty::PtyClient;
     use crate::theme::Theme;
@@ -14658,26 +14658,12 @@ mod tests {
         app.mouse_layout.commit_text_area = Some(overlap);
         app.mouse_layout.right = overlap;
         app.mouse_layout.center = overlap;
-        app.engine.unstaged_files.push(ChangedFile {
-            path: "unstaged.txt".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        });
-        app.engine.staged_files.push(ChangedFile {
-            path: "staged.txt".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        });
+        app.engine
+            .unstaged_files
+            .push(changed_file("unstaged.txt", "M", 1, 0));
+        app.engine
+            .staged_files
+            .push(changed_file("staged.txt", "M", 1, 0));
         assert_eq!(
             app.mouse_target(overlap.x, overlap.y),
             Some(MouseTarget::UnstagedFile(Some(0)))
@@ -15543,6 +15529,22 @@ not_a_real_action = ["x"]
         }
     }
 
+    /// The kill-running dialog showing only the fixture agent's runtime, with
+    /// `focus` where it opens.
+    fn kill_running_prompt(focus: KillRunningFocus) -> PromptState {
+        PromptState::KillRunning(KillRunningPrompt {
+            runtimes: vec![sample_runtime(
+                RuntimeTargetId::Agent("session-1".to_string()),
+                KillableRuntimeKind::Agent,
+                "Codex",
+                "on agent \"agent-branch\" under project \"demo\"",
+            )],
+            list: SearchableList::new(),
+            selected_ids: std::collections::HashSet::new(),
+            focus,
+        })
+    }
+
     fn init_git_repo_with_modified_file(
         app: &App,
         relative_path: &str,
@@ -15757,16 +15759,7 @@ not_a_real_action = ["x"]
             app.engine.sessions[0].id.clone(),
             dux_core::git::FolderRepoStatus::NoRepo,
         );
-        app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
-            path: "notes.md".to_string(),
-            status: "M".to_string(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("notes.md", "M", 1, 0)];
         app.right_section = RightSection::Unstaged;
         app.files_index = 0;
 
@@ -15808,16 +15801,7 @@ not_a_real_action = ["x"]
             app.engine.sessions[0].id.clone(),
             dux_core::git::FolderRepoStatus::WorkingRepo,
         );
-        app.engine.unstaged_files = vec![dux_core::model::ChangedFile {
-            path: "notes.md".to_string(),
-            status: "M".to_string(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("notes.md", "M", 1, 0)];
         app.right_section = RightSection::Unstaged;
         app.files_index = 0;
     }
@@ -17357,17 +17341,7 @@ not_a_real_action = ["x"]
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::KillRunning(KillRunningPrompt {
-            runtimes: vec![sample_runtime(
-                RuntimeTargetId::Agent("session-1".to_string()),
-                KillableRuntimeKind::Agent,
-                "Codex",
-                "on agent \"agent-branch\" under project \"demo\"",
-            )],
-            list: SearchableList::new(),
-            selected_ids: std::collections::HashSet::new(),
-            focus: KillRunningFocus::List,
-        });
+        app.prompt = kill_running_prompt(KillRunningFocus::List);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
         terminal.draw(|frame| app.render(frame)).expect("render");
 
@@ -17410,17 +17384,8 @@ not_a_real_action = ["x"]
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::KillRunning(KillRunningPrompt {
-            runtimes: vec![sample_runtime(
-                RuntimeTargetId::Agent("session-1".to_string()),
-                KillableRuntimeKind::Agent,
-                "Codex",
-                "on agent \"agent-branch\" under project \"demo\"",
-            )],
-            list: SearchableList::new(),
-            selected_ids: std::collections::HashSet::new(),
-            focus: KillRunningFocus::Footer(KillRunningFooterAction::Visible),
-        });
+        app.prompt =
+            kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Visible));
         let mut terminal = Terminal::new(TestBackend::new(40, 24)).expect("terminal");
         terminal.draw(|frame| app.render(frame)).expect("render");
         let OverlayMouseLayout::KillRunning { visible_button, .. } = app.overlay_layout.active
@@ -17453,17 +17418,7 @@ not_a_real_action = ["x"]
     #[test]
     fn kill_running_tab_focus_reaches_cancel_button() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::KillRunning(KillRunningPrompt {
-            runtimes: vec![sample_runtime(
-                RuntimeTargetId::Agent("session-1".to_string()),
-                KillableRuntimeKind::Agent,
-                "Codex",
-                "on agent \"agent-branch\" under project \"demo\"",
-            )],
-            list: SearchableList::new(),
-            selected_ids: std::collections::HashSet::new(),
-            focus: KillRunningFocus::List,
-        });
+        app.prompt = kill_running_prompt(KillRunningFocus::List);
 
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
@@ -17482,17 +17437,8 @@ not_a_real_action = ["x"]
     #[test]
     fn kill_running_footer_skips_kill_selected_when_nothing_is_marked() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::KillRunning(KillRunningPrompt {
-            runtimes: vec![sample_runtime(
-                RuntimeTargetId::Agent("session-1".to_string()),
-                KillableRuntimeKind::Agent,
-                "Codex",
-                "on agent \"agent-branch\" under project \"demo\"",
-            )],
-            list: SearchableList::new(),
-            selected_ids: std::collections::HashSet::new(),
-            focus: KillRunningFocus::Footer(KillRunningFooterAction::Hovered),
-        });
+        app.prompt =
+            kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Hovered));
 
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
@@ -19063,16 +19009,7 @@ not_a_real_action = ["x"]
     fn refresh_changes_command_recomputes_the_lists_and_reports_the_counts() {
         let mut app = test_app(default_bindings());
         init_git_repo_with_modified_file(&app, "tracked.txt", "before\n", "after\n");
-        let ghost = dux_core::model::ChangedFile {
-            status: " M".to_string(),
-            path: "ghost.txt".to_string(),
-            additions: 0,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        };
+        let ghost = changed_file("ghost.txt", " M", 0, 0);
         app.engine.staged_files = vec![ghost.clone()];
         app.engine.unstaged_files = vec![ghost];
 
@@ -20154,37 +20091,10 @@ not_a_real_action = ["x"]
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
         app.engine.unstaged_files = vec![
-            ChangedFile {
-                path: "src/lib.rs".into(),
-                status: "M".into(),
-                additions: 1,
-                deletions: 0,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            },
-            ChangedFile {
-                path: "src/main.rs".into(),
-                status: "M".into(),
-                additions: 2,
-                deletions: 1,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            },
+            changed_file("src/lib.rs", "M", 1, 0),
+            changed_file("src/main.rs", "M", 2, 1),
         ];
-        app.engine.staged_files = vec![ChangedFile {
-            path: "tests/main.rs".into(),
-            status: "A".into(),
-            additions: 3,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.staged_files = vec![changed_file("tests/main.rs", "A", 3, 0)];
 
         app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
             .unwrap();
@@ -20218,16 +20128,7 @@ not_a_real_action = ["x"]
         let mut app = test_app(default_bindings());
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "src/main.rs".into(),
-            status: "M".into(),
-            additions: 2,
-            deletions: 1,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 2, 1)];
 
         app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
             .unwrap();
@@ -20255,16 +20156,7 @@ not_a_real_action = ["x"]
             "fn main() {}\n",
             "fn main() { println!(\"hi\"); }\n",
         );
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "src/main.rs".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 1,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -20319,26 +20211,8 @@ not_a_real_action = ["x"]
         let mut app = test_app(default_bindings());
         install_mouse_layout(&mut app);
         app.engine.unstaged_files = vec![
-            ChangedFile {
-                path: "a.txt".into(),
-                status: "M".into(),
-                additions: 1,
-                deletions: 0,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            },
-            ChangedFile {
-                path: "b.txt".into(),
-                status: "M".into(),
-                additions: 2,
-                deletions: 1,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            },
+            changed_file("a.txt", "M", 1, 0),
+            changed_file("b.txt", "M", 2, 1),
         ];
         app.focus = FocusPane::Center;
 
@@ -20355,26 +20229,8 @@ not_a_real_action = ["x"]
         let mut app = test_app(default_bindings());
         install_mouse_layout(&mut app);
         app.engine.staged_files = vec![
-            ChangedFile {
-                path: "a.txt".into(),
-                status: "M".into(),
-                additions: 1,
-                deletions: 0,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            },
-            ChangedFile {
-                path: "b.txt".into(),
-                status: "M".into(),
-                additions: 2,
-                deletions: 1,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            },
+            changed_file("a.txt", "M", 1, 0),
+            changed_file("b.txt", "M", 2, 1),
         ];
         app.focus = FocusPane::Center;
 
@@ -20390,16 +20246,7 @@ not_a_real_action = ["x"]
         let mut app = test_app(default_bindings());
         install_mouse_layout(&mut app);
         app.engine.staged_files = (0..3)
-            .map(|index| ChangedFile {
-                path: format!("{index}.txt"),
-                status: "M".into(),
-                additions: 1,
-                deletions: 0,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: dux_core::model::ChangedFileKind::File,
-            })
+            .map(|index| changed_file(&format!("{index}.txt"), "M", 1, 0))
             .collect();
         app.files_index = 0;
 
@@ -24098,26 +23945,8 @@ not_a_real_action = ["x"]
     fn mouse_journey_can_switch_files_sections_by_clicking_rows() {
         let mut app = test_app(default_bindings());
         install_mouse_layout(&mut app);
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "a.txt".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
-        app.engine.staged_files = vec![ChangedFile {
-            path: "b.txt".into(),
-            status: "A".into(),
-            additions: 3,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("a.txt", "M", 1, 0)];
+        app.engine.staged_files = vec![changed_file("b.txt", "A", 3, 0)];
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 79, 1));
         assert_eq!(app.right_section, RightSection::Unstaged);
@@ -24141,16 +23970,7 @@ not_a_real_action = ["x"]
             "fn main() {}\n",
             "fn main() { println!(\"hi\"); }\n",
         );
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "src/main.rs".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 1,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
         app.selected_left = 1;
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -24175,16 +23995,7 @@ not_a_real_action = ["x"]
             "fn main() {}\n",
             "fn main() { println!(\"hi\"); }\n",
         );
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "src/main.rs".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 1,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
         app.selected_left = 1;
 
         // Focus starts on the center pane (agent output), NOT on Files.
@@ -24357,11 +24168,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_clears_in_center_agent_mode() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
 
         app.note_focused_agent_viewed();
 
@@ -24423,11 +24230,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_does_not_clear_while_terminal_unfocused() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         // The terminal window is not focused: viewing must not stamp.
         app.terminal_focus.on_focus_lost();
 
@@ -24445,11 +24248,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_does_not_clear_within_refocus_grace() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         // Default grace is 3 s; a fresh refocus is still inside it.
         app.terminal_focus.on_focus_lost();
         app.terminal_focus
@@ -24465,11 +24264,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_clears_after_refocus_grace() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         // Backdate the regain so the (default 3 s) grace has fully elapsed.
         app.terminal_focus.on_focus_lost();
         app.terminal_focus.on_focus_gained(
@@ -24488,11 +24283,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_clears_immediately_with_zero_grace() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         app.engine.config.ui.attention_grace_seconds = 0;
         app.terminal_focus.on_focus_lost();
         app.terminal_focus
@@ -24650,26 +24441,8 @@ not_a_real_action = ["x"]
         // staged inner content: rows 8..12 (y=8, height=5)
         app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
         app.mouse_layout.staged_list = Some(Rect::new(78, 8, 21, 5));
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "a.txt".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
-        app.engine.staged_files = vec![ChangedFile {
-            path: "b.txt".into(),
-            status: "A".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("a.txt", "M", 1, 0)];
+        app.engine.staged_files = vec![changed_file("b.txt", "A", 1, 0)];
         let original = app.staged_pane_height_pct;
 
         // Click on the gap row (7), which is inside the divider zone.
@@ -24707,26 +24480,8 @@ not_a_real_action = ["x"]
         install_mouse_layout(&mut app);
         app.mouse_layout.unstaged_list = Some(Rect::new(78, 1, 21, 6));
         app.mouse_layout.staged_list = Some(Rect::new(78, 8, 21, 5));
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "a.txt".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
-        app.engine.staged_files = vec![ChangedFile {
-            path: "b.txt".into(),
-            status: "A".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("a.txt", "M", 1, 0)];
+        app.engine.staged_files = vec![changed_file("b.txt", "A", 1, 0)];
         let original = app.staged_pane_height_pct;
 
         // Click divider gap row.
@@ -24747,16 +24502,7 @@ not_a_real_action = ["x"]
         // commit_area: rows 13..19 (y=13, height=6), includes border
         app.mouse_layout.staged_list = Some(Rect::new(78, 9, 21, 3));
         app.mouse_layout.commit_area = Some(Rect::new(77, 13, 23, 6));
-        app.engine.staged_files = vec![ChangedFile {
-            path: "b.txt".into(),
-            status: "A".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.staged_files = vec![changed_file("b.txt", "A", 1, 0)];
         let original = app.commit_pane_height_pct;
 
         // Click on the gap row (12), which is inside the divider zone.
@@ -24793,16 +24539,7 @@ not_a_real_action = ["x"]
         install_mouse_layout(&mut app);
         app.mouse_layout.staged_list = Some(Rect::new(78, 9, 21, 3));
         app.mouse_layout.commit_area = Some(Rect::new(77, 13, 23, 6));
-        app.engine.staged_files = vec![ChangedFile {
-            path: "b.txt".into(),
-            status: "A".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.staged_files = vec![changed_file("b.txt", "A", 1, 0)];
         let original = app.commit_pane_height_pct;
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 80, 12));
@@ -24845,6 +24582,52 @@ not_a_real_action = ["x"]
         }
     }
 
+    /// A test app with an attention-flagged session selected in the center
+    /// agent view, and that session's tab id.
+    fn viewed_agent_app() -> (App, String) {
+        let mut app = test_app(default_bindings());
+        let tab_id = seed_selected_attention(&mut app);
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        app.active_terminal_id = None;
+        (app, tab_id)
+    }
+
+    /// A test app whose agent terminal is loading: the state the loading-phase
+    /// scans start from.
+    fn loading_phase_app() -> App {
+        let mut app = test_app(default_bindings());
+        app.input_target = InputTarget::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+        app.session_surface = SessionSurface::Agent;
+        app
+    }
+
+    /// Insert a shell terminal named "shell" as "term-1", owned by session
+    /// `s1`, optionally carrying `foreground_cmd`.
+    fn add_shell_terminal(app: &mut App, foreground_cmd: Option<&str>) {
+        let args: Vec<String> = vec![];
+        app.engine.companion_terminals.insert(
+            "term-1".to_string(),
+            crate::app::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
+                label: "shell".to_string(),
+                foreground_cmd: foreground_cmd.map(str::to_string),
+                client: PtyClient::spawn(
+                    "/bin/sh",
+                    &args,
+                    std::path::Path::new("."),
+                    24,
+                    80,
+                    1_000,
+                )
+                .expect("spawn terminal"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+    }
+
     /// Open the palette with `filter` typed and the cursor on `selected`.
     fn palette_app(filter: &str, selected: usize) -> App {
         let mut app = test_app(default_bindings());
@@ -24875,26 +24658,7 @@ not_a_real_action = ["x"]
         // `terminal` and vanish with the terminal, so a cursor on the last row
         // is left pointing past the end of the list the user can see.
         let mut app = palette_app("terminal", 0);
-        let args: Vec<String> = vec![];
-        app.engine.companion_terminals.insert(
-            "term-1".to_string(),
-            crate::app::CompanionTerminal {
-                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
-                label: "shell".to_string(),
-                foreground_cmd: None,
-                client: PtyClient::spawn(
-                    "/bin/sh",
-                    &args,
-                    std::path::Path::new("."),
-                    24,
-                    80,
-                    1_000,
-                )
-                .expect("spawn terminal"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        add_shell_terminal(&mut app, None);
         let with_terminal = app.filtered_palette_commands("terminal").len();
         let last = with_terminal - 1;
         app.set_command_palette_selection(last);
@@ -25232,26 +24996,7 @@ not_a_real_action = ["x"]
         // A terminal whose foreground is owned by an app is Running (its spinner
         // and state word animate) even with no output streaming, so the loop
         // must animate for it too, not only for PTY-streaming rows.
-        let args: Vec<String> = vec![];
-        app.engine.companion_terminals.insert(
-            "term-1".to_string(),
-            crate::app::CompanionTerminal {
-                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
-                label: "shell".to_string(),
-                foreground_cmd: Some("vim".to_string()),
-                client: PtyClient::spawn(
-                    "/bin/sh",
-                    &args,
-                    std::path::Path::new("."),
-                    24,
-                    80,
-                    1_000,
-                )
-                .expect("spawn terminal"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        add_shell_terminal(&mut app, Some("vim"));
         assert!(app.any_row_animating());
     }
 
@@ -25660,26 +25405,7 @@ not_a_real_action = ["x"]
     #[test]
     fn command_palette_shows_terminal_move_commands_with_a_terminal() {
         let mut app = test_app(default_bindings());
-        let args: Vec<String> = vec![];
-        app.engine.companion_terminals.insert(
-            "term-1".to_string(),
-            crate::app::CompanionTerminal {
-                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
-                label: "shell".to_string(),
-                foreground_cmd: None,
-                client: PtyClient::spawn(
-                    "/bin/sh",
-                    &args,
-                    std::path::Path::new("."),
-                    24,
-                    80,
-                    1_000,
-                )
-                .expect("spawn terminal"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        add_shell_terminal(&mut app, None);
         assert!(!app.filtered_palette_commands("move-terminal-up").is_empty());
     }
 
@@ -27403,26 +27129,7 @@ cyan = "#00ffff"
         // on-Down behavior so users get immediate feedback for cursor moves and
         // toggles.
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            offer: crate::app::DeleteBranchOffer::Pending,
-            attached: Vec::new(),
-            delete_branch: Some(false),
-            delete_other_branches: None,
-            session_id: app.engine.sessions[0].id.clone(),
-            agent_label: app.engine.sessions[0]
-                .branch_name()
-                .expect("managed test session")
-                .to_string(),
-            target: crate::app::DeleteAgentTarget::Managed {
-                branch_name: app.engine.sessions[0]
-                    .branch_name()
-                    .expect("managed test session")
-                    .to_string(),
-                worktree_shared: false,
-            },
-            focus: DeleteAgentFocus::Cancel,
-            delete_worktree: false,
-        };
+        app.prompt = delete_agent_prompt_for_fixture_session(&app);
         install_confirm_delete_overlay(&mut app);
 
         // Click the checkbox at (30, 7): install_confirm_delete_overlay
@@ -30083,16 +29790,7 @@ cyan = "#00ffff"
             "fn main() { println!(\"hi\"); }\n",
         );
         app.selected_left = 1;
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "src/main.rs".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 1,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("src/main.rs", "M", 1, 1)];
         app.prompt = PromptState::ConfirmDiscardFile {
             file_path: "src/main.rs".to_string(),
             kind: dux_core::model::ChangedFileKind::File,
@@ -30153,16 +29851,7 @@ cyan = "#00ffff"
 
         // A brand-new UNTRACKED file: this is what the changes pane shows as "?".
         std::fs::write(worktree.join("ghost.txt"), "ghost\n").expect("write ghost");
-        app.engine.unstaged_files = vec![ChangedFile {
-            path: "ghost.txt".into(),
-            status: "?".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.unstaged_files = vec![changed_file("ghost.txt", "?", 1, 0)];
         app.selected_left = 1;
         app.right_section = RightSection::Unstaged;
         app.files_index = 0;
@@ -30241,16 +29930,7 @@ cyan = "#00ffff"
         git(&["commit", "-m", "initial"]);
         // Worktree is now clean (nothing staged), but the in-memory cache is STALE
         // and still lists a staged file.
-        app.engine.staged_files = vec![ChangedFile {
-            path: "a.txt".into(),
-            status: "M".into(),
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            diff_excluded: false,
-            renamed_from: None,
-            kind: dux_core::model::ChangedFileKind::File,
-        }];
+        app.engine.staged_files = vec![changed_file("a.txt", "M", 1, 0)];
         app.selected_left = 1;
         app.commit_input.text = "a real message".to_string();
 
@@ -30362,26 +30042,7 @@ cyan = "#00ffff"
     #[test]
     fn mouse_click_delete_dialog_cancel_button_closes_prompt() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            offer: crate::app::DeleteBranchOffer::Pending,
-            attached: Vec::new(),
-            delete_branch: Some(false),
-            delete_other_branches: None,
-            session_id: app.engine.sessions[0].id.clone(),
-            agent_label: app.engine.sessions[0]
-                .branch_name()
-                .expect("managed test session")
-                .to_string(),
-            target: crate::app::DeleteAgentTarget::Managed {
-                branch_name: app.engine.sessions[0]
-                    .branch_name()
-                    .expect("managed test session")
-                    .to_string(),
-                worktree_shared: false,
-            },
-            focus: DeleteAgentFocus::Cancel,
-            delete_worktree: false,
-        };
+        app.prompt = delete_agent_prompt_for_fixture_session(&app);
         install_confirm_delete_overlay(&mut app);
 
         // Down+Up at the same coordinates fires the Cancel button.
@@ -30394,26 +30055,7 @@ cyan = "#00ffff"
     #[test]
     fn mouse_click_delete_dialog_checkbox_toggles_delete_worktree() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            offer: crate::app::DeleteBranchOffer::Pending,
-            attached: Vec::new(),
-            delete_branch: Some(false),
-            delete_other_branches: None,
-            session_id: app.engine.sessions[0].id.clone(),
-            agent_label: app.engine.sessions[0]
-                .branch_name()
-                .expect("managed test session")
-                .to_string(),
-            target: crate::app::DeleteAgentTarget::Managed {
-                branch_name: app.engine.sessions[0]
-                    .branch_name()
-                    .expect("managed test session")
-                    .to_string(),
-                worktree_shared: false,
-            },
-            focus: DeleteAgentFocus::Cancel,
-            delete_worktree: false,
-        };
+        app.prompt = delete_agent_prompt_for_fixture_session(&app);
         install_confirm_delete_overlay(&mut app);
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30, 7));
@@ -30439,26 +30081,7 @@ cyan = "#00ffff"
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            offer: crate::app::DeleteBranchOffer::Pending,
-            attached: Vec::new(),
-            delete_branch: Some(false),
-            delete_other_branches: None,
-            session_id: app.engine.sessions[0].id.clone(),
-            agent_label: app.engine.sessions[0]
-                .branch_name()
-                .expect("managed test session")
-                .to_string(),
-            target: crate::app::DeleteAgentTarget::Managed {
-                branch_name: app.engine.sessions[0]
-                    .branch_name()
-                    .expect("managed test session")
-                    .to_string(),
-                worktree_shared: false,
-            },
-            focus: DeleteAgentFocus::Cancel,
-            delete_worktree: false,
-        };
+        app.prompt = delete_agent_prompt_for_fixture_session(&app);
 
         let backend = TestBackend::new(120, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
@@ -30548,6 +30171,29 @@ cyan = "#00ffff"
             focus: DeleteAgentFocus::Cancel,
             delete_worktree: worktree == dux_core::engine::WorktreeOnDelete::Remove,
             delete_branch: None,
+            delete_other_branches: None,
+        }
+    }
+
+    /// The delete-agent dialog for the fixture session: its branch ticked, its
+    /// own branch name as the agent label, and nothing attached.
+    fn delete_agent_prompt_for_fixture_session(app: &App) -> PromptState {
+        let branch = app.engine.sessions[0]
+            .branch_name()
+            .expect("managed test session")
+            .to_string();
+        PromptState::ConfirmDeleteAgent {
+            offer: crate::app::DeleteBranchOffer::Pending,
+            attached: Vec::new(),
+            session_id: app.engine.sessions[0].id.clone(),
+            agent_label: branch.clone(),
+            target: crate::app::DeleteAgentTarget::Managed {
+                branch_name: branch,
+                worktree_shared: false,
+            },
+            focus: DeleteAgentFocus::Cancel,
+            delete_worktree: false,
+            delete_branch: Some(false),
             delete_other_branches: None,
         }
     }
@@ -30782,26 +30428,7 @@ cyan = "#00ffff"
     #[test]
     fn shift_tab_moves_delete_agent_focus_backwards() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            offer: crate::app::DeleteBranchOffer::Pending,
-            attached: Vec::new(),
-            delete_branch: Some(false),
-            delete_other_branches: None,
-            session_id: app.engine.sessions[0].id.clone(),
-            agent_label: app.engine.sessions[0]
-                .branch_name()
-                .expect("managed test session")
-                .to_string(),
-            target: crate::app::DeleteAgentTarget::Managed {
-                branch_name: app.engine.sessions[0]
-                    .branch_name()
-                    .expect("managed test session")
-                    .to_string(),
-                worktree_shared: false,
-            },
-            focus: DeleteAgentFocus::Cancel,
-            delete_worktree: false,
-        };
+        app.prompt = delete_agent_prompt_for_fixture_session(&app);
 
         app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
             .unwrap();
@@ -30835,26 +30462,7 @@ cyan = "#00ffff"
     #[test]
     fn tab_with_shift_moves_delete_agent_focus_backwards() {
         let mut app = test_app(default_bindings());
-        app.prompt = PromptState::ConfirmDeleteAgent {
-            offer: crate::app::DeleteBranchOffer::Pending,
-            attached: Vec::new(),
-            delete_branch: Some(false),
-            delete_other_branches: None,
-            session_id: app.engine.sessions[0].id.clone(),
-            agent_label: app.engine.sessions[0]
-                .branch_name()
-                .expect("managed test session")
-                .to_string(),
-            target: crate::app::DeleteAgentTarget::Managed {
-                branch_name: app.engine.sessions[0]
-                    .branch_name()
-                    .expect("managed test session")
-                    .to_string(),
-                worktree_shared: false,
-            },
-            focus: DeleteAgentFocus::Cancel,
-            delete_worktree: false,
-        };
+        app.prompt = delete_agent_prompt_for_fixture_session(&app);
 
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT))
             .unwrap();
@@ -36266,10 +35874,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_exit_interactive_single_byte_binding() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
 
         // Default ToggleFullscreen is Ctrl-g (0x07).
         assert!(
@@ -36350,10 +35955,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_ignores_non_exit_input() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
 
         assert!(
             !app.scan_loading_phase(b"hello"),
@@ -36365,10 +35967,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_toggle_after_a_long_read_still_exits() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
 
         let mut filler: Vec<u8> = vec![b'x'; 4095];
         filler.push(0x07);
@@ -36384,10 +35983,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_click_outside_overlay_exits_interactive_mode() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Click at (1,1) which is inside the left pane, outside focused_term
@@ -36402,10 +35998,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_click_inside_overlay_stays_in_interactive_mode() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Click at (30, 5) which is inside focused_term (x=21..76, y=1..17).
@@ -36420,10 +36013,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_right_click_outside_overlay_does_not_exit() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Right-click outside the overlay. SGR button 2 = right button.
@@ -36438,10 +36028,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_scroll_outside_overlay_does_not_exit() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Scroll-up outside the overlay. SGR button 64 = scroll up.
@@ -36456,10 +36043,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_click_outside_without_mouse_layout_exits() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         // No mouse layout installed, so focused_term is None.
         assert!(
             app.scan_loading_phase(&sgr_mouse_down(50, 10)),
@@ -36821,18 +36405,7 @@ cyan = "#00ffff"
         app.fullscreen_overlay = FullscreenOverlay::Agent;
 
         // Spawn a real PTY so write_bytes has somewhere to go.
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         // Wait for the shell to produce output so has_output() is true.
         std::thread::sleep(std::time::Duration::from_millis(100));
 
@@ -36856,18 +36429,7 @@ cyan = "#00ffff"
     fn raw_focus_sequences_update_focus_state_and_are_not_forwarded() {
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         let grace = std::time::Duration::from_secs(3);
@@ -36903,18 +36465,7 @@ cyan = "#00ffff"
         // stamping is immediate under any grace, including a nonzero one.
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         app.process_raw_input_bytes(b"\x1b[I");
@@ -36929,18 +36480,7 @@ cyan = "#00ffff"
     fn raw_focus_bytes_inside_bracketed_paste_are_forwarded_verbatim() {
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         // Paste-start + a literal ESC[I + paste-end: the ESC[I is pasted user
@@ -36973,18 +36513,7 @@ cyan = "#00ffff"
     fn a_host_reply_split_across_a_slow_link_is_still_dropped() {
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         app.process_raw_input_bytes(b"\x1b]11;rgb:0000/");
@@ -37002,18 +36531,7 @@ cyan = "#00ffff"
     fn host_device_reports_are_dropped_instead_of_typed_at_the_child() {
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         for report in [
@@ -37127,10 +36645,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_scan_observes_focus_before_exit_early_return() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         app.terminal_focus.on_focus_lost();
 
         // A single read bundles a focus-in report together with the
@@ -37161,18 +36676,7 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
 
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         // First chunk: start marker + some text.
@@ -37201,18 +36705,7 @@ cyan = "#00ffff"
         app.input_target = InputTarget::Agent;
         app.fullscreen_overlay = FullscreenOverlay::Agent;
 
-        app.engine.providers.insert(
-            TabId::new("session-1-slot"),
-            PtyClient::spawn(
-                "sh",
-                &["-c".to_string(), "cat; sleep 0.5".to_string()],
-                std::path::Path::new("."),
-                10,
-                10,
-                100,
-            )
-            .expect("spawn pty"),
-        );
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         app.raw_paste.in_bracket = true;
@@ -37232,18 +36725,7 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
 
-        let client = PtyClient::spawn(
-            "sh",
-            &["-c".to_string(), "cat; sleep 0.5".to_string()],
-            std::path::Path::new("."),
-            10,
-            10,
-            100,
-        )
-        .expect("spawn pty");
-        app.engine
-            .providers
-            .insert(TabId::new("session-1-slot"), client);
+        install_cat_pty(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         let input = vec![b'x'; 100];
@@ -42468,16 +41950,7 @@ cyan = "#00ffff"
                 );
             }
             "ConfirmDiscardFile" => {
-                app.engine.unstaged_files = vec![ChangedFile {
-                    path: "a.txt".into(),
-                    status: "M".into(),
-                    additions: 1,
-                    deletions: 0,
-                    binary: false,
-                    diff_excluded: false,
-                    renamed_from: None,
-                    kind: dux_core::model::ChangedFileKind::File,
-                }];
+                app.engine.unstaged_files = vec![changed_file("a.txt", "M", 1, 0)];
                 app.right_section = RightSection::Unstaged;
                 app.files_index = 0;
                 app.confirm_discard_selected_file();

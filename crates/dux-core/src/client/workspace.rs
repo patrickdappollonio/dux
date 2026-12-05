@@ -45,6 +45,10 @@ struct Project {
     #[serde(default)]
     default_provider: String,
     #[serde(default)]
+    explicit_default_provider: Option<String>,
+    #[serde(default)]
+    auto_reopen_agents: Option<bool>,
+    #[serde(default)]
     startup_command: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -312,6 +316,10 @@ struct Agent {
     #[serde(default)]
     title: Option<String>,
     provider: String,
+    #[serde(default)]
+    auto_reopen_enabled: bool,
+    #[serde(default)]
+    rename_warning_pr: Option<u64>,
     workspace: Workspace,
     status: String,
     #[serde(default)]
@@ -363,6 +371,14 @@ impl Agent {
     fn project_id(&self) -> Option<&str> {
         match &self.workspace {
             Workspace::Managed { project_id, .. } => Some(project_id),
+            Workspace::Folder { .. } => None,
+        }
+    }
+
+    /// The branch its worktree is on, `None` for a standalone agent.
+    fn branch_name(&self) -> Option<&str> {
+        match &self.workspace {
+            Workspace::Managed { branch_name, .. } => Some(branch_name),
             Workspace::Folder { .. } => None,
         }
     }
@@ -460,6 +476,65 @@ fn yes_or_blank(value: Option<&Value>) -> String {
     if flag { "yes" } else { "" }.to_string()
 }
 
+/// `text` with its first character written as a capital.
+pub(crate) fn sentence_start(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The providers the running dux has configured, as `GET /api/v1/providers`
+/// lists them.
+fn configured_providers(client: &Client) -> Result<Vec<String>, CliError> {
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        providers: Vec<Entry>,
+    }
+    let answer: Answer = client.get_json("/api/v1/providers")?;
+    Ok(answer
+        .providers
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect())
+}
+
+/// Refuse a provider the running dux does not have, before anything is asked
+/// or sent.
+fn check_provider(client: &Client, provider: &str) -> Result<(), CliError> {
+    if configured_providers(client)?
+        .iter()
+        .any(|name| name == provider)
+    {
+        return Ok(());
+    }
+    Err(CliError::new(
+        Exit::Usage,
+        crate::provider::provider_not_configured(provider),
+    ))
+}
+
+/// Whether the agent's branch has a pushed copy, from `branch-pushed`. A read
+/// that fails says nothing, as the browser's rename dialog does.
+fn branch_pushed(client: &Client, agent_id: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        pushed: Option<bool>,
+    }
+    client
+        .get_json::<Answer>(&format!(
+            "/api/v1/sessions/{}/branch-pushed",
+            segment(agent_id)
+        ))
+        .is_ok_and(|answer| answer.pushed == Some(true))
+}
+
 /// `dux projects ls`.
 ///
 /// # Errors
@@ -527,10 +602,31 @@ pub fn projects_show(client: &Client, query: &str) -> Result<String, CliError> {
         "branch_status": project.branch_status,
         "leading_branch": project.leading_branch,
         "default_provider": project.default_provider,
-        "startup_command": project.startup_command,
+        "explicit_default_provider": project.explicit_default_provider,
+        "inherits_default_provider": project.explicit_default_provider.is_none(),
+        "auto_reopen": match project.auto_reopen_agents {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "inherits the global setting",
+        },
+        "startup_command": project
+            .startup_command
+            .as_deref()
+            .map_or_else(|| "(none)".to_string(), one_line),
+        "startup_command_set": project.startup_command.is_some(),
         "env": project.env.keys().collect::<Vec<_>>(),
         "agents": agents,
     })))
+}
+
+/// `text` as one `show` line: as it is, unless it spans lines or starts with a
+/// double quote, when it is a JSON string a script decodes.
+fn one_line(text: &str) -> String {
+    if text.contains(['\n', '\r']) || text.starts_with('"') {
+        Value::from(text).to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 /// `dux projects worktrees ls <p>`: the worktree manager's own entries.
@@ -713,7 +809,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
             } else {
                 "stopped"
             };
-            format!("{} ({label}, {running})", tab.id)
+            format!("{} ({label}, {}, {running})", tab.id, tab.provider)
         })
         .collect();
     let terminals: Vec<String> = agent
@@ -725,6 +821,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
         "id": agent.id,
         "name": agent.name(),
         "provider": agent.provider,
+        "auto_reopen": if agent.auto_reopen_enabled { "on" } else { "off" },
         "state": agent.state(),
         "tabs": tabs,
         "terminals": terminals,
@@ -1266,12 +1363,49 @@ impl Planned {
         if self.nothing.is_some() {
             return self;
         }
-        if if_attached == IfAttached::GoAhead {
-            let separator = if self.path.contains('?') { '&' } else { '?' };
-            self.path.push(separator);
-            self.path.push_str("force_connected=true");
-        }
+        self.path = with_force(self.path, if_attached);
         self
+    }
+}
+
+/// `path` with `force_connected=true` appended when `if_attached` says to go ahead.
+fn with_force(mut path: String, if_attached: IfAttached) -> String {
+    if if_attached == IfAttached::GoAhead {
+        let separator = if path.contains('?') { '&' } else { '?' };
+        path.push(separator);
+        path.push_str("force_connected=true");
+    }
+    path
+}
+
+/// A change the dux finishes before it answers, so there is no operation record
+/// to follow: the answer itself is the outcome.
+#[derive(Debug)]
+pub struct AnsweredChange {
+    /// The question asked before it goes ahead, naming what it changes.
+    pub question: String,
+    method: Method,
+    path: String,
+    body: Option<Value>,
+    /// The full sentence printed once the dux has saved the change.
+    success: String,
+}
+
+impl AnsweredChange {
+    fn new(
+        question: String,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        success: String,
+    ) -> Self {
+        Self {
+            question,
+            method,
+            path,
+            body,
+            success,
+        }
     }
 }
 
@@ -1322,6 +1456,32 @@ pub fn perform(
         return Ok(success.clone());
     }
     Ok(reported)
+}
+
+/// Send a change the dux answers only once it has made it, and print the
+/// sentence its 200 answer stands for.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached, refuses the change, or stopped
+/// answering about a change that may already be saved.
+pub fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<String, CliError> {
+    let reply = client.send(super::transport::Request {
+        method: change.method,
+        path: change.path.clone(),
+        body: change
+            .body
+            .as_ref()
+            .map(|json| json.to_string().into_bytes()),
+        bearer: None,
+        timeout: None,
+    })?;
+    if reply.status == 200 {
+        return Ok(format!("{}\n", change.success));
+    }
+    Err(client
+        .server_error(&reply)
+        .unwrap_or_else(|| client.refusal(&reply)))
 }
 
 /// Wait for the create `refused` named to finish, or, when it named none, send the create
@@ -1472,6 +1632,113 @@ pub fn projects_rm(
         planned.notice = (!notes.is_empty()).then(|| notes.join("\n"));
     }
     Ok(planned)
+}
+
+/// What `dux projects set` changes: `None` leaves a setting alone, `Some(None)`
+/// clears it to inherit the global setting, and `Some(Some(value))` sets it.
+#[derive(Debug, Default)]
+pub struct ProjectChanges {
+    /// The provider new agents run.
+    pub provider: Option<Option<String>>,
+    /// Whether its agents reopen when dux starts.
+    pub auto_reopen: Option<bool>,
+    /// The command run in each new agent worktree.
+    pub startup_command: Option<Option<String>>,
+}
+
+/// `dux projects set <p>`: the project settings the dux saves before it
+/// answers, so a multi-field request can name the ones it did and did not save.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// project, or the provider named is not configured.
+pub fn projects_set(
+    client: &Client,
+    query: &str,
+    changes: &ProjectChanges,
+) -> Result<AnsweredChange, CliError> {
+    let projects = projects(client)?;
+    let project = find_project(&projects, query)?;
+    if let Some(Some(provider)) = &changes.provider {
+        check_provider(client, provider)?;
+    }
+    let name = project.name.clone();
+    let mut body = serde_json::Map::new();
+    let mut asks = Vec::new();
+    let mut says = Vec::new();
+    match &changes.provider {
+        Some(Some(provider)) => {
+            body.insert("provider".into(), json!(provider));
+            asks.push(format!(
+                "set project {name}'s default provider to {provider}"
+            ));
+            says.push(format!(
+                "Project {name} now uses {provider} for new agents."
+            ));
+        }
+        Some(None) => {
+            body.insert("provider".into(), Value::Null);
+            asks.push(format!(
+                "make project {name} use the global default provider"
+            ));
+            says.push(format!(
+                "Project {name} now uses the global default provider for new agents."
+            ));
+        }
+        None => {}
+    }
+    if let Some(open) = changes.auto_reopen {
+        body.insert("auto_reopen_agents".into(), json!(open));
+        if open {
+            asks.push(format!(
+                "allow project {name}'s agents to reopen when dux starts"
+            ));
+            says.push(format!(
+                "Startup auto-reopen is now enabled for project {name}. Its agents come back \
+                 only if the global auto-reopen setting is on, and then only those that allow it \
+                 and were running when dux stopped."
+            ));
+        } else {
+            asks.push(format!(
+                "stop project {name} reopening its agents when dux starts"
+            ));
+            says.push(format!(
+                "Startup auto-reopen is now disabled for project {name}, so its agents will not \
+                 come back when dux starts."
+            ));
+        }
+    }
+    match &changes.startup_command {
+        Some(Some(command)) => {
+            if command.trim().is_empty() {
+                return Err(CliError::new(
+                    Exit::Usage,
+                    "A startup command cannot be blank. Use --no-startup-command to clear it.",
+                ));
+            }
+            body.insert("startup_command".into(), json!(command));
+            asks.push(format!("set project {name}'s startup command"));
+            says.push(format!(
+                "Project {name} now runs its startup command in new worktrees."
+            ));
+        }
+        Some(None) => {
+            body.insert("startup_command".into(), Value::Null);
+            asks.push(format!("clear project {name}'s startup command"));
+            says.push(format!(
+                "Project {name} now runs no startup command in new worktrees."
+            ));
+        }
+        None => {}
+    }
+    Ok(AnsweredChange::new(
+        sentence_start(&asks.join(" and ")),
+        Method::Patch,
+        format!("/api/v1/projects/{}", segment(&project.id)),
+        Some(Value::Object(body)),
+        says.join(" "),
+    ))
 }
 
 /// How `dux agents add` makes its agent.
@@ -2619,6 +2886,138 @@ pub fn agents_start(
     .forced(if_attached))
 }
 
+/// `dux agents rename <a> <name>`, renaming the git branch too when
+/// `rename_branch` is set.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent, `name` is empty, or the branch is to be renamed and the agent has none.
+pub fn agents_rename(
+    client: &Client,
+    query: &str,
+    name: &str,
+    rename_branch: crate::engine::BranchRename,
+    if_attached: IfAttached,
+) -> Result<Planned, CliError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CliError::new(
+            Exit::Usage,
+            "An agent name cannot be empty. Type the name to rename the agent to.",
+        ));
+    }
+    let agent = find_agent(client, query)?;
+    let branch = agent.branch_name().map(str::to_string);
+    if branch.is_none() && rename_branch == crate::engine::BranchRename::AlsoTheBranch {
+        return Err(CliError::new(
+            Exit::Usage,
+            crate::engine::standalone_agent_refusal(
+                &agent.name(),
+                "rename in git",
+                "Leave out --rename-branch to rename only the agent.",
+            ),
+        ));
+    }
+    let also_branch =
+        rename_branch == crate::engine::BranchRename::AlsoTheBranch && branch.is_some();
+    let question = match &branch {
+        Some(branch) if also_branch => format!(
+            "Rename agent {} to {name} and its git branch {branch} to {name}",
+            agent.name()
+        ),
+        _ => format!("Rename agent {} to {name}", agent.name()),
+    };
+    let mut planned = Planned::new(
+        question,
+        Method::Patch,
+        format!("/api/v1/sessions/{}", segment(&agent.id)),
+        Some(json!({ "title": name, "rename_branch": also_branch })),
+    )
+    .forced(if_attached);
+    if let Some(branch) = branch.filter(|_| also_branch) {
+        let pushed = branch_pushed(client, &agent.id);
+        if pushed || agent.rename_warning_pr.is_some() {
+            let pushed = if pushed {
+                crate::engine::BranchPushed::Pushed
+            } else {
+                crate::engine::BranchPushed::NotPushed
+            };
+            planned.notice = Some(
+                crate::engine::rename_branch_note_prose(&branch, agent.rename_warning_pr, pushed)
+                    .plain(),
+            );
+        }
+    }
+    Ok(planned)
+}
+
+/// `dux agents set <a>`: the settings an agent carries, answered by the dux
+/// before it replies.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent, or `provider` names no configured provider.
+pub fn agents_set(
+    client: &Client,
+    query: &str,
+    provider: Option<&str>,
+    auto_reopen: Option<bool>,
+    if_attached: IfAttached,
+) -> Result<AnsweredChange, CliError> {
+    let agent = find_agent(client, query)?;
+    if let Some(provider) = provider {
+        check_provider(client, provider)?;
+    }
+    let name = agent.name();
+    let mut body = serde_json::Map::new();
+    let mut asks = Vec::new();
+    let mut says = Vec::new();
+    if let Some(provider) = provider {
+        body.insert("provider".into(), json!(provider));
+        asks.push(format!("change agent {name}'s provider to {provider}"));
+        says.push(format!(
+            "Agent {name} now uses {provider} when it next starts."
+        ));
+    }
+    if let Some(open) = auto_reopen {
+        body.insert("auto_reopen".into(), json!(open));
+        if open {
+            asks.push(format!("allow agent {name} to reopen when dux starts"));
+            let project = if agent.project_id().is_some() {
+                ", its project allows it,"
+            } else {
+                ""
+            };
+            says.push(format!(
+                "Startup auto-reopen is now enabled for agent {name}. It comes back only if \
+                 the global auto-reopen setting is on{project} and it was running when dux \
+                 stopped."
+            ));
+        } else {
+            asks.push(format!("stop agent {name} reopening when dux starts"));
+            says.push(format!(
+                "Startup auto-reopen is now disabled for agent {name}, so it will not come back \
+                 when dux starts."
+            ));
+        }
+    }
+    if provider.is_some() {
+        says.push("A running agent keeps its current provider until then.".to_string());
+    }
+    Ok(AnsweredChange::new(
+        sentence_start(&asks.join(" and ")),
+        Method::Patch,
+        with_force(
+            format!("/api/v1/sessions/{}", segment(&agent.id)),
+            if_attached,
+        ),
+        Some(Value::Object(body)),
+        says.join(" "),
+    ))
+}
+
 /// `dux agents tabs add <a>`.
 ///
 /// # Errors
@@ -2746,6 +3145,34 @@ pub fn tabs_make_first(
         None,
     )
     .forced(if_attached))
+}
+
+/// `dux agents tabs set <a> <tab> --provider <name>`: the tab's provider, which
+/// takes effect on its next launch.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, the agent or tab is not
+/// named by exactly one, or `provider` names no configured provider.
+pub fn tabs_set(
+    client: &Client,
+    agent: &str,
+    tab: &str,
+    provider: &str,
+    if_attached: IfAttached,
+) -> Result<AnsweredChange, CliError> {
+    check_provider(client, provider)?;
+    let (name, label, path) = tab_address(client, agent, tab)?;
+    Ok(AnsweredChange::new(
+        format!("Change the {label} tab of agent {name} to {provider}"),
+        Method::Patch,
+        with_force(path, if_attached),
+        Some(json!({ "provider": provider })),
+        format!(
+            "The {label} tab of agent {name} now uses {provider} when it next starts. A running \
+             tab keeps its current provider until then."
+        ),
+    ))
 }
 
 /// `dux agents prs attach <a> <ref>`. The reference goes as typed: the dux
@@ -4075,12 +4502,11 @@ mod tests {
 mod create_wait_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SENTENCE: &str = "An agent is already being created or forked.";
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const OTHER_RUNNING: &str = r#"{"id":"op-1","kind":"agent.create","state":"running","message":"","created":[],"removed":[],"parts":[]}"#;
     const OTHER_DONE: &str = r#"{"id":"op-1","kind":"agent.create","state":"succeeded","message":"Created agent first.","created":["s1"],"removed":[],"parts":[]}"#;
     const MINE_RUNNING: &str = r#"{"id":"op-2","kind":"agent.create","state":"running","message":"","created":[],"removed":[],"parts":[]}"#;
@@ -4323,9 +4749,8 @@ mod create_wait_tests {
 mod pull_request_anywhere_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const NEEDED: &str = r#"{"state":"needed","reason":"busy","branch":"fix","copy_branch":"fix-review","warning":["Branch ",{"name":"fix","quoted":true}," is busy, so the agent would work on a review copy."]}"#;
     const NO_NAME: &str = r#"{"state":"no_free_name","reason":"busy","branch":"fix","message":["Every review name is taken. Type another name for the agent from PR #5."]}"#;
     const NOT_NEEDED: &str = r#"{"state":"not_needed"}"#;
@@ -4674,9 +5099,8 @@ mod pull_request_anywhere_tests {
 mod agents_rm_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const AGENTS: &str = r#"[{"id":"a1","title":"feat","provider":"claude","status":"detached","workspace":{"kind":"managed","project_id":"p1","branch_name":"main","worktree_path":"/wt/feat"}}]"#;
 
     /// A start is refused while another device drives the agent, so the flag
@@ -5164,9 +5588,8 @@ mod agents_rm_tests {
 mod projects_rm_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const PROJECTS: &str = r#"[{"id":"p1","name":"app","path":"/src/app"},{"id":"p2","name":"other","path":"/src/other"}]"#;
     const AGENTS: &str = r#"[
         {"id":"dirty","title":"dirty","provider":"claude","status":"detached","workspace":{"kind":"managed","project_id":"p1","branch_name":"dirty","worktree_path":"/wt/dirty"}},
@@ -5257,10 +5680,8 @@ mod projects_rm_tests {
 mod pull_request_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, Seen, private_dir};
     use crate::wire::{PullRequestMove, PullRequestMoveNamed, PullRequestSort};
-
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
 
     /// A pull request of the shape the sessions read answers with.
     fn pr(number: u64, owner_repo: &str, state: &str, head: Option<&str>, source: &str) -> Value {
@@ -5828,9 +6249,8 @@ mod pull_request_tests {
 mod terminal_row_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     /// A project row of two tabs, a standalone row of one, and an agent's own
     /// terminal, as the server lists them.
     const TERMINALS: &str = r#"[
@@ -6652,5 +7072,761 @@ mod ordering_tests {
             "{}",
             refused.message
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::client::connect::{Target, connect};
+    use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
+
+    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+    const PROVIDERS: &str = r#"{"providers":[{"name":"claude"},{"name":"codex"}]}"#;
+    const AGENTS: &str = r#"[
+        {"id":"a1","title":"one","provider":"claude","auto_reopen_enabled":true,
+         "rename_warning_pr":43,
+         "workspace":{"kind":"managed","project_id":"p1","branch_name":"one","worktree_path":"/wt/one"},
+         "status":"detached",
+         "tabs":[{"id":"a1-slot","provider":"claude","created_at_ms":1},
+                 {"id":"a1-b","provider":"codex","created_at_ms":2}]},
+        {"id":"folder","title":null,"provider":"claude","auto_reopen_enabled":false,
+         "workspace":{"kind":"folder","folder_path":"/home/me/f","folder_label":"~/f"},
+         "status":"detached","tabs":[]}
+    ]"#;
+    const PROJECTS: &str = r#"[
+        {"id":"p1","name":"app","path":"/src/app","default_provider":"claude",
+         "explicit_default_provider":"codex","auto_reopen_agents":false,
+         "startup_command":"make setup"},
+        {"id":"p2","name":"blank","path":"/src/blank","default_provider":"claude",
+         "explicit_default_provider":null,"auto_reopen_agents":null,
+         "startup_command":null},
+        {"id":"p3","name":"word","path":"/src/word","default_provider":"claude",
+         "explicit_default_provider":null,"auto_reopen_agents":null,
+         "startup_command":"none"},
+        {"id":"p4","name":"lines","path":"/src/lines","default_provider":"claude",
+         "explicit_default_provider":null,"auto_reopen_agents":null,
+         "startup_command":"make deps\nmake setup"},
+        {"id":"p5","name":"quoted","path":"/src/quoted","default_provider":"claude",
+         "explicit_default_provider":null,"auto_reopen_agents":null,
+         "startup_command":"\"./setup\" --fast"}
+    ]"#;
+
+    struct Dux {
+        fake: FakeDux,
+        client: Client,
+        _lock: crate::lockfile::SingleInstanceLock,
+        _dir: tempfile::TempDir,
+    }
+
+    fn dux(answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Dux {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/providers" => Reply::json(200, PROVIDERS),
+            "/api/v1/projects" => Reply::json(200, PROJECTS),
+            "/api/v1/sessions" => Reply::json(200, AGENTS),
+            "/api/v1/sessions/a1/branch-pushed" => Reply::json(200, r#"{"pushed":true}"#),
+            _ => answer(seen),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        Dux {
+            fake,
+            client,
+            _lock: lock,
+            _dir: dir,
+        }
+    }
+
+    fn reads() -> Dux {
+        dux(|_| Reply::json(404, "{}"))
+    }
+
+    #[test]
+    fn rename_plans_the_title_the_branch_and_the_warning_the_browser_shows() {
+        let dux = reads();
+        let planned = agents_rename(
+            &dux.client,
+            "a1",
+            "new-name",
+            crate::engine::BranchRename::AlsoTheBranch,
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        assert_eq!(
+            planned.question,
+            "Rename agent one to new-name and its git branch one to new-name"
+        );
+        assert_eq!(
+            planned.notice.as_deref(),
+            Some(
+                "Renames one on this machine only: pull request #43 and the pushed branch stay \
+                 on the old name."
+            )
+        );
+        assert_eq!(
+            (planned.method, planned.path.as_str(), planned.body),
+            (
+                Method::Patch,
+                "/api/v1/sessions/a1",
+                Some(json!({ "title": "new-name", "rename_branch": true })),
+            )
+        );
+
+        let title_only = agents_rename(
+            &dux.client,
+            "a1",
+            "new-name",
+            crate::engine::BranchRename::NameOnly,
+            IfAttached::GoAhead,
+        )
+        .unwrap();
+        assert_eq!(title_only.question, "Rename agent one to new-name");
+        assert_eq!(title_only.notice, None);
+        assert_eq!(
+            (title_only.path.as_str(), title_only.body),
+            (
+                "/api/v1/sessions/a1?force_connected=true",
+                Some(json!({ "title": "new-name", "rename_branch": false })),
+            )
+        );
+
+        let standalone = agents_rename(
+            &dux.client,
+            "folder",
+            "new-name",
+            crate::engine::BranchRename::NameOnly,
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        assert_eq!(
+            standalone.question, "Rename agent f to new-name",
+            "a standalone agent has no branch to rename"
+        );
+        assert_eq!(
+            standalone.body,
+            Some(json!({ "title": "new-name", "rename_branch": false }))
+        );
+
+        let refused = agents_rename(
+            &dux.client,
+            "folder",
+            "new-name",
+            crate::engine::BranchRename::AlsoTheBranch,
+            IfAttached::Refuse,
+        )
+        .expect_err("a standalone agent has no branch");
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "Agent \"f\" is a standalone agent: it runs in a folder you chose and has no branch \
+             of its own, so there is nothing to rename in git. Leave out --rename-branch to \
+             rename only the agent."
+        );
+        assert!(
+            dux.fake
+                .seen()
+                .iter()
+                .all(|seen| seen.method == "GET" || seen.path == "/api/v1/build"),
+            "nothing was sent: {:?}",
+            dux.fake.seen()
+        );
+    }
+
+    #[test]
+    fn rename_refuses_an_empty_name_before_anything_is_sent() {
+        let dux = reads();
+        let refused = agents_rename(
+            &dux.client,
+            "a1",
+            "  ",
+            crate::engine::BranchRename::NameOnly,
+            IfAttached::Refuse,
+        )
+        .expect_err("an empty name cannot be a rename");
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "An agent name cannot be empty. Type the name to rename the agent to."
+        );
+        assert!(
+            dux.fake
+                .seen()
+                .iter()
+                .all(|seen| seen.method == "GET" || seen.path == "/api/v1/build"),
+            "nothing was sent: {:?}",
+            dux.fake.seen()
+        );
+    }
+
+    #[test]
+    fn setting_an_agents_provider_and_auto_reopen_plans_one_patch() {
+        let dux = reads();
+        let planned = agents_set(
+            &dux.client,
+            "a1",
+            Some("codex"),
+            Some(true),
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        assert_eq!(
+            planned.question,
+            "Change agent one's provider to codex and allow agent one to reopen when dux starts"
+        );
+        assert_eq!(
+            (planned.method, planned.path.as_str(), planned.body.clone()),
+            (
+                Method::Patch,
+                "/api/v1/sessions/a1",
+                Some(json!({ "provider": "codex", "auto_reopen": true })),
+            )
+        );
+        assert_eq!(
+            planned.success,
+            "Agent one now uses codex when it next starts. Startup auto-reopen is now enabled for \
+             agent one. It comes back only if the global auto-reopen setting is on, its project \
+             allows it, and it was running when dux stopped. A running agent keeps its current \
+             provider until then."
+        );
+
+        let off = agents_set(&dux.client, "a1", None, Some(false), IfAttached::GoAhead).unwrap();
+        assert_eq!(off.question, "Stop agent one reopening when dux starts");
+        assert_eq!(off.body, Some(json!({ "auto_reopen": false })));
+        assert_eq!(off.path, "/api/v1/sessions/a1?force_connected=true");
+        assert_eq!(
+            off.success,
+            "Startup auto-reopen is now disabled for agent one, so it will not come back when dux \
+             starts."
+        );
+
+        let standalone =
+            agents_set(&dux.client, "folder", None, Some(true), IfAttached::Refuse).unwrap();
+        assert_eq!(
+            standalone.success,
+            "Startup auto-reopen is now enabled for agent f. It comes back only if the global \
+             auto-reopen setting is on and it was running when dux stopped."
+        );
+    }
+
+    #[test]
+    fn an_unknown_provider_is_refused_before_anything_is_asked_or_sent() {
+        let dux = reads();
+        for refused in [
+            agents_set(&dux.client, "a1", Some("ghost"), None, IfAttached::Refuse).err(),
+            tabs_set(&dux.client, "a1", "claude", "ghost", IfAttached::Refuse).err(),
+            projects_set(
+                &dux.client,
+                "app",
+                &ProjectChanges {
+                    provider: Some(Some("ghost".to_string())),
+                    ..ProjectChanges::default()
+                },
+            )
+            .err(),
+        ] {
+            let refused = refused.expect("an unknown provider is refused");
+            assert_eq!(refused.exit, Exit::Usage);
+            assert_eq!(
+                refused.message,
+                "Provider \"ghost\" is not configured. Pick one of the configured providers."
+            );
+        }
+        assert!(
+            dux.fake.seen().iter().all(|seen| seen.method == "GET"),
+            "nothing was sent: {:?}",
+            dux.fake.seen()
+        );
+    }
+
+    #[test]
+    fn setting_a_tab_provider_addresses_the_tab_and_refuses_an_unknown_one() {
+        let dux = reads();
+        let planned = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::Refuse).unwrap();
+        assert_eq!(
+            planned.question,
+            "Change the codex tab of agent one to claude"
+        );
+        assert_eq!(
+            (planned.method, planned.path.as_str(), planned.body),
+            (
+                Method::Patch,
+                "/api/v1/sessions/a1/tabs/a1-b",
+                Some(json!({ "provider": "claude" })),
+            )
+        );
+        assert_eq!(
+            planned.success,
+            "The codex tab of agent one now uses claude when it next starts. A running tab \
+             keeps its current provider until then."
+        );
+
+        let refused = tabs_set(&dux.client, "a1", "missing", "claude", IfAttached::Refuse)
+            .expect_err("the agent has no such tab");
+        assert_eq!(refused.exit, Exit::Failed);
+        assert!(
+            refused
+                .message
+                .contains("no tab has the id or name missing"),
+            "{}",
+            refused.message
+        );
+        assert!(
+            dux.fake.seen().iter().all(|seen| seen.method == "GET"),
+            "nothing was sent: {:?}",
+            dux.fake.seen()
+        );
+    }
+
+    #[test]
+    fn setting_a_project_plans_the_tri_state_fields() {
+        let dux = reads();
+        let planned = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
+                auto_reopen: Some(false),
+                startup_command: Some(None),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            planned.question,
+            "Set project app's default provider to claude and stop project app reopening its \
+             agents when dux starts and clear project app's startup command"
+        );
+        assert_eq!(
+            (planned.method, planned.path.as_str(), planned.body.clone()),
+            (
+                Method::Patch,
+                "/api/v1/projects/p1",
+                Some(json!({
+                    "provider": "claude",
+                    "auto_reopen_agents": false,
+                    "startup_command": null,
+                })),
+            )
+        );
+        assert_eq!(
+            planned.success,
+            "Project app now uses claude for new agents. Startup auto-reopen is now disabled for \
+             project app, so its agents will not come back when dux starts. Project app now runs \
+             no startup command in new worktrees."
+        );
+
+        let reopen = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                auto_reopen: Some(true),
+                ..ProjectChanges::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reopen.question,
+            "Allow project app's agents to reopen when dux starts"
+        );
+        assert_eq!(
+            reopen.success,
+            "Startup auto-reopen is now enabled for project app. Its agents come back only if the \
+             global auto-reopen setting is on, and then only those that allow it and were running \
+             when dux stopped."
+        );
+
+        let inherit = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(None),
+                ..ProjectChanges::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            inherit.question,
+            "Make project app use the global default provider"
+        );
+        assert_eq!(inherit.body, Some(json!({ "provider": null })));
+        assert_eq!(
+            inherit.success,
+            "Project app now uses the global default provider for new agents."
+        );
+    }
+
+    #[test]
+    fn a_blank_startup_command_is_refused_before_anything_is_sent() {
+        let dux = reads();
+        let refused = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                startup_command: Some(Some("   ".to_string())),
+                ..ProjectChanges::default()
+            },
+        )
+        .expect_err("a blank startup command cannot be set");
+        assert_eq!(refused.exit, Exit::Usage);
+        assert!(
+            refused.message.contains("--no-startup-command"),
+            "{}",
+            refused.message
+        );
+        assert!(
+            dux.fake.seen().iter().all(|seen| seen.method == "GET"),
+            "nothing was sent: {:?}",
+            dux.fake.seen()
+        );
+    }
+
+    use crate::client::stated::{Failure, Stated, project_no_answer_sentence};
+
+    /// What a route states for a change that stopped at `field`.
+    fn stated(
+        failure: Failure,
+        field: &str,
+        done: &[&str],
+        not_tried: &[&str],
+    ) -> Vec<(&'static str, String)> {
+        Stated {
+            failure,
+            field: Some(field.to_string()),
+            done: done.iter().map(|field| (*field).to_string()).collect(),
+            not_tried: not_tried.iter().map(|field| (*field).to_string()).collect(),
+        }
+        .headers()
+    }
+
+    fn startup_command(command: &str) -> ProjectChanges {
+        ProjectChanges {
+            startup_command: Some(Some(command.to_string())),
+            ..ProjectChanges::default()
+        }
+    }
+
+    #[test]
+    fn a_change_the_dux_refuses_prints_its_sentence_for_agents_and_projects() {
+        const AGENT_REFUSAL: &str =
+            "Agent \"one\" is being deleted, so its provider cannot change.";
+        const PROJECT_REFUSAL: &str = "The startup command for project \"app\" was not saved: the \
+                                       session database could not be written: disk full";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
+                400,
+                &stated(Failure::Refused, "provider", &[], &[]),
+                AGENT_REFUSAL,
+            ),
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                400,
+                &stated(Failure::Refused, "startup_command", &[], &[]),
+                PROJECT_REFUSAL,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+
+        let agent = agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
+        let refused = perform_answered(&dux.client, &agent).expect_err("the dux refused");
+        assert_eq!(refused.exit, Exit::Failed);
+        assert_eq!(refused.message, AGENT_REFUSAL);
+
+        let project = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let refused = perform_answered(&dux.client, &project).expect_err("the dux refused");
+        assert_eq!(refused.exit, Exit::Failed);
+        assert_eq!(refused.message, PROJECT_REFUSAL);
+    }
+
+    /// The route saves the provider, then auto-reopen, then the startup command,
+    /// so a refusal at auto-reopen has saved the provider and never tried the rest.
+    #[test]
+    fn a_project_change_the_dux_applied_in_part_names_what_it_saved() {
+        const PARTLY: &str = "The auto-reopen setting for project \"app\" was not saved: the \
+                              session database could not be written: disk full Already saved \
+                              before that: the default provider. Not attempted: the startup \
+                              command.";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                400,
+                &stated(
+                    Failure::Refused,
+                    "auto_reopen_agents",
+                    &["provider"],
+                    &["startup_command"],
+                ),
+                PARTLY,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
+                auto_reopen: Some(false),
+                startup_command: Some(Some("make setup".to_string())),
+            },
+        )
+        .unwrap();
+        let refused = perform_answered(&dux.client, &planned).expect_err("applied in part");
+        assert_eq!(refused.exit, Exit::Failed);
+        assert_eq!(refused.message, PARTLY);
+    }
+
+    /// A field in the database but not in `config.toml` is a known outcome
+    /// whatever its status: a failure, never an unknown one.
+    #[test]
+    fn a_setting_saved_to_the_database_but_not_the_config_file_is_a_failure() {
+        const HALF: &str = "The startup command for project \"app\" was saved to the database, \
+                            but config.toml could not be updated, so it can revert the next time \
+                            dux starts: Permission denied (os error 13)";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                500,
+                &stated(Failure::HalfSaved, "startup_command", &[], &[]),
+                HALF,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let failed = perform_answered(&dux.client, &planned).expect_err("half saved");
+        assert_eq!(failed.exit, Exit::Failed);
+        assert_eq!(failed.message, HALF);
+    }
+
+    #[test]
+    fn a_change_another_device_drives_is_refused_unless_the_flag_goes_ahead() {
+        const DRIVEN: &str = "Another device is driving agent one, so nothing was changed.";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/sessions/a1?force_connected=true") => {
+                Reply::json(200, r#"{"provider_change":"pending_reconnect"}"#)
+            }
+            ("PATCH", "/api/v1/sessions/a1/tabs/a1-b?force_connected=true") => Reply::json(200, ""),
+            ("PATCH", "/api/v1/sessions/a1" | "/api/v1/sessions/a1/tabs/a1-b") => {
+                Reply::json(423, DRIVEN)
+            }
+            _ => Reply::json(404, "{}"),
+        });
+
+        let agent = agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
+        let tab = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::Refuse).unwrap();
+        for planned in [agent, tab] {
+            let refused = perform_answered(&dux.client, &planned).expect_err("driven");
+            assert_eq!(refused.exit, Exit::Refused);
+            assert!(refused.message.starts_with(DRIVEN), "{}", refused.message);
+            assert!(
+                refused.message.contains("--dangerously-ignore-connected"),
+                "{}",
+                refused.message
+            );
+        }
+
+        let forced =
+            agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::GoAhead).unwrap();
+        assert_eq!(
+            perform_answered(&dux.client, &forced).unwrap(),
+            "Agent one now uses codex when it next starts. A running agent keeps its current \
+             provider until then.\n"
+        );
+        let forced = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::GoAhead).unwrap();
+        assert_eq!(
+            perform_answered(&dux.client, &forced).unwrap(),
+            "The codex tab of agent one now uses claude when it next starts. A running tab keeps \
+             its current provider until then.\n"
+        );
+    }
+
+    /// The project route's unknown outcome carries the browser's advice in its
+    /// body; the command words its own sentence from what the dux stated.
+    #[test]
+    fn a_project_save_with_an_unknown_outcome_is_unknown_and_never_prints_browser_advice() {
+        let browser = format!(
+            "{} Already saved before that: the default provider.",
+            project_no_answer_sentence("startup command")
+        );
+        let dux = dux(
+            move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+                ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                    503,
+                    &stated(Failure::NoAnswer, "startup_command", &["provider"], &[]),
+                    &browser,
+                ),
+                _ => Reply::json(404, "{}"),
+            },
+        );
+        let planned = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
+                startup_command: Some(Some("make setup".to_string())),
+                ..ProjectChanges::default()
+            },
+        )
+        .unwrap();
+        let unknown = perform_answered(&dux.client, &planned).expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert_eq!(
+            unknown.message,
+            "This machine's dux stopped answering before it said whether the startup command was \
+             changed, so it may or may not have been. Already changed before that: the \
+             provider.\nCheck what is set now before running the command again."
+        );
+    }
+
+    /// The agent and tab routes answer a dropped engine reply with a 400 whose
+    /// body is the engine's own words; what the dux states makes it unknown.
+    #[test]
+    fn an_agent_or_tab_change_the_engine_never_answered_is_unknown() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
+                400,
+                &stated(Failure::NoAnswer, "provider", &["auto_reopen"], &[]),
+                "Only part of this request was applied. dux changed whether it reopens when dux \
+                 starts and that stays changed; it did not change the provider. What stopped \
+                 it: engine reply dropped",
+            ),
+            ("PATCH", "/api/v1/sessions/a1/tabs/a1-b") => Reply::with_headers(
+                400,
+                &stated(Failure::NoAnswer, "provider", &[], &[]),
+                "engine reply dropped",
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let agent = agents_set(
+            &dux.client,
+            "a1",
+            Some("codex"),
+            Some(true),
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        let unknown = perform_answered(&dux.client, &agent).expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert_eq!(
+            unknown.message,
+            "This machine's dux stopped answering before it said whether the provider was \
+             changed, so it may or may not have been. Already changed before that: the startup \
+             auto-reopen setting.\nCheck what is set now before running the command again."
+        );
+        let tab = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::Refuse).unwrap();
+        let unknown = perform_answered(&dux.client, &tab).expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert!(
+            unknown.message.starts_with(
+                "This machine's dux stopped answering before it said whether the provider was \
+                 changed"
+            ),
+            "{}",
+            unknown.message
+        );
+    }
+
+    /// The exit code is what the dux states, never a guess from the status or
+    /// from words in the sentence: the project route answers a request it could
+    /// not hand to its engine with the browser's "may or may not" sentence.
+    #[test]
+    fn the_exit_code_follows_what_the_dux_states_not_words_in_the_sentence() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                503,
+                &stated(Failure::NotSent, "startup_command", &[], &[]),
+                &project_no_answer_sentence("startup command"),
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let failed = perform_answered(&dux.client, &planned).expect_err("not sent");
+        assert_eq!(failed.exit, Exit::Failed);
+        assert_eq!(
+            failed.message,
+            "This machine's dux could not hand the request to its engine, so the startup command \
+             was not changed.\nRestart dux, then run the command again."
+        );
+    }
+
+    /// One reply means one exit code, whether a settings command or an
+    /// existing changing command reads it.
+    #[test]
+    fn a_settings_command_reads_each_reply_as_the_changing_commands_do() {
+        let replies = [
+            ("refused", 400, Some(Failure::Refused), "No."),
+            ("half saved", 500, Some(Failure::HalfSaved), "Half."),
+            ("no answer", 503, Some(Failure::NoAnswer), "Gone."),
+            ("not sent", 503, Some(Failure::NotSent), "Gone."),
+            (
+                "unavailable",
+                503,
+                None,
+                "the engine is unavailable; retry shortly",
+            ),
+            ("server error", 500, None, "Something broke."),
+        ];
+        for (what, status, failure, body) in replies {
+            let headers =
+                failure.map_or_else(Vec::new, |failure| stated(failure, "provider", &[], &[]));
+            let dux = dux(move |seen| match seen.method.as_str() {
+                "PATCH" => Reply::with_headers(status, &headers, body),
+                _ => Reply::json(404, "{}"),
+            });
+            let planned =
+                agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
+            let answered = perform_answered(&dux.client, &planned).expect_err(what);
+            let changed = dux
+                .client
+                .change(Method::Patch, "/api/v1/sessions/a1", None)
+                .expect_err(what);
+            assert_eq!(answered.exit, changed.exit, "{what}");
+        }
+    }
+
+    #[test]
+    fn show_reads_the_settings_the_new_commands_change() {
+        let dux = reads();
+        let project = projects_show(&dux.client, "app").unwrap();
+        for field in [
+            "explicit_default_provider: codex",
+            "inherits_default_provider: false",
+            "auto_reopen: off",
+            "startup_command: make setup",
+            "startup_command_set: true",
+        ] {
+            assert!(project.contains(field), "missing {field} in {project}");
+        }
+        let blank = projects_show(&dux.client, "blank").unwrap();
+        assert!(blank.contains("startup_command: (none)"), "{blank}");
+        assert!(blank.contains("startup_command_set: false"), "{blank}");
+        let word = projects_show(&dux.client, "word").unwrap();
+        assert!(word.contains("startup_command: none"), "{word}");
+        assert!(word.contains("startup_command_set: true"), "{word}");
+        let lines = projects_show(&dux.client, "lines").unwrap();
+        assert!(
+            lines.contains("startup_command: \"make deps\\nmake setup\"\n"),
+            "a command of several lines is one JSON string on one line: {lines}"
+        );
+        assert!(
+            lines.lines().all(|line| line.contains(": ")),
+            "every line is one field: {lines}"
+        );
+        let quoted = projects_show(&dux.client, "quoted").unwrap();
+        assert!(
+            quoted.contains(r#"startup_command: "\"./setup\" --fast""#),
+            "a command that starts with a quote is a JSON string too: {quoted}"
+        );
+        let agent = agents_show(&dux.client, "a1").unwrap();
+        assert!(agent.contains("auto_reopen: on"), "{agent}");
+        let folder = agents_show(&dux.client, "folder").unwrap();
+        assert!(folder.contains("auto_reopen: off"), "{folder}");
     }
 }

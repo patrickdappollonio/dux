@@ -82,72 +82,41 @@ pub struct StatusUpdate {
 }
 
 impl StatusUpdate {
-    /// An info-toned status saying `message`.
-    pub fn info(message: impl Into<StatusText>) -> Self {
+    /// Build a status from its tone, optional key and message, the shape every
+    /// named constructor below shares.
+    fn with_tone(tone: StatusTone, key: Option<String>, message: impl Into<StatusText>) -> Self {
         let message = message.into();
         let ask = message.ask().cloned();
         let (message, segments) = message.into_parts();
         Self {
-            tone: StatusTone::Info,
+            tone,
             message,
             segments,
             ask,
-            key: None,
+            key,
             scope: StatusScope::All,
             sticky: false,
             quiet_on: QuietSurfaces::LOUD,
         }
+    }
+    /// An info-toned status saying `message`.
+    pub fn info(message: impl Into<StatusText>) -> Self {
+        Self::with_tone(StatusTone::Info, None, message)
     }
     /// SEALED: a `Busy` status is born only from a [`StatusOp`], whose outcomes
     /// make it a `pub(crate)` constructor no surface crate can hand-roll.
     ///
     /// [`StatusOp`]: crate::engine::StatusOp
     pub(crate) fn busy(message: impl Into<StatusText>) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: StatusTone::Busy,
-            message,
-            segments,
-            ask,
-            key: None,
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(StatusTone::Busy, None, message)
     }
     /// A warning-toned status saying `message`.
     pub fn warning(message: impl Into<StatusText>) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: StatusTone::Warning,
-            message,
-            segments,
-            ask,
-            key: None,
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(StatusTone::Warning, None, message)
     }
     /// An error-toned status saying `message`.
     pub fn error(message: impl Into<StatusText>) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: StatusTone::Error,
-            message,
-            segments,
-            ask,
-            key: None,
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(StatusTone::Error, None, message)
     }
 
     /// Construct a keyed status update in a FINAL tone; a busy comes only from a
@@ -160,19 +129,7 @@ impl StatusUpdate {
             StatusTone::Busy,
             "a busy status comes from a StatusOp, never from StatusUpdate::keyed"
         );
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone,
-            message,
-            segments,
-            ask,
-            key: Some(key.into()),
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(tone, Some(key.into()), message)
     }
 
     /// Mark this status as one that waits for the user (builder form): the user
@@ -2395,9 +2352,7 @@ impl Engine {
             } => {
                 // A removed project takes its terminals with it, or they would be
                 // orphaned with no sidebar row and no owner to route through.
-                self.begin_close_project_terminals(project_id);
-                self.projects.retain(|p| p.id != *project_id);
-                self.sync_missing_provider_warning();
+                self.remove_project_from_runtime(project_id);
                 ProjectPersistenceView::Removed {
                     project_name: project_name.clone(),
                 }
@@ -2406,9 +2361,7 @@ impl Engine {
                 project_id,
                 project_name,
             } => {
-                self.begin_close_project_terminals(project_id);
-                self.projects.retain(|p| p.id != *project_id);
-                self.sync_missing_provider_warning();
+                self.remove_project_from_runtime(project_id);
                 ProjectPersistenceView::Deleted {
                     project_name: project_name.clone(),
                 }
@@ -3320,25 +3273,21 @@ impl Engine {
             let _ =
                 tx.send(crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result });
         });
-        self.removal_workers.retain(|worker| !worker.is_finished());
-        match spawned {
-            Ok(handle) => self.removal_workers.push(handle),
-            Err(err) => {
-                // The claim went with the closure and nothing ran, so end the
-                // removal as a failed worker would: forget the row and report behind
-                // the busy, keeping the agent so the user can retry.
-                let (session_id, db_path) = unstarted;
-                let message = format!("Could not start background worker: {err}");
-                crate::logger::error(&message);
-                forget_pending_removal_in(&db_path, &session_id);
-                self.process_registry.unwatch_pending(&session_id);
-                let _ = self
-                    .worker_tx
-                    .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
-                        session_id,
-                        result: Err(message),
-                    });
-            }
+        if let Err(err) = self.track_removal_worker(spawned) {
+            // The claim went with the closure and nothing ran, so end the
+            // removal as a failed worker would: forget the row and report behind
+            // the busy, keeping the agent so the user can retry.
+            let (session_id, db_path) = unstarted;
+            let message = format!("Could not start background worker: {err}");
+            crate::logger::error(&message);
+            forget_pending_removal_in(&db_path, &session_id);
+            self.process_registry.unwatch_pending(&session_id);
+            let _ = self
+                .worker_tx
+                .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                    session_id,
+                    result: Err(message),
+                });
         }
         busy_message
     }
@@ -5499,7 +5448,9 @@ pub(crate) enum PrSyncApplied {
 mod tests {
     use super::*;
     use crate::config::ProviderCommandConfig;
-    use crate::engine::test_support::{sample_project, sample_session, sample_tab, test_engine};
+    use crate::engine::test_support::{
+        git, sample_project, sample_session, sample_tab, test_engine,
+    };
     use crate::model::{
         GhStatus, PrInfo, PrState, ProjectBranchStatus, ProviderKind, SessionStatus,
     };
@@ -5670,19 +5621,6 @@ mod tests {
     #[test]
     fn an_unasked_delete_of_a_drifted_agent_removes_its_birth_branch_and_keeps_the_one_it_moved_to()
     {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-
         let (mut engine, tmp) = test_engine();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -5828,19 +5766,6 @@ mod tests {
     /// though the worktree moved off it before the upgrade.
     #[test]
     fn deleting_an_agent_whose_branch_drifted_removes_the_branch_it_was_born_on() {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-
         let (mut engine, tmp) = test_engine();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -5936,18 +5861,6 @@ mod tests {
     /// repository's branches before and after.
     #[test]
     fn a_drifted_delete_with_the_older_answer_removes_exactly_its_two_branches() {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
         fn branches(repo: &std::path::Path) -> std::collections::BTreeSet<String> {
             let out = crate::test_git::fixture_git()
                 .args([
@@ -6033,18 +5946,6 @@ mod tests {
     /// A repo on `main` with one commit, plus the named extra branches.
     #[cfg(test)]
     fn repo_with_branches(root: &std::path::Path, branches: &[&str]) -> std::path::PathBuf {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "--initial-branch=main"]);

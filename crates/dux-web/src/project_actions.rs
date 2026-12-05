@@ -14,6 +14,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use dux_core::client::stated::{Failure, Stated, project_no_answer_sentence};
 use dux_core::operations::OperationKind;
 use dux_core::wire::WireCommand;
 
@@ -21,8 +22,9 @@ use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
     await_new_project, changed_or_refusal, create_failed, delete_operation_response,
-    delete_wire_response, dispatch_guarded, id_within_bound, idempotency_key, operation_accepted,
-    require_configured_provider, scope_from_headers,
+    delete_wire_response, dispatch_guarded, engine_unavailable, id_within_bound, idempotency_key,
+    operation_accepted, require_configured_provider, scope_from_headers, unknown_project,
+    with_stated,
 };
 use crate::server::AppState;
 
@@ -480,10 +482,12 @@ async fn patch_project(
 
     // Each field is its own save on the project-persistence worker and is written
     // before the next is sent; a failure stops the rest and names what was saved.
-    let mut steps: Vec<(&'static str, WireCommand)> = Vec::new();
+    // Each step is its words for the browser, its body field, and its command.
+    let mut steps: Vec<(&'static str, &'static str, WireCommand)> = Vec::new();
     if body.provider.sent() {
         steps.push((
             "default provider",
+            "provider",
             WireCommand::UpdateProjectProvider {
                 project_id: id.clone(),
                 provider: body.provider.into_value(),
@@ -493,6 +497,7 @@ async fn patch_project(
     if body.auto_reopen_agents.sent() {
         steps.push((
             "auto-reopen setting",
+            "auto_reopen_agents",
             WireCommand::UpdateProjectAutoReopen {
                 project_id: id.clone(),
                 auto_reopen_agents: body.auto_reopen_agents.into_value(),
@@ -502,6 +507,7 @@ async fn patch_project(
     if body.startup_command.sent() {
         steps.push((
             "startup command",
+            "startup_command",
             WireCommand::UpdateProjectStartupCommand {
                 project_id: id.clone(),
                 startup_command: body.startup_command.into_value(),
@@ -511,6 +517,7 @@ async fn patch_project(
     if let Some(env) = body.env {
         steps.push((
             "environment",
+            "env",
             WireCommand::UpdateProjectEnv {
                 project_id: id.clone(),
                 env,
@@ -518,38 +525,49 @@ async fn patch_project(
         ));
     }
 
-    let settings: Vec<&'static str> = steps.iter().map(|(setting, _)| *setting).collect();
-    for (index, (_, command)) in steps.into_iter().enumerate() {
+    let settings: Vec<&'static str> = steps.iter().map(|(setting, ..)| *setting).collect();
+    let fields: Vec<String> = steps
+        .iter()
+        .map(|(_, field, _)| (*field).to_string())
+        .collect();
+    for (index, (.., command)) in steps.into_iter().enumerate() {
         if let Err(failure) = state
             .engine
             .save_project_setting(command, scope.clone())
             .await
         {
-            // A field saved to the database but not config.toml is this route's one
-            // 500; an engine that stopped answering is a 503 and nobody knows if it landed.
-            let (status, error) = match failure {
-                ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error),
-                ProjectSaveFailure::HalfSaved(error) => (StatusCode::INTERNAL_SERVER_ERROR, error),
+            // A field saved to the database but not config.toml is this route's one 500;
+            // a program reads what came of it from the stated failure, not the status.
+            let (status, error, stated) = match failure {
+                ProjectSaveFailure::NotSaved(error) => {
+                    (StatusCode::BAD_REQUEST, error, Failure::Refused)
+                }
+                ProjectSaveFailure::HalfSaved(error) => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
+                }
                 ProjectSaveFailure::NoAnswer => (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    no_answer_message(settings[index]),
+                    project_no_answer_sentence(settings[index]),
+                    Failure::NoAnswer,
+                ),
+                ProjectSaveFailure::NotSent => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    project_no_answer_sentence(settings[index]),
+                    Failure::NotSent,
                 ),
             };
             let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
-            return (status, message).into_response();
+            let stated = Stated {
+                failure: stated,
+                field: Some(fields[index].clone()),
+                done: fields[..index].to_vec(),
+                not_tried: fields[index + 1..].to_vec(),
+            };
+            return with_stated((status, message).into_response(), &stated);
         }
     }
 
     StatusCode::OK.into_response()
-}
-
-/// The sentence for a field the server stopped answering about: it may
-/// already be on the worker, so it may or may not have been saved.
-fn no_answer_message(setting: &str) -> String {
-    format!(
-        "The server stopped answering before it said whether the {setting} was saved, so it \
-         may or may not have been. Reopen Project settings to check what is saved now."
-    )
 }
 
 /// A field's failure, followed by the fields the same PATCH saved before it
@@ -720,18 +738,6 @@ async fn project_exists(state: &AppState, id: &str) -> bool {
         .spine()
         .await
         .is_some_and(|spine| spine.projects.iter().any(|p| p.id == id))
-}
-
-fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
-}
-
-fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
 }
 
 #[cfg(test)]
@@ -1524,7 +1530,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK, "{body}");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "PATCH {body} answered: {}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     /// Wait until the project's three scalar settings read `expected`, as the
@@ -1628,14 +1643,7 @@ mod tests {
 
     fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
             &paths.config_path,
@@ -1762,14 +1770,7 @@ mod tests {
         // the moment anything looks, so the reply has to carry the record as
         // the change left it rather than read it back.
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;

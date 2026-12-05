@@ -26,22 +26,21 @@ use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::StreamExt;
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = dux_core::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+#[path = "support/git.rs"]
+mod git_support;
+use git_support::git;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// A managed agent on `branch_name`, born on `initial_branch`.
 fn managed_session(
@@ -202,14 +201,7 @@ async fn boot() -> Fixture {
     let folder = root.join("someones-folder");
     std::fs::create_dir_all(&folder).expect("create the test directory");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     seed_store(&paths, &repo, &drifted_wt, &duxs_wt, &folder);
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
@@ -219,18 +211,7 @@ async fn boot() -> Fixture {
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
 
     Fixture {
         addr,
@@ -715,6 +696,52 @@ async fn branch_pushed_reads_the_clones_remote_tracking_refs() {
 
     assert_eq!(branch_pushed(f.addr, "folder").await.0, 404);
     assert_eq!(branch_pushed(f.addr, "nobody").await.0, 404);
+}
+
+/// A rename followed as an operation answers a record that ends when git does,
+/// so a command can wait for the branch rename rather than only its acceptance.
+#[tokio::test]
+async fn a_followed_branch_rename_answers_a_record_that_ends_with_the_git_rename() {
+    let f = boot().await;
+    let (_ws, connection) = events_socket(f.addr).await;
+    let resp = reqwest::Client::new()
+        .patch(format!(
+            "http://{}/api/v1/sessions/duxs?operation=1",
+            f.addr
+        ))
+        .header("x-connection-id", &connection)
+        .json(&serde_json::json!({ "title": "dux/renamed", "rename_branch": true }))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(
+        resp.status().as_u16(),
+        202,
+        "{}",
+        resp.text().await.unwrap_or_default()
+    );
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    let id = record["id"]
+        .as_str()
+        .expect("the record has an id")
+        .to_string();
+    let final_record: serde_json::Value = reqwest::get(format!(
+        "http://{}/api/v1/operations/{id}?wait_seconds=10",
+        f.addr
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON");
+    assert_eq!(final_record["state"], "succeeded", "{final_record}");
+    assert_eq!(
+        final_record["message"],
+        "Renamed agent and its git branch to \"dux/renamed\". The branch was called \
+         \"dux/made-this\"."
+    );
+    assert!(branches(&f.repo).contains(&"dux/renamed".to_string()));
+    assert_eq!(session_title(f.addr, "duxs").await, serde_json::Value::Null);
 }
 
 /// With the box ticked the web rename runs `git branch -m` through the same

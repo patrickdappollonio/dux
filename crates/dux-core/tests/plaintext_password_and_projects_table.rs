@@ -1,14 +1,9 @@
 //! A plaintext password, or an auth setting under a `projects` table, is never
 //! read as less protection.
-use dux_core::auth::{Password, hash_password};
 use dux_core::config::{Surface, check_start, config_from_text_as_loaded};
 
-fn hash() -> String {
-    hash_password(&Password::new(
-        "correct horse battery staple veranda".into(),
-    ))
-    .expect("hash the test password")
-}
+mod support;
+use support::hash;
 
 fn refuses(text: &str, surface: Surface) -> bool {
     let loaded = config_from_text_as_loaded(text);

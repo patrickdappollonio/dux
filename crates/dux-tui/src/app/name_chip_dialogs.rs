@@ -8,12 +8,10 @@
 //! no straight quote is left around it.
 
 use crate::numeric::usize_to_u16_wrapping;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 
-use super::test_support::{default_bindings, test_app};
+use super::test_support::{default_bindings, render_at, screen, test_app};
 use super::*;
 
 const WIDTH: u16 = 120;
@@ -38,24 +36,6 @@ fn project_with_agents(app: &mut App, count: usize) -> String {
         app.engine.sessions.push(extra);
     }
     project_id
-}
-
-fn render_at(app: &mut App, width: u16, height: u16) -> Buffer {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
-    terminal.draw(|frame| app.render(frame)).expect("render");
-    terminal.backend().buffer().clone()
-}
-
-fn screen(buf: &Buffer) -> String {
-    let width = usize::from(buf.area.width);
-    buf.content()
-        .iter()
-        .map(|c| c.symbol().to_string())
-        .collect::<Vec<_>>()
-        .chunks(width)
-        .map(<[std::string::String]>::concat)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Every place `name` appears on screen, as (x, y) of its first character.

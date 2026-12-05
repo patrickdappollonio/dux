@@ -4,8 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::engine::test_support::{sample_project, sample_session, test_engine};
-use crate::engine::{BeginDeleteSessionOutcome, Command, Engine};
+use crate::engine::test_support::{
+    agent_worktree, repo, sample_project, sample_session, test_engine,
+};
+use crate::engine::{BeginDeleteSessionOutcome, Command};
 use crate::worktree_manager::RemovalAdmission;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -20,35 +22,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--initial-branch=main"]);
-    git(&repo, &["config", "user.email", "t@example.com"]);
-    git(&repo, &["config", "user.name", "t"]);
-    std::fs::write(repo.join("f.txt"), "hi").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "init"]);
-    repo
-}
-
-/// One dux-made worktree `name` under the project's worktrees dir, and an agent
-/// `s-<name>` on it.
-fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
-    let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
-    let mut session = sample_session(&format!("s-{name}"), "p1", name);
-    if let Some(managed) = session.workspace.as_managed_mut() {
-        managed.worktree_path = worktree.to_string_lossy().into_owned();
-    }
-    engine.sessions.push(session);
-    worktree
 }
 
 fn registered_worktrees(repo: &Path) -> Vec<PathBuf> {

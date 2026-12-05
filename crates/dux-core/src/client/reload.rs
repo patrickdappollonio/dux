@@ -77,9 +77,7 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
-
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
     fn record(state: &str, message: &str) -> String {
         format!(
