@@ -24,8 +24,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// One dux-made worktree `name` under the project's worktrees dir, and an agent
-/// `s-<name>` on it.
 fn registered_worktrees(repo: &Path) -> Vec<PathBuf> {
     git(repo, &["worktree", "list", "--porcelain"])
         .lines()
