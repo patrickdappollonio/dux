@@ -7127,7 +7127,7 @@ pub fn resolve_env_or_refuse(
 mod tests {
     use super::*;
     use crate::engine::test_support::{
-        sample_project, sample_session, sample_standalone_session, test_engine,
+        sample_project, sample_session, sample_standalone_session, sample_tab, test_engine,
     };
 
     /// Both surfaces print this confirmation word for word (the browser's copy
@@ -7158,13 +7158,7 @@ mod tests {
         engine.sessions.push(sample_session("s1", "p1", "b1"));
         engine.agent_tabs.insert(
             TabId::new("tab-b"),
-            crate::model::AgentTab {
-                id: "tab-b".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: Utc::now(),
-            },
+            sample_tab("tab-b", "s1", "codex", 1),
         );
         (engine, tmp)
     }
@@ -8358,13 +8352,7 @@ mod tests {
         // while the session-slot tab (s1) is idle.
         engine.agent_tabs.insert(
             TabId::new("s1-x"),
-            AgentTab {
-                id: "s1-x".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
+            sample_tab("s1-x", "s1", "codex", 1),
         );
         engine
             .pty_activity
@@ -8410,13 +8398,7 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         engine.agent_tabs.insert(
             TabId::new("s1-x"),
-            AgentTab {
-                id: "s1-x".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
+            sample_tab("s1-x", "s1", "codex", 1),
         );
 
         // Only the extra tab is being typed into; the session-slot tab is idle.
@@ -13116,13 +13098,7 @@ mod tests {
         // Its slot tab stored too, as every agent's is.
         engine.session_store.create_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
 
@@ -13150,13 +13126,7 @@ mod tests {
         // Its slot tab stored too, as every agent's is.
         engine.session_store.create_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         let earlier =
@@ -13208,13 +13178,7 @@ mod tests {
         let other_session = sample_session("s2", "p1", "other");
         engine.session_store.upsert_session(&other_session).unwrap();
         engine.sessions.push(other_session);
-        let foreign_tab = AgentTab {
-            id: "tab-2".to_string(),
-            session_id: "s2".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let foreign_tab = sample_tab("tab-2", "s2", "codex", 1);
         engine.session_store.insert_agent_tab(&foreign_tab).unwrap();
         engine
             .agent_tabs
@@ -13244,18 +13208,12 @@ mod tests {
 #[cfg(test)]
 mod tab_ops_tests {
     use super::*;
-    use crate::engine::test_support::{sample_session, spawn_cat, test_engine};
+    use crate::engine::test_support::{sample_session, sample_tab, spawn_cat, test_engine};
     use crate::model::{AgentTab, SessionStatus};
     use crate::worker::{AgentLaunchFailedData, AgentLaunchKind, AgentLaunchReadyData};
 
     fn extra_tab(id: &str, session_id: &str, provider: &str) -> AgentTab {
-        AgentTab {
-            id: id.to_string(),
-            session_id: session_id.to_string(),
-            provider: ProviderKind::new(provider),
-            sort_order: 1,
-            created_at: Utc::now(),
-        }
+        sample_tab(id, session_id, provider, 1)
     }
 
     #[test]
@@ -13265,13 +13223,7 @@ mod tab_ops_tests {
         // Both providers have run in this worktree, so both are resume-eligible.
         session.started_providers = vec!["codex".into(), "claude".into()];
         engine.sessions.push(session.clone());
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
 
@@ -13728,13 +13680,7 @@ mod tab_ops_tests {
     fn close_tab_deletes_the_row_and_clears_runtime_maps() {
         let (mut engine, _tmp) = test_engine();
         engine.sessions.push(sample_session("s1", "p1", "feat"));
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         engine
@@ -13764,13 +13710,7 @@ mod tab_ops_tests {
         session.status = SessionStatus::Active;
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         engine
@@ -13801,13 +13741,7 @@ mod tab_ops_tests {
         session.status = SessionStatus::Active;
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         engine
@@ -15202,13 +15136,7 @@ mod tab_ops_tests {
         // A dormant agent nobody asked to be reopened, which is what an extra
         // tab's launch must leave alone.
         engine.mark_session_desired_running("s1", crate::model::DesiredRunning::Stopped);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         let session = engine.sessions[0].clone();
@@ -15347,8 +15275,10 @@ mod tab_ops_tests {
 #[cfg(test)]
 mod resource_monitor_targets_tests {
     use super::*;
-    use crate::engine::test_support::{sample_project, sample_session, spawn_cat, test_engine};
-    use crate::model::{AgentTab, CompanionTerminal};
+    use crate::engine::test_support::{
+        sample_project, sample_session, sample_tab, spawn_cat, test_engine,
+    };
+    use crate::model::CompanionTerminal;
     use crate::worker::ResourceKind;
 
     #[test]
@@ -15444,13 +15374,7 @@ mod resource_monitor_targets_tests {
             .insert(TabId::new("s1-slot"), spawn_cat(worktree.path()));
         engine.agent_tabs.insert(
             TabId::new("tab-2"),
-            AgentTab {
-                id: "tab-2".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: Utc::now(),
-            },
+            sample_tab("tab-2", "s1", "codex", 1),
         );
         engine
             .providers
