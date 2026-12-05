@@ -13566,7 +13566,6 @@ mod tests {
                 .contains("Cannot determine a default branch to check out"),
             "err: {err}"
         );
-        // HEAD untouched; no project added.
         assert_eq!(current_git_branch(repo.path()), "feature");
         assert_eq!(engine.projects, []);
     }
@@ -13623,7 +13622,7 @@ mod tests {
         drive_add_project_chain(&mut engine);
     }
 
-    // Helper: detach HEAD on a path (requires at least one commit).
+    // Needs at least one commit to detach from.
     fn detach_head(repo: &std::path::Path) {
         let ok = crate::git::test_support::git_command()
             .args([
@@ -14139,14 +14138,13 @@ mod tests {
             })
             .expect("apply_wire");
 
-        // J3: no toast for a focus-memory write, high frequency and user-paced.
+        // No toast for a focus-memory write: high frequency and user-paced.
         assert!(outcome.status.is_none());
         assert_eq!(
             engine.sessions[0].last_focused_tab.as_deref(),
             Some("tab-1")
         );
 
-        // Survives projection into the spine's SessionView.
         let spine = engine.spine();
         let view = spine
             .sessions
@@ -14592,7 +14590,6 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
 
-        // Non-empty name -> Some(custom_name), use_existing_branch == false.
         let cmd = engine
             .wire_to_command(WireCommand::CreateAgent {
                 project_id: "p1".to_string(),
@@ -14619,7 +14616,6 @@ mod tests {
             _ => panic!("expected Command::DispatchCreateAgentRequest variant"),
         }
 
-        // Empty name -> custom_name == None.
         let cmd = engine
             .wire_to_command(WireCommand::CreateAgent {
                 project_id: "p1".to_string(),
@@ -14881,7 +14877,6 @@ mod tests {
                 session_ids: vec!["b".to_string(), "a".to_string()],
             })
             .expect("apply_wire");
-        // Silent success: no status surfaced.
         assert!(outcome.status.is_none());
         let ids: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
         assert_eq!(ids, vec!["b".to_string(), "a".to_string()]);
@@ -14975,7 +14970,6 @@ mod tests {
         assert_eq!(followup.statuses.len(), 1);
         assert_eq!(followup.statuses[0].tone, "info");
         assert_eq!(followup.statuses[0].message, "Reconnected.");
-        // Replaced in place on the op's opaque id, and the op is consumed.
         assert_eq!(followup.statuses[0].key.as_deref(), Some(op_id.as_str()));
         assert!(engine.pending_web_launch_ops.is_empty());
     }
@@ -15409,7 +15403,7 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
         let mut session = sample_session("s1", "p1", "feat");
-        session.title = None; // no custom title -> source_label is the branch.
+        session.title = None;
         engine.sessions.push(session);
 
         let cmd = engine
@@ -15515,7 +15509,6 @@ mod tests {
                 rename_branch: false,
             })
             .expect("apply_wire");
-        // Trimmed and stored in memory.
         assert_eq!(
             engine.sessions[0].title.as_deref(),
             Some("My-agent"),
@@ -15808,8 +15801,6 @@ mod tests {
                 force: false,
             })
             .expect("apply_wire");
-        // The launch was dispatched: the in-flight guard is set and a busy
-        // status was surfaced.
         assert!(
             engine.is_in_flight(&crate::engine::InFlightKey::AgentLaunch(TabId::new(
                 "s1-slot"
@@ -15896,7 +15887,7 @@ mod tests {
         );
     }
 
-    // ---- L3: change agent provider -----------------------------------------
+    // ---- change agent provider ---------------------------------------------
 
     #[test]
     fn wire_change_agent_provider_deserializes() {
@@ -15971,7 +15962,6 @@ mod tests {
             "msg: {}",
             status.message
         );
-        // Still claude; no spurious updated_at-driven persistence concerns here.
         assert_eq!(engine.sessions[0].provider.as_str(), "claude");
     }
 
@@ -16005,7 +15995,6 @@ mod tests {
             .map(|_| ())
             .unwrap_err();
         assert!(err.to_string().contains("not configured"), "err: {err}");
-        // The session's provider is unchanged after a rejected swap.
         assert_eq!(engine.sessions[0].provider.as_str(), "claude");
     }
 
@@ -16052,8 +16041,8 @@ mod tests {
             "msg: {}",
             status.message
         );
-        // Provider is persisted to the new one; the pin keeps the old one for labels.
         assert_eq!(engine.sessions[0].provider.as_str(), "codex");
+        // The old provider stays pinned for the running PTY's label.
         assert_eq!(
             engine
                 .running_provider_pins
@@ -16066,7 +16055,7 @@ mod tests {
         engine.providers.remove(TabIdRef::new("s1-slot"));
     }
 
-    // ---- L2: attach existing managed worktree -----------------------------
+    // ---- attach existing managed worktree ---------------------------------
 
     /// Build a real repo (init + one commit) at `<root>/repo`, then add a managed
     /// worktree on a new branch under the engine's managed root
@@ -16417,7 +16406,7 @@ mod tests {
         );
     }
 
-    // --- CreateAgentFromPr (L1) ---------------------------------------------
+    // --- CreateAgentFromPr ---------------------------------------------------
 
     /// Flip the engine into the gh-available state so the PR flow's guard passes.
     fn enable_gh(engine: &mut Engine) {
@@ -18228,11 +18217,9 @@ mod tests {
                 version: None,
             })
             .expect("apply_wire");
-        // The eager save reports success synchronously.
         let status = outcome.status.expect("save status");
         assert_eq!(status.tone, "info");
 
-        // The engine adopted the new macros immediately.
         assert!(engine.config.macros.entries.contains_key("greet"));
 
         // The eager save wrote through the queue; flush so it lands deterministically.
@@ -18246,7 +18233,6 @@ mod tests {
             "user comment should survive the in-place patch: {written}"
         );
 
-        // The persisted file parses back into a config whose macro matches.
         let reloaded: crate::config::Config = toml::from_str(&written).expect("reparse");
         let entry = reloaded.macros.entries.get("greet").expect("greet entry");
         assert_eq!(entry.text, "hello\nworld");
@@ -18363,10 +18349,8 @@ mod tests {
             "unkeyed status must omit key: {json}"
         );
 
-        // with_key builder should set the key on an existing status.
         let built = WireStatus::new("info", "Done.").with_key("op-123");
         assert_eq!(built.key.as_deref(), Some("op-123"));
-        // Keyed status must include the key field in JSON.
         let keyed_json = serde_json::to_string(&s).unwrap();
         assert!(
             keyed_json.contains("\"key\""),
