@@ -85,12 +85,8 @@ const EDITOR_SPECS: &[EditorSpec] = &[
 
 /// The editors this machine has, found by scanning `PATH`.
 ///
-/// Test builds never scan the developer's `PATH`: they report one stand-in per
-/// supported editor whose command is the harmless
-/// [`HARMLESS_EDITOR_COMMAND`](crate::test_provider::HARMLESS_EDITOR_COMMAND),
-/// so a test that opens a worktree "in VS Code" runs the whole path and opens
-/// nothing. A test of the scan itself calls [`detect_editors_on_path`] with a
-/// `PATH` it controls.
+/// Test builds skip the scan and report one stand-in per supported editor, each
+/// launching [`HARMLESS_EDITOR_COMMAND`](crate::test_provider::HARMLESS_EDITOR_COMMAND).
 pub fn detect_installed_editors() -> Vec<DetectedEditor> {
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -163,9 +159,8 @@ pub fn matches_configured_editor(editor: &DetectedEditor, configured: &str) -> b
     spec_matches(spec_for_kind(editor.kind), &configured)
 }
 
-/// The static label for a known editor name/alias/command (e.g. "subl" → "Sublime
-/// Text"), whether or not it is installed. Lets a caller name a requested-but-
-/// missing editor in an error message. Returns `None` for an unrecognized value.
+/// The display label of the editor `name` names (e.g. "subl" → "Sublime Text"),
+/// installed or not; `None` for an empty or unrecognized value.
 pub fn editor_label(name: &str) -> Option<&'static str> {
     let normalized = normalize_editor_name(name);
     if normalized.is_empty() {
@@ -179,8 +174,7 @@ pub fn editor_label(name: &str) -> Option<&'static str> {
 
 /// The config key of the editor `name` names, by its config key, an alias or
 /// one of its commands, whether or not it is installed; `None` for an empty or
-/// unrecognized value. What [`crate::config_effective::effective_editor_default`]
-/// reads `[editor] default` with.
+/// unrecognized value.
 pub(crate) fn configured_editor_key(name: &str) -> Option<&'static str> {
     let normalized = normalize_editor_name(name);
     if normalized.is_empty() {
@@ -384,7 +378,7 @@ mod tests {
 
     #[test]
     fn detect_finds_newly_supported_editors() {
-        // Each new editor resolves from its CLI command, in EDITOR_SPECS order.
+        // Each editor resolves from its CLI command, in EDITOR_SPECS order.
         let detected = detect_editors_from_names(["subl", "codium"].iter().copied());
         let labels = detected.iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels, vec!["VSCodium", "Sublime Text"]);
@@ -397,7 +391,6 @@ mod tests {
         assert_eq!(editor_label("subl"), Some("Sublime Text"));
         assert_eq!(editor_label("codium"), Some("VSCodium"));
         assert_eq!(editor_label("VSCode"), Some("VS Code"));
-        // Unknown / empty are not editors.
         assert_eq!(editor_label("emacs"), None);
         assert_eq!(editor_label(""), None);
         // Removed from the supported set.

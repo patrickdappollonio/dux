@@ -2,13 +2,10 @@
 //! would cut off, and the one reservation every surface's change goes
 //! through before it acts.
 //!
-//! Guarded changes: deleting an agent, stopping it, restarting it by force,
-//! closing a tab, closing a terminal, and removing or deleting a project. The
-//! ones a surface sends as a [`Command`] are reserved in `Engine::apply`
-//! ([`Engine::guard_command`]); the ones the web dispatches straight to an
-//! engine method are reserved in `Engine::apply_wire`
-//! ([`Engine::guard_wire`]); the terminal UI's gestures that call an engine
-//! method directly reserve at the gesture ([`Engine::reserve_destruction`]).
+//! A surface's [`Command`] is reserved in [`Engine::guard_command`]; a web
+//! request dispatched straight to an engine method, in [`Engine::guard_wire`];
+//! a terminal UI gesture that calls an engine method directly reserves at the
+//! gesture ([`Engine::reserve_destruction`]).
 //!
 //! Who is asking comes from [`Engine::dispatch_policy`]: the web sets it
 //! around every request it dispatches, and `None` is the terminal UI, whose
@@ -161,13 +158,10 @@ impl Engine {
         }
     }
 
-    /// Who ending one tab or terminal is judged against: a device with any
-    /// part of a row open is attached to the whole row, so closing or stopping
-    /// one of an agent's tabs or closing one of its terminals is judged exactly
-    /// as stopping the agent is, and closing one tab of a row of project or
-    /// standalone terminals exactly as closing the row is. Only the pty itself
+    /// What ending one tab or terminal is judged against: its whole row, since a
+    /// device with any part of a row open is attached to all of it. Only the pty
     /// is reserved ([`Self::reserve_destruction_judging`]), so the rest of the
-    /// row keeps taking new attaches while it ends.
+    /// row keeps taking attaches.
     pub fn pty_row_scope(&self, pty_id: &str) -> Scope {
         match self.pty_row(pty_id) {
             crate::pty_owners::RowKey::Agent(session_id) => {
@@ -290,8 +284,8 @@ impl Engine {
         let scope = match command {
             WireCommand::DetachAgent { session_id, .. }
             | WireCommand::KillSessionPty { session_id } => self.agent_scope(session_id),
-            // A start stops any other agent in the same folder, and a forced one
-            // ends this agent's own run first; both before anything launches.
+            // A start stops other agents in the same folder; a forced one also
+            // ends this agent's own run.
             WireCommand::ReconnectSession { session_id, force } => {
                 let mut scope = self.launch_conflict_scope(session_id);
                 if *force {
@@ -326,9 +320,8 @@ impl Engine {
         self.reserve_destruction(scope).map(Some)
     }
 
-    /// What a recreate asked to restart its tabs would stop: each running tab
-    /// whose CLI cannot follow the folder and can pick its conversation back
-    /// up, the ones [`Engine::recreate_restart_targets`] names.
+    /// What a recreate asked to restart its tabs would stop: the running tabs
+    /// [`Engine::recreate_restart_targets`] names.
     pub fn recreate_restart_scope(&self, session_id: &str) -> Scope {
         Scope {
             ptys: self
@@ -706,9 +699,9 @@ mod tests {
 
     /// Closing or stopping one of an agent's tabs is judged against the whole
     /// row: a browser that was looking only at another tab of the agent, or
-    /// only at one of its terminals, is in the way and named; the asker is exempt and forcing
-    /// goes ahead. Only the tab itself is reserved, so the agent's other tab
-    /// still takes new attaches meanwhile.
+    /// only at one of its terminals, is in the way and named; the asker is
+    /// exempt and forcing goes ahead. Only the tab itself is reserved, so the
+    /// agent's other tab still takes new attaches meanwhile.
     #[test]
     fn closing_or_stopping_an_agents_tab_is_judged_against_the_whole_row() {
         let (mut engine, _tmp, _worktree, companion, _) =

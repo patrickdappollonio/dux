@@ -134,10 +134,9 @@ fn a_job_an_agent_left_running_before_a_clean_quit_is_not_removed_from_under() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(alive(job), "the server survives the quit");
 
-    // The next start: the agent is back (dormant) and the user deletes it with
+    // The next start, on the same config directory so what the first run saved
+    // is all it has: the agent is back (dormant) and the user deletes it with
     // its worktree.
-    // (The next start of dux on the SAME config directory: what the first
-    // run saved is all it has.)
     let mut next = crate::engine::test_support::test_engine_at(tmp.path());
     next.config.shutdown_timeout_seconds = 1;
     next.projects
@@ -183,7 +182,6 @@ fn the_changes_pane_does_not_delete_a_running_standalone_agents_folder() {
             "s-alone",
             scratch.to_str().unwrap(),
         ));
-    // The standalone agent is running in its folder.
     let tab = engine.sessions[1].slot_tab_id().to_owned();
     let client = PtyClient::spawn_with_env(
         "sh",

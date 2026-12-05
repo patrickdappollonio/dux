@@ -1,6 +1,5 @@
 //! How a duration is printed in text a user reads: whole seconds, never a
-//! float with seven decimals and never a truncation that turns a short wait
-//! into "0s".
+//! float.
 
 use std::time::Duration;
 

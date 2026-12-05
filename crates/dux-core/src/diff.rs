@@ -1,11 +1,8 @@
-//! Headless, serializable diff source shared by web clients. Returns the two raw
-//! sides of a single file (its content at HEAD and its working-copy content) as
-//! whole text, decoded by the editor's encoding rules (`text_encoding`), leaving
-//! the actual diff rendering to the client. The web UI runs Monaco's `DiffEditor`
-//! over these two sides; binary content is reported as `binary: true` with empty
-//! sides. No syntax highlighting, no
-//! terminal/ratatui types: the TUI keeps its own syntect+ratatui diff renderer
-//! in `dux-tui/src/diff.rs`.
+//! Headless, serializable diff source shared by web clients: the two raw sides
+//! of a single file (HEAD and working copy) as whole text, decoded by the
+//! editor's encoding rules (`text_encoding`). The client renders the diff, and
+//! binary content is reported as `binary: true` with empty sides. The TUI keeps
+//! its own syntect and ratatui renderer in `dux-tui/src/diff.rs`.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -17,29 +14,27 @@ use serde::Serialize;
 use crate::text::group_digits;
 use crate::worktree_file::MAX_EDITABLE_BYTES;
 
-/// How many lines of a past-the-ceiling diff both surfaces show. Enough to read
-/// the shape of the change; small enough that the browser and the terminal pane
-/// stay responsive holding it.
+/// How many lines of a past-the-ceiling diff both surfaces show: enough to read
+/// the shape of the change, few enough for the browser and the terminal pane to
+/// stay responsive.
 pub const DIFF_HEAD_MAX_LINES: usize = 4_000;
 
-/// How far the line count is allowed to run before it stops counting. A diff
-/// this long is already unreadable, and walking a multi-gigabyte patch to reach
-/// an exact figure buys nothing; past it the total is reported as a floor.
+/// How far the line count runs before it stops counting; past it the total is
+/// reported as a floor, since walking a multi-gigabyte patch for an exact figure
+/// buys nothing.
 pub(crate) const DIFF_HEAD_MAX_COUNTED_LINES: usize = 2_000_000;
 
-/// How many bytes of patch the head may carry, whatever the line count says.
-///
-/// [`DIFF_HEAD_MAX_LINES`] alone is no bound for a minified bundle, where four
-/// thousand lines can be a hundred megabytes. Kept lines stop at the last one
-/// that fits, so the text still ends on a line boundary and `shown_lines` still
-/// counts exactly what is in it.
+/// How many bytes of patch the head may carry, whatever the line count says: a
+/// minified bundle's [`DIFF_HEAD_MAX_LINES`] lines can be a hundred megabytes.
+/// Kept lines stop at the last one that fits, so `text` still ends on a line
+/// boundary.
 pub(crate) const DIFF_HEAD_MAX_BYTES: usize = 2 << 20;
 
 /// How many bytes of each side are sampled to decide text versus binary.
 const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 
 /// The first [`DIFF_HEAD_MAX_LINES`] lines of git's own unified patch for one
-/// file, with an honest account of how much was left behind.
+/// file, with how much was left behind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -73,10 +68,9 @@ pub struct DiffHead {
 /// Read the head of git's own diff for one file, for the case where dux's
 /// in-process diff refuses the pair as too large.
 ///
-/// The deliberate exception to computing diffs in process: a file past the
-/// ceiling would hold a dux worker for minutes, while git answers in well under
-/// a second and this only ever reads the first few thousand lines of what it
-/// says.
+/// The one exception to computing diffs in process: past the ceiling that diff
+/// would hold a dux worker for minutes, while git answers in under a second and
+/// only the head of its patch is read.
 ///
 /// # Errors
 ///
@@ -101,8 +95,9 @@ enum Reap {
 ///
 /// # Errors
 ///
-/// Fails when the path does not resolve inside the worktree, the file is in neither the worktree
-/// nor HEAD, git cannot be run or fails, or the patch is not valid in `requested`.
+/// Fails when the path does not resolve inside the worktree, the file is in
+/// neither the worktree nor HEAD, git cannot be run or fails, or the patch is
+/// not valid in `requested`.
 pub fn diff_head_via_git_as(
     worktree: &Path,
     rel_path: &str,
@@ -115,9 +110,9 @@ pub fn diff_head_via_git_as(
     if head_prefix.is_none() && working_prefix.is_none() {
         anyhow::bail!("file not found in the worktree or at HEAD: {rel_path}");
     }
-    // Binary is real binary only: a NUL or a known signature in the head of
-    // either side (UTF-16 included, whose zero bytes git calls binary too).
-    // Text in any encoding is text, decoded below.
+    // Binary means a NUL or a known signature in the head of either side (UTF-16
+    // included: git calls its zero bytes binary too); text in any encoding is
+    // decoded below.
     let sample_is_text = |sample: &Option<Vec<u8>>| {
         sample.as_deref().is_none_or(|b| {
             !b.contains(&0)
@@ -128,9 +123,9 @@ pub fn diff_head_via_git_as(
         return Ok(binary_head());
     }
 
-    // Absent at HEAD means untracked: git's index-based diff has nothing to
-    // compare, so the file is diffed against the empty file directly, and that
-    // form alone answers "the two differ" with exit code 1.
+    // Absent at HEAD means untracked, which git's index-based diff cannot
+    // compare: diff against the empty file, the one form that exits 1 when the
+    // two differ.
     let no_index = head_prefix.is_none();
 
     let against = if no_index {
@@ -147,9 +142,8 @@ pub fn diff_head_via_git_as(
         .spawn()
         .with_context(|| format!("could not run git diff for {rel_path}"))?;
 
-    // Drain stderr on a thread of its own. A full stderr pipe blocks git mid
-    // write, and git would then never finish the stdout this is reading, which
-    // is a deadlock rather than a slow answer.
+    // Drain stderr on its own thread: a full stderr pipe blocks git mid-write,
+    // so the stdout read here would never finish.
     let stderr_pipe = child.stderr.take();
     let stderr_reader = std::thread::spawn(move || {
         let mut buffer = String::new();
@@ -185,25 +179,23 @@ pub fn diff_head_via_git_as(
     if let Some(e) = read_error {
         return Err(e).with_context(|| format!("could not read git diff for {rel_path}"));
     }
-    // Exit code 1 is how `--no-index` says the two files differ, which is the
-    // normal answer on that branch alone. On the HEAD branch it is a failure
-    // like any other.
+    // Exit code 1 is `--no-index`'s answer for "the two differ"; on the HEAD
+    // branch it is a failure like any other.
     let acceptable = code == Some(0) || (no_index && code == Some(1));
     if !acceptable && !total_is_at_least {
         anyhow::bail!("git diff failed for {rel_path}: {}", stderr.trim());
     }
 
-    // A file marked `-diff` in .gitattributes is one git refuses to diff, so it
-    // prints the binary summary instead of hunks. That is the binary verdict,
-    // not a three-line patch.
+    // A file marked `-diff` in .gitattributes prints git's binary summary
+    // instead of hunks: that is the binary verdict, not a three-line patch.
     if saw_binary_marker && !saw_hunk {
         return Ok(binary_head());
     }
 
     let (encoding, encoding_fallback, mut lines) = decode_patch_lines(&kept_lines, requested)?;
     // A decoded line can be longer than its bytes (windows-1252 above 0x7F is
-    // two or three UTF-8 bytes), so the cap is applied again to the text,
-    // dropping whole lines from the end so it still ends on a boundary.
+    // two or three UTF-8 bytes), so the byte cap is applied again, dropping
+    // whole lines from the end.
     let mut size: usize = lines.iter().map(|l| l.len() + 1).sum();
     while size >= DIFF_HEAD_MAX_BYTES {
         let Some(last) = lines.pop() else { break };
@@ -229,8 +221,7 @@ pub fn diff_head_via_git_as(
 }
 
 /// Wait for `child`, killing it first as `how` says, and answer its exit code.
-/// Everything past the spawn goes through this, so no early return can leave
-/// a child behind.
+/// Every path past the spawn goes through here, so none leaves a child behind.
 fn reap_child(child: &mut std::process::Child, how: Reap) -> Option<i32> {
     if how == Reap::KillFirst {
         let _ = child.kill();
@@ -252,10 +243,8 @@ enum DiffAgainst {
 fn diff_head_command(worktree: &Path, rel_path: &str, against: DiffAgainst) -> Command {
     let mut command = Command::new("git");
     command.args(["-C", worktree.to_string_lossy().as_ref()]);
-    // Pin every setting that changes the patch's shape or its length. A reader
-    // with `diff.context = 10` must not get different counts from the same
-    // file, and a textconv filter must not run a program of the user's choosing
-    // over a file dux is only trying to show the head of.
+    // Pin every setting that changes the patch's shape or length, and keep a
+    // user's textconv filter from running a program over the file.
     command.args([
         "-c",
         "core.quotePath=false",
@@ -274,13 +263,12 @@ fn diff_head_command(worktree: &Path, rel_path: &str, against: DiffAgainst) -> C
         DiffAgainst::EmptyFile => command.args(["--no-index", "--", "/dev/null", rel_path]),
         DiffAgainst::Head => command.args(["HEAD", "--", rel_path]),
     };
-    // The binary marker below is one of the few git messages this READS rather
-    // than shows, so the child is pinned to the C locale: a translated build
-    // would otherwise print a sentence no prefix check recognises.
+    // The binary marker is a git message dux reads rather than shows, so the
+    // child is pinned to the C locale: a translated git prints a sentence the
+    // prefix check misses.
     command.env("LC_ALL", "C").env("LANG", "C");
-    // The path is a file name, never a pathspec: without this a `[` or `*` in
-    // it is a glob that pulls other files' patches in, and a leading `:` is
-    // pathspec magic.
+    // Literal pathspecs: a `[` or `*` in the path is no glob that pulls in
+    // other files' patches, and a leading `:` is no pathspec magic.
     command.env("GIT_LITERAL_PATHSPECS", "1");
     command
 }
@@ -304,9 +292,8 @@ struct PatchHead {
 /// Read the head of a patch from `stdout`, keeping lines within the shown caps
 /// and counting up to the counting cap.
 fn read_patch_head(stdout: impl Read) -> PatchHead {
-    // The kept lines as git wrote them. The file's own bytes sit after a
-    // one-byte marker in each hunk line, and are decoded once the encoding
-    // is known; the byte cap is checked again on the decoded text.
+    // Hunk lines keep their one-byte marker; the file's bytes are decoded once
+    // the encoding is known.
     let mut kept_lines: Vec<Vec<u8>> = Vec::new();
     let mut kept_bytes = 0usize;
     let mut shown_lines = 0usize;
@@ -350,9 +337,8 @@ fn read_patch_head(stdout: impl Read) -> PatchHead {
     }
 }
 
-/// A requested encoding the patch's file lines are not valid in. Its own type,
-/// so a caller can answer with exactly this reason rather than wrap it in the
-/// story of how the diff head came to be asked for.
+/// A requested encoding the patch's file lines are not valid in; its own type,
+/// so a caller can answer with exactly this reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchNotInEncoding {
     /// The encoding that was asked for.
@@ -374,15 +360,10 @@ impl std::fmt::Display for PatchNotInEncoding {
 
 impl std::error::Error for PatchNotInEncoding {}
 
-/// Decode a patch's kept lines. Header lines and hunk headers are git's own
-/// (ASCII, with paths as UTF-8); in a hunk, everything after the leading ` `,
-/// `+` or `-` is the file's bytes. Those are read in `requested`, refusing any
-/// line that is not valid in it, or else as UTF-8 when every one is valid
-/// UTF-8 and as windows-1252 (which reads every byte) otherwise.
-///
-/// Splitting at `\n` is safe for every encoding that gets here: UTF-16, the
-/// one family whose characters contain that byte, is binary to git and to the
-/// sample check above.
+/// Decode a patch's kept lines in `requested`, else as UTF-8 when every file
+/// line is valid UTF-8, else as windows-1252. Splitting at `\n` is safe: UTF-16,
+/// the one family whose characters contain that byte, is binary to git and to
+/// the sample check.
 fn decode_patch_lines(
     lines: &[Vec<u8>],
     requested: Option<&'static encoding_rs::Encoding>,
@@ -458,8 +439,8 @@ fn read_prefix(path: &Path, limit: usize) -> anyhow::Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("could not stat {}", path.display())),
     }
-    // Only ever a regular file: a FIFO put at the path would otherwise block
-    // the read until something writes to it.
+    // Only a regular file is opened: a FIFO at the path would block the read
+    // until something writes to it.
     let file = crate::worktree_file::open_regular_nofollow(
         path,
         rustix::fs::OFlags::RDONLY,
@@ -473,11 +454,8 @@ fn read_prefix(path: &Path, limit: usize) -> anyhow::Result<Option<Vec<u8>>> {
     Ok(Some(buffer))
 }
 
-/// The one sentence both surfaces put ABOVE a cut-short diff, word for word.
+/// The one sentence both surfaces put above a cut-short diff, word for word.
 /// Empty when nothing was cut.
-///
-/// Above rather than below: a reader who has to scroll four thousand rows to
-/// learn the diff was cut has already been misled by everything before it.
 pub fn diff_head_banner(head: &DiffHead) -> String {
     if !head.truncated {
         return String::new();
@@ -516,12 +494,9 @@ pub struct DiffContents {
     pub binary: bool,
 }
 
-/// The one refusal a caller answers with the diff head rather than an error.
-///
-/// Carried as a type rather than recognised by its wording: every other reason
-/// [`file_diff_contents`] can refuse (containment, a symlink, a path that is
-/// not there) is still an error, and telling them apart by string match is how
-/// a reworded message quietly changes an HTTP status.
+/// The one refusal a caller answers with the diff head rather than an error; a
+/// type, so no caller tells it from [`file_diff_contents`]'s other refusals
+/// (containment, a symlink, a missing path) by matching its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffTooLarge {
     /// The sentence the caller shows, unchanged.
@@ -538,17 +513,12 @@ impl std::error::Error for DiffTooLarge {}
 
 /// Whether a byte slice is renderable UTF-8 text (empty counts as text).
 ///
-/// Two checks, because each misses what the other catches. `content_inspector`
-/// catches UTF-8 byte streams that nonetheless contain NUL/control bytes, which
-/// `std::str::from_utf8` alone would accept and render garbled. But it only
-/// sniffs the head for NULs and magic numbers and never validates the encoding,
-/// so it calls Latin-1 or Shift-JIS text "UTF-8"; every reader decodes after
-/// this check, and a decode of those bytes yields nothing, which the editor
-/// would serve as an empty buffer a save then writes over the real file. The
-/// full validation is what keeps that from happening.
+/// The one binary-versus-text predicate for the whole app, so a file is never
+/// binary on one surface and text on another.
 ///
-/// The SINGLE binary-vs-text predicate for the whole app, so a file is never
-/// classified as binary on one surface and text on another.
+/// The slice is validated as UTF-8 as well as sniffed: `content_inspector`
+/// sniffs only the head and calls Latin-1 text "UTF-8", which would reach the
+/// editor as an empty buffer that a save writes over the real file.
 pub fn is_renderable_text(bytes: &[u8]) -> bool {
     bytes.is_empty() || (std::str::from_utf8(bytes).is_ok() && sniffs_as_utf8(bytes))
 }
@@ -559,13 +529,12 @@ fn sniffs_as_utf8(bytes: &[u8]) -> bool {
 
 /// Read the two sides of a single file's working-tree-vs-HEAD diff as whole
 /// text: `original` is the file at HEAD, `modified` the working copy on disk. A
-/// path absent on one side yields an empty string there. Each side is decoded by
-/// the editor's encoding rules (see [`decode_diff_side`]); binary content on
+/// path absent on one side yields an empty string there; binary content on
 /// either side yields `binary: true` with empty sides.
 ///
-/// SECURITY: `rel_path` must be worktree-relative. Absolute paths, any `..`,
-/// root or prefix component, and symlinks that escape the worktree are rejected,
-/// since the web passes client-supplied paths here.
+/// `rel_path` is worktree-relative: an absolute path, a `..`, root or prefix
+/// component, or a symlink that escapes the worktree is rejected, since the web
+/// passes client-supplied paths here.
 ///
 /// # Errors
 ///
@@ -580,22 +549,20 @@ pub fn file_diff_contents(worktree: &Path, rel_path: &str) -> anyhow::Result<Dif
 ///
 /// # Errors
 ///
-/// Fails when the path does not resolve inside the worktree, either side is too large (a
-/// [`DiffTooLarge`]), the working copy is a symlink or cannot be read, the file is in neither the
-/// worktree nor HEAD, or git cannot be run.
+/// Fails when the path does not resolve inside the worktree, either side is too
+/// large (a [`DiffTooLarge`]), the working copy is a symlink or cannot be read,
+/// the file is in neither the worktree nor HEAD, or git cannot be run.
 pub fn file_diff_contents_as(
     worktree: &Path,
     rel_path: &str,
     encoding: Option<&'static encoding_rs::Encoding>,
 ) -> anyhow::Result<DiffContents> {
-    // Reject absolute paths, `..`/root components, the `.git` dir, and symlinks
-    // that escape the worktree.
+    // Rejects paths that escape the worktree, and the `.git` directory.
     let working_path = crate::git::resolve_worktree_path(worktree, rel_path)?;
 
-    // Cap the HEAD side by object size (`cat-file -s`, no inflate) BEFORE buffering
-    // the blob, mirroring `read_file`'s working-copy cap so a huge committed file
-    // can't be loaded into memory + JSON. `None` means the path is absent at HEAD
-    // (new/untracked); `Some` records that HEAD has a version.
+    // Cap the HEAD side by object size (`cat-file -s`, no inflate) before
+    // buffering the blob, so a huge committed file is never loaded into memory
+    // and JSON. `None` means the path is absent at HEAD.
     let head_size = crate::git::blob_size_at_head(worktree, rel_path)?;
     if let Some(size) = head_size
         && size > MAX_EDITABLE_BYTES
@@ -607,11 +574,9 @@ pub fn file_diff_contents_as(
         }));
     }
 
-    // Working side via a no-follow stat: refuse symlinks (consistent with
-    // `read_file`: the boundary's existence-gated escape check can miss a
-    // dangling or in-worktree symlink) and cap the size before buffering. A
-    // missing path means no working copy (a deletion, or absent); any other
-    // stat/read error propagates rather than silently rendering an empty side.
+    // No-follow stat: refuse a symlink, which the boundary's escape check can
+    // miss when dangling or in-worktree; a missing path is no working copy and
+    // any other error propagates.
     let working_meta = match std::fs::symlink_metadata(&working_path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -667,12 +632,10 @@ pub fn file_diff_contents_as(
     }
 }
 
-/// One side of a diff as text, by the editor's own rules: the encoding the
-/// editor tab was reopened in when the side decodes cleanly in it, otherwise
-/// the automatic ones (a byte-order mark, UTF-8, else windows-1252). The second
-/// chance is deliberate and safe only because a diff is read-only: a file
-/// converted between encodings has a HEAD side in the old one, and refusing the
-/// whole diff over it would hide the change rather than protect anything.
+/// One side of a diff as text, in the encoding the editor tab was reopened in
+/// when it decodes cleanly, else by the automatic rules. The fallback is safe
+/// because a diff is read-only, and refusing instead would hide the change in a
+/// file converted between encodings.
 fn decode_diff_side(
     bytes: &[u8],
     encoding: Option<&'static encoding_rs::Encoding>,
@@ -897,7 +860,7 @@ mod tests {
         assert!(file_diff_contents(repo.path(), "a/../../b").is_err());
     }
 
-    /// A symlink inside the worktree that points OUTSIDE it must be refused: the
+    /// A symlink inside the worktree that points outside it must be refused: the
     /// component check alone wouldn't catch this, and the web reads client-
     /// supplied paths.
     #[test]
@@ -919,7 +882,7 @@ mod tests {
 
     /// An in-worktree symlink (target inside the tree, so the escape check passes)
     /// must still be refused by the no-follow stat, matching `read_file`, which
-    /// refuses all symlinks. Closes the read-path inconsistency.
+    /// refuses all symlinks.
     #[test]
     fn in_worktree_symlink_is_refused() {
         let repo = init_repo();
@@ -953,7 +916,6 @@ mod tests {
     #[test]
     fn binary_file_at_head_is_flagged() {
         let repo = init_repo();
-        // Commit raw binary bytes, then replace with text on disk.
         commit_file_bytes(repo.path(), "f.bin", &[0u8, 159u8, 146u8, 150u8]);
         std::fs::write(repo.path().join("f.bin"), "now text\n").expect("overwrite");
 
