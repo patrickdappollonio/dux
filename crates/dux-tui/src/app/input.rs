@@ -24623,23 +24623,23 @@ not_a_real_action = ["x"]
 
         app.fullscreen_overlay = FullscreenOverlay::Agent;
         draw_frame(&mut app, &mut terminal);
-        // Put the stale geometry back, so the click really does reach the
-        // hit-test and the `windowed` gate is the only thing standing in
-        // front of it.
-        app.agent_tab_regions = stale_regions;
-
+        // Put clickable tab geometry back inside the maximized surface, so the
+        // click really does reach the hit-test and the `windowed` gate is the
+        // only thing standing in front of it. The windowed strip's own rect sits
+        // above the surface now that it is one row tall.
         let term = app
             .mouse_layout
             .focused_term
             .expect("the maximized surface records its terminal area");
-        let row = (rect.y..rect.y + rect.height)
-            .find(|r| *r >= term.y && *r < term.y + term.height)
-            .expect("the stale tab rect must overlap the maximized surface");
-        let col = rect.x + rect.width / 2;
-        assert!(
-            col >= term.x && col < term.x + term.width,
-            "the stale tab rect must overlap the maximized surface"
+        let rect = Rect::new(
+            term.x + 1,
+            term.y,
+            rect.width.min(term.width.saturating_sub(1)),
+            1,
         );
+        app.agent_tab_regions = vec![(other_tab.clone(), rect)];
+        let row = rect.y;
+        let col = rect.x + rect.width / 2;
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), col, row));
 
