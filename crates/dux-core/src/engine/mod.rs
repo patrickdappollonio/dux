@@ -9630,9 +9630,8 @@ mod tests {
 
     #[test]
     fn prepare_branch_rename_title_only_writes_title_and_requests_sync() {
-        // `rename_branch == false`: the display title is written and persisted,
-        // the branch is left alone, and the surface is asked to refresh
-        // branch-sync (matching the pre-extraction `else` arm).
+        // `rename_branch == false`: the title is written and persisted, the
+        // branch is left alone, and the surface is asked to refresh branch-sync.
         let (mut engine, _tmp) = test_engine();
         let mut session = sample_session("s1", "p1", "old-branch");
         session.title = Some("before".into());
@@ -9748,7 +9747,7 @@ mod tests {
     #[test]
     fn prepare_branch_rename_noop_when_session_missing() {
         // If the session vanished, prepare mutates nothing and returns Noop so
-        // the surface stays silent (the pre-extraction early return).
+        // the surface stays silent.
         let (mut engine, _tmp) = test_engine();
         let plan = engine.prepare_branch_rename(
             "ghost",
@@ -9761,9 +9760,8 @@ mod tests {
 
     #[test]
     fn validate_project_add_path_rejects_repo_subdirectories_and_git_dirs() {
-        // Catches the goal-5 gate missing (a subfolder registered as a
-        // project) plus the panel's hole (<repo>/.git accepted because
-        // --show-toplevel fails there and the gate fails open).
+        // A subfolder registered as a project, and <repo>/.git, which the
+        // --show-toplevel check misses because that check fails open there.
         let (engine, _tmp) = test_engine();
         let repo = tempfile::tempdir().unwrap();
         init_plain_repo(repo.path());
@@ -12267,13 +12265,13 @@ mod tests {
         assert!(engine.reload_guard.is_none());
     }
 
-    // -- Global worker spawn idempotence (lifecycle flip: the flipped engine
-    //    arrives with these workers already running, and the other surface
-    //    re-calls the spawn helpers, so a second call must NOT start a second
-    //    concurrent poller). The guard flag is the observable: a long-lived
-    //    poller sleeps before posting events, so counting events would be slow
-    //    and flaky; the flag flips false->true on the first real spawn and a
-    //    blocked second call leaves it unchanged.
+    // -- Global worker spawn idempotence: an engine handed to the other surface
+    //    arrives with these workers already running, and that surface re-calls
+    //    the spawn helpers, so a second call must NOT start a second concurrent
+    //    poller. The guard flag is the observable: a long-lived poller sleeps
+    //    before posting events, so counting events would be slow and flaky; the
+    //    flag flips false->true on the first real spawn and a blocked second
+    //    call leaves it unchanged.
 
     // -- Changed-files refresh coalescing. The queue is a pure state machine so
     //    the "rapid selection moves must not spawn a thread each" contract can
@@ -12381,8 +12379,8 @@ mod tests {
             engine.changed_files_poller_started.load(Ordering::Relaxed),
             "first spawn flips the guard"
         );
-        // A second call must be a no-op (the flip re-invokes this on a live
-        // engine). The guard stays set and no second poller is created.
+        // A second call must be a no-op (a surface switch re-invokes this on a
+        // live engine). The guard stays set and no second poller is created.
         engine.spawn_changed_files_poller();
         assert!(
             engine.changed_files_poller_started.load(Ordering::Relaxed),
@@ -13162,10 +13160,6 @@ mod tests {
         );
     }
 
-    /// The single launch-outcome status mapper (shared by the web op resolver
-    /// and the TUI's reconnect ops) maps each variant to its exact final. Before
-    /// this, the TUI carried a byte-identical copy (`reconnect_final`); this pins
-    /// the one core source so the wording cannot drift.
     /// Every ending of a "Change base branch", in the words both surfaces
     /// print, with its tone, its stickiness and the names it chips.
     #[test]
