@@ -19313,7 +19313,7 @@ mod tests {
             .strip_prefix("\x1b]8;id=")
             .and_then(|rest| rest.strip_suffix(";https://example.com\x1b\\X\x1b]8;;\x1b\\"))
             .expect("an OSC 8 open with an id, the uri, the symbol, then the close");
-        assert_eq!(id, osc8_link_id(uri));
+        assert_eq!(id, osc8_link_id(uri).to_string());
         // The id is stable per URI so adjacent cells merge into one link, and it
         // differs for a different URI.
         assert_eq!(osc8_link_id(uri), osc8_link_id(uri));
