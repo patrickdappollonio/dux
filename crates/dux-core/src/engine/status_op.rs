@@ -1,13 +1,9 @@
-//! The tri-state status object. A pending status cannot be constructed without
-//! its success and failure outcomes (enforced by the typestate builder), so a
+//! The tri-state status object: a pending status cannot be constructed without
+//! its success and failure outcomes (the typestate builder enforces it), so a
 //! "loading" status that never resolves is inexpressible.
 //!
-//! Construct one at the dispatch site with [`status_op`], declaring the pending
-//! message and then both outcome closures, and hand it to
-//! [`Engine::spawn_status_op`](crate::engine::Engine::spawn_status_op). The
-//! matching closure resolves the [`Final`] where the typed result is in scope
-//! and ships back plain [`ResolvedFinal`] data, which the engine turns into the
-//! keyed final so the pending status is always replaced.
+//! Construct one with [`status_op`] and hand it to
+//! [`Engine::spawn_status_op`](crate::engine::Engine::spawn_status_op).
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,9 +13,8 @@ use crate::prose::ProseSegment;
 use crate::status_text::{StatusAsk, StatusText};
 use crate::statusline::{QuietSurfaces, StatusScope, StatusTone};
 
-/// Process-global source of opaque status ids. Monotonic only so each op gets a
-/// distinct correlation handle; the value carries no meaning and consumers never
-/// read or construct it.
+/// Process-global source of opaque status ids; the value carries no meaning and
+/// only keeps each op's correlation handle distinct.
 static NEXT_STATUS_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Mint a fresh opaque correlation id for one status operation; operation
@@ -38,9 +33,8 @@ pub(crate) fn is_minted_status_id(key: &str) -> bool {
 /// What replaces a pending status when its operation finishes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Final {
-    /// Replace the spinner with a transient success / persistent failure line.
-    /// `sticky` marks the rare outcome that must wait for the user rather than
-    /// retiring on a timer; see [`Final::sticky`].
+    /// Replace the spinner with a transient success or persistent failure line;
+    /// `sticky` marks the rare outcome that waits for the user.
     Message {
         /// How the sentence reads.
         tone: StatusTone,
@@ -54,12 +48,11 @@ pub enum Final {
         /// Whether the message waits for the user instead of retiring on a
         /// timer.
         sticky: bool,
-        /// Which surfaces withhold this outcome. A quieted keyed final still
-        /// retires its spinner; only the sentence is withheld.
+        /// Which surfaces withhold this outcome; a quieted keyed final still
+        /// retires its spinner and only the sentence is withheld.
         quiet_on: QuietSurfaces,
     },
-    /// Deliberately dismiss the pending status with NO replacement message.
-    /// Reads in review as "no final message needed here, empty is fine".
+    /// Deliberately dismiss the pending status with no replacement message.
     Clear,
 }
 
@@ -111,10 +104,8 @@ impl Final {
         Final::Clear
     }
 
-    /// Mark this outcome as one that waits for the user. A [`Final::Clear`] has
-    /// no message to keep and is returned unchanged. Reserve it for outcomes
-    /// where the user must act outside the toast to recover, or where something
-    /// may have been lost or left half-done.
+    /// Mark this outcome as one that waits for the user; a [`Final::Clear`] is
+    /// unchanged. Reserve it for outcomes the user must act on outside the toast.
     #[must_use]
     pub fn sticky(self) -> Self {
         match self {
@@ -163,18 +154,14 @@ impl Final {
 }
 
 /// The resolved outcome shipped back from a worker thread: the operation's key
-/// and the [`Final`] its matching closure produced. Plain data, so it crosses
-/// the worker channel without closures.
+/// and the [`Final`] its matching closure produced, as plain data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedFinal {
     pub(crate) key: String,
     /// What the op ends on.
     pub outcome: Final,
-    /// Delivery audience captured at dispatch time, while
-    /// `Engine::current_origin` is still set, and copied onto the emitted
-    /// [`StatusUpdate`] in [`Self::into_reaction`]. It must travel here rather
-    /// than be re-read: `current_origin` is reset by the time the worker
-    /// completes. Defaults to [`StatusScope::All`].
+    /// Delivery audience captured at dispatch time, while `Engine::current_origin`
+    /// is set; it cannot be re-read after the worker completes. Defaults to `All`.
     pub scope: StatusScope,
 }
 
@@ -232,10 +219,8 @@ impl ResolvedFinal {
     }
 }
 
-/// Entry point: a pending message, awaiting its success closure. The
-/// correlation id is minted internally, so a caller never authors or sees a key.
-/// A [`StatusOp`] is unobtainable without passing through `on_success` then
-/// `on_failure`, so both outcomes are always declared.
+/// Entry point: a pending message, awaiting its success closure. The id is minted
+/// internally, and `on_success` then `on_failure` is the only way to a [`StatusOp`].
 pub fn status_op(pending: impl Into<StatusText>) -> NeedsSuccess {
     NeedsSuccess {
         key: next_status_id(),
@@ -265,11 +250,8 @@ impl NeedsSuccess {
         }
     }
 
-    /// Alternative to `on_success`/`on_failure` for operations whose final is
-    /// decided in the completion handler, from an outcome the worker cannot see.
-    /// The single closure is still declared here, so an outcome stays mandatory
-    /// at dispatch, but receives a handler-computed `Outcome` and runs where
-    /// that outcome exists. The opaque id correlates the op to its pending.
+    /// Alternative to `on_success`/`on_failure` for a final decided in the
+    /// completion handler, from an outcome the worker cannot see.
     pub fn resolve_in_handler<O, F>(self, f: F) -> HandlerStatusOp<O>
     where
         F: FnOnce(&O) -> Final + Send + 'static,
@@ -283,19 +265,14 @@ impl NeedsSuccess {
     }
 }
 
-/// A status op whose [`Final`] is produced in the completion handler from a
-/// handler-computed `Outcome` (see [`NeedsSuccess::resolve_in_handler`]). The
-/// dispatch site emits [`Self::pending_status`] and stashes the op keyed by
-/// [`Self::id`]; the handler retrieves it and calls [`Self::resolve`].
+/// A status op whose [`Final`] is produced in the completion handler. The
+/// dispatch site emits [`Self::pending_status`] and stashes the op by [`Self::id`].
 pub struct HandlerStatusOp<O> {
     key: String,
     pending: StatusText,
     resolver: Box<dyn FnOnce(&O) -> Final + Send>,
-    /// Delivery audience captured at dispatch time from `Engine::current_origin`
-    /// and applied to the pending busy, every `progress` re-emit and the
-    /// eventual `resolve` final. It must live on the op rather than be re-read:
-    /// those later emits happen in worker-completion followups, by which point
-    /// `current_origin` has been reset. Defaults to [`StatusScope::All`].
+    /// Delivery audience captured at dispatch time and applied to the pending
+    /// busy, every `progress` re-emit and the final; it cannot be re-read.
     scope: StatusScope,
 }
 
@@ -315,16 +292,14 @@ impl<O> HandlerStatusOp<O> {
         &self.key
     }
 
-    /// The carried delivery [`StatusScope`]. Followup drivers that dispatch a
-    /// further command read this to re-set `Engine::current_origin` before the
-    /// nested dispatch mints its own busy.
+    /// The carried delivery [`StatusScope`]; a followup driver re-sets
+    /// `Engine::current_origin` from it before a nested dispatch.
     pub fn scope(&self) -> &StatusScope {
         &self.scope
     }
 
-    /// Attach a delivery [`StatusScope`] (builder form). Stamped by the deferred-op
-    /// dispatch sites with `Engine::current_origin` so the op's busy/progress/final
-    /// stay scoped to the originating connection.
+    /// Attach a delivery [`StatusScope`] (builder form), stamped from
+    /// `Engine::current_origin` so busy, progress and final stay scoped.
     #[must_use]
     pub fn with_scope(mut self, scope: StatusScope) -> Self {
         self.scope = scope;
@@ -338,9 +313,8 @@ impl<O> HandlerStatusOp<O> {
             .with_scope(self.scope.clone())
     }
 
-    /// An updated keyed busy on the same id, for operations that report progress
-    /// mid-flight. Does not consume the op: the eventual [`Self::resolve`] still
-    /// replaces it.
+    /// An updated keyed busy on the same id, for mid-flight progress; it does not
+    /// consume the op, and [`Self::resolve`] still replaces it.
     pub fn progress(&self, message: impl Into<StatusText>) -> StatusUpdate {
         StatusUpdate::busy(message)
             .with_key(self.key.clone())
@@ -356,53 +330,34 @@ impl<O> HandlerStatusOp<O> {
 }
 
 impl crate::engine::Engine {
-    /// Whether a keyed status is backed by an operation the engine is still
-    /// waiting on.
-    ///
-    /// This is what stops the status line's busy timeout from calling a slow
-    /// operation stranded, and `Engine::live_status_keys` is the one oracle for
-    /// it. Do not answer it from the op registries: several keyed busies have no
-    /// registry at all, so a registry-assembled answer is wrong for whatever it
-    /// forgot. [`InFlightKey`](crate::engine::InFlightKey) cannot answer it
-    /// either, because its variants exist for mutual exclusion between
-    /// operations of a kind and so name no status key.
+    /// Whether a keyed status is backed by an operation the engine is still waiting
+    /// on, which stops the busy timeout from calling a slow operation stranded.
     pub fn status_op_is_live(&self, key: &str) -> bool {
         self.live_status_keys.is_live(key)
     }
 
-    /// Record that an operation is now running behind `key`, so its busy is
-    /// heartbeated rather than called timed out.
-    ///
-    /// Every path that emits a keyed [`StatusTone::Busy`] must call this, or the
-    /// operation draws a false "timed out" warning at `statusline::BUSY_TIMEOUT`
-    /// however long it really takes. Nothing retires it here; the surface's
-    /// controller does that when the final lands.
+    /// Record that an operation is running behind `key`, so its busy is heartbeated
+    /// rather than called timed out; every keyed Busy path must call this.
     pub fn register_status_key(&self, key: &str) {
         self.live_status_keys.register(key);
     }
 
-    /// Drop a registration whose final will never be emitted. Only for paths
-    /// that abandon an operation before it can produce one, such as a worker
-    /// thread that fails to spawn; an operation that ends normally is retired by
-    /// its final, through the controller.
+    /// Drop a registration whose final will never be emitted, for paths that
+    /// abandon an operation before it can produce one.
     pub fn retire_status_key(&self, key: &str) {
         self.live_status_keys.retire(key);
     }
 
-    /// Register an op as running and hand back the pending busy to emit for it.
-    ///
-    /// The pairing is the point: a site cannot register the operation without
-    /// showing it, or show it without registering it. Use it wherever a keyed
-    /// busy is emitted by hand; the spawn primitives already do it themselves.
+    /// Register an op as running and hand back the pending busy to emit for it;
+    /// the pairing means a site cannot show the busy without registering it.
     pub fn begin_status_op<O: PendingStatusOp>(&self, op: &O) -> StatusUpdate {
         self.register_status_key(op.status_key());
         op.pending_status()
     }
 }
 
-/// The shared shape of the op flavours: a status key and a pending busy to show
-/// under it, so [`Engine::begin_status_op`] is one method rather than one per
-/// flavour.
+/// The shared shape of the op flavours: a status key and the pending busy to show
+/// under it.
 pub trait PendingStatusOp {
     /// The key the op's busy and final share.
     fn status_key(&self) -> &str;
@@ -564,7 +519,6 @@ mod tests {
             ResolvedFinal::new(&id, Final::info("Pushed 3 commits."))
         );
 
-        // Distinct op gets a distinct id; failure branch resolves on its own id.
         let op = status_op("Pushing\u{2026}")
             .on_success(|n: &u32| Final::info(format!("Pushed {n} commits.")))
             .on_failure(|e: &String| Final::error(format!("Push failed: {e}")));
@@ -621,7 +575,6 @@ mod tests {
                 }
             })
         };
-        // The pending carries the op's own opaque id.
         let op = build();
         let id = op.id().to_string();
         let pending = op.pending_status();
@@ -646,14 +599,12 @@ mod tests {
         let op =
             status_op("Creating worktree\u{2026}").resolve_in_handler(|(): &()| Final::clear());
         let id = op.id().to_string();
-        // Progress updates re-emit a busy on the SAME id and don't consume the op.
         let p1 = op.progress("Launching session\u{2026}");
         assert_eq!(p1.tone, StatusTone::Busy);
         assert_eq!(p1.key.as_deref(), Some(id.as_str()));
         assert_eq!(p1.message, "Launching session\u{2026}");
         let p2 = op.progress("Almost there\u{2026}");
         assert_eq!(p2.key.as_deref(), Some(id.as_str()));
-        // Still resolvable afterward (op was not consumed by progress).
         let resolved = op.resolve(&());
         assert_eq!(resolved.key, id);
         assert_eq!(resolved.outcome, Final::Clear);

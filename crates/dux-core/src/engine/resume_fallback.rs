@@ -1,8 +1,6 @@
 //! `Engine::retry_resume_fallback`, the engine-owned resume-fallback retry.
-//! One method both retry paths (exit-driven and timeout-driven) call, so the
-//! provider, candidate and pin removal and the re-dispatch happen atomically
-//! inside a single `&mut self` call, closing the window where a session has
-//! neither its old nor its new provider.
+//! Both retry paths call it so removal and re-dispatch happen atomically, with
+//! no moment where a session has neither its old nor its new provider.
 
 use std::time::Duration;
 
@@ -12,37 +10,24 @@ use crate::ids::{TabId, TabIdRef};
 use crate::model::{AgentSession, ProviderKind, SessionStatus};
 use crate::worker::{AgentLaunchKind, AgentLaunchRequest};
 
-/// What the resume-fallback sweep should do with one resume candidate, decided
-/// purely from its observable state, so both detection windows (`--continue`
-/// exits empty, and a resume hangs past its timeout) live in one place.
+/// What the sweep should do with one resume candidate, decided purely from its
+/// observable state so both detection windows live in one place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeFallbackDecision {
-    /// The resumed provider EXITED leaving NO READABLE TEXT on screen: it said
-    /// nothing, so there was nothing to resume and nothing to report. Relaunch
-    /// fresh (window a).
+    /// The provider exited leaving no readable text: relaunch fresh (window a).
     RetryExitedSilent,
-    /// The resumed provider exited having left READABLE TEXT on screen, so it
-    /// spoke: either it ran a conversation that ended, or it printed why it
-    /// would not continue. Drop the candidate and let the exit-prune path keep
-    /// the dormant tab with those words, never relaunch.
+    /// The provider exited having left readable text: drop the candidate and
+    /// let the exit-prune path keep the dormant tab (window a).
     DropSpokenExit,
-    /// The resumed provider is still running but produced no visible output
-    /// past its `resume_wait_timeout_ms` window: hung, so relaunch fresh.
+    /// Still running with no visible output past `resume_wait_timeout_ms`:
+    /// relaunch fresh.
     RetryHungTimeout,
     /// Healthy (or not yet decidable): leave the candidate alone.
     Wait,
 }
 
-/// The pure resume-fallback decision. `exited`, `readable` and `has_output` are
-/// the provider's observable flags, `timeout_ms` is its configured
-/// `resume_wait_timeout_ms` (`None` or `0` disables the hung window) and
-/// `elapsed` is how long the resume has been running.
-///
-/// `readable` is whether the dying screen holds any printable, non-whitespace
-/// character. It is deliberately a question about the characters and not about
-/// how many rows they filled: a provider that says "no conversation found to
-/// continue" in one line has told the user something, and dux keeps that ending
-/// and repeats the words rather than silently starting over.
+/// Decides the sweep's action from the provider's observable flags; a `None` or
+/// `0` timeout disables the hung check.
 pub(crate) fn resume_fallback_decision(
     screen: ResumedScreen,
     timeout_ms: Option<u64>,
@@ -80,55 +65,36 @@ pub(crate) struct ResumedScreen {
     pub(crate) has_output: bool,
 }
 
-/// Outcome of an attempted resume-fallback retry. Three states because the
-/// caller must react differently to each: collapsing any two corrupts state.
+/// Outcome of an attempted resume-fallback retry; the caller must react
+/// differently to each.
 #[derive(Debug)]
 pub enum ResumeFallbackOutcome {
     /// Engine removed the candidate, provider and pin and dispatched a fresh
-    /// `resume:false` launch. `reaction` is the `DispatchAgentLaunchView`
-    /// follow-up the caller must apply. Treat the session as handled: skip the
-    /// normal exit and Detached cleanup and the post-exit UI and PR follow-ups.
-    ///
-    /// An OS thread-spawn failure is the only `launched:false` cause reachable
-    /// here, since the in-flight pre-check already passed; the engine has then
-    /// already marked the session `Detached` and `reaction` carries the spawn
-    /// error. It is still `Retried`.
-    ///
-    /// `reaction` is boxed because `EventReaction` is large next to the unit
-    /// variants beside it, and clippy's `large_enum_variant` is a CI gate.
+    /// `resume:false` launch. Treat the session as handled: skip the normal exit
+    /// and Detached cleanup and the post-exit UI and PR follow-ups.
     Retried {
         /// The relaunch to apply.
         reaction: Box<EventReaction>,
     },
-    /// A launch is already in flight for this session, so the engine left the
-    /// candidate, provider and pin untouched. Treat the session as protected:
-    /// skip the destructive exit cleanup and the post-exit UI and PR follow-ups
-    /// exactly as if it had been retried; the in-flight launch resolves it.
+    /// A launch is already in flight for this session, so the engine touched nothing.
+    /// Treat the session as protected and skip the exit cleanup, as if retried.
     InFlight,
-    /// The session is no longer an eligible resume candidate and the engine has
-    /// removed any stale entry. The caller falls through to normal exit
-    /// handling and the Detached path.
+    /// The session is no longer a candidate and any stale entry is gone; the
+    /// caller falls through to normal exit handling.
     NotCandidate,
 }
 
 impl Engine {
-    /// Record that a tab's run just started as a RESUME, in the two places that
-    /// care, so they cannot disagree about one launch.
-    ///
-    /// The candidacy is what the fallback sweep watches and retires; the run
-    /// fact outlives that decision and is what the exit path reads to tell a
-    /// refused resume from an ordinary exit. Both are cleared together by
-    /// `Engine::clear_tab_runtime`.
+    /// Record that a tab's run just started as a resume, in both the candidate
+    /// map the sweep watches and the run fact the exit path reads.
     pub(crate) fn note_resume_launch(&mut self, tab_id: &TabId) {
         self.resume_fallback_candidates
             .insert(tab_id.clone(), std::time::Instant::now());
         self.resumed_tab_runs.insert(tab_id.clone());
     }
 
-    /// Build an `AgentLaunchRequest` from engine state. `pty_size` is the only
-    /// front-end-sourced input; provider config, resolved env and scrollback all
-    /// come from engine state. Every surface delegates here, so request
-    /// construction has one source of truth.
+    /// Build an `AgentLaunchRequest` from engine state; `pty_size` is the only
+    /// front-end input, and every surface delegates here.
     pub fn build_agent_launch_request(
         &self,
         session: AgentSession,
@@ -136,20 +102,12 @@ impl Engine {
         pty_size: (u16, u16),
         kind: AgentLaunchKind,
     ) -> AgentLaunchRequest {
-        // Session-slot launch: the slot tab id, provider == session.provider.
         let tab_id = session.slot_tab_id().to_owned();
         self.build_tab_launch_request(tab_id, None, session, start, pty_size, kind)
     }
 
-    /// Tab-aware launch-request builder. `tab_provider = None` uses the
-    /// session's own provider, the session-slot tab; `Some(provider)` launches
-    /// that provider for an extra tab.
-    ///
-    /// Resume eligibility is dynamic, not positional: a tab launches with the
-    /// provider's `--continue` flag only when no other tab of this session has a
-    /// live provider or an in-flight launch. `--continue` is directory-scoped
-    /// and always grabs the most recent conversation, so at most one tab may
-    /// resume and every tab launched beside a live one starts fresh.
+    /// Tab-aware launch-request builder: `None` uses the session's own provider,
+    /// `Some` an extra tab's; only a tab with no live or launching sibling resumes.
     pub(crate) fn build_tab_launch_request(
         &self,
         tab_id: TabId,
@@ -162,13 +120,11 @@ impl Engine {
         let requested_provider = tab_provider.unwrap_or_else(|| session.provider.clone());
         let resolved = crate::config::resolve_provider(&self.config, &requested_provider);
         let provider = resolved.provider;
-        // Resume is decided per-provider in one place; see `tab_resume_decision`.
         let resume = self
             .tab_resume_decision(&session, &tab_id, &provider, start)
             .is_resume();
         let provider_config = resolved.config;
-        // A standalone agent has no project to overlay, so it gets the global
-        // environment, not the empty one a missed project lookup falls to.
+        // A standalone agent has no project to overlay, so it gets the global environment.
         let env = self.session_env(&session);
         AgentLaunchRequest {
             session,
@@ -182,40 +138,28 @@ impl Engine {
             pty_size,
             scrollback_lines: self.config.ui.agent_scrollback_lines,
             kind,
-            // Landing is minimized by default; a fullscreen-seeking gesture
-            // flips this on the returned request.
+            // Landing is minimized by default; a fullscreen-seeking gesture flips it.
             wants_fullscreen: false,
-            // Loud by default: a caller that quiets its completion says so on
-            // the returned request.
+            // Loud by default; a caller that quiets its completion says so on the request.
             status_quiet: crate::statusline::QuietSurfaces::LOUD,
         }
     }
 
-    /// Build the launch request for reopening a dormant extra tab, a tab with a
-    /// row but no live process. The single source both surfaces call, so the
-    /// resolution, the resume decision and the fresh-versus-resumed wording
-    /// cannot drift. Returns `None` for an unknown tab or one whose owning
-    /// session is gone; the caller dispatches through its own launch path, and
-    /// the core dispatch chokepoint re-gates resume and refuses a closing
-    /// session, so no surface needs a guard of its own.
-    ///
-    /// Resume is decided per provider by `tab_resume_decision`: reopening
-    /// resumes that provider's conversation only when this is the sole live or
-    /// launching tab of its provider.
+    /// Build the launch request for reopening a dormant extra tab, or `None` for
+    /// an unknown tab or a gone session; only a sole live or launching tab resumes.
     pub fn dormant_tab_launch_request(
         &self,
         tab_id: &str,
         pty_size: (u16, u16),
     ) -> Option<AgentLaunchRequest> {
-        // Transport-facing (the web relaunches a dormant tab by id): named here.
+        // Transport-facing: the web relaunches a dormant tab by id.
         let tab_id = TabIdRef::new(tab_id);
         let provider = self.agent_tabs.get(tab_id)?.provider.clone();
         self.dormant_tab_launch_request_as(tab_id, &provider, pty_size)
     }
 
     /// [`Engine::dormant_tab_launch_request`] launching `provider` rather than
-    /// the provider the tab is set to: a tab restarted to continue the
-    /// conversation its process was running keeps that process's provider.
+    /// the tab's own: a restarted tab keeps the provider its process was running.
     pub(crate) fn dormant_tab_launch_request_as(
         &self,
         tab_id: &TabIdRef,
@@ -246,8 +190,7 @@ impl Engine {
                 resolved.provider.as_str()
             )
         };
-        // A resumed tab relaunches and paints the prior conversation, so nothing
-        // is owed. A fresh one comes up empty and the sentence says why.
+        // A resumed tab already paints the prior conversation, so its status stays quiet.
         Some(
             self.build_tab_launch_request(
                 tab_id.to_owned(),
@@ -268,9 +211,8 @@ impl Engine {
         )
     }
 
-    /// The provider a resume fallback starts fresh in `tab_id`: the agent's
-    /// own for its slot tab, and for an extra tab the one it continues
-    /// ([`Engine::tab_relaunch_provider`]), resolved as the launch resolves it.
+    /// The provider a resume fallback starts fresh in `tab_id`: the agent's own
+    /// for its slot tab, and for an extra tab the one it continues.
     fn fresh_relaunch_provider(&self, session: &AgentSession, tab_id: &TabIdRef) -> ProviderKind {
         let requested = if self.is_slot_tab(session, tab_id) {
             session.provider.clone()
@@ -280,10 +222,8 @@ impl Engine {
         crate::config::resolve_provider(&self.config, &requested).provider
     }
 
-    /// Attempt a resume-fallback retry for `session_id`. Synchronous: every
-    /// state transition happens inside this one `&mut self` call, so no other
-    /// `drain_events` tick observes a half-applied state. See
-    /// `ResumeFallbackOutcome` for how the caller must treat each result.
+    /// Attempt a resume-fallback retry for `session_id`; every state transition
+    /// happens inside this one call, so no tick sees a half-applied state.
     pub(crate) fn retry_resume_fallback(
         &mut self,
         tab_id: &str,
@@ -301,7 +241,6 @@ impl Engine {
             return ResumeFallbackOutcome::NotCandidate;
         }
         // 3. Owning session gone: drop the stale candidate and fall through.
-        //    Candidates are keyed by tab id, so the owning session is resolved.
         let Some(session_id) = self.owning_session_for_tab(tab_id.as_str()) else {
             self.resume_fallback_candidates.remove(tab_id);
             return ResumeFallbackOutcome::NotCandidate;
@@ -314,16 +253,10 @@ impl Engine {
         // the launch record it is read from.
         let is_session_slot = self.is_slot_tab(&session, tab_id);
         let provider = self.fresh_relaunch_provider(&session, tab_id);
-        // 4. Tear down the stale resume attempt through the one function that
-        //    knows every map keyed by a tab id, so a map added there later does
-        //    not have to remember this site too. Safe to call whole: the
-        //    in-flight pre-check at step 1 already returned, so clearing the
-        //    `AgentLaunch` key is a no-op, and the running provider was
-        //    captured above.
+        // 4. Tear down the stale resume attempt through the one teardown that
+        //    knows every tab-keyed map.
         self.clear_tab_runtime(tab_id);
-        // 5. Build a fresh, non-resume launch request. An extra tab rebuilds its
-        //    own provider as a Tab launch so the ready and failed handlers stay
-        //    tab-scoped and never flip session state.
+        // 5. Build a fresh, non-resume launch request, tab-scoped for an extra tab.
         let request = if is_session_slot {
             self.build_agent_launch_request(
                 session,
@@ -344,10 +277,8 @@ impl Engine {
                 },
             )
         };
-        // 6. Dispatch. The in-flight pre-check above already passed, so an OS
-        //    thread-spawn failure is the only `launched:false` left, and it
-        //    marks the session Detached for the session-slot tab only: an extra
-        //    tab's failure must not tear down live siblings.
+        // 6. Dispatch; the pre-check above means only a failed thread spawn can
+        //    still answer without launching.
         let reaction = match self.apply(Command::DispatchAgentLaunch {
             request: Box::new(request),
         }) {
@@ -377,23 +308,8 @@ impl Engine {
         }
     }
 
-    /// Sweep every seeded resume-fallback candidate through both detection
-    /// windows and act on each, returning the launch reactions the caller must
-    /// apply through its own reaction pipeline. Every surface routes through
-    /// here, so continue-then-fresh behavior cannot drift between them.
-    ///
-    /// Each candidate is decided by the pure `resume_fallback_decision`:
-    /// - `RetryExitedSilent` and `RetryHungTimeout` go to
-    ///   `retry_resume_fallback` with the window-appropriate status message,
-    ///   collecting a `Retried` reaction. The retry tears down every tab-keyed
-    ///   map itself, through `clear_tab_runtime`, so this loop names none.
-    /// - `DropSpokenExit` drops the candidate so the normal exit-prune path
-    ///   detaches it.
-    /// - `Wait` leaves it alone.
-    ///
-    /// Must run before `prune_exited_ptys`: the retry has to pull a
-    /// `RetryExited*` candidate's provider out of `providers` before the prune
-    /// reaps it and marks the agent Detached.
+    /// Sweep every resume-fallback candidate through both detection windows and act
+    /// on each; must run before `prune_exited_ptys`, which would reap a retried provider.
     pub fn sweep_resume_fallbacks(&mut self, pty_size: (u16, u16)) -> Vec<EventReaction> {
         let mut reactions = Vec::new();
         // Snapshot the candidate ids: `retry_resume_fallback` mutates the map.
@@ -451,9 +367,6 @@ impl Engine {
                     "."
                 ],
                 ResumeFallbackDecision::DropSpokenExit => {
-                    // The provider left words on screen: drop the candidate and
-                    // let the exit-prune path detach the agent normally, keeping
-                    // the dormant tab and quoting what it said.
                     self.resume_fallback_candidates.remove(&tab_id);
                     continue;
                 }
@@ -471,9 +384,6 @@ impl Engine {
             if let ResumeFallbackOutcome::Retried { reaction } =
                 self.retry_resume_fallback(tab_id.as_str(), pty_size, status_message)
             {
-                // Nothing is cleared by hand here: the retry's teardown goes
-                // through `clear_tab_runtime`, and a second list of tab-keyed
-                // maps at this site is exactly the drift it exists to prevent.
                 reactions.push(*reaction);
             }
         }
@@ -487,11 +397,9 @@ mod tests {
     use crate::engine::test_support::{sample_session, test_engine};
     use std::time::Instant;
 
-    /// The dormant-tab relaunch request is built in ONE core place
-    /// (`dormant_tab_launch_request`) so the fresh-launch wording cannot drift
-    /// between the TUI and the web (it had: "Starting a fresh {} session in this
-    /// tab." vs "Started a fresh {} tab."). The request carries the message
-    /// inside its `AgentLaunchKind::Tab`.
+    /// The dormant-tab relaunch request is built in one core place so the
+    /// fresh-launch wording cannot drift between the TUI and the web. The request
+    /// carries the message inside its `AgentLaunchKind::Tab`.
     #[test]
     fn dormant_tab_launch_request_builds_a_fresh_tab_launch_with_one_message() {
         use crate::engine::test_support::sample_tab;
@@ -509,18 +417,14 @@ mod tests {
             .expect("a dormant extra tab yields a launch request");
         assert_eq!(request.tab_id.as_str(), "tab-2");
         assert_eq!(request.provider.as_str(), "codex");
-        // No live sibling of this provider, so it resumes; the sole live/
-        // launching tab of its provider is eligible per `tab_resume_decision`.
+        // No live sibling of this provider, so the tab is eligible to resume.
         match request.kind {
             AgentLaunchKind::Tab {
                 is_fresh,
                 status_message,
             } => {
                 assert!(!is_fresh, "dormant relaunch is never the create-fresh kind");
-                // The default test config's codex provider has no resume flag,
-                // so it starts fresh: the single-source fresh wording (which had
-                // drifted "Starting a fresh {} session in this tab." vs "Started
-                // a fresh {} tab." across surfaces).
+                // The default test config's codex has no resume flag, so it starts fresh.
                 assert_eq!(
                     status_message,
                     "Started a fresh codex conversation in this tab."
@@ -592,9 +496,7 @@ mod tests {
 
     #[test]
     fn resume_that_exited_saying_nothing_relaunches_fresh() {
-        // Window (a): the resume exited at once having left no readable text on
-        // screen, so there is nothing for the user to read and nothing that was
-        // resumed. Retry fresh.
+        // Window (a): the resume exited at once leaving no readable text.
         assert_eq!(
             resume_fallback_decision(
                 ResumedScreen {
@@ -611,10 +513,7 @@ mod tests {
 
     #[test]
     fn resume_that_exited_having_said_something_is_dropped_not_retried() {
-        // Readable text on screen means the provider spoke, whether it ran a
-        // whole conversation or printed one line saying it would not continue.
-        // Either way the words are the answer: drop the candidate and let the
-        // exit-prune path keep the dormant tab and quote them.
+        // Readable text means the provider spoke, so the ending is kept.
         assert_eq!(
             resume_fallback_decision(
                 ResumedScreen {
@@ -631,8 +530,7 @@ mod tests {
 
     #[test]
     fn resume_that_hangs_past_the_timeout_with_no_output_relaunches_fresh() {
-        // Window (b): still running, past `resume_wait_timeout_ms`, produced no
-        // visible output => treat the resume as hung and retry fresh.
+        // Window (b): still running past the timeout with no visible output.
         assert_eq!(
             resume_fallback_decision(
                 ResumedScreen {
@@ -768,10 +666,8 @@ mod tests {
         (engine, tmp)
     }
 
-    /// The real maintenance order, sweep then prune, for the refusal the rule
-    /// exists for: two lines of plain English. The screen holds readable text,
-    /// so the sweep leaves it alone and the prune carries the provider's words
-    /// out for the warning to quote. Short is not the same as silent.
+    /// The maintenance order, sweep then prune: readable text leaves the
+    /// candidate alone, and the prune carries the provider's words to the warning.
     #[test]
     fn a_two_line_refusal_survives_the_sweep_and_reaches_the_warning() {
         use std::time::Instant;
@@ -820,11 +716,9 @@ mod tests {
         );
     }
 
-    /// The same order for a resume that left NOTHING READABLE behind: it wrote
-    /// only escape sequences and blanks before quitting. That is the line this
-    /// pair exists to document: the sweep reads it as nothing to resume, starts
-    /// a fresh session with its own message, and the exit never reaches the
-    /// prune, so no refused-resume warning is raised at all.
+    /// The same order for a resume that left nothing readable behind: only
+    /// escape sequences and blanks, so the sweep starts a fresh session and the
+    /// exit never reaches the prune.
     #[test]
     fn a_silent_refusal_is_taken_as_nothing_to_resume_and_starts_fresh() {
         // Alternate screen on, clear, home, a couple of blank rows, cursor
@@ -847,10 +741,8 @@ mod tests {
             "there is nothing left for the prune to report, warning included"
         );
 
-        // And the user is told what happened, in the fallback's own words. The
-        // relaunch cannot start (the command does not exist), so the request
-        // comes back on the worker channel carrying the message it would have
-        // shown.
+        // The relaunch cannot start (the command does not exist), so the worker
+        // channel carries the request with the message it would have shown.
         let event = engine
             .worker_rx
             .recv_timeout(Duration::from_secs(5))
@@ -979,7 +871,6 @@ mod tests {
         let outcome = engine.retry_resume_fallback("s1-slot", (24, 80), "msg".to_string().into());
 
         assert!(matches!(outcome, ResumeFallbackOutcome::InFlight));
-        // Protected: candidate still present, in-flight key untouched.
         assert!(
             engine
                 .resume_fallback_candidates
@@ -1004,10 +895,8 @@ mod tests {
         let outcome = engine.retry_resume_fallback("s1-slot", (24, 80), "fresh".to_string().into());
 
         assert!(matches!(outcome, ResumeFallbackOutcome::Retried { .. }));
-        // Candidate and pin were torn down. The providers check is
-        // documentation-only: PtyClient can't be seeded without spawning a
-        // real process, so the map is always empty here and this assert can't
-        // fail. The load-bearing assertions are the candidate and pin removals.
+        // Candidate and pin were torn down. The providers map cannot be seeded
+        // without spawning a real process, so its assertion below cannot fail.
         assert!(
             !engine
                 .resume_fallback_candidates
@@ -1024,22 +913,14 @@ mod tests {
                 .pinned_provider_configs
                 .contains_key(TabIdRef::new("s1-slot"))
         );
-        // A launch is now in flight (dispatch marked the key).
         assert!(engine.is_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1-slot"))));
     }
 
     #[test]
     fn retry_uses_the_pinned_provider_not_the_tabs_own_row_provider() {
-        // Proves the capture-before-remove ordering is load-bearing.
-        // `retry_resume_fallback` captures `tab_running_provider` (which prefers
-        // `running_provider_pins`) BEFORE it clears that pin. A retargeted-while-
-        // live tab's pin differs from its persisted `agent_tabs` row provider; if
-        // the removal ever moved ahead of the capture, the rebuilt launch would
-        // silently fall back to the tab's own (stale) row provider instead of the
-        // one that was actually running. Configure the pinned provider's command
-        // as `cat` (spawns and stays alive) and the tab's own row provider as a
-        // nonexistent binary, so a wrong-provider regression is observable as a
-        // launch failure instead of `providers` gaining a live entry.
+        // The pin must win the capture: a retargeted-while-live tab's pin differs
+        // from its persisted row provider, so removal ahead of the capture would
+        // rebuild the launch with the stale row provider instead.
         let (mut engine, tmp) = test_engine();
         engine.config.providers.commands.insert(
             "broken".to_string(),
@@ -1070,8 +951,7 @@ mod tests {
             created_at: chrono::Utc::now(),
         };
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
-        // The tab is pinned to "cat" (e.g. from a live run before this exit).
-        // That pin must win the capture, not the row's own provider above.
+        // The pin must win the capture, not the row's own provider above.
         engine
             .running_provider_pins
             .insert(TabId::new("tab-1"), ProviderKind::new("cat"));
@@ -1081,16 +961,13 @@ mod tests {
 
         let outcome = engine.retry_resume_fallback("tab-1", (24, 80), "fresh".to_string().into());
         assert!(matches!(outcome, ResumeFallbackOutcome::Retried { .. }));
-        // The pin is torn down as part of the retry regardless of which
-        // provider was captured.
         assert!(
             !engine
                 .running_provider_pins
                 .contains_key(TabIdRef::new("tab-1"))
         );
 
-        // Drain the async launch job's result and feed it back through the
-        // engine exactly like the real event loop would.
+        // Drain the async launch job's result and feed it back like the real loop.
         let mut saw_ready = false;
         for _ in 0..200 {
             if let Ok(event) = engine.worker_rx.try_recv() {
@@ -1143,16 +1020,13 @@ mod tests {
         let outcome = engine.retry_resume_fallback("tab-1", (24, 80), "fresh".to_string().into());
 
         assert!(matches!(outcome, ResumeFallbackOutcome::Retried { .. }));
-        // Candidate torn down; the fresh relaunch is in flight under the TAB id.
         assert!(
             !engine
                 .resume_fallback_candidates
                 .contains_key(TabIdRef::new("tab-1"))
         );
         assert!(engine.is_in_flight(&InFlightKey::AgentLaunch(TabId::new("tab-1"))));
-        // No in-flight launch was created under the session id.
         assert!(!engine.is_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1"))));
-        // The extra tab's row survives (a fresh relaunch, not a close).
         assert!(engine.agent_tabs.contains_key(TabIdRef::new("tab-1")));
     }
 
@@ -1162,27 +1036,11 @@ mod tests {
         reason = "one scenario walked in order on one engine, each step asserting on the state the previous step left"
     )]
     fn a_failed_fallback_relaunch_leaves_no_tab_keyed_state_behind() {
-        // The retry tears the stale attempt down BEFORE it dispatches the fresh
-        // one, and the fresh one can fail (here: a provider binary that does not
-        // exist). Nothing repopulates a tab-keyed map on that path, so anything
-        // the teardown missed stays in memory until some later teardown or a
-        // restart. `launched_drop_paste` was exactly that: the process was
-        // gone and its drop-paste form was still being published in bootstrap.
-        //
-        // The teardown therefore goes through `clear_tab_runtime`, the one
-        // function that knows the whole tab-keyed map list, so the next map
-        // added there does not have to remember this site too.
-        //
-        // EVERY map that function clears is SEEDED below, and every one is
-        // asserted empty afterwards: an assertion on a map never seeded is
-        // vacuously true, and a map neither seeded nor asserted is not covered
-        // at all.
-        //
-        // The one entry that CANNOT be seeded is the in-flight `AgentLaunch` key:
-        // step 1 of the retry returns `InFlight` and touches nothing when that
-        // key is set, so seeding it would test a different path entirely. It is
-        // still asserted, where what is being observed is that the FAILED
-        // relaunch released its own key.
+        // The retry tears the stale attempt down before dispatching the fresh
+        // one, and the fresh one can fail, so any map the teardown missed would
+        // stay in memory. Every map `clear_tab_runtime` clears is seeded below
+        // and asserted empty; `AgentLaunch` cannot be seeded, because step 1
+        // returns `InFlight` when it is set.
         let (mut engine, tmp) = test_engine();
         engine.config.providers.commands.insert(
             "broken".to_string(),
