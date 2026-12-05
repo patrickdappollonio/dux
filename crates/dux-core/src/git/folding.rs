@@ -674,16 +674,11 @@ fn folder_row_with(
     status: &str,
     contents: crate::model::FolderContents,
 ) -> ChangedFile {
-    ChangedFile {
-        status: status.to_string(),
+    ChangedFile::new(
+        status.to_string(),
         path,
-        additions: 0,
-        deletions: 0,
-        binary: false,
-        diff_excluded: false,
-        renamed_from: None,
-        kind: ChangedFileKind::Directory(contents),
-    }
+        ChangedFileKind::Directory(contents),
+    )
 }
 
 /// What an untracked directory is, decided from git by the listing, the delete
@@ -1169,16 +1164,11 @@ fn untracked_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
             continue;
         };
         if !deeper {
-            files.push(ChangedFile {
-                status: "?".to_string(),
-                path: format!("{prefix}{child}"),
-                additions: 0,
-                deletions: 0,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: ChangedFileKind::File,
-            });
+            files.push(ChangedFile::new(
+                "?".to_string(),
+                format!("{prefix}{child}"),
+                ChangedFileKind::File,
+            ));
             continue;
         }
         let slot = *folder_index.entry(child.to_string()).or_insert_with(|| {
@@ -1211,15 +1201,15 @@ fn untracked_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
     files.extend(
         finish_tallies(worktree, &prefix, folders, &mut budget)
             .into_iter()
-            .map(|(child, folder)| ChangedFile {
-                status: "?".to_string(),
-                path: format!("{prefix}{child}"),
-                additions: folder.additions(),
-                deletions: 0,
-                binary: false,
-                diff_excluded: false,
-                renamed_from: None,
-                kind: folder.kind(),
+            .map(|(child, folder)| {
+                let additions = folder.additions();
+                let mut file = ChangedFile::new(
+                    "?".to_string(),
+                    format!("{prefix}{child}"),
+                    folder.kind(),
+                );
+                file.additions = additions;
+                file
             }),
     );
     Ok(files)
@@ -1360,20 +1350,17 @@ fn tracked_status_under(wt: &str, pathspec: &str) -> Result<Vec<u8>> {
 /// The row of a staged `entry` listed directly in its folder, a link to a
 /// repository (`link`) told apart from a file.
 fn staged_entry_row(entry: &StatusEntry, link: Option<UntrackedDirectoryKind>) -> ChangedFile {
-    ChangedFile {
-        status: entry.index_status.to_string(),
-        path: entry.path.clone(),
-        additions: 0,
-        deletions: 0,
-        binary: false,
-        diff_excluded: false,
-        renamed_from: rename_source(entry.index_status, entry.renamed_from.as_ref()),
-        kind: match link {
+    let mut file = ChangedFile::new(
+        entry.index_status.to_string(),
+        entry.path.clone(),
+        match link {
             Some(UntrackedDirectoryKind::LinkedWorktree) => ChangedFileKind::LinkedWorktree,
             Some(_) => ChangedFileKind::NestedRepository,
             None => ChangedFileKind::File,
         },
-    }
+    );
+    file.renamed_from = rename_source(entry.index_status, entry.renamed_from.as_ref());
+    file
 }
 
 /// The added and deleted lines of every child folder of `pathspec`, summed
