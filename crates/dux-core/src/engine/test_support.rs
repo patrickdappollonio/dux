@@ -203,6 +203,19 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// A repository in `root` with one commit, for a test that needs git history.
+pub(crate) fn repo(root: &Path) -> PathBuf {
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--initial-branch=main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("f.txt"), "hi").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+    repo
+}
+
 /// A Support-tab record (`agent_tabs` entry) owned by `session_id`.
 pub(crate) fn sample_tab(id: &str, session_id: &str, provider: &str, sort_order: i64) -> AgentTab {
     AgentTab {

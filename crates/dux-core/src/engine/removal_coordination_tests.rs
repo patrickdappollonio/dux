@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::engine::test_support::{sample_project, sample_session, test_engine};
+use crate::engine::test_support::{repo, sample_project, sample_session, test_engine};
 use crate::engine::{BeginDeleteSessionOutcome, Command, Engine};
 use crate::worktree_manager::RemovalAdmission;
 
@@ -20,18 +20,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--initial-branch=main"]);
-    git(&repo, &["config", "user.email", "t@example.com"]);
-    git(&repo, &["config", "user.name", "t"]);
-    std::fs::write(repo.join("f.txt"), "hi").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "init"]);
-    repo
 }
 
 /// One dux-made worktree `name` under the project's worktrees dir, and an agent

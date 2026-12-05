@@ -5,21 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::engine::Engine;
-use crate::engine::test_support::{git, sample_project, sample_session, test_engine};
+use crate::engine::test_support::{git, repo, sample_project, sample_session, test_engine};
 use crate::ids::TabId;
 use crate::pty::PtyClient;
-
-fn repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--initial-branch=main"]);
-    git(&repo, &["config", "user.email", "t@example.com"]);
-    git(&repo, &["config", "user.name", "t"]);
-    std::fs::write(repo.join("f.txt"), "hi").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "init"]);
-    repo
-}
 
 fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
     let worktree = root.join("worktrees").join("p1-name").join(name);
