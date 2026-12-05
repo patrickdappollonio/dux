@@ -35366,8 +35366,7 @@ cyan = "#00ffff"
     }
 
     /// The non-interactive wheel path forwards the same SGR report through a
-    /// different function, and stamped nothing at all. Same byte, same
-    /// consequence, so it needs the same stamp.
+    /// different function, so it needs the same stamp.
     #[test]
     fn a_wheel_forwarded_outside_interactive_mode_stamps_the_pointer_window() {
         let mut app = test_app(default_bindings());
@@ -35393,9 +35392,6 @@ cyan = "#00ffff"
         );
     }
 
-    /// Typing keeps its old meaning exactly: the same forward path that now
-    /// splits pointer input off must still stamp the typing window for a real
-    /// keystroke, and must leave the pointer window alone.
     #[test]
     fn typing_still_stamps_only_the_typing_window() {
         let (mut app, slot_tab) = app_with_live_agent_pty();
@@ -35555,9 +35551,8 @@ cyan = "#00ffff"
         }
     }
 
-    /// With extended keys off, the windowed pane sends classic bytes as before:
-    /// Shift-Enter is a CR and Super-x types its letter, because nothing about a
-    /// classic run changed.
+    /// With extended keys off, the windowed pane sends classic bytes:
+    /// Shift-Enter is a CR and Super-x types its letter.
     #[test]
     fn with_extended_keys_off_the_windowed_pane_sends_classic_bytes() {
         let mut app = app_with_minimized_typeable_caret_child("");
@@ -35841,8 +35836,7 @@ cyan = "#00ffff"
     }
 
     /// The default: Tab from the typeable pane moves panes and types nothing.
-    /// The option is opt-in, so this is the behavior every existing user keeps,
-    /// and it is pinned here rather than left implied by the tests above.
+    /// The option is opt-in, so this is the behavior every existing user keeps.
     #[test]
     fn tab_from_the_typeable_pane_moves_focus_while_the_option_is_off() {
         let mut app = app_with_minimized_typeable_agent();
@@ -36259,9 +36253,9 @@ cyan = "#00ffff"
         );
     }
 
-    /// Esc with nothing to close forwards to the agent. Before
-    /// this, the Global `CloseOverlay` lookup swallowed Esc even when no overlay
-    /// closed, so agent TUIs never saw their menu-dismiss key minimized.
+    /// Esc with nothing to close forwards to the agent: the Global
+    /// `CloseOverlay` lookup used to swallow it even when no overlay closed,
+    /// so agent TUIs never saw their menu-dismiss key minimized.
     #[test]
     fn esc_with_nothing_to_close_forwards_to_the_agent() {
         let mut app = app_with_minimized_typeable_agent();
@@ -36499,8 +36493,8 @@ cyan = "#00ffff"
         }
     }
 
-    /// Enter on a live, typeable pane TYPES (it is sent to the agent as CR)
-    /// and no longer engages fullscreen; Ctrl-g is the fullscreen key.
+    /// Enter on a live, typeable pane types (it is sent to the agent as CR);
+    /// Ctrl-g is the fullscreen key.
     #[test]
     fn enter_types_into_a_live_agent_instead_of_fullscreening() {
         let mut app = app_with_minimized_typeable_agent();
@@ -36532,8 +36526,7 @@ cyan = "#00ffff"
     }
 
     /// Ctrl-g from the Left pane reopens fullscreen for a live selected agent
-    /// (the old exit-interactive-from-Left behavior) and never launches a
-    /// dormant one.
+    /// and never launches a dormant one.
     #[test]
     fn ctrl_g_from_left_reopens_fullscreen_for_a_live_agent() {
         let mut app = app_with_minimized_typeable_agent();
@@ -36737,7 +36730,6 @@ cyan = "#00ffff"
             "Ctrl-\\ should resolve to OpenMacroBar"
         );
 
-        // Feed Ctrl-\ while scrolled back.
         let result = app.process_raw_input_bytes(&[0x1c]);
         assert!(!result);
         assert!(
@@ -36750,7 +36742,6 @@ cyan = "#00ffff"
     fn not_scrolled_back_forwards_normally() {
         let mut app = app_with_scrolled_back_pty();
 
-        // Reset scrollback to 0 (live bottom).
         app.selected_terminal_surface_client()
             .unwrap()
             .set_scrollback(0);
@@ -36761,7 +36752,6 @@ cyan = "#00ffff"
             0
         );
 
-        // Feed a regular character: should be forwarded without error.
         let result = app.process_raw_input_bytes(b"x");
         assert!(!result);
     }
@@ -36774,7 +36764,6 @@ cyan = "#00ffff"
             .unwrap()
             .scrollback_offset();
 
-        // Feed PgUp (CSI 5~): should scroll further back.
         let result = app.process_raw_input_bytes(b"\x1b[5~");
         assert!(!result);
         let after = app
@@ -36797,7 +36786,6 @@ cyan = "#00ffff"
                 > 0
         );
 
-        // Feed 'q' (0x71): ScrollToBottom should reset scrollback.
         let result = app.process_raw_input_bytes(b"q");
         assert!(!result);
         assert_eq!(
@@ -36820,7 +36808,6 @@ cyan = "#00ffff"
                 > 0
         );
 
-        // Remember current offset, then reset to a small offset.
         app.selected_terminal_surface_client()
             .unwrap()
             .set_scrollback(2);
@@ -36829,7 +36816,6 @@ cyan = "#00ffff"
             .unwrap()
             .scrollback_offset();
 
-        // Feed Home key escape sequence: ScrollToTop should maximize scrollback.
         let result = app.process_raw_input_bytes(b"\x1b[H");
         assert!(!result);
         let after = app
@@ -36852,7 +36838,6 @@ cyan = "#00ffff"
                 > 0
         );
 
-        // Feed End key escape sequence: ScrollToBottom should reset scrollback.
         let result = app.process_raw_input_bytes(b"\x1b[F");
         assert!(!result);
         assert_eq!(
@@ -36871,8 +36856,8 @@ cyan = "#00ffff"
         format!("\x1b[<0;{cx};{cy}M").into_bytes()
     }
 
-    /// Helper: set up an App with a live PTY in interactive agent mode
-    /// and a mouse layout so we can test click-outside-overlay behavior.
+    /// An App with a live PTY in fullscreen interactive agent mode and a mouse
+    /// layout, for the click-outside-overlay tests.
     fn app_with_interactive_agent_pty() -> App {
         let mut app = test_app(default_bindings());
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
@@ -36945,7 +36930,6 @@ cyan = "#00ffff"
         app.fullscreen_overlay = FullscreenOverlay::Terminal;
         app.session_surface = SessionSurface::Terminal;
 
-        // Click outside focused_term.
         let bytes = sgr_mouse_down(2, 2);
         let result = app.process_raw_input_bytes(&bytes);
         assert!(!result);
@@ -36997,7 +36981,6 @@ cyan = "#00ffff"
             "test setup: should be scrolled back"
         );
 
-        // Click outside focused_term while scrolled back: the overlay must close.
         let bytes = sgr_mouse_down(2, 2);
         let result = app.process_raw_input_bytes(&bytes);
         assert!(!result);
@@ -37037,7 +37020,6 @@ cyan = "#00ffff"
         let bindings = bindings_with_overrides(&[(Action::ToggleFullscreen, &["home"])]);
         let mut app = test_app(bindings);
 
-        // Verify the binding was registered as an interactive byte pattern.
         let result = app.interactive_patterns.match_sequence(&[0x1b, b'[', b'H']);
         assert_eq!(
             result.map(|(a, _)| a),
@@ -37049,7 +37031,6 @@ cyan = "#00ffff"
         app.fullscreen_overlay = FullscreenOverlay::Agent;
         app.session_surface = SessionSurface::Agent;
 
-        // Full sequence in one buffer.
         assert!(
             app.scan_loading_phase(b"\x1b[H"),
             "scan_loading_phase must detect a multi-byte ToggleFullscreen"
@@ -37108,7 +37089,6 @@ cyan = "#00ffff"
         app.fullscreen_overlay = FullscreenOverlay::Agent;
         app.session_surface = SessionSurface::Agent;
 
-        // Regular ASCII input should not trigger exit.
         assert!(
             !app.scan_loading_phase(b"hello"),
             "regular input must not trigger exit"
@@ -37119,8 +37099,6 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_toggle_after_a_long_read_still_exits() {
-        // Ensure that after a long run of typing, a trailing single-byte
-        // ToggleFullscreen (Ctrl-g) still triggers exit.
         let mut app = test_app(default_bindings());
         app.input_target = InputTarget::Agent;
         app.fullscreen_overlay = FullscreenOverlay::Agent;
@@ -37217,7 +37195,6 @@ cyan = "#00ffff"
         app.fullscreen_overlay = FullscreenOverlay::Agent;
         app.session_surface = SessionSurface::Agent;
         // No mouse layout installed, so focused_term is None.
-        // Any left-click should be treated as outside.
         assert!(
             app.scan_loading_phase(&sgr_mouse_down(50, 10)),
             "left-click must exit when focused_term rect is not set"
@@ -37323,12 +37300,10 @@ cyan = "#00ffff"
         let bindings = default_bindings();
         let mut app = test_app(bindings);
 
-        // First pair: triggers double-click.
         app.register_mouse_click(MouseClickTarget::LeftPane, Some(1));
         let triggered = app.register_mouse_click(MouseClickTarget::LeftPane, Some(1));
         assert!(triggered);
 
-        // The state should be cleared: the next click starts a fresh sequence.
         let after = app.register_mouse_click(MouseClickTarget::LeftPane, Some(1));
         assert!(
             !after,
@@ -37595,7 +37570,6 @@ cyan = "#00ffff"
         // Wait for the shell to produce output so has_output() is true.
         std::thread::sleep(std::time::Duration::from_millis(100));
 
-        // Build input: ESC[200~ + Ctrl-g + ESC[201~
         let mut input = Vec::new();
         input.extend_from_slice(crate::raw_input::BRACKET_PASTE_START);
         input.push(0x07); // Ctrl-g, which would be ToggleFullscreen outside paste
@@ -37604,8 +37578,6 @@ cyan = "#00ffff"
         let result = app.process_raw_input_bytes(&input);
         assert!(!result, "should not request exit");
 
-        // The key assertion: we should still be in interactive mode.
-        // If the Ctrl-g was intercepted, input_target would be None.
         assert_eq!(
             app.input_target,
             InputTarget::Agent,
@@ -37651,8 +37623,6 @@ cyan = "#00ffff"
             "a focus-in report must flip the state back to focused"
         );
 
-        // Neither report may reach the child PTY: nothing was forwarded, so the
-        // per-tab pty-input bookkeeping stays empty.
         assert!(
             app.engine.pty_input.is_empty(),
             "focus reports must never be forwarded to the child PTY"
@@ -37722,7 +37692,6 @@ cyan = "#00ffff"
                 .should_stamp_viewed(std::time::Instant::now(), std::time::Duration::from_secs(3)),
             "a focus sequence inside a bracketed paste must not change focus state"
         );
-        // The paste content reached the PTY.
         assert!(
             !app.engine.pty_input.is_empty(),
             "bracketed-paste content, including literal ESC[I, must forward to the PTY"
@@ -37950,7 +37919,6 @@ cyan = "#00ffff"
             "should be in bracket paste after start marker"
         );
 
-        // Second chunk: more text + end marker.
         let mut chunk2 = Vec::new();
         chunk2.extend_from_slice(b"def");
         chunk2.extend_from_slice(crate::raw_input::BRACKET_PASTE_END);
@@ -37981,12 +37949,8 @@ cyan = "#00ffff"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
 
-        // Enter bracket paste state.
         app.raw_paste.in_bracket = true;
 
-        // Now send ToggleFullscreen (Ctrl-g) outside of paste context.
-        // Reset in_bracket_paste first to simulate that the end marker
-        // was never received (e.g. malformed paste), but we exit.
         app.raw_paste.in_bracket = false;
         app.process_raw_input_bytes(b"\x07");
 
@@ -38016,13 +37980,10 @@ cyan = "#00ffff"
             .insert(TabId::new("session-1-slot"), client);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
-        // Feed 100 'x' characters: they should all be forwarded.
         let input = vec![b'x'; 100];
         let result = app.process_raw_input_bytes(&input);
         assert!(!result);
-        // We should still be in interactive mode (nothing intercepted).
         assert_eq!(app.input_target, InputTarget::Agent);
-        // The raw_input_buf should be empty (no remainder).
         assert_eq!(app.raw_input_buf, Vec::<u8>::new());
     }
 
@@ -38045,15 +38006,6 @@ cyan = "#00ffff"
         app.open_edit_macros();
         app
     }
-
-    // ══════════════════════════════════════════════════════════════════════
-    // Change A: the macro LIST is a Picker, so it must behave like one
-    //
-    // Its keys were hardcoded (`Esc`, `j`/`k`, `Enter`, `n`, `d`) instead of
-    // resolved through the bindings, and it published no click targets at all
-    // (`render_edit_macros` claimed `OverlayMouseLayout::None`), so its rows
-    // were the only picker rows in dux a mouse could not reach.
-    // ══════════════════════════════════════════════════════════════════════
 
     fn app_with_two_macros_bound(bindings: RuntimeBindings) -> App {
         let mut app = test_app(bindings);
@@ -38373,9 +38325,6 @@ cyan = "#00ffff"
 
     /// Open the macro editor on the selected macro and put the body under the
     /// cursor, ready to type into.
-    ///
-    /// The ONE model-specific step the macro tests share, so the tests
-    /// themselves read the same before and after the focus rework.
     fn open_macro_editor_on_body(app: &mut App) {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("open the editor on the selected macro");
@@ -38716,8 +38665,7 @@ cyan = "#00ffff"
             set_macro_focus(&mut app, start);
             let before = macro_edit(&app).surface;
 
-            // Walk forward until the selector has focus. Five stops means the
-            // walk always terminates in at most four presses.
+            // Walk forward until the selector has focus.
             for _ in 0..MACRO_FOCUS_ORDER.len() {
                 if macro_focus(&app) == MacroEditFocus::Surface {
                     break;
@@ -40203,10 +40151,9 @@ cyan = "#00ffff"
             "pane title should NOT claim Opencode is running yet, got: {rendered}"
         );
 
-        // The flat sidebar row no longer carries a provider suffix (it matches the
-        // web row: name + PR on line one, project + state on line two). The
-        // running provider still surfaces in the center pane title, asserted
-        // above; the swap is otherwise reflected in the agent tab strip.
+        // The flat sidebar row carries no provider suffix (it matches the web
+        // row: name + PR on line one, project + state on line two); the running
+        // provider surfaces in the center pane title and the agent tab strip.
 
         // Tearing down the PTY clears the pin: the next launch will be opencode.
         app.engine.providers.remove(TabIdRef::new(&slot_tab));
@@ -40219,10 +40166,6 @@ cyan = "#00ffff"
                 .as_str(),
             "opencode"
         );
-
-        // With the PTY gone, `running_provider_for` reports opencode (the pinned
-        // running provider is cleared); the flat row shows no provider suffix, so
-        // there is no sidebar arrow to collapse.
     }
 
     fn spawn_test_provider(worktree: &std::path::Path) -> PtyClient {
@@ -40657,8 +40600,8 @@ cyan = "#00ffff"
         );
     }
 
-    /// The close gesture on an EXTRA tab is unchanged: it still opens the
-    /// destructive confirmation, focused on Cancel.
+    /// The close gesture on an EXTRA tab opens the destructive confirmation,
+    /// focused on Cancel.
     #[test]
     fn close_gesture_on_an_extra_tab_still_confirms() {
         let mut app = test_app(default_bindings());
@@ -41014,9 +40957,8 @@ cyan = "#00ffff"
     #[test]
     fn the_pr_modal_opens_with_no_project_and_asks_for_none() {
         let mut app = test_app(default_bindings());
-        // The command is gated on gh being usable; that gate is unchanged and
-        // has its own tests. What is being checked here is what opens once it
-        // passes.
+        // The command is gated on gh being usable; that gate has its own tests.
+        // What is being checked here is what opens once it passes.
         app.engine.github_integration_enabled = true;
         app.engine.gh_status = dux_core::model::GhStatus::Available;
         app.open_new_agent_from_pr_prompt();
@@ -41118,7 +41060,7 @@ cyan = "#00ffff"
         ));
 
         // Project-first: the secondary action is not offered, so focus cannot
-        // leave the field and the modal behaves exactly as it always did.
+        // leave the field.
         let project = app.engine.projects[0].clone();
         app.prompt = PromptState::PullRequestInput {
             project: Some(project),
@@ -41138,7 +41080,7 @@ cyan = "#00ffff"
     #[test]
     fn a_horizontal_arrow_moves_the_caret_rather_than_the_focus() {
         // The selection-toggle action's default keys include the horizontal
-        // arrows, and this modal now has a focus concept for them to move. The
+        // arrows, and this modal has a focus concept for them to move. The
         // field must still win while it has focus, or typing a reference would
         // silently jump focus onto a button.
         let mut app = test_app(default_bindings());
@@ -41748,7 +41690,7 @@ cyan = "#00ffff"
         }
     }
 
-    // ── Change A: pickers confirm by picking, not by a button ───────────────
+    // ── Pickers confirm by picking, not by a button ─────────────────────────
 
     fn render_once(app: &mut App) {
         use ratatui::Terminal;
@@ -41853,10 +41795,9 @@ cyan = "#00ffff"
         );
     }
 
-    /// With the buttons gone, EVERY click that lands inside a provider picker
-    /// must resolve to a row or to nothing. This walks every cell of the
-    /// modal's frame rather than probing the rects of former buttons,
-    /// so a button re-added anywhere in the modal fails the test.
+    /// Every click inside a provider picker must resolve to a row or to
+    /// nothing. Walking every cell of the modal's frame, rather than the rects
+    /// of former buttons, fails the test when a button is added anywhere.
     #[test]
     fn nothing_inside_a_provider_picker_is_a_button() {
         use super::super::modal::layout_publishes_confirm_button;
@@ -41905,8 +41846,8 @@ cyan = "#00ffff"
         }
     }
 
-    /// Kill-running is deliberately NOT part of this rule, so it keeps its
-    /// footer buttons. See the comment at its render site.
+    /// Kill-running is deliberately not part of this rule and keeps its footer
+    /// buttons.
     #[test]
     fn kill_running_keeps_its_footer_buttons() {
         use super::super::modal::layout_publishes_confirm_button;
@@ -41925,7 +41866,7 @@ cyan = "#00ffff"
         );
     }
 
-    /// Removing the buttons must not cost the keyboard its confirm.
+    /// The pickers still confirm from the keyboard.
     #[test]
     fn provider_pickers_still_confirm_from_the_keyboard() {
         let confirm = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
@@ -41953,11 +41894,11 @@ cyan = "#00ffff"
         assert!(matches!(app.prompt, PromptState::None));
     }
 
-    // ── Change B: one search behaviour everywhere ───────────────────────────
+    // ── One search behaviour everywhere ─────────────────────────────────────
     //
-    // Type to filter, the movement keys walk the FILTERED results, the confirm
-    // key acts on the highlighted one, the close key leaves search AND clears
-    // the query in the SAME press, and a second close key shuts the modal.
+    // Type to filter, the movement keys walk the filtered results, the confirm
+    // key acts on the highlighted one, the close key leaves search and clears
+    // the query in the same press, and a second close key shuts the modal.
     //
     // Every test below drives real keys through `handle_key` rather than
     // poking the prompt, because the bug class these guard is a key falling
@@ -42337,10 +42278,10 @@ cyan = "#00ffff"
         assert!(matches!(app.prompt, PromptState::None));
     }
 
-    /// The confirm key must reach the picker's action while the search row is
-    /// up, rather than being swallowed as an implicit end-of-search. The action
-    /// it reaches is now the fullscreen PROMOTION, so what proves arrival is
-    /// the viewer opening on the run the query had highlighted.
+    /// The confirm key reaches the picker's action while the search row is up,
+    /// rather than ending the search. The action is the fullscreen promotion,
+    /// so what proves arrival is the viewer opening on the run the query had
+    /// highlighted.
     #[test]
     fn startup_command_logs_confirm_promotes_the_highlighted_log_while_searching() {
         let mut app = test_app(default_bindings());
@@ -42520,11 +42461,8 @@ cyan = "#00ffff"
         assert_eq!(query, "line ", "the word-erase chord belongs to the field");
     }
 
-    /// The startup-log PICKER's search row, same rule. This surface is only
-    /// reachable under `cfg(test)` today (the real journey lands in the
-    /// fullscreen viewer above, which
-    /// `the_startup_log_journey_opens_the_fullscreen_viewer_not_the_modal`
-    /// pins), but the two rows are the same widget and must not drift.
+    /// The startup-log picker's search row follows the same rule as the
+    /// viewer's; the two rows are the same widget.
     #[test]
     fn the_startup_log_picker_search_row_keeps_its_caret_and_word_erase_keys() {
         let mut app = test_app(default_bindings());
@@ -42571,11 +42509,9 @@ cyan = "#00ffff"
         );
     }
 
-    /// The palette and the macro bar are the deliberate exception, and the
-    /// reason is structural rather than a matter of taste: their search cannot
-    /// be turned OFF. The input IS the modal, there is nothing underneath it to
-    /// return to, so there is no mode to exit and one close key correctly
-    /// closes them. Do not "fix" them into the two-press ladder above.
+    /// The palette and the macro bar are the deliberate exception: their search
+    /// cannot be turned off, because the input is the modal itself and there is
+    /// nothing underneath it to return to, so one close key closes them.
     #[test]
     fn the_palette_and_the_macro_bar_still_close_on_one_press() {
         let mut app = test_app(default_bindings());
@@ -42603,10 +42539,9 @@ cyan = "#00ffff"
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // Change B5: "Ctrl-d" was a hardcoded literal in two hint bars and three
-    // key handlers. Bindings are user-configurable, so the hint lied the
-    // moment anyone rebound it, and there was nothing to rebind, because the
-    // handlers matched the chord by hand. It is `Action::ClearTextField` now.
+    // `ClearTextField` is a binding, not a hardcoded chord: the hint bars name
+    // it through `Action::ClearTextField` and the key handlers resolve it
+    // through the bindings.
     // ══════════════════════════════════════════════════════════════════════
 
     #[test]
@@ -42667,10 +42602,8 @@ cyan = "#00ffff"
 
     // ══════════════════════════════════════════════════════════════════════
     // `ClearTextField` is advertised in the help overlay as "Empty the focused
-    // full-text field", scoped `[Dialog, CommitInput]`. Two of the three
-    // full-text surfaces ignored it, and the third answered it from focus
-    // stops that are not the field. These pin the one rule: the key empties
-    // the full-text field when THAT FIELD has focus, engaged or not, and does
+    // full-text field", scoped `[Dialog, CommitInput]`: the key empties the
+    // full-text field when that field has focus, engaged or not, and does
     // nothing from any other focus stop.
     // ══════════════════════════════════════════════════════════════════════
 
@@ -42837,7 +42770,7 @@ cyan = "#00ffff"
                 "{which}: the focused body answers the advertised key"
             );
 
-            // Focus on a button: untouched, the same rule the macro editor now
+            // Focus on a button: untouched, the same rule the macro editor
             // follows.
             for focus in [ConfigureFieldFocus::Cancel, ConfigureFieldFocus::Save] {
                 let mut app = test_app(default_bindings());
@@ -42856,11 +42789,9 @@ cyan = "#00ffff"
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // Change B1: the resource monitor advertised a key its handler ignored.
-    //
-    // Its footer is built from `label_for(Action::CloseOverlay)`, but the
-    // handler matched a literal `KeyCode::Esc`. Rebind the close key and the
-    // modal names a key that does nothing while the key that works is unnamed.
+    // The resource monitor's footer is built from
+    // `label_for(Action::CloseOverlay)`, so its handler resolves the close key
+    // through the binding rather than matching a literal `KeyCode::Esc`.
     // ══════════════════════════════════════════════════════════════════════
 
     fn resource_monitor_prompt() -> PromptState {
@@ -43175,18 +43106,14 @@ cyan = "#00ffff"
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // Change B3: nine confirmations now name their focus
-    //
-    // They carried `confirm_selected: bool`. Two states is the right
-    // cardinality (two buttons), so this is not an arity fix: a `bool` cannot
-    // SAY which control has focus, and `confirm_selected: false` at a call
-    // site reads as a checkbox that is off. `ConfirmFocus` is the shared type,
-    // so nine near-identical `…Focus` enums did not appear instead.
+    // Every two-button confirmation reports its focus with the shared
+    // `ConfirmFocus` type: a `bool` cannot say which control has focus, and
+    // `false` at a call site reads as a checkbox that is off.
     // ══════════════════════════════════════════════════════════════════════
 
-    /// The nine two-button confirmations, each named by the way the APP opens
-    /// it. Every entry drives a REAL construction site; nothing here writes a
-    /// `focus:` literal, which is the whole point.
+    /// The two-button confirmations, each named by the way the app opens it.
+    /// Every entry drives a real construction site; none writes a `focus:`
+    /// literal.
     const TWO_BUTTON_CONFIRMATIONS: [&str; 9] = [
         "ConfirmDeleteTerminal",
         "ConfirmCloseTab",
@@ -43413,8 +43340,7 @@ cyan = "#00ffff"
 
     // ══════════════════════════════════════════════════════════════════════
     // `PromptState::StartupCommandLogs` is reachable: the read-logs journey
-    // opens the PICKER, and the fullscreen viewer is what the picker promotes
-    // to. These tests keep that reachability claim measured.
+    // opens the picker, and the picker promotes to the fullscreen viewer.
     // ══════════════════════════════════════════════════════════════════════
 
     #[test]
@@ -43451,9 +43377,9 @@ cyan = "#00ffff"
         assert_eq!(viewer.content, "line one\nline two\n");
     }
 
-    /// Reproduction: a click column maps to a CHARACTER index, ignoring
-    /// display width, so a click on a field holding CJK lands the caret up to
-    /// three characters away from the glyph that was clicked.
+    /// A click column maps to a character index by display width, so a click
+    /// on a field holding CJK lands the caret on the glyph that was clicked,
+    /// not up to three characters away from it.
     #[test]
     fn cursor_from_single_line_position_is_display_width_aware() {
         let area = Rect::new(0, 0, 40, 1);
@@ -43542,9 +43468,8 @@ cyan = "#00ffff"
         assert_eq!(list.filter.cursor, 2, "the click must land the caret");
     }
 
-    /// Same rule for the startup-log picker's filter, which is the other
-    /// caret-bearing single-line field that published no rect. The surface is
-    /// only reachable under `cfg(test)` today; the field is a field regardless.
+    /// Same rule for the startup-log picker's filter, the other caret-bearing
+    /// single-line field: a click on it must land the caret.
     #[test]
     fn the_startup_log_picker_filter_takes_a_click() {
         let mut app = test_app(default_bindings());
@@ -43581,9 +43506,8 @@ cyan = "#00ffff"
     }
 
     /// The row-to-item mapping for a list whose items are taller than one row.
-    /// With `rows_per_item == 1` (every other overlay list) it is unchanged; at
-    /// 2 both of a run's lines resolve to that run, which is what the one-row
-    /// assumption got wrong.
+    /// With `rows_per_item == 1` (every other overlay list) a row is an item;
+    /// at 2 both of a run's lines resolve to that run.
     #[test]
     fn overlay_row_mapping_accounts_for_multi_row_items() {
         let list = Rect::new(10, 5, 30, 12);
@@ -43680,12 +43604,9 @@ cyan = "#00ffff"
         assert_eq!(viewer.content, "old log");
     }
 
-    /// Gap: the picker drew a Close button no keystroke could reach. Every
-    /// other way out worked (the close key, an outside click, a click on the
-    /// button), so the button was decoration for anyone on a keyboard.
-    ///
-    /// With a focus concept the focus key lands on it and the confirm key
-    /// CLOSES, rather than promoting the highlighted run to the viewer.
+    /// The picker's Close button is reachable from the keyboard: the focus key
+    /// lands on it and the confirm key closes the picker rather than promoting
+    /// the highlighted run to the viewer.
     #[test]
     fn the_startup_log_picker_close_button_is_reachable_by_keyboard() {
         let mut app = test_app(default_bindings());
