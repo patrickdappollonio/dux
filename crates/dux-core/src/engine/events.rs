@@ -3290,25 +3290,21 @@ impl Engine {
             let _ =
                 tx.send(crate::worker::WorkerEvent::WorktreeRemoveCompleted { session_id, result });
         });
-        self.removal_workers.retain(|worker| !worker.is_finished());
-        match spawned {
-            Ok(handle) => self.removal_workers.push(handle),
-            Err(err) => {
-                // The claim went with the closure and nothing ran, so end the
-                // removal as a failed worker would: forget the row and report behind
-                // the busy, keeping the agent so the user can retry.
-                let (session_id, db_path) = unstarted;
-                let message = format!("Could not start background worker: {err}");
-                crate::logger::error(&message);
-                forget_pending_removal_in(&db_path, &session_id);
-                self.process_registry.unwatch_pending(&session_id);
-                let _ = self
-                    .worker_tx
-                    .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
-                        session_id,
-                        result: Err(message),
-                    });
-            }
+        if let Err(err) = self.track_removal_worker(spawned) {
+            // The claim went with the closure and nothing ran, so end the
+            // removal as a failed worker would: forget the row and report behind
+            // the busy, keeping the agent so the user can retry.
+            let (session_id, db_path) = unstarted;
+            let message = format!("Could not start background worker: {err}");
+            crate::logger::error(&message);
+            forget_pending_removal_in(&db_path, &session_id);
+            self.process_registry.unwatch_pending(&session_id);
+            let _ = self
+                .worker_tx
+                .send(crate::worker::WorkerEvent::WorktreeRemoveCompleted {
+                    session_id,
+                    result: Err(message),
+                });
         }
         busy_message
     }
