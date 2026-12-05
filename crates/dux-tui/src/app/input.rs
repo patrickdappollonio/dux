@@ -13,11 +13,8 @@ use dux_core::project_browser::AddPathProbe;
 use dux_core::statusline::StatusTone;
 use dux_core::text::count_of;
 use ratatui::buffer::CellWidth;
-/// Lines moved per mouse-wheel tick for local scrolling, shared by every wheel
-/// handler so wheel speed is uniform. Deliberately not applied where the wheel
-/// is forwarded to the child, which sends exactly one SGR report per tick so a
-/// mouse-tracking app is never over-scrolled. Keyboard scrolling is unaffected.
-/// Must match xterm's `scrollSensitivity` in the web's TerminalPane.tsx.
+/// Lines moved per mouse-wheel tick for local scrolling; a forwarded wheel event
+/// sends one report per tick. Matches the web's `scrollSensitivity` in TerminalPane.tsx.
 pub(super) const MOUSE_WHEEL_LINES: usize = 3;
 
 /// The furthest a diff of `visual_lines` wrapped rows scrolls in a pane
@@ -26,18 +23,14 @@ fn diff_max_scroll(visual_lines: usize, height: u16) -> usize {
     visual_lines.saturating_sub(usize::from(height.max(1)))
 }
 
-/// [`MOUSE_WHEEL_LINES`] as the integer type a scroll call takes.
 fn wheel_lines<T: TryFrom<usize>>() -> T {
     T::try_from(MOUSE_WHEEL_LINES)
         .ok()
         .expect("three lines fit in every integer type")
 }
 
-/// What a successful commit says, and whether it points at the push key.
-///
-/// `push_key` is `Some` only when this agent can actually push, which a
-/// standalone agent cannot: it has no branch, so `push_to_remote` refuses it and
-/// naming the key would walk the user into that refusal.
+/// What a successful commit says; `push_key` is `Some` only when the agent can
+/// push, because a standalone agent has no branch and would be refused.
 fn commit_success_message(push_key: Option<&str>) -> String {
     match push_key {
         Some(key) => format!("Changes committed successfully. Press {key} to push to remote."),
@@ -56,17 +49,8 @@ fn snapshot_cell_columns(symbol: &str) -> u16 {
     first.encode_utf8(&mut buf).cell_width().max(1)
 }
 
-/// Assemble the copied text from the selected cells, given in (row, col) order.
-///
-/// `selected` carries each cell already translated into the selection's own row
-/// frame and already filtered to the highlighted region. The start and end
-/// coordinates reproduce the gaps: a run beginning right of where the highlight
-/// started keeps that indent, and rows the highlight covered but nothing painted
-/// come out as empty lines.
-///
-/// The column bookkeeping is a running column, never the length of the text
-/// built so far, because a cell is not a char: the snapshot omits the spacer
-/// cell of a wide glyph and folds combining marks into the cell they modify.
+/// Assemble the copied text from cells already translated into the selection's
+/// row frame and filtered to the highlight; gaps become spaces, blank rows empty lines.
 fn assemble_selection_text(
     selected: &[(u16, u16, &str)],
     start_row: u16,
@@ -106,10 +90,8 @@ fn assemble_selection_text(
     lines.join("\n")
 }
 
-/// Terminal rows one run occupies in the startup-log picker's list: the file
-/// name, then its modified timestamp. Shared with the renderer that builds
-/// those two lines (which asserts against it) so the click mapping and the
-/// drawing cannot drift apart.
+/// Terminal rows one startup-log run occupies in the picker: the file name, then
+/// its timestamp. The renderer asserts against it so click mapping cannot drift.
 pub(crate) const STARTUP_LOG_ROW_HEIGHT: u16 = 2;
 const MIN_LEFT_WIDTH_PCT: u16 = 14;
 const MAX_LEFT_WIDTH_PCT: u16 = 38;
@@ -139,9 +121,8 @@ fn configure_focus(prompt: &PromptState) -> Option<ConfigureFieldFocus> {
     }
 }
 
-/// Point focus at one of the configure modal's controls. Focusing anything
-/// other than the field leaves edit mode, so focus can never sit on a button
-/// while the field still swallows keystrokes.
+/// Point focus at a configure modal's control; focusing anything but the field
+/// leaves edit mode, so a focused button never sits behind a swallowing field.
 fn set_configure_focus(prompt: &mut PromptState, next: ConfigureFieldFocus) {
     match prompt {
         PromptState::ConfigureStartupCommand { focus, .. }
@@ -160,10 +141,8 @@ pub(super) fn configure_project_text_input_mut(prompt: &mut PromptState) -> Opti
     }
 }
 
-/// Flip a "Use randomized pet name" box, whose state is `ticked`. Ticking it
-/// fills `input` with a fresh pet name, kept in `generated`; unticking it
-/// clears the name only if it is still that one, so a name the user typed
-/// stays.
+/// Flip the randomized-name box; ticking fills `input` with a fresh pet name and
+/// unticking clears it only if the user has not typed over it.
 fn flip_randomized_name(input: &mut TextInput, ticked: &mut bool, generated: &mut Option<String>) {
     *ticked = !*ticked;
     if *ticked {
@@ -182,8 +161,7 @@ fn flip_randomized_name(input: &mut TextInput, ticked: &mut bool, generated: &mu
 pub(super) const DEBUG_INPUT_MAX_LINES: usize = 1_000;
 
 /// Drop the input debugger's oldest lines past [`DEBUG_INPUT_MAX_LINES`] and
-/// return the scroll offset that pins its newest line on screen. A key's bytes
-/// row left at the top without the key row above it goes too.
+/// return the scroll offset that pins its newest line; an orphaned bytes row goes too.
 pub(super) fn trim_debug_input_lines(lines: &mut Vec<Line<'static>>) -> u16 {
     let mut excess = lines.len().saturating_sub(DEBUG_INPUT_MAX_LINES);
     if excess > 0 {
@@ -207,11 +185,8 @@ enum RawKeyDecode {
     Undecodable,
 }
 
-/// Read whatever the terminal has ready straight from its file descriptor.
-///
-/// The raw-input loop decides when to read by polling the descriptor, so a
-/// user-space buffer in between (std's `StdinLock` keeps one) would hold bytes
-/// the next poll cannot see: they would wait for the next keypress.
+/// Read whatever the terminal has ready straight from its descriptor: a
+/// user-space buffer would hold bytes the raw-input loop's poll cannot see.
 pub(super) fn read_raw_chunk(
     fd: impl std::os::fd::AsFd,
     buf: &mut [u8],
@@ -230,9 +205,8 @@ thread_local! {
     pub(super) static READ_FAILS_WITH: std::cell::Cell<Option<rustix::io::Errno>> =
         const { std::cell::Cell::new(None) };
 
-    /// A byte the maximized pane's reader, on this thread, handles as an
-    /// event that asks dux to quit, for a test of what happens to that answer:
-    /// no key typed into a maximized pane quits dux.
+    /// A byte the maximized pane's reader treats as a quit request, for a test
+    /// that no key typed into a maximized pane quits dux.
     pub(super) static RAW_BYTE_ASKS_TO_QUIT: std::cell::Cell<Option<u8>> =
         const { std::cell::Cell::new(None) };
 }
@@ -253,9 +227,8 @@ pub(super) struct Waited {
     pub(super) unwatchable: bool,
 }
 
-/// Wait up to `timeout` for `fd` to have something to read or `wake` to become
-/// readable; a zero timeout only looks. A signal that interrupts the wait does
-/// not restart its timeout.
+/// Wait up to `timeout` for `fd` to be readable or `wake` to fire; a zero timeout
+/// only looks, and an interrupting signal does not restart the timeout.
 pub(super) fn wait_for_input_or_wake(
     fd: std::os::fd::BorrowedFd<'_>,
     wake: Option<std::os::fd::BorrowedFd<'_>>,
@@ -424,10 +397,8 @@ enum PromptMouseTarget {
 }
 
 impl ButtonPressedTarget {
-    /// Map a hit-tested prompt target to its button-press identifier.
-    /// Returns `None` for non-button targets (text inputs, list rows,
-    /// checkboxes) so the press machinery cannot accidentally arm them:
-    /// those targets keep their existing on-Down behavior.
+    /// Map a hit-tested prompt target to its button-press identifier; `None` for
+    /// non-button targets (text inputs, list rows, checkboxes), which arm on Down.
     #[expect(
         clippy::too_many_lines,
         reason = "one short arm per prompt mouse target, naming the button it presses"
@@ -633,22 +604,13 @@ pub(super) fn contains_point(rect: Rect, column: u16, row: u16) -> bool {
         && row < rect.y.saturating_add(rect.height)
 }
 
-/// What kinds of user input a raw-input batch actually delivered to the focused
-/// PTY. Two fields rather than one boolean, because the engine keeps two windows
-/// with opposite membership rules: a keystroke is typing and suppresses its own
-/// echo, while a forwarded pointer report is not typing but still has to
-/// suppress the repaint the child answers it with.
-///
-/// The classification itself lives in `dux_core::pty`, so this cannot drift from
-/// what the web decides about the same bytes.
+/// What a raw-input batch delivered to the focused PTY. Typing and pointer
+/// reports stamp different suppression windows; `dux_core::pty` classifies both.
 #[derive(Default)]
 pub(super) struct ForwardedInput {
     typing: bool,
-    /// The longest suppression window any pointer report in this batch asked
-    /// for, or `None` if there were none (or only motion, which asks for
-    /// nothing). One drain can carry a click and a wheel notch together and the
-    /// batch stamps once, so the longer window has to win: taking the last one
-    /// would let a trailing click cut a scroll's suppression short.
+    /// The longest suppression window any pointer report asked for. One drain
+    /// stamps once, so the longer window must win over a trailing click's shorter one.
     pointer_window: Option<Duration>,
 }
 
@@ -677,9 +639,8 @@ impl RawInputDispatch {
         self.forward_batch.extend_from_slice(bytes);
     }
 
-    /// `may_write_pty` is the batch's up-front verdict, which decides what the
-    /// keys mean; the write asks again in its own critical section, so a
-    /// take-over landing mid-batch keeps the rest of it off the child.
+    /// `may_write_pty` is the batch's up-front verdict; the write asks again in
+    /// its own critical section, so a mid-batch take-over keeps the rest off the child.
     fn flush(&mut self, app: &mut App) {
         if self.forward_batch.is_empty() {
             return;
@@ -693,7 +654,7 @@ impl RawInputDispatch {
         if written != PtyWrite::Refused {
             self.forwarded.note(&self.forward_batch);
         }
-        // A dropped batch reached the program with none of its markers.
+        // Only a batch that reached the program moves its paste state.
         if written == PtyWrite::Queued
             && let Some(opens) = crate::raw_input::last_paste_marker_opens(&self.forward_batch)
         {
@@ -811,13 +772,8 @@ pub(crate) enum MouseReporting {
     Off,
 }
 
-/// Decide whether a mouse-wheel event should be forwarded to the embedded
-/// child process instead of scrolling dux's own host scrollback.
-///
-/// `None` is auto: forward when the child asked for mouse reporting, alt screen
-/// or not. `Some(true)` always forwards, `Some(false)` never does. Page keys have
-/// their own rule below, keyed on the alt screen, because a normal-buffer app has
-/// host scrollback for them to page through.
+/// Forward a wheel event to the child instead of scrolling dux: `None` follows
+/// mouse reporting, `Some` overrides. Page keys have their own rule below.
 fn should_forward_wheel(forward_scroll: Option<bool>, mouse: MouseReporting) -> bool {
     match forward_scroll {
         Some(v) => v,
@@ -825,9 +781,8 @@ fn should_forward_wheel(forward_scroll: Option<bool>, mouse: MouseReporting) -> 
     }
 }
 
-/// Decide whether a page-scroll key (PgUp/PgDn) should be forwarded to the
-/// embedded child process. Page keys don't need mouse mode: in the alt screen
-/// there is no host scrollback, so forward them to the child.
+/// Forward a page key to the child: in the alt screen there is no host
+/// scrollback to page, so page keys need no mouse mode.
 fn should_forward_page(forward_scroll: Option<bool>, screen: dux_core::pty::ScreenBuffer) -> bool {
     match forward_scroll {
         Some(v) => v,
@@ -850,10 +805,8 @@ fn relative_point_clamped(rect: Rect, column: u16, row: u16) -> (u16, u16) {
     (column.saturating_sub(rect.x), row.saturating_sub(rect.y))
 }
 
-/// [`cursor_from_single_line_position`] for a field drawn scrolled to its
-/// caret: the click is mapped through the same offset
-/// (`render::single_line_scroll`) the field was drawn at, for the caret the
-/// field held when it was drawn.
+/// [`cursor_from_single_line_position`] for a field drawn scrolled to its caret:
+/// the click is mapped through the same offset the field was drawn at.
 fn cursor_from_single_line_click(
     text: &str,
     cursor: usize,
@@ -865,23 +818,9 @@ fn cursor_from_single_line_click(
     skip + cursor_from_single_line_position(&text[skip..], text_area, prefix_width, column)
 }
 
-/// Map a clicked terminal column to a BYTE caret offset inside a single-line
-/// field, measured in DISPLAY COLUMNS rather than characters.
-///
-/// A character index is not a column: a CJK glyph or an emoji occupies two
-/// cells, so walking `char_indices().nth(col)` drifts one character further
-/// right for every wide glyph left of the click.
-///
-/// It walks extended grapheme clusters, the unit the renderer draws in, so a
-/// click never lands the caret inside an emoji sequence such as `👩‍💻`.
-///
-/// A click on the second cell of a wide glyph resolves to the caret position
-/// before that glyph, deliberately: the renderer
-/// ([`super::render::render_single_line_cursor_input`]) paints the caret as an
-/// inverted cell over the whole glyph at the caret, so "before the glyph" is
-/// the only offset that highlights the glyph the user clicked on.
-///
-/// A click past the end of the text yields `text.len()`.
+/// Map a clicked column to a byte caret offset in a single-line field, walking
+/// display columns and grapheme clusters. A click on a wide glyph's second cell
+/// resolves before the glyph, whose caret paints the whole cell; past the end yields `text.len()`.
 fn cursor_from_single_line_position(
     text: &str,
     text_area: Rect,
@@ -940,54 +879,38 @@ struct SearchableOverlay {
     offset: usize,
 }
 
-/// What one mouse press over the embedded terminal grid means, once the OSC 8
-/// link under the pressed cell is known.
-///
-/// The rule lives here, pure, because two code paths ask it: the windowed
-/// [`App::handle_mouse`] and the fullscreen raw-input path, which never passes
-/// through `handle_mouse`. Cross-language twin of the web's `linkPressAction`.
+/// What one mouse press over the terminal grid means, given the cell's OSC 8
+/// link. Shared by `handle_mouse` and the raw path; twin of the web's `linkPressAction`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TerminalPressAction {
-    /// dux has taken an interest in this press. The decision says what to
-    /// withhold from the child and whether the RELEASE may open the address;
-    /// nothing opens at press time.
+    /// dux took an interest: the decision says what to withhold from the child and
+    /// whether the release may open; nothing opens at press time.
     Link(LinkPressDecision),
-    /// The hatch: forward the press to a mouse-tracking child as a PLAIN,
-    /// modifier-free click and open nothing. Ctrl here, matching the web
-    /// (Cmd on a Mac, Ctrl elsewhere; the TUI has no Cmd to offer).
+    /// The hatch: forward the press to a mouse-tracking child as a plain click and
+    /// open nothing. Ctrl here, matching the web's Cmd-or-Ctrl.
     ForwardPlainClick,
     /// Nothing link-shaped happened: today's behavior decides what this press
     /// means (forward it, start a selection, or just move focus).
     Unclaimed,
 }
 
-/// The two genuinely different answers a link press produces. Collapsing them
-/// reintroduces the bug from either direction: a press dux swallows but will
-/// not act on still has to be swallowed (or the child gets a press with no
-/// release), and a press dux may act on is not always one it swallowed.
+/// The two different answers a link press produces: a swallowed press must stay
+/// swallowed, and a press dux may act on is not always one it swallowed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LinkPressDecision {
     /// The address under the pressed cell.
     pub(crate) uri: String,
-    /// Withhold the press, the drag that follows it and the release from the
-    /// child. Only ever true while the child is tracking the mouse: with
-    /// tracking off nothing was going to be forwarded anyway, and swallowing
-    /// would cost the user the drag-selection that starts on a URL.
+    /// Withhold the press, its drag and its release from the child; only while the
+    /// child tracks the mouse, or the user loses a drag-selection on a URL.
     pub(crate) suppress: bool,
     /// Eligible to open when the button comes back up; ask
     /// [`link_release_opens`] then for the final answer.
     pub(crate) open: bool,
 }
 
-/// Decide what a press means. `link_uri` is the address under the pressed cell
-/// (already resolved through the rendered snapshot, `None` when the cell
-/// carries no link or hyperlinks are off), and `mouse_reporting` says whether
-/// the child has mouse reporting on.
-///
-/// Shift is absent from the rule on this surface, unlike the web:
-/// Shift is the terminal UI's force-a-local-selection modifier and the host
-/// terminal's own link gesture while dux holds the mouse, so a Shift gesture
-/// must never end in a browser tab.
+/// Decide what a press means from the resolved link under the cell (`None` when
+/// there is none or hyperlinks are off) and whether the child tracks the mouse.
+/// Shift is absent here: it forces a local selection and must never open a tab.
 pub(crate) fn decide_terminal_press(
     kind: MouseEventKind,
     modifiers: KeyModifiers,
@@ -1001,11 +924,8 @@ pub(crate) fn decide_terminal_press(
         return TerminalPressAction::Unclaimed;
     };
     if mouse_reporting == MouseReporting::Off {
-        // Nothing reaches a child that never asked for the mouse, so there is
-        // nothing to withhold: the press keeps its ordinary meaning (focus, or
-        // the start of a selection) and only the release can open. The hatch
-        // chord comes along, because with no app to hand the click to it has
-        // nothing to mean but the plain thing.
+        // Nothing reaches a child that never asked for the mouse, so nothing is
+        // withheld: only the release can open, and Ctrl has no child to forward to.
         if !(modifiers.is_empty() || modifiers == KeyModifiers::CONTROL) {
             return TerminalPressAction::Unclaimed;
         }
@@ -1028,20 +948,15 @@ pub(crate) fn decide_terminal_press(
     TerminalPressAction::Unclaimed
 }
 
-/// Whether a press dux took an interest in opens its address on release.
-///
-/// A press and a release in the same cell is a click. A gesture that travelled
-/// is a click only if it stayed on the link it started on, which is what makes
-/// press-on-a-link, release-on-a-word open nothing while a press that wanders
-/// along a long wrapped URL still opens it.
+/// Whether a press opens its address on release: a same-cell click, or a gesture
+/// that stayed on the link it started on.
 pub(crate) fn link_release_opens(
     travel_cells: u16,
     release_uri: Option<&str>,
     pressed_uri: &str,
 ) -> bool {
-    // The browser measures this in pixels; a cell is the finest resolution the
-    // SGR wire reports, so here "the pointer did not travel" is exactly "the
-    // same cell". There is no smaller threshold to tune.
+    // A cell is the finest resolution SGR reports, so "the pointer did not
+    // travel" is exactly "the same cell".
     if travel_cells == 0 {
         return true;
     }
@@ -1071,9 +986,8 @@ pub(crate) fn startup_command_log_visual_lines(content: &str, width: u16) -> Vec
             lines.push(String::new());
             continue;
         }
-        // Rows are filled by the columns each glyph is drawn in, so a row of
-        // wide glyphs is as wide as the pane rather than twice as wide. A glyph
-        // wider than the whole pane still gets a row of its own.
+        // Rows are filled by drawn columns, so a row of wide glyphs is pane-wide;
+        // a glyph wider than the pane still gets a row of its own.
         let mut row = String::new();
         let mut used = 0usize;
         for glyph in line.graphemes(true) {
@@ -1090,12 +1004,8 @@ pub(crate) fn startup_command_log_visual_lines(content: &str, width: u16) -> Vec
     lines
 }
 
-/// The glyphs of one wrapped startup-log row with the column each starts at.
-///
-/// The one place the log's columns are decided: both log surfaces draw from
-/// it and the copy of a selection reads it, so a selected column is the column
-/// a glyph was drawn at, and a wide glyph takes the two columns it covers
-/// instead of the next glyph drawing over its second half.
+/// The glyphs of one wrapped startup-log row with their start columns. This is
+/// the one place the log's columns are decided, for drawing and selection copy.
 pub(crate) fn startup_log_row_glyphs(row: &str) -> Vec<(u16, &str)> {
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -1134,11 +1044,8 @@ fn scroll_startup_command_log(
     }
 }
 
-/// Which of the three provider pickers is open.
-///
-/// They are the same modal three times over: the same rows, the same footer,
-/// the same key vocabulary. The only thing that differs is which `apply_*`
-/// the confirm key reaches, so that is all this enum carries.
+/// Which of the three provider pickers is open. They differ only in which
+/// `apply_*` the confirm key reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProviderPickerKind {
     Agent,
@@ -1297,10 +1204,9 @@ impl App {
     }
 
     fn should_defer_global_key(&self, key: &KeyEvent) -> bool {
-        // A global binding that only extends the chord (Ctrl-x taking
-        // Ctrl-Alt-x) yields to a binding in the focused pane naming it
-        // exactly, the same rule a lookup applies inside one scope. Resize mode
-        // has no pane handler behind it, so it keeps the global answer.
+        // A global binding that only extends the chord (Ctrl-x taking Ctrl-Alt-x)
+        // yields to a focused-pane binding naming the key exactly; resize mode keeps
+        // the global answer because it has no pane handler behind it.
         let focused_pane = match self.focus {
             FocusPane::Left => BindingScope::Left,
             FocusPane::Center => BindingScope::Center,
@@ -1461,9 +1367,8 @@ impl App {
         self.in_input_pass(Ok(false), |app| app.route_key(key))
     }
 
-    /// Where the windowed interface sends the next key it reads: the rungs
-    /// [`Self::route_key`] dispatches on, in its order, and for the window
-    /// the program [`Self::route_minimized_center_key`] types into.
+    /// Where the windowed interface sends the next key: the rungs [`Self::route_key`]
+    /// dispatches on, in order, and the program a typing key types into.
     pub(super) fn key_destination(&self) -> KeyDestination {
         if self.server_log_viewer.is_some() {
             return KeyDestination::ServerLog;
@@ -1502,11 +1407,8 @@ impl App {
             self.handle_server_log_key(key);
             return Ok(false);
         }
-        // A keystroke retires a live row drag: the pointer and the keyboard must
-        // not both be moving the sidebar. The close-overlay key is the advertised
-        // way out of a drag, so it is consumed only once the gesture became one;
-        // a press that has not left its row is a click in progress, and
-        // swallowing the cancel key there would steal it from whatever it closes.
+        // A keystroke retires a live row drag; the close-overlay key is consumed only
+        // once the gesture became a drag, so a click in progress keeps its cancel key.
         let row_drag_promoted = self.row_drag.take().is_some_and(|drag| drag.promoted);
         let tab_drag_promoted = self.tab_drag.take().is_some_and(|drag| drag.promoted);
         if (row_drag_promoted || tab_drag_promoted)
@@ -1547,9 +1449,8 @@ impl App {
         }
         Ok(false)
     }
-    /// Move the agents-section selection to `index` and run the side effects
-    /// every agent-row move shares: close the diff overlay, and refresh the
-    /// right pane for the newly selected agent.
+    /// Move the agents-section selection to `index` and run every agent-row move's
+    /// side effects: close the diff overlay and refresh the right pane.
     pub(crate) fn select_left_agent_item(&mut self, index: usize) {
         self.selected_left = index;
         self.close_diff_view();
@@ -1558,10 +1459,8 @@ impl App {
         self.reconcile_center_target();
     }
 
-    /// Move the Left pane's cursor one row DOWN the list, wrapping to the top.
-    ///
-    /// Both callers share it: ordinary Left-pane navigation and the agent-list
-    /// filter, whose rows are these rows.
+    /// Move the Left cursor DOWN one row, wrapping to the top. Ordinary navigation
+    /// and the agent-list filter share it.
     pub(crate) fn move_left_cursor_down(&mut self) {
         if let Some(next) = self.next_selectable_left_item_after(self.selected_left) {
             self.select_left_agent_item(next);
@@ -1595,9 +1494,8 @@ impl App {
                 Action::MoveDown => self.move_left_cursor_down(),
                 Action::MoveUp => self.move_left_cursor_up(),
                 Action::FocusAgent => self.activate_selected_left_item(OnDormant::Launch)?,
-                // From the sidebar, the fullscreen toggle reopens fullscreen
-                // for a live agent and never launches a dormant one;
-                // `InteractAgent` stays the explicit jump-to-fullscreen.
+                // From the sidebar the fullscreen toggle reopens fullscreen for a
+                // live agent and never launches a dormant one; `InteractAgent` is the jump.
                 Action::ToggleFullscreen => self.activate_selected_left_item(OnDormant::Leave)?,
                 Action::OpenProjectBrowser => {
                     self.open_project_browser();
@@ -1664,29 +1562,17 @@ impl App {
         Ok(())
     }
 
-    /// Route a key while agent-list filter mode is active (Left pane focused).
-    /// Returns `true` when the key was consumed by the filter, `false` when it
-    /// should fall through to normal handling. Esc is not seen here: it is
-    /// dismissed one level up through `close_top_overlay`, matching prompts.
-    ///
-    /// Printable characters and Backspace edit the live query and re-filter the
-    /// list; Up/Down move the selection over the filtered rows; Enter activates
-    /// the selected row and exits filter mode, keeping it selected in the
-    /// restored full list.
-    ///
-    /// The rows are the whole sidebar, agents and terminals alike, because the
-    /// query prunes both: Up/Down go through the shared traversal that crosses
-    /// the section boundary, and Enter opens whichever kind of row the cursor is
-    /// on, so a query matching only terminals still has a usable result set.
+    /// Route a key while the agent-list filter is active; `true` when it consumed
+    /// the key. Typing edits the query, Up/Down move over the filtered rows, and
+    /// Enter activates the row and leaves the filter with it still selected.
     fn handle_agent_filter_key(&mut self, key: KeyEvent) -> Result<bool> {
         if self.agent_filter.is_none() {
             return Ok(false);
         }
         match key.code {
             KeyCode::Enter if self.selected_terminal_row().is_some() => {
-                // The terminal is resolved by id BEFORE the filter closes: the
-                // restored full list is longer, so the index the cursor holds
-                // now names a different row afterwards.
+                // Resolve the terminal by id before the filter closes: the restored
+                // full list is longer, so the cursor's index names a different row.
                 let keep = self.selected_terminal_row();
                 self.open_selected_terminal_row();
                 self.close_agent_filter();
@@ -1715,9 +1601,8 @@ impl App {
                 Ok(true)
             }
             _ => {
-                // Delegate editing keys (chars, Backspace, cursor moves) to the
-                // text input; a consumed key re-filters the list live. Everything
-                // it rejects (Tab, modifier chords, etc.) falls through unhandled.
+                // Delegate editing keys to the text input; a consumed key re-filters
+                // live, and what it rejects (Tab, modifier chords) falls through.
                 if let Some(input) = self.agent_filter.as_mut()
                     && input.handle_key(key)
                 {
@@ -1740,9 +1625,8 @@ impl App {
         }
     }
 
-    /// After leaving filter mode, move the Left selection back onto the row for
-    /// `terminal_id` in the restored full list, if it is still there. The twin
-    /// of [`Self::reselect_left_session`].
+    /// After leaving filter mode, reselect `terminal_id`'s row in the restored
+    /// list; the twin of [`Self::reselect_left_session`].
     pub(crate) fn reselect_left_terminal(&mut self, terminal_id: &str) {
         // The list names a terminal row by its first tab.
         let first = self
@@ -1759,13 +1643,8 @@ impl App {
         }
     }
 
-    /// Open the standalone folder browser from the Left pane, dropping the
-    /// agent filter first if one is engaged.
-    ///
-    /// The filter is a live query over the pane the browser covers, so a
-    /// surviving one is a pruned list waiting behind a modal under a query the
-    /// user has forgotten typing. Both Left handlers route through here so the
-    /// two cannot drift.
+    /// Open the standalone folder browser from the Left pane, closing the agent
+    /// filter first so a pruned list never waits under a forgotten query.
     fn leave_pane_for_standalone_browser(&mut self) {
         if self.agent_filter.is_some() {
             self.close_agent_filter();
@@ -1793,9 +1672,8 @@ impl App {
                 // deletes the whole agent.
                 Action::DeleteSession => self.confirm_close_terminal_row(),
                 Action::FilterAgents => self.open_agent_filter(),
-                // A standalone agent belongs to no row, so it is creatable
-                // from anywhere in the Left pane, and the footer names the key
-                // on a terminal row too.
+                // A standalone agent belongs to no row, so it is creatable anywhere in
+                // the Left pane, and the footer names the key on a terminal row too.
                 Action::NewStandaloneAgent => self.leave_pane_for_standalone_browser(),
                 _ => {}
             }
@@ -2063,9 +1941,8 @@ impl App {
                 .is_none_or(|p| p.scrollback_offset() == 0)
     }
 
-    /// The fullscreen page-key forwarding policy, asked for the minimized
-    /// typeable pane: forward PgUp/PgDn to the child when its `forward_scroll`
-    /// policy (or the live alt-screen state) says the child owns page keys.
+    /// Page-key forwarding for the minimized typeable pane: according to
+    /// `forward_scroll`, or the live alt-screen state when it is auto.
     fn should_forward_center_page(&self) -> bool {
         let fs = self.selected_surface_forward_scroll();
         let alt = if self
@@ -2079,12 +1956,9 @@ impl App {
         should_forward_page(fs, alt)
     }
 
-    /// Encode one typed key for the focused center surface's PTY, write it, and
-    /// stamp the typing window so the echo it provokes is not read as the agent
-    /// working. The minimized twin of the raw interactive forward path: the stamp
-    /// goes under the surface id, resolved explicitly here because
-    /// `stamp_forwarded_input` resolves from `input_target`, which is `None` in
-    /// this mode. A key the legacy protocol cannot encode is silently dropped.
+    /// Encode a typed key for the focused center PTY, write it, and stamp the typing
+    /// window so its echo is not read as work. The stamp resolves under the surface
+    /// id here because `input_target` is `None` in this mode.
     fn forward_typing_key_to_center(&mut self, key: &KeyEvent) {
         let Some(provider) = self.selected_terminal_surface_client() else {
             return;
@@ -2111,13 +1985,9 @@ impl App {
         }
     }
 
-    /// Route a host-terminal paste (`Event::Paste`, bracketed paste captured by
-    /// crossterm) to whichever surface owns typing right now, mirroring
-    /// `handle_key`'s routing ladder rung for rung. With paste capture on, text
-    /// fields no longer receive pastes as key events, so every typing surface
-    /// must be reachable from here; a paste with no typing surface focused is
-    /// dropped, because feeding the characters to the binding lookup would fire
-    /// hotkeys.
+    /// Route a host-terminal paste to whichever surface owns typing, mirroring
+    /// `handle_key`'s ladder. Crossterm delivers a paste as a paste, not keys, so
+    /// every typing surface must be reachable here; with no owner it is dropped.
     pub(crate) fn handle_paste(&mut self, text: &str) {
         self.in_input_pass((), |app| app.route_paste(text));
     }
@@ -2136,9 +2006,8 @@ impl App {
             self.handle_prompt_paste(text);
             return;
         }
-        // Fullscreen INTERACTIVE mode reads raw stdin, so crossterm should
-        // never deliver a Paste there; handle it defensively the same way the
-        // raw path would (verbatim to the focused surface's PTY).
+        // Fullscreen interactive mode reads raw stdin, so crossterm should never
+        // deliver a Paste here; handle it defensively as the raw path would.
         if matches!(
             self.input_target,
             InputTarget::Agent | InputTarget::Terminal
@@ -2204,12 +2073,9 @@ impl App {
         // Anything else: nothing owns typing, so the paste is dropped.
     }
 
-    /// The modal half of [`App::handle_paste`]: resolve the open prompt's
-    /// FOCUSED text field and insert there, running the same follow-up
-    /// bookkeeping the char-typing path runs (filter re-aim, selection
-    /// reset). Exhaustive over `PromptState` with no `_` arm, like
-    /// `modal::prompt_text_inputs`, so a new modal that grows a text field
-    /// cannot silently become unpasteable.
+    /// The modal half of [`App::handle_paste`]: insert into the open prompt's
+    /// focused text field with the same follow-up the char-typing path runs.
+    /// Exhaustive over `PromptState`, so a new field cannot become unpasteable.
     #[expect(
         clippy::too_many_lines,
         reason = "one short arm per prompt kind, each pasting into that prompt's own field"
@@ -2225,9 +2091,8 @@ impl App {
                 *selected = 0;
             }
 
-            // Filters take a paste only while their search row is open (a
-            // closed search row means the list owns the keys, and a paste is
-            // typing).
+            // Filters paste only while their search row is open; a closed row means
+            // the list owns the keys, and a paste is typing.
             PromptState::PickProject { list, .. } => {
                 if list.searching {
                     list.edit_filter(|filter| {
@@ -2283,10 +2148,8 @@ impl App {
                 }
             }
 
-            // Single-line form fields: the field takes the paste while IT has
-            // focus; with focus on a checkbox or button the paste is dropped,
-            // exactly as typed characters are (editing a field that draws no
-            // caret would be invisible).
+            // A single-line field takes a paste only while IT has focus; with a
+            // checkbox or button focused the paste is dropped, as typed characters are.
             PromptState::RenameSession { input, focus, .. } => {
                 if matches!(focus, RenameSessionFocus::Input) {
                     input.insert_str(text);
@@ -2334,10 +2197,8 @@ impl App {
                     state.name_input.insert_str(text);
                 }
             }
-            // Report, confirm, and picker modals hold no text field; the
-            // paste is dropped, as their key handlers drop plain characters.
-            // The macro list and the nested delete-confirm own no text either,
-            // and with nothing open there is nothing to paste into.
+            // Report, confirm and picker modals hold no text field, so a paste is
+            // dropped as their key handlers drop plain characters.
             PromptState::None
             | PromptState::EditMacros { .. }
             | PromptState::AgentInfo(_)
@@ -2395,12 +2256,9 @@ impl App {
         }
     }
 
-    /// Deliver a paste to the focused center surface's PTY. Wrapped in the
-    /// bracketed-paste markers iff the CHILD enabled DECSET 2004 (so it can
-    /// tell a paste from typing); otherwise sent raw with newlines normalized
-    /// to carriage returns, which is what a classic terminal paste produces.
-    /// Stamped as typing (`note_pty_input`) so the echo the paste provokes is
-    /// not read as the agent working.
+    /// Deliver a paste to the focused center PTY: bracketed iff the child enabled
+    /// DECSET 2004, else raw with newlines as carriage returns, and stamped as typing
+    /// so its echo is not read as work.
     fn paste_to_center_pty(&mut self, text: &str) {
         let Some(provider) = self.selected_terminal_surface_client() else {
             return;
@@ -2442,11 +2300,8 @@ impl App {
         if let Some(provider) = self.part_client(part) {
             provider.set_scrollback(0);
         }
-        // A snap to the live edge is a user action, so scroll mode ends here
-        // rather than in `reconcile_scroll_mode`: landing at the bottom because
-        // you asked to is not a surprise and needs no status message. Scoped to
-        // the surface whose offset was just zeroed, so an agent parked in its own
-        // scrollback keeps both its frozen view and its cue.
+        // A snap to the live edge is a user action, so scroll mode ends here without
+        // a status message, scoped to the surface whose offset was just zeroed.
         if let Some(id) = self.part_pty_id(part) {
             self.scroll_mode.remove(&id);
         }
@@ -2460,18 +2315,9 @@ impl App {
         self.note_user_scroll();
     }
 
-    /// Record where a USER scroll gesture (key or wheel) left the grid: above
-    /// the live edge enters scroll mode on the selected surface, at the live
-    /// edge leaves it silently.
-    ///
-    /// This is the only place the mode is entered, and the only offset read that
-    /// can turn it on. It runs in the same breath as a scroll the user just
-    /// performed, so the sample describes their own gesture rather than whatever
-    /// the child has been doing; the other offset read, in
-    /// `reconcile_scroll_mode`, can only turn the mode off.
-    ///
-    /// Every production entry into scroll mode goes through here: `scroll_pty`,
-    /// `set_pty_scrollback_max` and the wheel handler.
+    /// Record where a user scroll gesture left the grid: above the live edge
+    /// enters scroll mode, at it leaves silently. This is the only place the mode is
+    /// entered, so the offset sample describes the user's gesture, not the child's output.
     pub(crate) fn note_user_scroll(&mut self) {
         let Some(id) = self.selected_terminal_surface_id() else {
             return;
@@ -2499,33 +2345,15 @@ impl App {
             .is_some_and(|current| self.scroll_mode.contains(&current))
     }
 
-    /// End scroll mode OUT LOUD when the child pulled the grid back to the live
-    /// edge underneath the user.
-    ///
-    /// Against the pinned terminal library, `ESC [ ? 1049 h` (alternate screen),
-    /// `ESC [ 3 J` (erase scrollback) and `ESC c` (full reset) each leave
-    /// `scrollback_offset()` at 0 from a scrolled-back grid, so any of them hands
-    /// typing back to the child. Doing that silently is the hazard, so the mode
-    /// is retired with a status saying what happened and how to get back.
-    ///
-    /// Only the parts on screen are reconciled; a background agent is
-    /// reconciled the moment the user returns to it.
-    ///
-    /// The wording is about the effect and not a cause: dux resizes the PTY from
-    /// the render path whenever the pane geometry changes, so merely resizing the
-    /// dux window while reading scrollback lands here too. The promise that
-    /// keystrokes now reach the program is made only when the input target really
-    /// is the PTY.
+    /// End scroll mode out loud when the child pulled the grid back to the live edge
+    /// (alternate screen, erased history, full reset, or a resize), naming what
+    /// happened and how to scroll back. Only the parts on screen are reconciled.
     pub(crate) fn reconcile_scroll_mode(&mut self) {
         if self.scroll_mode.is_empty() {
             return;
         }
-        // Surfaces the user scrolled that are now gone (detached, exited,
-        // deleted). There is nothing left to scroll or to type into, so drop
-        // the mode quietly. Doing it here rather than waiting for the surface
-        // to be selected again also keeps a relaunch under the same id from
-        // inheriting a stale mode and announcing an exit the user never
-        // entered.
+        // Surfaces the user scrolled that are gone drop scroll mode quietly; doing
+        // it now keeps a relaunch under the same id from inheriting a stale mode.
         let stale: Vec<String> = self
             .scroll_mode
             .iter()
@@ -2609,12 +2437,8 @@ impl App {
         let live_cols = snapshot.buf.cols;
         let live_generation = snapshot.generation;
         let drifted = self.terminal_selection.as_ref().is_some_and(|sel| {
-            // A WIDTH change reflows the grid under the recorded rows, at ANY
-            // history depth, so it is its own retirement trigger and not a
-            // saturation case. A height-only change moves whole lines between
-            // history and viewport without rewrapping them, and the offset and
-            // total arithmetic translates that exactly, so the selection
-            // follows its text. See `SelectionOrigin::grid_size`.
+            // A width change reflows the grid at any depth, so it retires the
+            // selection; a height-only change translates exactly and follows its text.
             sel.origin.grid_size.1 != live_cols
                 || (sel.origin.history_saturated && sel.origin.grid_generation != live_generation)
         });
@@ -2623,9 +2447,8 @@ impl App {
         }
     }
 
-    /// Re-stamp the live selection against the grid dux's OWN scroll just
-    /// produced, so that scroll does not read as drift. See
-    /// [`Self::drop_drifted_selection`].
+    /// Re-stamp the selection against the grid dux's own scroll produced, so that
+    /// scroll does not read as drift. See [`Self::drop_drifted_selection`].
     fn note_selection_survives_own_scroll(&mut self) {
         if self.terminal_selection.is_none() {
             return;
@@ -2665,20 +2488,9 @@ impl App {
         }
     }
 
-    /// Retire startup-log state that only made sense at the width it was
-    /// computed at, called once per frame after the layout is known.
-    ///
-    /// Everything this surface remembers is an index into text wrapped to the
-    /// body width: the search result's scroll offset is a visual-line index, and
-    /// a selection's rows and columns are positions in those wrapped lines, so a
-    /// width change makes every one of them name different text.
-    ///
-    /// So the selection is dropped, and the scroll is recomputed from the one
-    /// width-independent thing, the search query. That rebase is owed only while
-    /// the offset is still the one the search set: a user who searched and then
-    /// scrolled elsewhere has overridden it, so their offset is merely clamped,
-    /// as it is with no query at all. Silent on purpose: a resize is not an
-    /// error, so a query that stops matching leaves the offset where it is.
+    /// Retire startup-log state that only made sense at its computed width, once
+    /// per frame after layout: a width change makes every wrapped index name
+    /// different text, so the selection is dropped and the search's offset is rebased.
     pub(crate) fn reconcile_startup_log_wrap_width(&mut self) {
         if matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog)
             && let Some(area) = self.mouse_layout.focused_term
@@ -2695,11 +2507,8 @@ impl App {
             let max_scroll = u16::try_from(lines.len())
                 .unwrap_or(u16::MAX)
                 .saturating_sub(area.height);
-            // Rebase only while the offset is still the one the search set:
-            // the match's visual index at the OLD width, as
-            // `update_startup_log_search_scroll` computed it. Anywhere else
-            // means the user scrolled away from the match, and a resize must
-            // clamp that position rather than snap them back.
+            // Rebase only while the offset is still the search's: anywhere else
+            // the user scrolled away, and a resize clamps rather than snapping back.
             let offset_is_the_searchs = known
                 && !query.is_empty()
                 && startup_command_log_visual_lines(&viewer.content, old_width)
@@ -2782,17 +2591,9 @@ impl App {
             .or(global_action)
             .or(dialog_action);
 
-        // The viewer's search row follows the same rule as the list modals'
-        // with one honest difference: it has rows of TEXT, not rows to pick, so
-        // "move through the results" is a scroll and there is nothing for the
-        // confirm key to pick. Confirm therefore commits the query and leaves
-        // search mode, the way a find bar does; the close key still leaves
-        // search AND clears the query in one press.
-        //
-        // While the row is up the dialog meaning of confirm and close comes
-        // first: the row's hint names those two bindings, and Enter is also a
-        // center-pane binding (focus the agent) that would otherwise shadow it
-        // and leave the key doing nothing.
+        // The viewer's search row has text rows, not rows to pick: Confirm commits
+        // the query and leaves search, and Close also clears it. While the row is
+        // up, dialog Confirm and Close take precedence over the center-pane bindings.
         if self
             .startup_log_viewer
             .as_ref()
@@ -2815,11 +2616,8 @@ impl App {
                     }
                     return;
                 }
-                // Which keys the search row owns is exactly the set
-                // `TextInput::handle_key` consumes, asked rather than listed, so
-                // the two cannot drift. A single-line field consumes none of the
-                // vertical or paging keys, so those fall through to the viewer's
-                // own ladder below and the arrows scroll while searching.
+                // The search row owns exactly the keys `TextInput::handle_key`
+                // consumes; vertical and paging keys fall through and scroll.
                 _ => {
                     let Some(viewer) = self.startup_log_viewer.as_mut() else {
                         return;
@@ -2979,10 +2777,8 @@ impl App {
             self.input_target = InputTarget::None;
             return;
         }
-        // The advertised "empty the focused full-text field" key. The commit
-        // pane IS a focused full-text field, and `TextInput` does not answer
-        // the binding itself, so the surface has to, exactly as the configure
-        // modals and the macro body do.
+        // The advertised "empty the focused full-text field" key: the commit pane
+        // is such a field, but `TextInput` does not answer the binding, so this does.
         if let Some(Action::ClearTextField) = self.bindings.lookup(&key, BindingScope::CommitInput)
         {
             self.commit_input.clear();
@@ -3021,13 +2817,9 @@ impl App {
     fn handle_macro_bar_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
-                // The palette and the macro bar are the deliberate exception to the
-                // filterable-modal Escape ladder (leave search and clear the query on
-                // the first press, close on the second). Their search cannot be turned
-                // OFF: the input IS the modal, there is no unfiltered list underneath
-                // to return to, so there is no mode to exit and one press correctly
-                // closes them. That is the principled line between the two groups, not
-                // an inconsistency to iron out.
+                // The palette and macro bar are the deliberate exception to the
+                // filterable-modal Escape ladder: their search cannot be turned off,
+                // so one press closes them.
                 self.close_macro_bar();
             }
             KeyCode::Enter => {
@@ -3044,8 +2836,7 @@ impl App {
                     )
                 }) {
                     // A macro is a write like any other, so it goes through the
-                    // ownership gate. A refusal must not then claim the macro was
-                    // sent: say what actually happened and name the device.
+                    // ownership gate; a refusal must say what happened, not claim it sent.
                     match self.focused_pty_takeover_card() {
                         Some(crate::app::pty_ownership::PtyTakeoverCard::Elsewhere { device }) => {
                             let device = device.unwrap_or_else(|| {
@@ -3057,9 +2848,8 @@ impl App {
                                  Take over on the card covering it first."
                             ));
                         }
-                        // Nobody is driving it, so nothing was taken away; the
-                        // macro still went nowhere, and saying it was sent would
-                        // be the one thing this branch exists to prevent.
+                        // Nobody is driving it, so nothing was taken away, but the
+                        // macro still went nowhere; claiming it was sent would be a lie.
                         Some(crate::app::pty_ownership::PtyTakeoverCard::Free) => {
                             self.set_warning(format!(
                                 "Did not send macro \"{name}\": nothing is driving this terminal \
@@ -3117,10 +2907,7 @@ impl App {
         false
     }
 
-    /// Open the macro bar over the focused center surface. Shared by the
-    /// fullscreen byte-pattern intercept and the minimized Center binding so
-    /// the two entry points cannot drift. Sets an info line and opens nothing
-    /// when no macros are defined for the surface.
+    /// Open the command palette with an empty query and selection.
     fn open_command_palette(&mut self) {
         self.prompt = PromptState::Command {
             input: TextInput::new(),
@@ -3170,10 +2957,9 @@ impl App {
         let Some(file) = self.selected_changed_file() else {
             return Ok(());
         };
-        // A folder can hold tens of thousands of files, so staging it whole is
-        // a worker's job with a busy and a final, never this thread's.
-        // Staging a worktree of this repository would record a link to it;
-        // unstaging one that git already holds is fine, so only a stage stops.
+        // A folder can hold tens of thousands of files, so staging it is a worker's
+        // job, never this thread's. Staging a worktree of this repository would
+        // record a link, so only a stage stops; unstaging is fine.
         if self.right_section == RightSection::Unstaged
             && file.kind == dux_core::model::ChangedFileKind::LinkedWorktree
         {
@@ -3190,9 +2976,8 @@ impl App {
                 RightSection::Staged => FolderOp::Unstage,
                 _ => FolderOp::Stage,
             };
-            // A folder holding nothing but repositories stages nothing, since
-            // a folder stage leaves them out. The core refuses it too; this
-            // only spares a worker that could not keep its word.
+            // A folder holding only repositories stages nothing; the core refuses it
+            // too, and this spares a worker that could not keep its word.
             if let (FolderOp::Stage, dux_core::model::ChangedFileKind::Directory(contents)) =
                 (op, &folder.kind)
                 && contents.file_count == 0
@@ -3247,11 +3032,9 @@ impl App {
         let Some(file) = self.selected_changed_file() else {
             return;
         };
-        // Two folders a delete would not act on get a sentence, not a dialog
-        // that offers a deletion: one holding only repositories of their own
-        // (which the delete keeps), and a worktree of this same repository
-        // (which the worktree manager removes). The core delete refuses both
-        // too; this only spares the user a dialog that could not keep its word.
+        // Two folders a delete would not act on get a sentence, not a dialog: one
+        // holding only their own repositories (which the delete keeps) and a worktree
+        // of this repository (which the worktree manager removes).
         match &file.kind {
             // The bare repositories a delete keeps count as repositories of
             // their own here: their files are all it would otherwise take.
@@ -3278,9 +3061,8 @@ impl App {
             | dux_core::model::ChangedFileKind::Directory(_)
             | dux_core::model::ChangedFileKind::NestedRepository => {}
         }
-        // Capture only the path. The tracked/untracked classification that decides
-        // the destructive branch is re-derived from live git status at confirm
-        // time (see `resolve_confirm_discard_file`), so nothing here can go stale.
+        // Capture only the path; the tracked/untracked branch is re-derived from
+        // live git status at confirm time.
         self.prompt = PromptState::ConfirmDiscardFile {
             file_path: file.path.clone(),
             kind: file.kind.clone(),
@@ -3297,17 +3079,14 @@ impl App {
             return Ok(());
         };
         let message = self.commit_input.text.clone();
-        // An empty message needs no git to refuse. Nothing staged is decided by
-        // the shared core preflight, against LIVE git status, on the commit's
-        // worker, and is its final; the UI thread never runs git for it.
+        // An empty message needs no git. Nothing staged is decided against live status
+        // by the shared core preflight on the commit's worker; this thread never runs git.
         if message.trim().is_empty() {
             self.set_error(dux_core::engine::COMMIT_EMPTY_MESSAGE);
             return Ok(());
         }
-        // The push hint is only offered where pushing is possible. A standalone
-        // agent has no branch, so `push_to_remote` refuses it, and advertising
-        // the key here sent the user straight into that refusal one keystroke
-        // after a successful commit.
+        // Offer the push hint only where pushing is possible: a standalone agent has
+        // no branch, and advertising the key would walk the user into a refusal.
         let push_key = self
             .selected_session()
             .filter(|session| session.supports_branch_git())
@@ -3322,9 +3101,8 @@ impl App {
         else {
             return Ok(());
         };
-        // The typed message is cleared when the commit's final says it
-        // landed (see the status arm of `apply_reaction`); the changes list is
-        // read again when the worker finishes.
+        // The typed message is cleared when the commit's final says it landed; the
+        // changes list is read again when the worker finishes.
         if let EventReaction::Status(StatusUpdate {
             tone: StatusTone::Busy,
             key: Some(key),
@@ -3337,27 +3115,16 @@ impl App {
         Ok(())
     }
 
-    /// The directory a changes-panel action may run git in: a managed worktree,
-    /// or a standalone agent's folder when that folder is itself a repository.
-    ///
-    /// Folder driven, not agent driven, so a standalone agent pointed at a
-    /// repository stages and commits like any other; when it is not one, the
-    /// refusal carries the folder's own sentence rather than a git error about a
-    /// repository nobody named. Sets the status itself and answers `None`.
-    ///
-    /// The web twin is `git_routes::resolve_changes_worktree`, and both read the
-    /// one engine verdict.
+    /// The directory a changes-panel action may run git in: a managed worktree, or
+    /// a standalone agent's folder when it is itself a repository. Sets the status
+    /// and answers `None` on refusal; the web's `git_routes` twin reads the same verdict.
     pub(crate) fn changes_worktree_for_selection(&mut self) -> Option<PathBuf> {
         self.selection_changes_directory(GitUse::Mutation)
     }
 
-    /// The same directory for a changes-panel READ (the file diff). A separate
-    /// entry point because it is a different question: staging and showing a
-    /// diff are gated by two engine predicates, identical today and deliberately
-    /// kept apart for the day a read-only repository view shows files it must
-    /// not let you stage. Routing the diff through here rather than reading the
-    /// session's directory raw is what keeps a stale `WorkingRepo` verdict from
-    /// rendering every file in a folder with no repository as fully added.
+    /// The same directory for a changes-panel read (a file diff). Keeping reads and
+    /// mutations apart lets them diverge when they must, and a stale `WorkingRepo`
+    /// verdict cannot render a plain folder's files as fully added.
     pub(crate) fn diff_worktree_for_selection(&mut self) -> Option<PathBuf> {
         self.selection_changes_directory(GitUse::Read)
     }
@@ -3388,9 +3155,8 @@ impl App {
             self.set_error("Select a session first.");
             return Ok(());
         };
-        // Push publishes a BRANCH, which is the half that does not exist for a
-        // standalone agent. The same gate the HTTP route uses, so a keystroke
-        // and a curl refuse for the same reason and in the same words.
+        // Push publishes a branch, which a standalone agent lacks; the same gate the
+        // HTTP route uses, so a key and a curl refuse in the same words.
         let session_id = session.id.clone();
         let worktree = match self.engine.branch_git_workspace(
             &session_id,
@@ -3415,10 +3181,8 @@ impl App {
             self.set_error("Select a session first.");
             return Ok(());
         };
-        // The same workspace gate the wire's git routes use, so a key-driven
-        // pull and an HTTP pull refuse a standalone agent for the same reason
-        // and in the same words. Pulling publishes into a branch dux manages,
-        // and a standalone agent has none.
+        // The same workspace gate the wire's git routes use: pulling publishes into a
+        // managed branch, and a standalone agent has none.
         let session_id = session.id.clone();
         let managed = match self.engine.branch_git_workspace(
             &session_id,
@@ -3450,12 +3214,9 @@ impl App {
         Ok(())
     }
 
-    /// Read raw bytes from stdin, split into terminal sequences, and either
-    /// handle intercepted bindings (exit interactive, scroll) or forward to the
-    /// active PTY: classic-shaped sequences byte for byte, and a decoded
-    /// `CSI … u` key as its classic bytes. This bypasses crossterm's event
-    /// parser so every key combination (Shift+Tab, Alt+Backspace, Ctrl+Right,
-    /// F-keys, etc.) reaches the child process.
+    /// Read stdin, split it into terminal sequences, and either handle intercepted
+    /// bindings or forward to the active PTY, bypassing crossterm's parser so every
+    /// key combination reaches the child.
     pub(crate) fn poll_and_forward_raw_input(
         &mut self,
         terminal: std::os::fd::BorrowedFd<'_>,
@@ -3464,10 +3225,8 @@ impl App {
             return Ok(false);
         }
 
-        // Poll with a 100ms timeout, capped while the background web server is
-        // on: this run loop is that server's engine servicer, so the wait here
-        // is a browser's request latency. The cap is the same one the
-        // structured-event branch applies; see `App::max_poll_ms`.
+        // Poll for 100ms, capped while the web server is on: this run loop services
+        // its requests, so the wait is a browser's latency (see `App::max_poll_ms`).
         let mut buf = [0u8; 4096];
         let poll_ms = 100u64.min(self.max_poll_ms());
         let held = self.terminal_input.take_bytes();
@@ -3508,22 +3267,9 @@ impl App {
         self.end_forwarding_raw_input();
     }
 
-    /// End the forwarding reader, the maximized pane's: the start of a key it
-    /// holds is dropped, and a paste it is in is closed for the program it was
-    /// going to and its rest dropped as it arrives, so whatever comes next
-    /// reaches the reader that takes input then on its own.
-    ///
-    /// The held bytes are the start of a key typed at the program before the
-    /// reader changed, most often an Alt-[ or Alt-O typed by hand, which the
-    /// reader holds until the next key. Handed on, they would sit in front of
-    /// the next key typed at the new reader and turn it into another key, and
-    /// a held Escape would be read there as Escape. Dropped, every key typed
-    /// after the change does what it does with nothing held. The start of a
-    /// key that a read cut in two is dropped the same way, and the rest of
-    /// that key is read as keys of its own.
-    ///
-    /// For a reader that something other than a key it read stopped: a key
-    /// that stops it hands the rest of its read on instead.
+    /// End the forwarding reader, dropping the key start it holds and closing a
+    /// paste it was in so the next reader starts clean: handed on, a held start
+    /// would turn the next key into another. A key that stopped it hands its read on.
     pub(super) fn end_forwarding_raw_input(&mut self) {
         self.close_paste_for_forwarded_program();
         let held = self.raw_input_parser.pending().to_vec();
@@ -3535,10 +3281,8 @@ impl App {
         self.clear_forwarding_raw_input();
     }
 
-    /// Forget what the forwarding reader holds, keeping only whether its
-    /// program is inside a paste. Used when a key stops the reader: its read
-    /// was parsed past that key, so the parser's state is about the bytes the
-    /// key hands on, which the next reader reads whole.
+    /// Forget what the forwarding reader holds but whether its program is in a
+    /// paste, for a key that stopped the reader and hands the rest on.
     fn clear_forwarding_raw_input(&mut self) {
         self.raw_input_read_while_loading = false;
         self.raw_input_buf.clear();
@@ -3549,9 +3293,8 @@ impl App {
         };
     }
 
-    /// Send the end marker of a paste whose start marker the forwarding reader
-    /// queued for its program, through the typing gate. Refused, the program
-    /// stays in that paste: another device drives its row and may be pasting.
+    /// Send the paste end marker for a start the forwarding reader queued, through
+    /// the typing gate; refused, the program stays in that paste.
     fn close_paste_for_forwarded_program(&mut self) {
         if !std::mem::take(&mut self.raw_paste.program_in_paste) {
             return;
@@ -3579,14 +3322,9 @@ impl App {
         false
     }
 
-    /// Where in `bytes`, one read, the program's input starts: `None` while
-    /// the program has printed nothing, the loading phase taking every byte
-    /// and watching them only for a focus report and a key or click that
-    /// leaves fullscreen. The first read once it has printed ends what the
-    /// reader holds from the loading phase, as a hand-over with no key does,
-    /// so nothing typed while the program loaded reaches it: the start of a
-    /// key is dropped, and the rest of a paste is dropped up to its end
-    /// marker.
+    /// Where in `bytes` the program's input starts: `None` while it has printed
+    /// nothing, so the loading phase consumes every byte. The first read after output
+    /// ends the loaded state, dropping a held key start and the rest of a paste.
     fn raw_input_after_loading(&mut self, bytes: &[u8]) -> Option<usize> {
         if self
             .selected_terminal_surface_client()
@@ -3631,9 +3369,8 @@ impl App {
             if n2 == 0 {
                 break;
             }
-            // A chunk that lands while the provider is still loading gets the
-            // loading phase's treatment, as the first chunk did, rather than
-            // being read and then dropped.
+            // A chunk that lands while the provider still loads gets the loading
+            // phase's treatment, as the first chunk did, rather than being read and dropped.
             let Some(start) = self.raw_input_after_loading(&buf[..n2]) else {
                 break;
             };
@@ -3704,11 +3441,9 @@ impl App {
         }
     }
 
-    /// What `seq` is when this run reads extended keys: a `CSI … u` key, or a
-    /// legacy-shaped key carrying a field a classic xterm never sends (a lock,
-    /// Super, Hyper or Meta bit, an event type), read by meaning, with Ctrl-`[`
-    /// as Esc; such a sequence that does not decode; or neither, which is
-    /// matched and forwarded by its bytes.
+    /// What `seq` is when extended keys are read: a `CSI … u` key or a legacy-shaped
+    /// key carrying a field a classic xterm never sends, read by meaning; an
+    /// undecodable such sequence; or a sequence forwarded by its bytes.
     fn decoded_extended_key(&self, seq: &[u8]) -> RawKeyDecode {
         if self.extended_keys == crate::keybindings::ExtendedKeys::Off
             || !(crate::key_decode::is_extended_key_sequence(seq)
@@ -3722,7 +3457,6 @@ impl App {
         }
     }
 
-    /// The focused child's cursor-key mode right now.
     fn focused_cursor_keys(&self) -> crate::key_encode::CursorKeys {
         self.selected_terminal_surface_client().map_or(
             crate::key_encode::CursorKeys::Normal,
@@ -3730,10 +3464,8 @@ impl App {
         )
     }
 
-    /// Classify a decoded `CSI … u` key in fullscreen. A release is dropped:
-    /// it never fires an action and never reaches the child. A press or repeat
-    /// matches the bindings with exact modifiers, so Shift-Enter and Ctrl-Alt-g
-    /// still reach the child.
+    /// Classify a decoded `CSI … u` key in fullscreen. A release is dropped; a press
+    /// or repeat matches bindings exactly, so Shift-Enter still reaches the child.
     fn classify_decoded_raw_key(
         &self,
         key: KeyEvent,
@@ -3771,19 +3503,16 @@ impl App {
         Some(RawSeqAction::ForwardKey(key, seq.to_vec()))
     }
 
-    /// Queue what the focused child gets for a key that falls through to it:
-    /// the decoded key's classic bytes, or the host's bytes when nothing was
-    /// decoded.
+    /// Queue what the child gets for a key that falls through: the decoded key's
+    /// classic bytes, or the host's bytes when nothing was decoded.
     fn queue_for_child(&self, key: Option<&KeyEvent>, raw: &[u8], dispatch: &mut RawInputDispatch) {
         if let Some(bytes) = self.bytes_for_child(key, raw) {
             dispatch.queue(&bytes);
         }
     }
 
-    /// The bytes the focused child gets for a key that falls through to it, or
-    /// `None` when the classic encoding has no bytes for the key (logged, and
-    /// dropped: sending the host's bytes instead would type escape-code
-    /// garbage).
+    /// The bytes the child gets for a key that falls through, or `None` when the
+    /// classic encoding cannot express it (logged and dropped, not sent as garbage).
     fn bytes_for_child(&self, key: Option<&KeyEvent>, raw: &[u8]) -> Option<Vec<u8>> {
         let Some(key) = key else {
             return Some(raw.to_vec());
@@ -3893,10 +3622,8 @@ impl App {
             });
             return None;
         }
-        // The rest of the host's report family, dropped for the same reason the
-        // focus report above is: the child's queries are answered by dux's own
-        // emulator and never reach the host, so an answer on dux's stdin belongs
-        // to nobody here. Forwarded, it is typed at the child's prompt.
+        // The rest of the host's report family is dropped for the same reason as the
+        // focus report: dux's emulator answers the child, and forwarding would type here.
         if crate::raw_input::is_device_report(seq) {
             return None;
         }
@@ -3923,10 +3650,8 @@ impl App {
         }
     }
 
-    /// The batch's up-front verdict, which decides what its keys MEAN; each
-    /// write then asks again in its own critical section. A take-over landing
-    /// between two stdin batches therefore cuts a host paste mid-sequence, which
-    /// is what losing the pty mid-paste has always done.
+    /// The batch's up-front verdict on what its keys mean; each write asks again in
+    /// its own critical section, so a take-over cuts a host paste mid-sequence.
     fn raw_input_batch_may_write(&mut self, actions: &[RawSeqAction]) -> bool {
         let local = LocalScroll {
             has_scrollback: self
@@ -4204,9 +3929,8 @@ impl App {
         for (index, action) in actions.into_iter().enumerate() {
             match action {
                 RawSeqAction::Intercept(Action::OpenMacroBar, ..) => {
-                    // Stamp now, before `input_target` moves below: this arm can
-                    // leave the function without reaching the tail stamp, and
-                    // the id is resolved from `input_target`.
+                    // Stamp now: this arm can return without the tail stamp, and the
+                    // id is resolved from `input_target`, which moves below.
                     dispatch.flush_and_stamp(self);
                     if dispatch.is_scrolled_back {
                         continue;
@@ -4216,9 +3940,8 @@ impl App {
                     self.raw_input_parser.clear();
                     return end(false, index);
                 }
-                // Only reachable while the take-over card covers this pane (see
-                // the match above), which is the one state where this key means
-                // something other than "type into the child".
+                // Reachable only while the take-over card covers this pane (see the
+                // match above), where this key means something other than typing.
                 RawSeqAction::Intercept(Action::FocusAgent, ..) => {
                     dispatch.flush_and_stamp(self);
                     self.take_over_focused_pty();
@@ -4226,8 +3949,7 @@ impl App {
                     self.raw_input_parser.clear();
                     return end(false, index);
                 }
-                // Only reachable while another device drives the pty (see the
-                // match above); the prompt takes over input from here.
+                // Reachable only while another device drives the pty (see the match above).
                 RawSeqAction::Intercept(Action::OpenPalette, ..) => {
                     dispatch.flush_and_stamp(self);
                     self.open_command_palette();
@@ -4282,10 +4004,8 @@ impl App {
                     }
                 }
                 RawSeqAction::Intercept(_, _, raw, key) => {
-                    // Unknown intercepted action: it falls through to the
-                    // child like any forwarded key, batched for a single PTY
-                    // write. In scroll mode, all non-scroll input is suppressed
-                    // (the batch won't be flushed).
+                    // Unknown intercepted actions fall through to the child like a
+                    // forwarded key, batched for one write; in scroll mode the batch is not flushed.
                     self.queue_for_child(key.as_ref(), &raw, dispatch);
                 }
                 RawSeqAction::Forward(raw) => dispatch.queue(&raw),
@@ -4312,10 +4032,8 @@ impl App {
         self.terminal_input.give_back(&bytes);
     }
 
-    /// Process raw bytes that have already been read from stdin.
-    ///
-    /// `poll_and_forward_raw_input` reads the bytes and calls this; a test can
-    /// call it directly, without real stdin I/O.
+    /// Process raw bytes already read from stdin. `poll_and_forward_raw_input`
+    /// calls this; a test calls it directly without real stdin I/O.
     pub(crate) fn process_raw_input_bytes(&mut self, bytes: &[u8]) -> bool {
         #[cfg(test)]
         if RAW_BYTE_ASKS_TO_QUIT
@@ -4363,31 +4081,22 @@ impl App {
         false
     }
 
-    /// Record input that actually reached the focused PTY so the output it
-    /// provokes isn't mistaken for the PTY "working". Typing and pointer input
-    /// stamp DIFFERENT windows (see [`Engine::note_pty_input`] and
-    /// [`Engine::note_pty_pointer`]) because only one of them is the user
-    /// typing. Tab and terminal ids are disjoint and both key those maps.
-    ///
-    /// The accumulator is consumed, so this is safe to call more than once in a
-    /// drain, which the early-return paths in `process_raw_input_bytes` need.
-    /// They must stamp before they move `input_target`, since the id is resolved
-    /// from it.
+    /// Record input that reached the focused PTY so its output is not mistaken for
+    /// work; typing and pointer reports stamp different windows. The accumulator is
+    /// consumed, so early-return paths must stamp before they move `input_target`.
     fn stamp_forwarded_input(&mut self, forwarded: &mut ForwardedInput) {
         if !forwarded.any() {
             return;
         }
         let id = match self.input_target {
-            // Stamp the FOCUSED tab (where the bytes actually went), not the
-            // session/Main id, otherwise typing into an extra tab bumps the
-            // wrong tab's suppression window.
+            // Stamp the FOCUSED tab, where the bytes went, not the session/Main id,
+            // or an extra tab's suppression window is bumped.
             InputTarget::Agent => self
                 .selected_session()
                 .map(|s| s.id.clone())
                 .map(|session_id| self.focused_tab_id(&session_id)),
-            // A terminal keystroke stamps under the terminal id, exactly as
-            // an agent keystroke does, so its echo isn't read as the
-            // terminal "working".
+            // A terminal keystroke stamps under the terminal id, as an agent keystroke
+            // does, so its echo is not read as the terminal working.
             InputTarget::Terminal => self.active_terminal_id.clone(),
             _ => None,
         };
@@ -4402,23 +4111,9 @@ impl App {
         *forwarded = ForwardedInput::default();
     }
 
-    /// Clear (and suppress) the attention flag on the agent tab the user is
-    /// actively looking at: the Center pane has focus, it is showing that agent's
-    /// PTY (Agent mode, not a diff), an agent is selected, and the Center is not a
-    /// companion terminal. Called once per tick so continuous viewing keeps the
-    /// flag down. This is the TUI half of the "looking at an agent clears its
-    /// attention" rule (typing is handled separately via `note_pty_input`).
-    ///
-    /// The `CenterMode::Agent` guard matters: while the Center shows a diff the
-    /// agent's live terminal is off-screen, so viewing the diff must not count as
-    /// looking at the agent, or attention is suppressed for a prompt the user
-    /// cannot see.
-    ///
-    /// Viewing also counts only while the host terminal window is focused. While
-    /// it is unfocused nothing is stamped, so a new attention request can rise,
-    /// and `ui.attention_grace_seconds` after refocus still holds off so the user
-    /// can see which agents wanted them. Until the first focus report of the run
-    /// arrives the gate fails open, for terminals that never report focus.
+    /// Clear the attention flag on the agent the user is looking at: Center focused
+    /// on that agent's live PTY, not a diff, with the host window focused and the
+    /// attention grace elapsed. Called once per tick so viewing keeps it down.
     pub(crate) fn note_focused_agent_viewed(&mut self) {
         let grace = Duration::from_secs(self.engine.config.ui.attention_grace_seconds);
         if !self
@@ -4645,9 +4340,8 @@ impl App {
         };
     }
 
-    /// Which kill-list footer buttons the last frame actually drew: a button
-    /// clipped off a narrow dialog is published empty and is not a control.
-    /// Before the first frame nothing is known to be hidden.
+    /// Which kill-list footer buttons the last frame drew; a button clipped off a
+    /// narrow dialog is published empty. Before the first frame nothing is hidden.
     pub(crate) fn kill_running_footer_shown(
         &self,
     ) -> impl Fn(KillRunningFooterAction) -> bool + use<> {
@@ -4938,13 +4632,8 @@ impl App {
         self.refresh_path_editor_completions();
     }
 
-    /// THE ONE PLACE the browse purpose is consulted: a folder has been chosen,
-    /// and what happens to it depends on what the browser was opened for.
-    ///
-    /// Both ways of choosing a folder end here (the current-directory key and
-    /// the typed-path editor's confirm), because a second copy of this branch
-    /// is exactly how the typed path ended up adding a project in a browser
-    /// opened to run a standalone agent.
+    /// The one place the browse purpose is consulted when a folder is chosen: the
+    /// current-directory key and the typed-path confirm both end here.
     fn commit_browser_path(&mut self, path: String) {
         let Some(purpose) = (match &self.prompt {
             PromptState::BrowseProjects { purpose, .. } => Some(*purpose),
@@ -4980,13 +4669,9 @@ impl App {
         }
     }
 
-    /// The standalone picker's project chooser sits above the explorer. The
-    /// pane-focus keys move between the two, and so does moving down off the
-    /// chooser's last row or up off the explorer's first; a key either half
-    /// binds for itself stays that half's. While the chooser has the keys,
-    /// every other key is its own.
-    ///
-    /// True when the key was used here, so the explorer must not see it.
+    /// Route a key for the standalone picker's two halves. The pane-focus keys and
+    /// moving off the chooser's last row or the explorer's first move between them;
+    /// a key either half binds stays that half's. True when it was used here.
     fn route_standalone_chooser_key(&mut self, key: KeyEvent) -> bool {
         let Some(chooser_focused) = self.standalone_chooser_focus() else {
             return false;
@@ -5418,9 +5103,8 @@ impl App {
         match palette_action.or(dialog_action) {
             Some(Action::CloseOverlay) => {
                 self.prompt = PromptState::None;
-                // The picker's instruction goes with the picker, so this cancel
-                // message takes the line instead of queueing behind a sentence
-                // about a modal that is no longer open.
+                // The picker's instruction goes with the picker, so this cancel message
+                // takes the line instead of queueing behind a sentence about a closed modal.
                 self.clear_prompt_hint();
                 self.set_info(
                     "Left the Tailscale mode as it was; config.toml is untouched.".to_string(),
@@ -5711,11 +5395,8 @@ impl App {
             ModalKeyStep::Confirm | ModalKeyStep::ActivateFocus => match *focus {
                 DeleteAgentFocus::WorktreeCheckbox => {
                     *delete_worktree = !*delete_worktree;
-                    // Unticking the worktree takes the branch box away with it,
-                    // and focus must not be left on a control that is no longer
-                    // painted. Focus cannot BE the branch box here (this arm ran
-                    // because the worktree box had focus), so the worktree box
-                    // is where it stays.
+                    // Unticking the worktree takes the branch box away; focus stays on
+                    // the worktree box, which this arm ran from, never an unpainted control.
                 }
                 DeleteAgentFocus::BranchCheckbox => {
                     *delete_branch = Some(!offer.current_ticked(*delete_branch));
@@ -6245,11 +5926,9 @@ impl App {
         Some(false)
     }
 
-    /// The standalone-agent name field, and for a new folder its pet name box
-    /// and its button on to the folder browser: the close key abandons, the
-    /// confirm key creates from the field or the box or presses the button,
-    /// Space flips the box, the focus keys move between the controls, and
-    /// everything else typed into the field is typing.
+    /// The standalone-agent name field and, for a new folder, its pet-name box and
+    /// button on to the browser: close abandons, confirm creates or presses, Space
+    /// flips the box, and the focus keys move between controls.
     fn handle_name_standalone_agent_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::NameStandaloneAgent { focus, folder, .. } = &self.prompt else {
             return None;
@@ -6520,9 +6199,8 @@ impl App {
         self.dispatch_create_agent_request(request, message)
     }
 
-    /// A new agent's create once git has said whether its name is a branch
-    /// already: a taken name asks whether to attach to it, and anything else
-    /// creates the agent.
+    /// A new agent's create once git has said whether its name is a branch already:
+    /// a taken name asks whether to attach, anything else creates.
     fn continue_create_agent_after_preflight(
         &mut self,
         mut request: CreateAgentRequest,
@@ -6661,10 +6339,8 @@ impl App {
         Some(false)
     }
 
-    /// Run an edit on the clone form's focused text field (nothing happens
-    /// while the checkbox has focus). Typing in the address re-derives the
-    /// destination until the user has edited the destination themselves, and
-    /// any change to the destination counts as that edit.
+    /// Edit the clone form's focused text field (nothing while a checkbox has
+    /// focus). Typing the address re-derives the destination until the user edits it.
     fn edit_clone_field(&mut self, edit: impl FnOnce(&mut TextInput)) {
         let github_hosts = self.engine.clone_github_hosts();
         let PromptState::CloneProject {
@@ -6745,9 +6421,8 @@ impl App {
         }
     }
 
-    /// Flip the random-name box, filling the name field with a fresh pet name
-    /// when it turns on and clearing it again when it turns off, as the New
-    /// agent dialog's box does. Focus follows, so a click is visibly acted on.
+    /// Flip the random-name box, filling the name with a fresh pet name when it
+    /// turns on and clearing it only if unchanged; focus follows the click.
     fn toggle_clone_randomized_name(&mut self) {
         if let PromptState::CloneProject {
             agent_name,
@@ -6936,13 +6611,9 @@ impl App {
         Ok(false)
     }
 
-    /// Whether the macro editor's multiline body is engaged for typing.
-    ///
-    /// The engage step exists for exactly one reason: **Enter is content in a
-    /// multiline field and is also the confirm key in every modal.** Tab is NOT
-    /// content (dux cannot insert a tab character anywhere), so the mode is
-    /// deliberately not built around Tab. Mirrors
-    /// [`PromptState::ConfigureStartupCommand`]'s contract.
+    /// Whether the macro editor's multiline body is engaged for typing. The engage
+    /// step exists because Enter is both content in a multiline field and the confirm
+    /// key in every modal; Tab is not content, so the mode is not built around it.
     pub(super) fn macro_text_engaged(&self) -> bool {
         self.input_target == InputTarget::MacroText
     }
@@ -6959,11 +6630,8 @@ impl App {
         }
     }
 
-    /// The one handler behind all three provider pickers.
-    ///
-    /// A Picker's vertical keys move a SELECTION (a value), the close key
-    /// cancels and the confirm key picks. Only the last of those differs
-    /// between the three, and it differs by exactly one call.
+    /// The one handler behind all three provider pickers: vertical keys move a
+    /// selection, close cancels, and confirm picks, differing by one call.
     fn handle_provider_picker_key(&mut self, key: KeyEvent, which: ProviderPickerKind) -> bool {
         let action = self
             .bindings
@@ -7035,11 +6703,8 @@ impl App {
         };
 
         // ── List view: an ordinary Picker ─────────────────────────────────
-        //
-        // Every key is resolved through the bindings, exactly as the provider and
-        // theme pickers resolve theirs, so a rebind cannot leave the footer
-        // naming one key and the modal answering another. The modal's own scope
-        // is consulted first, then the shared picker vocabulary.
+        // Every key resolves through the bindings, as the provider and theme pickers
+        // do, so a rebind cannot leave the footer naming one key and the modal another.
         let action = self
             .bindings
             .lookup(&key, BindingScope::MacroList)
@@ -7123,13 +6788,9 @@ impl App {
         }
     }
 
-    /// The macro EDITOR's key handling: an ordinary modal with a focus model.
-    ///
-    /// Movement keys move focus and change nothing. Space acts on whatever has
-    /// focus (types a space in a text field, advances the selector, activates a
-    /// button). Escape cancels, except inside the engaged body, where it exits
-    /// edit mode and leaves the modal open, the same contract
-    /// `configure_startup_command_escape_exits_edit_mode_only` pins.
+    /// The macro editor's key handling: movement moves focus, Space acts on what has
+    /// focus, and Escape cancels except inside the engaged body, where it only leaves
+    /// edit mode; `configure_startup_command_escape_exits_edit_mode_only` pins that.
     fn handle_macro_editor_key(&mut self, key: KeyEvent, focus: MacroEditFocus) -> bool {
         // ── The engaged body owns every key but the exit binding ──────────
         if focus == MacroEditFocus::Text && self.macro_text_engaged() {
@@ -7153,11 +6814,8 @@ impl App {
             return false;
         }
 
-        // A focused text field owns the plain characters and the horizontal
-        // arrows, so those never reach the bindings and cannot be read as a
-        // movement key. `owns_keys` and not `is_text_field`: an unengaged body
-        // takes no keystrokes, so the movement keys keep working while focus is
-        // parked on it.
+        // A focused text field owns plain characters and horizontal arrows, so those
+        // never reach the bindings; an unengaged body owns nothing, so movement works.
         let owned_by_field = focus.owns_keys(if self.macro_text_engaged() {
             FieldEngagement::Engaged
         } else {
@@ -7183,20 +6841,16 @@ impl App {
                 return false;
             }
             Some(Action::ClearTextField) if focus == MacroEditFocus::Text => {
-                // "Empty the focused full-text field", which the body is whether
-                // or not it is engaged, so this arm sits outside the engaged
-                // branch.
+                // "Empty the focused full-text field" applies to the body whether or
+                // not it is engaged, so this arm sits outside the engaged branch.
                 if let Some(state) = self.macro_edit_state_mut() {
                     state.text_input.clear();
                 }
                 return false;
             }
             Some(Action::Confirm) => {
-                // Enter acts on the focused control. On the unengaged BODY that
-                // means ENGAGE, not save: Enter is content once the body is
-                // engaged, so it cannot also mean submit, and the Save button
-                // is what carries that meaning instead. From the single-line
-                // name field, from the selector, and from Save it submits.
+                // Enter on the unengaged body engages it: once engaged Enter is
+                // content, so Save carries submit. From the name field, selector, or Save it submits.
                 match focus {
                     MacroEditFocus::Cancel => self.cancel_macro_edit(),
                     MacroEditFocus::Text => self.engage_macro_text(),
@@ -7221,10 +6875,8 @@ impl App {
                 }
             }
             MacroEditFocus::Text => {
-                // Unengaged body: engaging is an explicit act, never a side
-                // effect of typing. The vim-style affordance is not hardcoded,
-                // `EngageCommitInput` already defaults to `i`, so resolving it
-                // through the bindings gives the vim key and honours a rebind.
+                // Engaging is an explicit act, never a side effect of typing; resolving
+                // `EngageCommitInput` through the bindings gives the default `i` and honours a rebind.
                 if matches!(
                     self.bindings.lookup(&key, BindingScope::Files),
                     Some(Action::EngageCommitInput)
@@ -7237,13 +6889,9 @@ impl App {
         false
     }
 
-    /// The three `Configure*` modals' key handling: an ordinary modal with a
-    /// focus model over one full-text field and a Cancel/Save pair.
-    ///
-    /// The same shape as [`App::handle_macro_editor_key`]: an engaged full-text
-    /// field owns every key but the exit binding, movement keys move focus and
-    /// change nothing, Space acts on whatever has focus, and Escape abandons or,
-    /// inside the engaged field, only leaves edit mode.
+    /// The three `Configure*` modals' key handling: an engaged field owns every key
+    /// but the exit binding, movement moves focus, Space acts on focus, and Escape
+    /// abandons or, inside the engaged field, only leaves edit mode.
     fn handle_configure_modal_key(
         &mut self,
         key: KeyEvent,
@@ -7255,9 +6903,8 @@ impl App {
             return Ok(false);
         }
 
-        // "Empty the focused full-text field": the body has to have focus.
-        // Answering from every stop would read as a modal-wide clear and
-        // disagree with both the help text and the macro editor.
+        // "Empty the focused full-text field" applies only when the body has focus;
+        // answering from every stop would read as a modal-wide clear.
         if focus == ConfigureFieldFocus::Input
             && matches!(
                 self.bindings.lookup(&key, BindingScope::Dialog),
@@ -7270,10 +6917,8 @@ impl App {
             return Ok(false);
         }
 
-        // An UNENGAGED full-text field takes no keystrokes, so it owns none:
-        // the movement keys and plain characters are the modal's while the
-        // field is not engaged. (A single-line field would own them, which is
-        // why the macro editor's name field is gated the other way.)
+        // An unengaged full-text field takes no keystrokes, so movement keys and
+        // plain characters are the modal's while it is unengaged.
         let action = self
             .bindings
             .lookup(&key, BindingScope::Palette)
@@ -7293,10 +6938,8 @@ impl App {
                 return Ok(false);
             }
             Some(Action::Confirm) => {
-                // The confirm key acts on the focused control. On the body that
-                // means ENGAGE, not save: Enter is content once the field is
-                // engaged, so it cannot also mean submit, and the Save button
-                // is what carries that meaning instead.
+                // Confirm on the body engages it: once engaged Enter is content, so
+                // Save carries submit; on Cancel and Save it acts directly.
                 match focus {
                     ConfigureFieldFocus::Input => self.engage_configure_field(),
                     ConfigureFieldFocus::Cancel => self.cancel_configure_modal(),
@@ -7311,10 +6954,8 @@ impl App {
             ConfigureFieldFocus::Cancel if is_space => self.cancel_configure_modal(),
             ConfigureFieldFocus::Save if is_space => self.apply_configure_modal()?,
             ConfigureFieldFocus::Input => {
-                // The vim-style engage affordance. It is not hardcoded here:
-                // `EngageCommitInput` already defaults to `i`, so resolving it
-                // through the bindings gives the vim key out of the box and
-                // still honours a rebind.
+                // Resolve the vim-style engage binding rather than hardcoding it:
+                // `EngageCommitInput` defaults to `i`, so this gives the vim key.
                 if matches!(
                     self.bindings.lookup(&key, BindingScope::Files),
                     Some(Action::EngageCommitInput)
@@ -7336,9 +6977,8 @@ impl App {
         }
     }
 
-    /// Move focus between the configure modal's controls. Leaving the field
-    /// always drops edit mode, so focus can never sit on a button while the
-    /// field still swallows keystrokes.
+    /// Move focus between the configure controls; leaving the field drops edit mode,
+    /// so a button never sits focused behind a swallowing field.
     fn focus_next_configure_control(&mut self, direction: FocusStep) {
         self.input_target = InputTarget::None;
         if let Some(focus) = configure_focus(&self.prompt) {
@@ -7384,10 +7024,8 @@ impl App {
         }
     }
 
-    /// Move focus between the macro editor's controls.
-    ///
-    /// Leaving the body always drops edit mode, so focus can never sit on a
-    /// different control while the body still swallows keystrokes.
+    /// Move focus between the macro editor's controls; leaving the body drops edit
+    /// mode, so no other control sits focused behind a swallowing body.
     pub(super) fn focus_next_macro_edit_control(&mut self, direction: FocusStep) {
         self.input_target = InputTarget::None;
         if let Some(state) = self.macro_edit_state_mut() {
@@ -7425,10 +7063,8 @@ impl App {
         }
     }
 
-    /// Write the edited macro to config and return to the macro list.
-    ///
-    /// Refuses (and says why, keeping the modal open) on an empty name, an
-    /// empty body, or a name already taken by a different macro.
+    /// Write the edited macro to config and return to the list; refuses, saying why,
+    /// on an empty name or body or a name another macro already uses.
     pub(super) fn save_macro_edit(&mut self) {
         let Some(state) = self.macro_edit_state_mut() else {
             return;
@@ -8555,10 +8191,8 @@ impl App {
             return Some(DraggedDivider::Dock);
         }
 
-        // Horizontal dividers inside the right pane. The inner content rects
-        // exclude the surrounding block borders, so each hit zone extends one row
-        // outward to cover its block's border, making the target at least three
-        // rows tall without overlapping the content.
+        // Horizontal dividers inside the right pane: each hit zone extends a row
+        // outward to cover its block's border, so it is at least three rows tall.
 
         // Between Unstaged and Staged.
         if let (Some(unstaged), Some(staged)) = (
@@ -8566,8 +8200,6 @@ impl App {
             self.mouse_layout.staged_list,
         ) {
             let right = self.mouse_layout.right;
-            // The content rects don't include their enclosing block borders.
-            // Extend one row past each content edge to cover the border row.
             let hit_top = unstaged.y + unstaged.height; // first row after unstaged content (border)
             let hit_bottom = staged.y.saturating_sub(1); // last row before staged content (border)
             if row >= hit_top
@@ -8636,13 +8268,9 @@ impl App {
         false
     }
 
-    /// The command the palette's cursor is actually ON, which is the row the
-    /// renderer highlights.
-    ///
-    /// `selected` is stored state and the match list is recomputed on every read,
-    /// so availability can shrink the list out from under it. The renderer clamps
-    /// the highlight, so resolving the raw index instead would run a different
-    /// command than the one the user can see selected.
+    /// The command the palette cursor is on: `selected` is stored state and the list
+    /// is recomputed on every read, so availability can shrink it. The renderer
+    /// clamps the highlight, so the clamped index is resolved, not the raw one.
     fn palette_command_at(
         &self,
         input: &str,
