@@ -6,28 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::engine::test_support::{
-    git, repo, sample_project, sample_session, sample_standalone_session, test_engine,
+    agent_worktree, git, repo, sample_project, sample_session, sample_standalone_session, test_engine,
 };
 use crate::engine::{BeginDeleteSessionOutcome, Engine};
 use crate::ids::TabId;
 use crate::process_sessions::{ProcessSession, UNOWNED_PTYS};
 use crate::pty::PtyClient;
 use crate::worktree_manager::{RemovalAdmission, RemovalOutcome};
-
-fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
-    let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
-    let mut session = sample_session(&format!("s-{name}"), "p1", name);
-    if let Some(managed) = session.workspace.as_managed_mut() {
-        managed.worktree_path = worktree.to_string_lossy().into_owned();
-    }
-    engine.sessions.push(session);
-    worktree
-}
 
 /// What a closed terminal (or an exited CLI) leaves behind: a session leader
 /// started with `setsid` in `cwd` that put a job in the background and

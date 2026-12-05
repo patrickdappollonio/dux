@@ -1,10 +1,10 @@
 //! Discarding a deleted tracked file keeps a standalone agent's folder or a
 //! project's repository standing in its place.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::engine::test_support::{git, sample_project, sample_session, test_engine};
-use crate::engine::{Command, Engine};
+use crate::engine::test_support::{agent_worktree, git, sample_project, test_engine};
+use crate::engine::Command;
 
 /// A repository whose HEAD tracks `f.txt` and a plain FILE called `notes`.
 fn init_repo(repo: &Path) {
@@ -16,21 +16,6 @@ fn init_repo(repo: &Path) {
     std::fs::write(repo.join("notes"), "a tracked file\n").unwrap();
     git(repo, &["add", "."]);
     git(repo, &["commit", "-m", "init"]);
-}
-
-fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
-    let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
-    let mut session = sample_session(&format!("s-{name}"), "p1", name);
-    if let Some(managed) = session.workspace.as_managed_mut() {
-        managed.worktree_path = worktree.to_string_lossy().into_owned();
-    }
-    engine.sessions.push(session);
-    worktree
 }
 
 /// The tracked file `notes` has been replaced in the working tree by a folder

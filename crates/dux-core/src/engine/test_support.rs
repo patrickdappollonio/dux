@@ -216,6 +216,28 @@ pub(crate) fn repo(root: &Path) -> PathBuf {
     repo
 }
 
+/// One dux-made worktree `name` under project `p1`'s worktrees folder, holding
+/// an agent `s-<name>` pushed onto `engine`.
+pub(crate) fn agent_worktree(
+    engine: &mut Engine,
+    root: &Path,
+    repo: &Path,
+    name: &str,
+) -> PathBuf {
+    let worktree = root.join("worktrees").join("p1-name").join(name);
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        repo,
+        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
+    );
+    let mut session = sample_session(&format!("s-{name}"), "p1", name);
+    if let Some(managed) = session.workspace.as_managed_mut() {
+        managed.worktree_path = worktree.to_string_lossy().into_owned();
+    }
+    engine.sessions.push(session);
+    worktree
+}
+
 /// A Support-tab record (`agent_tabs` entry) owned by `session_id`.
 pub(crate) fn sample_tab(id: &str, session_id: &str, provider: &str, sort_order: i64) -> AgentTab {
     AgentTab {

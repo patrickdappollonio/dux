@@ -1,26 +1,10 @@
 //! A project terminal standing in a worktree keeps it, and the messages that
 //! name what stands there.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::engine::Engine;
-use crate::engine::test_support::{git, repo, sample_project, sample_session, test_engine};
-
-fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
-    let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
-    let mut session = sample_session(&format!("s-{name}"), "p1", name);
-    if let Some(managed) = session.workspace.as_managed_mut() {
-        managed.worktree_path = worktree.to_string_lossy().into_owned();
-    }
-    engine.sessions.push(session);
-    worktree
-}
+use crate::engine::test_support::{agent_worktree, repo, sample_project, test_engine};
 
 fn cwd_of(pid: u32) -> Option<PathBuf> {
     crate::file_drop::process_cwds(&[pid]).found.remove(&pid)
