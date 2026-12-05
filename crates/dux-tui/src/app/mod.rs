@@ -6912,18 +6912,8 @@ impl App {
         }
     }
 
-    /// SIGTERM every running agent/terminal PTY and wait up to the configured
-    /// `shutdown_timeout_seconds` for them to exit, the TUI analogue of the
-    /// server's shutdown path. Runs after the terminal is restored, so the user
-    /// is back at their shell while the wind-down happens. Echoes the same start
-    /// and result lines `shutdown_ptys` logs to `dux.log`, but only when there is
-    /// something to wait for: an agent-less quit stays silent.
-    ///
-    /// A second SIGINT/SIGTERM during the wait cuts it short: the run loop, the
-    /// only thing that polled `shutdown_flag`, has already exited, so the flag is
-    /// cleared and handed to `shutdown_ptys_interruptible` as an abort. Without
-    /// this a child that ignores SIGTERM traps the operator for the full grace
-    /// period with only `kill -9` as an out.
+    /// SIGTERM every running agent and terminal PTY and wait up to `shutdown_timeout_seconds`,
+    /// after the terminal is restored; a second SIGINT/SIGTERM cuts the wait short.
     fn shutdown_agents_gracefully(&mut self) {
         // A clone runs in a session of its own; quitting must stop it even
         // with no agent to wait for.
@@ -6967,16 +6957,13 @@ impl App {
             self.engine.sessions.len()
         ));
         // The Detached/Exited-by-worktree-existence rule is core-owned
-        // (`Engine::normalize_restored_sessions`, the same normalizer the web
-        // bootstrap calls) so the two surfaces cannot drift; the TUI only adds
-        // its startup auto-reopen dispatch on top.
+        // (`Engine::normalize_restored_sessions`, shared with the web bootstrap); this adds reopen.
         self.engine.normalize_restored_sessions();
         self.auto_reopen_eligible_sessions();
     }
 
-    /// Dispatch the startup auto-reopen launches. The ELIGIBILITY rule is
-    /// core-owned (`Engine::auto_reopen_candidates`, shared with the web
-    /// server's startup pass); only the TUI-side launch dispatch lives here.
+    /// Dispatch the startup auto-reopen launches; the eligibility rule is core-owned
+    /// (`Engine::auto_reopen_candidates`, shared with the web server's startup pass).
     fn auto_reopen_eligible_sessions(&mut self) {
         for session in self.engine.auto_reopen_candidates() {
             let request = self.agent_launch_request(
@@ -6991,26 +6978,13 @@ impl App {
     /// Populate the in-memory PR status map from the database so the UI shows
     /// PR state immediately on startup, before the first background poll.
     fn seed_pull_requests_from_db(&mut self) {
-        // The seed (including the shared "OPEN"/"MERGED"/"CLOSED" decode) is the
-        // core-owned `Engine::seed_pull_requests_from_store`, shared with the web
-        // server bootstrap so both surfaces show persisted PR badges on startup.
+        // The seed, including the shared "OPEN"/"MERGED"/"CLOSED" decode, is the core-owned
+        // `Engine::seed_pull_requests_from_store`, shared with the web bootstrap.
         self.engine.seed_pull_requests_from_store();
     }
 
-    /// Close the help overlay if it is open, reporting whether it was.
-    ///
-    /// The one place help is closed, reached by the close-overlay key through
-    /// [`App::close_top_overlay`] and by an outside click from the help branch
-    /// of `handle_mouse`. Help is not a [`PromptState`] variant, so it cannot
-    /// ride the click-outside engine's [`App::cancel_prompt`] ladder (see
-    /// [`super::overlay_dismiss`]) and needs its own shared close instead.
-    ///
-    /// Dropping `help_scroll` is what closes it, and that also discards the
-    /// scroll offset: help always reopens at the top, by either route.
-    ///
-    /// It says nothing on the status line, by either route: a full-screen
-    /// overlay leaving is the big and unmistakable change a confirmation is not
-    /// owed for.
+    /// Close the help overlay if it is open, reporting whether it was. It is not a
+    /// [`PromptState`] variant, so this is its one close path, and it always reopens at the top.
     pub(crate) fn close_help_overlay(&mut self) -> bool {
         if self.help_scroll.is_none() {
             return false;
@@ -7023,20 +6997,16 @@ impl App {
         // Whatever layer this closes, an instruction describing an open modal is
         // no longer describing anything on screen.
         self.clear_prompt_hint();
-        // The agent-list filter is the top-most dismissible layer on the Left pane.
-        // Esc clears the query and restores the full list without activating a row,
-        // routed here so filter dismissal stays uniform with prompt dismissal.
+        // The agent-list filter is the top-most dismissible layer on the Left pane; Esc clears the
+        // query and restores the full list without activating a row.
         if self.agent_filter.is_some() {
             self.close_agent_filter();
             self.set_info("Cleared the agent filter. Showing every agent again.");
             return true;
         }
         if matches!(self.fullscreen_overlay, FullscreenOverlay::Terminal) {
-            // Snap to the live edge while the surface still resolves the
-            // terminal client. Scrolling back moves the display offset and
-            // nothing else, and the terminal library holds that view still as
-            // new lines arrive, so an offset left behind would bring the pane
-            // back parked in history while the child prints below it.
+            // Snap to the live edge while the surface still resolves the terminal client; an offset
+            // left behind would bring the pane back parked in history while the child prints below it.
             self.reset_pty_scrollback();
             // Back to the center pane with focus kept on the terminal, the way
             // leaving the agent's fullscreen keeps it on the agent.
@@ -7050,12 +7020,8 @@ impl App {
         }
         if matches!(self.fullscreen_overlay, FullscreenOverlay::StartupLog) {
             self.fullscreen_overlay = FullscreenOverlay::None;
-            // A promoted viewer carries a return ticket to the picker it came
-            // from (see `StartupLogViewer::return_to`). Leaving the viewer
-            // hands the run list back exactly as it was left, so reading a
-            // second run is one keypress rather than reopening the browser and
-            // finding your place again. A viewer with no ticket closes
-            // outright, because there is no picker behind it.
+            // A promoted viewer carries a return ticket to the picker it came from, so leaving it
+            // hands the run list back as it was left; with no ticket it closes outright.
             let returned = self
                 .startup_log_viewer
                 .take()
@@ -7066,27 +7032,21 @@ impl App {
                 self.prompt = PromptState::StartupCommandLogs(*prompt);
                 self.set_info("Closed the startup command log. Back in the run list.");
             }
-            // The outright close says nothing: a full view leaving the screen is
-            // the big and unmistakable change. Returning to the run list still
-            // does, because that lands somewhere the viewer did not come from.
+            // The outright close says nothing; returning to the run list does, because that lands
+            // somewhere the viewer did not come from.
             return true;
         }
-        // The NON-interactive agent fullscreen (e.g. the dormant-tab relaunch
-        // screen left up after a tab's CLI exited) dismisses like any other
-        // overlay. Interactive mode never reaches this path: its keys go
-        // through the raw-input passthrough, which has its own exit handling.
+        // The NON-interactive agent fullscreen dismisses like any other overlay; interactive mode
+        // never reaches here, since its keys go through the raw-input passthrough.
         if matches!(self.fullscreen_overlay, FullscreenOverlay::Agent) {
-            // Same live-edge snap as `exit_interactive_mode`: the minimized
-            // pane must never come back parked in history, showing content the
-            // child has already printed past.
+            // Same live-edge snap as `exit_interactive_mode`: the minimized pane must never come
+            // back parked in history, showing content the child has already printed past.
             self.reset_pty_scrollback();
             self.fullscreen_overlay = FullscreenOverlay::None;
             self.input_target = InputTarget::None;
             let key = self.bindings.label_for(Action::ToggleFullscreen);
-            // Say what the minimized pane DOES now: with a live surface it is
-            // typeable (checked after the reset above, which is what makes it
-            // so), while a dormant tab's relaunch screen has nothing to type
-            // into, so promising typing there would be a lie.
+            // Say what the minimized pane does now: a live surface is typeable (the reset above is
+            // what makes it so), while a dormant tab's relaunch screen has nothing to type into.
             if self.center_typeable() {
                 self.set_info(format!(
                     "Minimized the agent pane. Typing still reaches the agent; press {key} for fullscreen."
@@ -7098,10 +7058,8 @@ impl App {
             }
             return true;
         }
-        // The first-load screens dismiss like any other prompt, EXCEPT that
-        // dismissal is also what records the running version as seen (the core
-        // gate's timing contract), so they cannot take the generic path that just
-        // blanks `prompt`.
+        // The first-load screens dismiss like any other prompt, except that dismissal also records
+        // the running version as seen, so they cannot take the generic path that blanks `prompt`.
         if matches!(self.prompt, PromptState::FirstLoad(_)) {
             self.dismiss_first_load_prompt();
             let palette_key = self.bindings.label_for(Action::OpenPalette);
@@ -7131,11 +7089,8 @@ impl App {
         false
     }
 
-    /// Closes the diff overlay if one is open, leaving other state (focus,
-    /// input target, status line) untouched. Called when the left-pane
-    /// selection moves to a different item so the middle pane falls back
-    /// to the newly-selected agent's terminal. Silent by design: the user
-    /// moved a cursor, they did not dismiss a dialog.
+    /// Closes the diff overlay if one is open, leaving focus, input target and the status line
+    /// untouched; the middle pane falls back to the newly-selected agent's terminal.
     pub(crate) fn close_diff_view(&mut self) {
         if matches!(self.center_mode, CenterMode::Diff { .. }) {
             self.center_mode = CenterMode::Agent;
@@ -7144,29 +7099,21 @@ impl App {
     }
 
     /// Returns the current arc spinner frame index based on wall-clock time
-    /// (`SPINNER_FRAME_MS` per frame). Unlike `tick_count`, this stays
-    /// constant-speed regardless of event loop frequency.
+    /// (`SPINNER_FRAME_MS` per frame), constant-speed regardless of event-loop frequency.
     pub(crate) fn spinner_frame_index(&self) -> usize {
         u128_to_usize_wrapping(
             self.start_time.elapsed().as_millis() / crate::theme::SPINNER_FRAME_MS,
         ) % crate::theme::SPINNER_FRAMES.len()
     }
 
-    /// Whether the sidebar attention glyph is visible at this point of its
-    /// blink cycle. Wall-clock based (like the spinner) so the blink cadence
-    /// stays constant regardless of event-loop frequency.
+    /// Whether the sidebar attention glyph is visible at this point of its blink cycle; wall-clock
+    /// based, like the spinner, so the cadence stays constant regardless of event-loop frequency.
     pub(crate) fn attention_blink_on(&self) -> bool {
         attention_blink_phase(self.start_time.elapsed().as_millis())
     }
 
-    /// Whether anything on screen currently has a live animation: a working
-    /// agent or terminal (the spinner and the pulsing state word), an attention blink, or the
-    /// one-shot modal refusal cue. The run loop polls faster while this is true
-    /// so those animations render smoothly, and falls back to the lazy cadence
-    /// when everything is quiet.
-    ///
-    /// The refusal cue is time-bounded, so it stops answering `true` on its own
-    /// and the loop goes lazy again the moment the cue is over.
+    /// Whether anything on screen has a live animation (a working agent or terminal, an attention
+    /// blink, or the modal refusal cue), so the run loop polls fast; the cue ends on its own.
     pub(crate) fn any_row_animating(&self) -> bool {
         if self.refusal_blink_running() {
             return true;
@@ -7177,9 +7124,8 @@ impl App {
                 && (self.engine.session_is_streaming(&s.id)
                     || (attention_on && self.engine.session_needs_attention(&s.id)))
         });
-        // `terminal_is_working`, not `is_agent_streaming`: a terminal running a
-        // quiet foreground app is "Running" (its spinner and state word
-        // animate) even with no output streaming.
+        // `terminal_is_working`, not `is_agent_streaming`: a terminal running a quiet foreground
+        // app is "Running" even with no output streaming.
         let terminals = self
             .engine
             .companion_terminals
@@ -7188,10 +7134,8 @@ impl App {
         agents || terminals
     }
 
-    /// The key `handle_key` sees for a key crossterm decoded, or `None` when it
-    /// is dropped. The input debugger gets every key as it came, kind and all;
-    /// everywhere else gets the key dux acts on
-    /// ([`crate::key_encode::acted_on_key`]).
+    /// The key `handle_key` sees for a crossterm key, or `None` when it is dropped; the input
+    /// debugger gets the raw key, everywhere else gets [`crate::key_encode::acted_on_key`].
     fn structured_key(
         &self,
         key: crossterm::event::KeyEvent,
@@ -7202,13 +7146,8 @@ impl App {
         crate::key_encode::acted_on_key(key, self.extended_keys)
     }
 
-    /// Route one crossterm event to its handler. Returns whether the app should
-    /// exit.
-    ///
-    /// The run loop routes every event through here, so the events that are NOT
-    /// keys or mouse presses (a host resize, a focus change) are reachable from
-    /// a test: each of them retires state a test can then assert on, and a
-    /// retirement that only exists inside a loop body is one nobody can prove.
+    /// Route one crossterm event to its handler, returning whether the app should exit. Every
+    /// event, keys and mouse presses included, is reachable from a test here.
     pub(crate) fn handle_terminal_event(&mut self, event: Event) -> bool {
         // Every input event is a redraw source; none of the handlers below has
         // to remember it.
@@ -7254,9 +7193,8 @@ impl App {
         // The grid the press was aimed at has reflowed, and so has the cell
         // that carried its link.
         self.retire_pending_link_click();
-        // The sidebar has reflowed too: the row the drag was aimed at is no
-        // longer under the pointer, so the gesture is retired rather than
-        // dropped somewhere the user did not choose.
+        // The sidebar reflowed too, so the drag is retired rather than dropped somewhere the user
+        // did not choose.
         self.row_drag = None;
         self.tab_drag = None;
     }
@@ -7266,16 +7204,8 @@ impl App {
             .set(Instant::now(), None, StatusTone::Info, message);
     }
 
-    /// Put a HINT on the status line: a sentence describing the state a toggle
-    /// has just put the interface into, or how to drive what is now on screen.
-    ///
-    /// Deliberately keyed, and all of them under one key. A hint is not news: it
-    /// is an answer to "what is the interface doing right now", and there is only
-    /// ever one current answer. Unkeyed, three chrome toggles in a row would
-    /// queue three descriptions of a state that only the last of them still
-    /// describes, and the user would read two wrong ones first. On one key the
-    /// newer hint replaces the older in place, keeping the position it already
-    /// holds on the line.
+    /// Put a UI hint on the status line, keyed under one key so a newer hint replaces the older in
+    /// place rather than queueing behind it.
     pub(crate) fn set_ui_hint(&mut self, message: impl Into<String>) {
         self.status.set(
             Instant::now(),
@@ -7285,11 +7215,8 @@ impl App {
         );
     }
 
-    /// Take down the message the user was looking at when they opened the
-    /// palette, and the palette's own hint with it, so the next one waiting, if
-    /// any, gets its turn. Nothing that arrived after the palette opened goes:
-    /// nobody has read it yet. A spinner goes from the line while its operation
-    /// keeps running, and the operation's outcome still shows when it lands.
+    /// Clear the message the user was looking at when they opened the palette, and the palette's
+    /// own hint with it; anything that arrived since stays, because nobody has read it yet.
     pub(crate) fn clear_status_line(&mut self) {
         let target = match std::mem::take(&mut self.palette_opened_over) {
             PaletteOpenedOver::Status(shown) => Some(shown),
@@ -7320,12 +7247,8 @@ impl App {
         );
     }
 
-    /// Put the instruction for the modal that is now open on the status line.
-    ///
-    /// Keyed for the same reason a chrome hint is, and cleared rather than left
-    /// to expire: this sentence is about the prompt in front of you, so once the
-    /// prompt is gone it is describing something that is not on screen, and a
-    /// line still holding it is a line the prompt's own outcome is queued behind.
+    /// Put the open modal's instruction on the status line, keyed like a chrome hint and cleared
+    /// rather than left to expire once the prompt is gone.
     pub(crate) fn set_prompt_hint(&mut self, message: impl Into<String>) {
         self.status.set(
             Instant::now(),
@@ -7335,21 +7258,14 @@ impl App {
         );
     }
 
-    /// Retire the open modal's instruction. Called from every close, confirm and
-    /// cancel alike, and from the run loop's maintenance pass as the backstop for
-    /// any close path that forgets.
+    /// Retire the open modal's instruction; every close, confirm and cancel calls this, and the
+    /// run loop's maintenance pass is the backstop for any close path that forgets.
     pub(crate) fn clear_prompt_hint(&mut self) {
         self.status.clear(PROMPT_HINT_KEY, None);
     }
 
-    /// Open one address in the user's browser, off the interface thread.
-    ///
-    /// The launcher is another process and may take a moment (or a lock, or a
-    /// D-Bus round trip) to answer, so it never runs on the run loop: this is a
-    /// keyed busy that the worker's outcome replaces with `success` or with a
-    /// failure that names the address, so a user whose launcher is missing can
-    /// still copy it. Every caller in the TUI goes through here, so the seam
-    /// stays the one place a test can watch.
+    /// Open one address in the user's browser, off the interface thread. The launcher is another
+    /// process and may take a moment, so this is a keyed busy the worker's outcome replaces.
     pub(crate) fn open_url_in_browser(
         &mut self,
         url: impl Into<String>,
@@ -7373,10 +7289,8 @@ impl App {
         self.apply_reaction(reaction);
     }
 
-    /// Set an anonymous (unkeyed) `Busy` status. Every production busy now rides a
-    /// keyed [`dux_core::engine::HandlerStatusOp`] (or the engine's own keyed
-    /// status), so this remains only as a test helper that simulates an unrelated
-    /// busy already on screen.
+    /// Set an anonymous (unkeyed) `Busy` status; production busy states ride a keyed status op,
+    /// so this remains only as a test helper that simulates an unrelated busy on screen.
     #[cfg(test)]
     pub(crate) fn set_busy(&mut self, message: impl Into<String>) {
         self.status
@@ -7388,13 +7302,8 @@ impl App {
             .set(Instant::now(), None, StatusTone::Warning, message);
     }
 
-    /// Set a warning that outlives the ordinary warning window because the
-    /// condition it reports is still true: it stays until the user's next
-    /// action writes over the anonymous slot, not until a timer.
-    ///
-    /// Returns the generation it wrote, so a producer that must retire its own
-    /// message later can tell it apart from whatever else has since taken the
-    /// slot.
+    /// Set a warning that outlives the warning window while its condition stays true. Returns the
+    /// generation it wrote, so the producer can retire its own message later.
     pub(crate) fn set_pinned_warning(
         &mut self,
         message: impl Into<String>,
@@ -7406,9 +7315,8 @@ impl App {
         generation
     }
 
-    /// Put `text` on the status line in `tone`, keeping the names it was built
-    /// with as names, where [`Self::set_info`] and [`Self::set_error`] keep
-    /// only the words.
+    /// Put `text` on the status line in `tone`, keeping the names it was built with as names,
+    /// where [`Self::set_info`] and [`Self::set_error`] keep only the words.
     pub(crate) fn set_status_text(
         &mut self,
         tone: StatusTone,
@@ -7454,33 +7362,15 @@ impl App {
                 Some(self.set_pinned_warning(format!("Project path not found: {path}")));
             return;
         }
-        // Clear only the warning this helper wrote. It runs on every selection
-        // move, and a tone check ("the line holds a warning") also matches the
-        // pinned restart and theme warnings. The generation names the exact
-        // message and the controller removes it wherever it sits, where clearing
-        // "the newest unkeyed message" would take another producer's standing
-        // warning with it.
+        // Clear only the warning this helper wrote: a tone check would also match the pinned
+        // restart and theme warnings, and take another producer's standing warning with it.
         if let Some(generation) = self.missing_project_warning_gen.take() {
             self.status.clear_anonymous_generation(generation);
         }
     }
 
-    /// Whether the minimized center pane currently types into the focused
-    /// surface's PTY: focus is on the Center pane, nothing modal or fullscreen
-    /// is in the way, the pane is showing the agent surface (not a diff), and
-    /// that surface has a live PTY behind it.
-    ///
-    /// Derived, deliberately not new state: focus loss, a prompt opening, a tab
-    /// switch and an agent exit all end typeability for free, with nothing to
-    /// desync. Fullscreen interactive mode is a separate regime (raw stdin
-    /// passthrough keyed on `input_target`) and is excluded here by the overlay
-    /// and `input_target` checks. The liveness question goes through
-    /// [`Self::selected_terminal_surface_client`], so a companion terminal is
-    /// answered exactly like the agent surface.
-    ///
-    /// Scroll state is deliberately NOT part of this predicate: callers that
-    /// must suppress typing while scrolled back combine it with
-    /// [`Self::scroll_mode_active`].
+    /// Whether the minimized center pane types into the focused surface's PTY: Center focused,
+    /// nothing modal or fullscreen, the agent surface showing and live. Scroll state is separate.
     pub(crate) fn center_typeable(&self) -> bool {
         self.focus == FocusPane::Center
             && matches!(self.fullscreen_overlay, FullscreenOverlay::None)
@@ -7513,25 +7403,15 @@ impl App {
     fn is_palette_action_available(&self, action: Action) -> bool {
         match action {
             Action::OpenCurrentPullRequest => self.current_pr_info().is_some(),
-            // Gated on the integration being on and NOT on the current status:
-            // the re-check is the way back from an unusable `gh`, and with the
-            // integration off no pull request shows for the toggle to hide.
+            // Gated on the integration being on, not on the current status: the re-check is the way
+            // back from an unusable `gh`, and with the integration off nothing shows to hide.
             Action::RecheckGithub | Action::ToggleHideFinishedPrs => {
                 self.engine.github_integration_enabled
             }
             // The PR flows require GitHub integration plus an authenticated gh.
             Action::NewAgentFromPr => self.github_pr_agent_command_available(),
-            // Attach is additionally hidden while one is already resolving for
-            // the selected agent: the engine refuses a second attach, and an
-            // offered command that can only refuse is a worse answer than an
-            // absent one.
-            // Offered for an agent with a branch while the integration is on
-            // (off, memory holds no pull requests and nothing shows them).
-            // Not gated on `gh`: hiding, detaching and ordering touch no
-            // network, and a pull request must never outlive the ability to
-            // remove it; the modal's attach key says what it needs. Hidden
-            // while an attach resolves for the agent, because the engine
-            // refuses every change to its pull requests until it lands.
+            // Offered for an agent with a branch while the integration is on and no attach is
+            // resolving; not gated on `gh`, since hide, detach and ordering touch no network.
             Action::PullRequests => {
                 self.engine.github_integration_enabled
                     && !self.pr_attach_pending_on_selection()
@@ -7539,16 +7419,13 @@ impl App {
                         .selected_session()
                         .is_some_and(|s| s.workspace.as_managed().is_some())
             }
-            // Offered only in the one state it exists for, and hidden rather
-            // than disabled: a command that exists only while something is
-            // broken would otherwise sit in the palette promising a repair
-            // nothing needs.
+            // Offered only in the one state it exists for, and hidden rather than disabled: the
+            // repair would otherwise sit in the palette promising nothing needs it.
             Action::RecreateWorkingCopy => self
                 .selected_session()
                 .is_some_and(|s| self.engine.recreate_working_copy_inputs(&s.id).is_some()),
-            // The terminal-move commands are offered only when a terminal exists;
-            // the agent-move commands are always offered (they fall through to
-            // `true` and guard at invoke, like the rest of the palette).
+            // The terminal-move commands are offered only while a terminal exists; the agent-move
+            // commands are always offered and guard at invoke.
             Action::MoveTerminalUp
             | Action::MoveTerminalDown
             | Action::MoveTerminalTop
@@ -7557,15 +7434,8 @@ impl App {
         }
     }
 
-    /// True while a manual pull-request attach is still resolving for the
-    /// selected agent. The engine refuses attach, detach and resume for that
-    /// agent until the attach lands or fails, and the palette hides them
-    /// rather than offering a command that can only refuse.
-    ///
-    /// Deliberately `PrAttach` only: `InFlightKey::PrCheck` is the background
-    /// and resume-triggered check, which blocks nothing. Do not unify the two
-    /// here; a poll running in the background is not a reason to take the
-    /// user's own pull-request commands away.
+    /// True while a manual pull-request attach is still resolving for the selected agent; the
+    /// engine refuses attach, detach and resume until it lands, and the background check blocks nothing.
     fn pr_attach_pending_on_selection(&self) -> bool {
         self.selected_session().is_some_and(|s| {
             self.engine
@@ -7577,10 +7447,8 @@ impl App {
         self.engine.pr_agent_command_available()
     }
 
-    /// Rebuilds `config.projects` from the live project list without writing to
-    /// disk. Runtime reaction sites call this then route the save through
-    /// `engine.config_writer.save_eager` so the write joins the queue instead
-    /// of bypassing it.
+    /// Rebuilds `config.projects` from the live project list without writing to disk; callers
+    /// then route the save through `engine.config_writer.save_eager` so it joins the queue.
     pub(crate) fn update_config_projects_from_runtime(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
         self.engine.config.projects = self
@@ -7591,10 +7459,8 @@ impl App {
             .collect();
     }
 
-    /// Rebuild `config.projects` from the runtime projects (stripping
-    /// `leading_branch` for portability) without writing to disk. The caller
-    /// then routes the config save through `engine.config_writer.save_eager`
-    /// so the write joins the queue.
+    /// Rebuild `config.projects` from the runtime projects, stripping `leading_branch` for
+    /// portability, without writing to disk; the caller routes the save through the writer's queue.
     pub(crate) fn rebuild_config_projects(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
         let config_project_configs = self
@@ -7612,12 +7478,8 @@ impl App {
         }
     }
 
-    /// The palette's matches, phrase hits first and the looser ones after
-    /// them, with everything the current state cannot run removed.
-    ///
-    /// One flat list, which is the coordinate space `selected` lives in and
-    /// the order the palette draws: there is no boundary row between the two
-    /// tiers, so nothing else needs to know where one ends.
+    /// The palette's matches, phrase hits first and the looser ones after, with everything the
+    /// current state cannot run removed, as one flat list in the order the palette draws.
     pub(crate) fn filtered_palette_commands(
         &self,
         input: &str,
@@ -7679,9 +7541,8 @@ impl App {
                 self.open_change_agent_provider_prompt();
                 Ok(())
             }
-            // The tab commands act on the strip with focus: with the dock
-            // focused, its terminals are the tabs, and on a terminal row, its
-            // shells are.
+            // The tab commands act on the strip with focus: the dock's terminals, or a terminal
+            // row's shells.
             "new-agent-tab" if self.selected_row_first_tab().is_some() => {
                 self.add_terminal_row_tab();
                 Ok(())
@@ -7978,9 +7839,8 @@ impl App {
                 self.open_resource_monitor();
                 Ok(())
             }
-            // Both first-load screens can be opened deliberately even when their
-            // `[ui] disable_*` flag is set: the flags suppress only what dux does
-            // on its own, never what the user asks for.
+            // Both first-load screens can be opened deliberately even when their `[ui] disable_*`
+            // flag is set: the flags suppress only what dux does on its own, never what the user asks.
             "show-welcome-screen" => {
                 self.show_welcome_screen_command();
                 Ok(())
@@ -8048,11 +7908,8 @@ impl App {
         self.engine.github_integration_enabled = !self.engine.github_integration_enabled;
         self.engine.config.ui.github_integration = self.engine.github_integration_enabled;
         if self.engine.github_integration_enabled {
-            // Off-to-on: re-ask `gh` which hosts it can serve, and do
-            // nothing else. The status held right now is the answer from
-            // boot, which predates the login that enabled the
-            // integration; the probe's completion arms the follow-up
-            // work, exactly once.
+            // Off-to-on: re-ask `gh` which hosts it can serve; the status held now predates the
+            // login that enabled the integration, and the probe's completion arms the follow-up work.
             self.engine.spawn_gh_status_check();
         } else {
             self.engine.clear_agent_prs();
@@ -8075,10 +7932,8 @@ impl App {
         } else {
             self.set_info(format!("GitHub integration {state}."));
         }
-        // Browsers on this serve hold the switch, whether GitHub features work
-        // and the clone dialog's GitHub hosts in their bootstrap document, and
-        // turning the integration off starts no probe that would tell them, so
-        // they are told to refetch it here.
+        // Browsers hold the switch, GitHub availability and the clone dialog's hosts in their
+        // bootstrap document, and turning the integration off starts no probe, so they refetch it here.
         self.notify_companion(&dux_core::engine::EventReaction::GithubFactsChanged);
         self.refresh_clone_destination_suggestion();
     }
@@ -8129,12 +7984,8 @@ impl App {
         self.set_info(format!("PR banner moved to {pos} of agent pane."));
     }
 
-    /// Run the ordinary config reload when a SIGUSR1 has arrived since the
-    /// last tick (`dux config set` sends one; see
-    /// [`dux_core::reload_signal`]). Returns whether one had. The reload
-    /// itself runs on a worker, never on this thread. While the background
-    /// server is up this one reload is its reload too, because the terminal
-    /// UI drives the engine both serve from.
+    /// Run the ordinary config reload when a SIGUSR1 has arrived since the last tick, returning
+    /// whether one had. It runs on a worker, and the background server reloads with it.
     pub(crate) fn reload_config_on_signal(&mut self) -> bool {
         if !dux_core::reload_signal::take_pending() {
             return false;
@@ -8148,26 +7999,17 @@ impl App {
 
     pub(crate) fn reload_config_from_disk(&mut self) -> Result<()> {
         let reaction = self.engine.apply(Command::ReloadConfig)?;
-        // Only show the "Reloading…" busy when a reload worker was actually
-        // spawned (the engine returns `Nothing` on that path). The early-return
-        // cases, a reentrant reload or a busy config writer, return a `Status`
-        // that already explains the situation; setting the busy here would both
-        // clobber that message and strand a spinner that no worker will clear.
+        // Only show the "Reloading…" busy when a reload worker actually spawned: the early-return
+        // cases already return a `Status`, and a busy here would clobber it and strand a spinner.
         let spawned = matches!(reaction, dux_core::engine::EventReaction::Nothing);
         self.apply_reaction(reaction);
         if spawned {
-            // Mint the reload's keyed busy op. The TUI view handler for the shared
-            // `ApplyReloadedConfig` / `ConfigAdopted` (applied or adopted) and
-            // `OpenConfigReloadFailedModal` (refused) reactions resolves it: a
-            // refused file into this surface's own error, an apply outcome into
-            // a clear, because that sentence is owed to both surfaces and
-            // travels the worker lane.
+            // Mint the reload's keyed busy; the TUI handlers for the applied, adopted and refused
+            // reactions resolve it, with the sentence itself authored in the core on the worker lane.
             let op = dux_core::engine::status_op("Reloading config.toml.").resolve_in_handler(
                 |o: &TuiConfigReloadOutcome| match o {
-                    // Both apply outcomes are authored in `config_reload_status`
-                    // and posted on the worker lane, so both surfaces read the
-                    // same sentence. The op's only job for them is to dismiss
-                    // its own spinner once that final is on its way.
+                    // Both apply outcomes are authored in `config_reload_status` and posted on the
+                    // worker lane, so the op's only job is to dismiss its own spinner.
                     TuiConfigReloadOutcome::Applied | TuiConfigReloadOutcome::ApplyFailed(_) => {
                         dux_core::engine::Final::clear()
                     }
@@ -8192,14 +8034,8 @@ impl App {
         };
     }
 
-    /// Re-seed the view state this surface caches off `engine.config`.
-    ///
-    /// Exactly the fields a browser can write through Preferences, because under
-    /// one engine a web save mutates `engine.config` in place and this surface
-    /// would otherwise render its own stale copy until a manual reload. Theme,
-    /// bindings, pane percentages and diff line numbers are deliberately absent:
-    /// the settings patch cannot carry them, so only a reload changes them and
-    /// only a reload has to re-seed them.
+    /// Re-seed the view state this surface caches off `engine.config`: exactly the fields a
+    /// browser can write through Preferences. Theme, bindings and pane sizes change only on a reload.
     pub(crate) fn sync_view_state_from_config(&mut self) {
         let ui = &self.engine.config.ui;
         self.view_prefs.pr_banner_at_bottom =
@@ -8216,9 +8052,8 @@ impl App {
         }
     }
 
-    /// Take the view state only a reload changes (bindings, theme, pane
-    /// sizes, diff line numbers) from `config`, returning the theme's own
-    /// warning when it could not be loaded.
+    /// Take the view state only a reload changes (bindings, theme, pane sizes, diff line numbers)
+    /// from `config`, returning the theme's own warning when it could not be loaded.
     pub(crate) fn take_reload_view_state(&mut self, config: &Config) -> Option<String> {
         let mut bindings = RuntimeBindings::from_keys_config(&config.keys);
         bindings.set_extended_keys(self.extended_keys);
@@ -8273,15 +8108,8 @@ impl App {
         Ok(())
     }
 
-    /// Everything a reload owes once `engine.config` holds the new config,
-    /// compared with `before`, the config it replaced: the view, the project
-    /// list, the GitHub integration, the serve and Tailscale switches.
-    /// `github` is whether the integration was on before; the
-    /// `gh` probe a reload owes is asked for here, by the engine's one rule
-    /// ([`dux_core::engine::Engine::probe_gh_after_reload`]), and nowhere
-    /// else on this surface. Runs after a successful apply and after one
-    /// that failed but adopted the config anyway, so neither claims a
-    /// setting that is not in force.
+    /// Everything a reload owes once `engine.config` holds the new config, compared with the
+    /// config it replaced: the view, project list, GitHub integration, serve and Tailscale switches.
     pub(crate) fn run_config_swap_effects(
         &mut self,
         before: &Config,
@@ -8291,21 +8119,15 @@ impl App {
         self.sync_view_state_from_config();
 
         self.engine.refresh_project_defaults();
-        // No project-count clamp here: the flat list indexes agent rows, not
-        // projects, so clamping `selected_left` against `projects.len()` was
-        // meaningless and reset the cursor to the top. `rebuild_left_items`
-        // (below) keeps the cursor on its row, which a reloaded sort mode or
-        // filter may have moved.
+        // No project-count clamp here: the flat list indexes agent rows, not projects, and
+        // `rebuild_left_items` keeps the cursor on its row, which a reloaded sort or filter moved.
         self.rebuild_left_items();
         self.engine.update_branch_sync_sessions();
         self.engine.retune_pr_sync_after_reload(github);
         self.reload_changed_files();
         self.refresh_current_diff();
-        // `[server] serve_while_tui` is both the startup default and a live
-        // switch, so a reload that flipped it acts now rather than at the next
-        // start: a user who edited the file to turn the listener off has asked for
-        // the listener to go away. Done last, after `engine.config` holds the
-        // reloaded values, so the start path reads the new port and Tailscale mode.
+        // `[server] serve_while_tui` is both the startup default and a live switch, so a reload
+        // that flipped it acts now. Done last, after `engine.config` holds the reloaded values.
         let serving_before = self.background_server_is_serving();
         let wanted = if self.engine.config.server.serve_while_tui {
             crate::app::background_server::ServeWanted::On
@@ -8313,13 +8135,8 @@ impl App {
             crate::app::background_server::ServeWanted::Off
         };
         self.apply_serve_while_tui_setting(wanted);
-        // `[server] tailscale` is live too, and in this mode the terminal UI owns
-        // the reload: the serve is the companion's, and the actor arm that owns it
-        // for `dux server` and the flip has no control handle here. Skipped when
-        // the same reload just STARTED the serve, because that serve read the new
-        // mode from config on its way up, and when it just stopped one. Compared
-        // with the config before the reload, because the comparison is against
-        // what the running serve was told, not against what the file now says.
+        // `[server] tailscale` is live too; skipped when this reload just started or stopped the
+        // serve, which read the new mode on its way up. Compared with the config before the reload.
         if serving_before
             && self.background_server_is_serving()
             && before.server.tailscale_mode() != self.engine.config.server.tailscale_mode()
@@ -8327,11 +8144,8 @@ impl App {
             let mode = self.engine.config.server.tailscale_mode();
             self.ask_companion_for_tailscale_mode_for_reload(mode);
         }
-        // A config file can hand Tab to the agent while every `focus_next` and
-        // `focus_prev` key is one the typeable pane types, and nobody toggled
-        // anything, so the load is the only place that can say the pane has no
-        // keyboard way out. Said before the theme warning, which is the more
-        // urgent of the two when both land in the same reload.
+        // A config file can hand Tab to the agent while every `focus_next` and `focus_prev` key is
+        // typed into the pane, so the load is the only place that can warn it has no keyboard way out.
         if let Some(message) = key_bindings_warning(&self.bindings, &self.engine.config) {
             self.set_warning(message);
         }
@@ -8357,9 +8171,8 @@ impl App {
         };
     }
 
-    /// Return macros matching `query` and the current session surface,
-    /// searching name first then text content.
-    /// If `query` is empty, returns all surface-matching macros in config order.
+    /// Return macros matching `query` and the current surface, name matches before text matches;
+    /// an empty query returns every surface match in config order.
     pub(crate) fn filtered_macros(&self, query: &str) -> Vec<(&str, &str)> {
         let surface = self.focused_surface();
         let needle = query.trim().to_lowercase();
@@ -8397,9 +8210,8 @@ impl App {
     }
 
     pub(crate) fn rebuild_left_items(&mut self) {
-        // Until the user toggles the Inactive section by hand, auto-manage it:
-        // expand when every agent is inactive (don't hide a wholly-dormant
-        // workspace behind a collapsed toggle), collapse once any agent is active.
+        // Until the user toggles the Inactive section by hand, auto-manage it: expand when every
+        // agent is inactive, collapse once any agent is active.
         if !self.inactive_tail.overridden {
             let has_active = self
                 .engine
@@ -8408,9 +8220,8 @@ impl App {
                 .any(|s| matches!(s.status, crate::model::SessionStatus::Active));
             self.inactive_tail.collapsed = has_active;
         }
-        // Expire a stale query-scoped dismissal: it applies only to the exact
-        // query it was made under, so a changed or cleared query drops it and
-        // the derivation below re-applies.
+        // Expire a query-scoped dismissal once the query changes or clears; the derivation below
+        // then re-applies.
         let current_query = self.active_filter_query();
         if self
             .inactive_search_dismissed
@@ -8419,19 +8230,16 @@ impl App {
         {
             self.inactive_search_dismissed = None;
         }
-        // Derived search expansion: while the filter query hits something in
-        // the Inactive tail (and the user has not dismissed it for this exact
-        // query), the tail renders OPEN without mutating `inactive_tail.collapsed`,
-        // so clearing the query restores the user's collapse preference.
+        // Derived search expansion: while the query hits the Inactive tail and is not dismissed for
+        // it, the tail renders open without mutating the user's collapse preference.
         let effective_collapsed =
             if self.inactive_tail.collapsed && !self.inactive_tail_forced_open() {
                 InactiveTail::Collapsed
             } else {
                 InactiveTail::Expanded
             };
-        // Precompute the "hot" bit (working || needs-attention) per session so the
-        // predicate can borrow this Vec while `build_left_items` borrows
-        // `self.engine.sessions` (avoids borrowing `self.engine` twice).
+        // Precompute the "hot" bit per session so the predicate can borrow this Vec while
+        // `build_left_items` borrows `self.engine.sessions`.
         let hot: Vec<bool> = self
             .engine
             .sessions
@@ -8515,9 +8323,8 @@ impl App {
         self.ensure_selectable_left_item();
     }
 
-    /// What the list sorts each terminal row by, in the order of
-    /// `terminal_ids`, each the row's first tab: its name, when its oldest tab
-    /// opened, its latest output, and whether any of its tabs is busy.
+    /// What the list sorts each terminal row by, in `terminal_ids` order: the first tab's name,
+    /// when its oldest tab opened, its latest output, and whether any of its tabs is busy.
     pub(crate) fn list_terminal_facts<'a>(
         &'a self,
         terminal_ids: &[String],
@@ -8560,9 +8367,8 @@ impl App {
             .collect()
     }
 
-    /// How each session, by index, matches the live agent-list filter through
-    /// the shared core rule `dux_core::agent_search::match_agent`; `None` hides
-    /// it. With filter mode off or an empty query every session matches.
+    /// How each session, by index, matches the live agent-list filter through the shared core rule;
+    /// `None` hides it, and with filter mode off or an empty query all match.
     fn agent_search_matches(&self) -> Vec<Option<dux_core::agent_search::AgentMatch>> {
         use dux_core::agent_search::AgentMatch;
         let everything = || vec![Some(AgentMatch::Direct); self.engine.sessions.len()];
@@ -8584,9 +8390,8 @@ impl App {
             .collect()
     }
 
-    /// The line `session`'s row adds under the live filter, saying what matched
-    /// when it was a pull request or a repository; `None` with no filter, or
-    /// when the row matched by name, branch or location.
+    /// The line `session`'s row adds under the live filter, saying what matched when it was a
+    /// pull request or a repository; `None` with no filter, or when the row matched by name.
     pub(crate) fn agent_search_line(
         &self,
         session: &AgentSession,
@@ -8619,12 +8424,8 @@ impl App {
         })
     }
 
-    /// Count the inactive (Detached/Exited) agents that are currently VISIBLE
-    /// under the active search filter. This is what the "Inactive (N)" toggle
-    /// must show: the number of rows actually revealed when the tail is expanded
-    /// under the current filter, not the raw count of every inactive session.
-    /// It intersects the inactive-status predicate with `agent_search_matches`,
-    /// consistent with how the pane title's filtered "Agents (M/N)" count works.
+    /// Count the inactive agents visible under the live filter: the number the "Inactive (N)"
+    /// toggle reveals, not the raw count of every inactive session.
     pub(crate) fn visible_inactive_count(&self) -> usize {
         let matches = self.agent_search_matches();
         self.engine
@@ -8651,15 +8452,11 @@ impl App {
         (!query.is_empty()).then_some(query)
     }
 
-    /// Whether the Inactive tail is currently held open by the search: a live
-    /// query with at least one visible inactive hit, not dismissed for this
-    /// exact query. Pure derivation; `inactive_tail.collapsed` is never consulted or
-    /// mutated here.
+    /// Whether the Inactive tail is held open by the search: a live query with a visible inactive
+    /// hit, not dismissed for that query. Pure derivation; the collapse preference is not consulted.
     fn inactive_tail_forced_open(&self) -> bool {
-        // The decision is the core-owned `quiet_tail::quiet_tail_forced_open`
-        // (cross-language twin of the web's `quietTailForcedOpen`), keyed on the
-        // NORMALIZED query so a whitespace/case variant of a dismissed query does
-        // not resurrect the tail. `active_filter_query` already normalizes.
+        // The decision is the core's forced-open rule, keyed on the normalized query so a whitespace
+        // or case variant of a dismissed query does not resurrect the tail.
         dux_core::quiet_tail::quiet_tail_forced_open(
             self.active_filter_query().as_deref(),
             self.inactive_search_dismissed.as_deref(),
@@ -8671,23 +8468,16 @@ impl App {
         )
     }
 
-    /// Enter agent-list filter mode: seed an empty query and rebuild the list.
-    /// While active, printable keys type into the query and the arrows navigate
-    /// the filtered rows (mirroring the project browser's type-to-filter).
-    /// The palette's way into the agent filter. The key binding only fires
-    /// from the agents pane, where typing already reaches the filter; the
-    /// palette can run from anywhere, so it brings the pane into view and gives
-    /// it focus, or the query would be typed into nothing.
+    /// Enter agent-list filter mode from the palette: bring the Left pane into view and focus it,
+    /// since the palette can run from anywhere and the query would otherwise be typed into nothing.
     pub(crate) fn filter_agents_from_palette(&mut self) {
         self.panes.left_collapsed = false;
         self.focus = FocusPane::Left;
         self.open_agent_filter();
     }
 
-    /// The palette's way to close a terminal: the active terminal of the dock
-    /// when the dock has focus, or the terminal whose row is selected in the
-    /// agents list. Anywhere else there is no terminal the command could mean,
-    /// and closing one the user is not looking at is not what they asked for.
+    /// The palette's way to close a terminal: the dock's active one while the dock has focus, or
+    /// the terminal whose row is selected; anywhere else there is none it could mean.
     pub(crate) fn close_terminal_from_palette(&mut self) {
         if self.focused_terminal_to_close().is_none() {
             self.set_error(
@@ -8728,14 +8518,8 @@ impl App {
             .is_some_and(|item| item.is_selectable())
     }
 
-    /// Whether the list item at `index` may be dragged, and dropped onto, by a
-    /// mouse reorder: an agent or terminal row in the ACTIVE list.
-    ///
-    /// The Inactive tail and its toggle are deliberately not drop targets, as on
-    /// the web: the tail is a derived bucket (a detached agent falls into it and
-    /// an attached one leaves it), so a slot inside it is not a place a user can
-    /// put something. A drag that wanders over one shows no marker and drops
-    /// nothing.
+    /// Whether the item at `index` may be dragged and dropped onto: an agent or terminal row in
+    /// the ACTIVE list, never the Inactive tail or its toggle, which is a derived bucket.
     pub(crate) fn is_reorderable_left_item(&self, index: usize) -> bool {
         let items = self.left_items();
         if !matches!(
@@ -8800,16 +8584,8 @@ impl App {
         }
     }
 
-    /// Put the agent cursor back on `was_on` in the list just rebuilt.
-    ///
-    /// Only this surface moves the cursor onto a row, so a row that is gone
-    /// does not hand it to whatever took its place: an agent deleted, or one
-    /// gone dormant into the collapsed Inactive tail, or a non-agent row that
-    /// went away, leaves the cursor on no row, and so does an empty list that
-    /// agents then appear in, whoever made the change: the centre then shows
-    /// the tips screen until the user picks a row. Only a filter, which is
-    /// the user choosing what the list shows, goes through
-    /// [`Self::rebuild_left_items_for_filter`] and lands on a row.
+    /// Put the cursor back on `was_on` in the rebuilt list; a row that is gone leaves the cursor
+    /// parked on no row, since only a filter lands it on one.
     fn put_left_cursor_back(&mut self, was_on: LeftCursorOn) {
         match was_on {
             LeftCursorOn::Row(row) => {
@@ -8846,7 +8622,6 @@ impl App {
             .map_or(row, |first| LeftRow::Terminal(first.clone()))
     }
 
-    /// The agent cursor's row, or `None` when it rests on no row.
     pub(crate) fn left_cursor_on_a_row(&self) -> Option<usize> {
         (self.selected_left < self.left_items_cache.len()).then_some(self.selected_left)
     }
@@ -8856,9 +8631,8 @@ impl App {
         self.left_list.cursor_parked = true;
     }
 
-    /// Rebuild the agent list after the filter changed: the user is choosing
-    /// what the list shows, so a row the query hid hands the cursor to the row
-    /// that took its place, and a cursor on no row lands on one.
+    /// Rebuild the list after a filter change: a hidden row hands the cursor to the row that took
+    /// its place, and a parked cursor lands on one.
     pub(crate) fn rebuild_left_items_for_filter(&mut self) {
         let row = self.selected_left;
         self.rebuild_left_items();
@@ -8890,12 +8664,8 @@ impl App {
         }
     }
 
-    /// Advance the shared `config.ui.agent_sort` to the next TUI display mode
-    /// (active -> updated -> created -> name A to Z -> name Z to A -> active),
-    /// persist it via the engine, and rebuild the display order. This is purely a
-    /// DISPLAY sort: `engine.sessions` is never reordered and no `sort_order` is
-    /// persisted. If the current stored mode is the web-only `manual`, the cycle
-    /// restarts at `active`.
+    /// Advance `config.ui.agent_sort` through the TUI display cycle, persist it and rebuild the
+    /// order; this sorts the display only, and a stored web-only `manual` restarts at `active`.
     pub(crate) fn cycle_agent_sort(&mut self) {
         let current = AgentSortMode::from_config_str(&self.engine.config.ui.agent_sort);
         let next = current.next_in_tui_cycle();
@@ -8906,17 +8676,14 @@ impl App {
         self.rebuild_left_items();
     }
 
-    /// Toggle the flat list's "Inactive" tail open/closed. Bound to the same key
-    /// as the old per-project collapse (Space / `ToggleProject`) and to Enter on
-    /// the `InactiveToggle` row. Keeps the cursor on the toggle row afterward.
+    /// Toggle the flat list's "Inactive" tail open or closed, keeping the cursor on the toggle row
+    /// afterward.
     pub(crate) fn toggle_collapse_selected_project(&mut self) {
         // A manual toggle takes over from the auto-manage in `rebuild_left_items`.
         self.inactive_tail.overridden = true;
         if self.inactive_tail_forced_open() {
-            // Collapsing a tail the search is holding open is an explicit act:
-            // record the dismissal for THIS query (it expires when the query
-            // changes) and collapse the base state too, so clearing the query
-            // lands on the state the user last chose. Mirrors the web QuietTail.
+            // Collapsing a tail the search holds open records the dismissal for this query and
+            // collapses the base state too, so clearing the query lands on the state the user chose.
             self.inactive_search_dismissed = self.active_filter_query();
             self.inactive_tail.collapsed = true;
         } else if self.active_filter_query().is_some() && self.inactive_search_dismissed.is_some() {
@@ -8937,10 +8704,8 @@ impl App {
         }
     }
 
-    /// The project of the currently-selected agent row (the flat list has no
-    /// project rows to select). `None` when the selection is not an agent (e.g. the
-    /// Inactive toggle) or the agent's project record is gone (orphan). Reaching an
-    /// agent-less project's actions goes through the project chooser, not selection.
+    /// The project of the currently-selected agent row; `None` when the selection is not an agent
+    /// or the agent's project record is gone. An agent-less project is reached through the chooser.
     pub(crate) fn selected_project(&self) -> Option<&Project> {
         match self.left_items().get(self.selected_left) {
             Some(LeftItem::Session(index)) => {
@@ -8956,9 +8721,8 @@ impl App {
         }
     }
 
-    /// The agent under the cursor. Found by the id its row was built with, since
-    /// the cached index points into a session list a change made elsewhere may
-    /// have reordered since.
+    /// The agent under the cursor, found by the id its row was built with since the cached index
+    /// points into a session list a change made elsewhere may have reordered.
     pub(crate) fn selected_session(&self) -> Option<&AgentSession> {
         let Some(LeftItem::Session(index)) = self.left_items().get(self.selected_left) else {
             return None;
@@ -8973,26 +8737,16 @@ impl App {
         }
     }
 
-    /// Point the changed-files panel at the selected agent and ask for a read.
-    ///
-    /// The git read goes to a worker: an inline `git status` sweep costs the
-    /// whole interface on every selection move, and a worktree with thousands of
-    /// changed files makes that a freeze rather than a pause. The cost is a
-    /// flicker while the lists refill, paid only on a focus change.
+    /// Point the changed-files panel at the selected agent and ask for a read. The git read goes
+    /// to a worker, because an inline `git status` sweep would freeze the interface.
     pub(crate) fn reload_changed_files(&mut self) {
         let session_id = self.selected_session().map(|s| s.id.clone());
-        // Capture the previously-watched session BEFORE set_watched_session
-        // overwrites it, so we can tell a genuine focus change from an incidental
-        // reload of the already-selected session (commit, stage/discard, a
-        // file-watcher refresh, etc. all call this helper).
+        // Capture the previously-watched session BEFORE `set_watched_session` overwrites it, to
+        // tell a genuine focus change from an incidental reload of the already-selected session.
         let previously_watched = self.engine.watched_session_id.clone();
         let focus_change = previously_watched.as_deref() != session_id.as_deref();
-        // An incidental reload of the SAME session carries the lists across the
-        // read: `set_watched_session` always empties them, and blanking a list
-        // the user is looking at (right after staging a file, say) for the width
-        // of a git read is a flicker the inline read never had. A focus change
-        // keeps the clear, because the previous agent's files rendered against
-        // the new selection would be a lie rather than a stale truth.
+        // An incidental reload of the SAME session carries the lists across the read; a focus
+        // change keeps the clear, because the old agent's files against the new selection would lie.
         let carried = (!focus_change && session_id.is_some()).then(|| {
             (
                 std::mem::take(&mut self.engine.staged_files),
@@ -9011,9 +8765,8 @@ impl App {
         }
         if let Some(path) = worktree {
             if focus_change {
-                // The pane is empty until the answer lands, so say what it is
-                // waiting for. `apply_changed_files_refresh_outcome` retires
-                // this busy when the read comes back.
+                // The pane is empty until the answer lands, so say what it waits for;
+                // `apply_changed_files_refresh_outcome` retires this busy.
                 let label = session_id
                     .as_deref()
                     .and_then(|id| self.engine.sessions.iter().find(|s| s.id == id))
@@ -9043,22 +8796,8 @@ impl App {
         }
     }
 
-    /// The `refresh-changes` palette command: recompute the selected agent's
-    /// changed files immediately.
-    ///
-    /// dux has no file watcher: it refreshes when one of its own actions changes
-    /// a file, and anything else (a file the user changed from a terminal, an
-    /// agent writing in its worktree) shows up only on the next poll. This is
-    /// how the user says "look again" instead of waiting.
-    ///
-    /// The git read goes to a worker, never to this thread. This command is the
-    /// worst possible place to break that rule: it exists for "I just did
-    /// something in a shell", which is exactly when another process may still
-    /// hold `.git/index.lock`, and an inline read would freeze the whole
-    /// interface with no spinner to show for it.
-    /// [`Self::apply_changed_files_refresh_outcome`] resolves the keyed busy
-    /// when the worker's `ChangedFilesReady` drains, in both the success and the
-    /// failure branch, so the busy always reaches a final.
+    /// Recompute the selected agent's changed files immediately, the user's "look again" since
+    /// dux has no file watcher. The git read goes to a worker, never to this thread.
     pub(crate) fn refresh_changed_files_now(&mut self) {
         let Some(session) = self.selected_session() else {
             self.set_warning(
@@ -9073,12 +8812,8 @@ impl App {
         // git runs here.
         self.changes_tree.lists_for = None;
         let Some(worktree) = self.engine.set_watched_session(Some(&session_id)) else {
-            // Reachable only for a standalone agent whose folder is not a
-            // working repository, so the reason is the FOLDER's, read from the
-            // one engine verdict every other refusal reads. Describing the
-            // agent's shape here instead ("no worktree to read") was both less
-            // useful and the only refusal on either surface that disagreed with
-            // the panel sitting next to it.
+            // Reachable only for a standalone agent whose folder is not a working repository;
+            // the reason comes from the one engine verdict every other refusal reads.
             let reason = self.engine.folder_repo_status(&session_id).quiet_reason();
             self.set_warning(format!(
                 "Could not refresh the changed files for \"{name}\": {reason}"
@@ -9087,21 +8822,14 @@ impl App {
         };
         self.clamp_files_cursor();
         self.begin_changed_files_refresh(key, name, worktree, ChangedFilesReadVoice::Spoken);
-        // The pull-request state is refreshed on its normal background spacing,
-        // exactly as an incidental `reload_changed_files` would, so asking for
-        // changed files does not over-poll `gh`.
+        // Refresh the pull-request state on its normal background spacing, as an incidental
+        // `reload_changed_files` would, so asking for changed files does not over-poll `gh`.
         self.engine
             .spawn_pr_check_for_session(&session_id, dux_core::engine::PR_CHECK_MIN_INTERVAL);
     }
 
-    /// Show a keyed busy for a changed-files read and hand the read to a
-    /// worker. The one pending slot is what
-    /// [`Self::apply_changed_files_refresh_outcome`] resolves against, so a new
-    /// read that displaces an older one for a DIFFERENT key retires that key
-    /// here: nothing else will, and an abandoned busy expires to a warning
-    /// about work that was superseded rather than lost.
-    ///
-    /// [`ChangedFilesReadVoice`] separates the two callers.
+    /// Show a keyed busy for a changed-files read and hand the read to a worker. A new read that
+    /// displaces an older one for a DIFFERENT key retires that key here, since nothing else will.
     fn begin_changed_files_refresh(
         &mut self,
         key: String,
@@ -9138,9 +8866,8 @@ impl App {
         self.engine.spawn_changed_files_refresh(worktree);
     }
 
-    /// Explain an empty Changes pane once a selection-driven read has gone on
-    /// long enough to be a wait. Called once per run-loop tick; a read that
-    /// lands first takes its pending record with it and never gets here.
+    /// Explain an empty Changes pane once a selection-driven read has gone on long enough to be a
+    /// wait; called once per run-loop tick, and a read that lands first never gets here.
     pub(crate) fn announce_slow_changed_files_read(&mut self, now: Instant) {
         let Some(pending) = self.pending_changed_files_refresh.as_mut() else {
             return;
@@ -9158,18 +8885,8 @@ impl App {
         self.status.set(now, Some(key), StatusTone::Busy, message);
     }
 
-    /// Resolve the `refresh-changes` command's keyed busy from the worker's
-    /// answer. Called from the drain for every `ChangedFilesReady`, so it has to
-    /// recognise its own: an event for a different worktree belongs to the
-    /// poller or to a selection change and resolves nothing.
-    ///
-    /// The lists themselves were already applied (or, on failure, deliberately
-    /// left alone) by the engine before this runs, so the counts reported here
-    /// are the ones the pane is showing. That is only true while the watch is
-    /// still on the worktree this refresh asked about, which is the same
-    /// condition the engine applies the lists under, so it is checked with the
-    /// same rule rather than an approximation of it: reporting counts from lists
-    /// the engine had just dropped as stale would be a made-up number.
+    /// Resolve the read's keyed busy from the worker's answer, ignoring an event for a different
+    /// worktree; the counts reported are the engine's lists, only while the watch is still there.
     pub(crate) fn apply_changed_files_refresh_outcome(
         &mut self,
         worktree: &Path,
@@ -9186,9 +8903,8 @@ impl App {
             .take()
             .expect("checked just above");
         let name = pending.label;
-        // The user moved on while git was reading. The engine dropped this
-        // answer as stale, so there is nothing to report and claiming anything
-        // would describe another agent. Retire the busy with no replacement.
+        // The user moved on while git was reading; the engine dropped the answer as stale, so
+        // there is nothing to report and retiring the busy with no replacement describes no one else.
         let still_watched = self
             .engine
             .watched_worktree_path()
@@ -9211,9 +8927,8 @@ impl App {
                 );
             }
             None if matches!(pending.voice, ChangedFilesReadVoice::QuietUnlessSlow) => {
-                // The pane now shows the answer. Retire the spinner (a no-op
-                // when the read landed before one was ever raised) without
-                // writing over whatever else the status line is saying.
+                // The pane now shows the answer: retire the spinner (a no-op when the read landed
+                // before one was raised) without writing over whatever else the status line says.
                 self.status.clear(&pending.key, None);
             }
             None => {
@@ -9334,9 +9049,8 @@ impl App {
     pub(crate) fn open_agent_info(&mut self) {
         if let Some(session) = self.selected_session().cloned() {
             let label = session.display_label();
-            // A standalone agent has no project, so there is no project default
-            // to compare its provider against and the divergence note is simply
-            // not written for it.
+            // A standalone agent has no project, so there is no project default to compare its
+            // provider against and the divergence note is simply not written for it.
             let project_default = session
                 .project_id()
                 .and_then(|project_id| self.engine.projects.iter().find(|p| p.id == project_id))
@@ -9382,10 +9096,8 @@ impl App {
             let branch_named = session.supports_branch_git();
             self.input_target = InputTarget::None;
             self.fullscreen_overlay = FullscreenOverlay::None;
-            // The field holds the custom name, empty when there is none, and
-            // shows what an empty name falls back to (the branch, or a
-            // standalone agent's folder) as its placeholder, so clearing it is
-            // visibly the way back.
+            // The field holds the custom name, empty when there is none, with what an empty name
+            // falls back to as its placeholder, so clearing it is visibly the way back.
             let fallback = {
                 let mut bare = session.clone();
                 bare.title = None;
@@ -9414,10 +9126,8 @@ impl App {
         }
     }
 
-    /// Ask, off the UI thread, whether the agent's branch has a pushed copy, so
-    /// the rename dialog can warn that a branch rename leaves it on the old
-    /// name. One-shot rather than a stored fact: it is rendered only by the
-    /// dialog that asked.
+    /// Ask, off the UI thread, whether the agent's branch has a pushed copy, so the rename dialog
+    /// can warn that a branch rename leaves it on the old name. Rendered only by the dialog that asked.
     fn spawn_rename_pushed_probe(&mut self, session_id: &str) {
         let Some((worktree, branch)) = self.engine.rename_pushed_probe(session_id) else {
             return;
@@ -9512,16 +9222,8 @@ impl App {
         }
     }
 
-    /// How many browsers have this agent open: any of its provider tabs or its
-    /// companion terminals, the way the row's liveness ORs across tabs.
-    ///
-    /// Browsers, not sockets: one browser watching two of the agent's terminals,
-    /// or the same one in two of its tabs, is one browser, read from the
-    /// attachment registry the web's sockets join. A project or standalone
-    /// terminal belongs to no agent, so its watchers never reach this count.
-    ///
-    /// Zero when nothing is serving, structurally: only a web socket attaches as
-    /// a browser, and without a serve there are none.
+    /// How many browsers have this agent open, counted by browser rather than socket across its
+    /// provider tabs and companion terminals; only a web socket attaches, so it is zero with no serve.
     pub(crate) fn remote_browser_count(&self, session_id: &str) -> usize {
         let scope = dux_core::attachments::Scope {
             agents: [session_id.to_string()].into(),
@@ -9544,10 +9246,8 @@ impl App {
             .browsers_attached(&scope, std::time::Instant::now())
     }
 
-    /// How many browsers have any tab of the project or standalone terminal
-    /// row `first_tab` is a tab of open, counted like
-    /// [`Self::remote_browser_count`]. A terminal the engine put in no row
-    /// counts its own browsers.
+    /// How many browsers have any tab of the terminal row `first_tab` belongs to open; a terminal
+    /// the engine put in no row counts its own browsers.
     pub(crate) fn terminal_row_browser_count(&self, first_tab: &str) -> usize {
         let Some(row_id) = self.engine.terminal_row_id(first_tab) else {
             return self.pty_browser_count(first_tab);
@@ -9562,9 +9262,8 @@ impl App {
         self.engine.companion_terminals.len()
     }
 
-    /// The project and standalone terminal rows of the agents list, each by
-    /// its first tab, in the rows' own order (an agent's own terminals live in
-    /// its dock instead). The list orders them with the agents.
+    /// The project and standalone terminal rows of the agents list, each by its first tab, in the
+    /// rows' own order; the list orders them with the agents.
     pub(crate) fn list_terminal_ids(&self) -> Vec<String> {
         let mut rows: Vec<(u64, String)> = self
             .engine
@@ -9627,7 +9326,6 @@ impl App {
         ids.into_iter().map(|(id, _)| id.clone()).collect()
     }
 
-    /// The selected agent's dock terminals, or none when no agent is selected.
     pub(crate) fn selected_dock_terminal_ids(&self) -> Vec<String> {
         self.selected_session()
             .map_or_default(|session| self.dock_terminal_ids(&session.id))
@@ -9643,11 +9341,8 @@ impl App {
         })
     }
 
-    /// The selected agent's center layout. An agent with no terminals has no
-    /// dock, so it is always the agent alone, and so is one under the take-over
-    /// card, which shows none of its terminals; one that is stopped while its
-    /// terminals run opens on its terminal, whatever was remembered, because
-    /// nothing that opens it starts it.
+    /// The selected agent's center layout: agent alone with no terminals or under the take-over
+    /// card; a stopped agent with terminals opens on its terminal.
     pub(crate) fn selected_dock_layout(&self) -> DockLayout {
         if self.terminals_hidden_by_card() {
             return DockLayout::Agent;
@@ -9691,10 +9386,8 @@ impl App {
         }
     }
 
-    /// The terminal on screen in the dock ended: show its neighbour in the
-    /// strip, the one to its right or, when it was the last, to its left, the
-    /// way a browser lands beside a closed tab. With none left the dock goes and
-    /// the agent shows alone.
+    /// The terminal on screen in the dock ended: show its neighbour, right or else left, the way a
+    /// browser lands beside a closed tab; with none left the dock goes and the agent shows alone.
     pub(crate) fn land_beside_a_closed_terminal(&mut self, closed: &str) {
         let alive = |id: &str| self.engine.companion_terminals.contains_key(id);
         let neighbour = self.last_dock_strip.as_ref().and_then(|strip| {
@@ -9724,11 +9417,8 @@ impl App {
         self.reconcile_center_target();
     }
 
-    /// Point the center pane at the row under the cursor: a terminal row shows
-    /// its terminal, and an agent row shows its dock terminal (the one it showed
-    /// last, or its first) with focus on a part that is drawn. Run on every
-    /// selection change and before every frame, so a terminal that ended or a
-    /// row that moved can never leave the center aimed at something gone.
+    /// Point the center pane at the row under the cursor, run on every selection change and
+    /// before every frame, so a terminal that ended or a row that moved is never left aimed at.
     pub(crate) fn reconcile_center_target(&mut self) {
         self.in_row_pass(|app| {
             app.aim_center_at_selected_row();
@@ -9763,10 +9453,8 @@ impl App {
             }
             return;
         };
-        // A stopped agent's layout is dropped once it runs, returning to the
-        // remembered one, but not while its terminal is the part with the
-        // keyboard: the remembered layout could hide it and move the keyboard
-        // onto the agent mid-keystroke. It applies once focus leaves the dock.
+        // A stopped agent's layout is dropped once it runs, but not while its terminal is the part
+        // with the keyboard: the remembered layout could hide it and move the keyboard mid-keystroke.
         let typing_into_dock =
             self.focus == FocusPane::Center && self.remembered_focused_part() == CenterPart::Dock;
         if self
@@ -9809,9 +9497,8 @@ impl App {
         if self.terminals_hidden_by_card() {
             return;
         }
-        // The part being typed into or shown fullscreen keeps the keyboard,
-        // whatever the layout draws around it: the pane focus is brought in
-        // step with it rather than moved off it.
+        // The part being typed into or shown fullscreen keeps the keyboard, whatever the layout
+        // draws around it: pane focus is brought in step with it rather than moved off it.
         let surface = if self.input_target != InputTarget::None
             || self.fullscreen_overlay != FullscreenOverlay::None
         {
@@ -9828,15 +9515,8 @@ impl App {
         }
     }
 
-    /// Whether `terminal` passes a live sidebar query, through the shared core
-    /// matcher (`dux_core::agent_search::matches_terminal`, the twin of the web's
-    /// `matchesTerminalQuery`).
-    ///
-    /// The owner element is the SAME resolved string the row renders
-    /// ([`Self::terminal_owner_label`]), so what matches is what the user is
-    /// looking at: `agent@project` for a companion terminal, the project name for
-    /// a project terminal, and the `~`-shortened spawn directory for a standalone
-    /// one (which has no owner to name).
+    /// Whether `terminal` passes a live sidebar query through the core matcher, over the same
+    /// owner string the row renders, so what matches is what the user is looking at.
     fn terminal_matches_filter(&self, terminal: &CompanionTerminal, query: &str) -> bool {
         dux_core::agent_search::matches_terminal(
             &terminal.label,
@@ -9847,12 +9527,8 @@ impl App {
         )
     }
 
-    /// The owner element on a terminal row's second line, resolved once so the
-    /// renderer and the sidebar filter can never disagree about what a row says.
-    ///
-    /// Exhaustive over the owner kinds rather than a `matches!`: naming a row is
-    /// one of the owner-presentation decisions, so a fourth kind has to answer
-    /// here.
+    /// The owner element on a terminal row's second line, resolved once so the renderer and the
+    /// sidebar filter can never disagree about what a row says; exhaustive over the owner kinds.
     pub(crate) fn terminal_owner_label(&self, terminal: &CompanionTerminal) -> String {
         match &terminal.owner {
             // A companion terminal shows `agent@project`; a project terminal
@@ -9882,20 +9558,16 @@ impl App {
                 .iter()
                 .find(|p| &p.id == pid)
                 .map_or_else(|| pid.clone(), |p| p.name.clone()),
-            // No owner to name, so the row names the DIRECTORY instead, with the
-            // home directory collapsed to `~`. Truthful, useful, ellipsizes
-            // cleanly as the left element on that line must, and gives the
-            // sidebar search something to match.
+            // No owner to name, so the row names the directory, home collapsed to `~`: truthful,
+            // ellipsizes cleanly as the left element must, and gives the sidebar search something to match.
             TerminalOwner::Standalone => {
                 dux_core::home_path::shorten_home(terminal.client.spawn_dir())
             }
         }
     }
 
-    /// The project a terminal belongs to, named, or an empty string when it
-    /// belongs to none. A separate search field from the owner label (which is
-    /// what the row shows), keeping the TUI's searched fields identical to the
-    /// web's `matchesTerminalQuery`.
+    /// The project a terminal belongs to, named, or an empty string when it belongs to none; a
+    /// separate search field from the owner label, keeping the TUI's fields identical to the web's.
     fn terminal_owner_project_name(&self, terminal: &CompanionTerminal) -> String {
         let project_id = match &terminal.owner {
             TerminalOwner::Session(sid) => match self
@@ -9921,27 +9593,22 @@ impl App {
             .map_or_default(|p| p.name.clone())
     }
 
-    /// Returns the number of running companion terminals for a given session.
     pub(crate) fn session_terminal_count(&self, session_id: &str) -> usize {
         self.engine
             .companion_terminals
             .values()
-            // Exhaustive rather than a `matches!`: the sidebar row's terminal
-            // count is one of the owner-presentation decisions, so a new owner
-            // kind has to say whether it counts toward an agent's row.
+            // Exhaustive rather than a `matches!`: a new owner kind has to say whether it counts
+            // toward an agent's row.
             .filter(|t| match t.owner.as_ref() {
                 TerminalOwnerRef::Session(sid) => sid == session_id,
-                // Neither a project terminal nor a standalone terminal counts
-                // toward an agent's row: the first belongs to a project, the
-                // second to nothing at all.
+                // A project terminal and a standalone terminal both count toward no agent's row.
                 TerminalOwnerRef::Project(_) | TerminalOwnerRef::Standalone => false,
             })
             .count()
     }
 
-    /// The `forward_scroll` policy for the currently selected terminal
-    /// surface. Agents resolve it from their provider config; companion
-    /// terminals have no provider config, so they always auto-detect (`None`).
+    /// The `forward_scroll` policy for the selected terminal surface. Agents resolve it from their
+    /// provider config; companion terminals have none, so they always auto-detect (`None`).
     pub(crate) fn selected_surface_forward_scroll(&self) -> Option<bool> {
         match self.focused_surface() {
             SessionSurface::Agent => {
@@ -9958,13 +9625,8 @@ impl App {
         }
     }
 
-    /// The center part keyboard commands and typing act on: the dock while an
-    /// agent's terminal has focus, the row's own terminal otherwise.
-    ///
-    /// The part being typed into, or shown fullscreen, always wins over the
-    /// pane focus, so the part that receives bytes is the part on screen with
-    /// the keyboard and the two can never disagree. Under the take-over card
-    /// an agent's row shows the agent alone, so it is the agent.
+    /// The center part keyboard commands and typing act on: the dock while an agent's terminal has
+    /// focus, the row's own terminal otherwise; the part being typed into or fullscreen wins.
     pub(crate) fn focused_part(&self) -> CenterPart {
         if self.terminals_hidden_by_card() {
             return CenterPart::Main;
@@ -9985,14 +9647,12 @@ impl App {
         }
     }
 
-    /// Which kind of terminal the part with the keyboard draws. Every reader
-    /// asks this rather than the pane focus, which the part being typed into
-    /// or shown fullscreen outranks.
+    /// Which kind of terminal the part with the keyboard draws; every reader asks this rather
+    /// than the pane focus, which the part being typed into or shown fullscreen outranks.
     pub(crate) fn focused_surface(&self) -> SessionSurface {
         Self::part_surface(self.focused_part())
     }
 
-    /// Which kind of terminal `part` draws.
     pub(crate) fn part_surface(part: CenterPart) -> SessionSurface {
         match part {
             CenterPart::Main => SessionSurface::Agent,
@@ -10000,9 +9660,8 @@ impl App {
         }
     }
 
-    /// The pty id `part` draws: the focused tab id for an agent, the terminal
-    /// id for a terminal. `None` when that part has no live PTY, so it always
-    /// agrees with [`Self::part_client`] about whether there is one at all.
+    /// The pty id `part` draws, or `None` when that part has no live PTY, so it always agrees
+    /// with [`Self::part_client`] about whether there is one at all.
     pub(crate) fn part_pty_id(&self, part: CenterPart) -> Option<String> {
         match Self::part_surface(part) {
             SessionSurface::Agent => {
@@ -10023,7 +9682,6 @@ impl App {
         }
     }
 
-    /// The PTY behind `part`.
     pub(crate) fn part_client(&self, part: CenterPart) -> Option<&PtyClient> {
         match Self::part_surface(part) {
             SessionSurface::Agent => {
@@ -10039,8 +9697,7 @@ impl App {
         }
     }
 
-    /// The id that names the focused terminal surface (see
-    /// [`Self::focused_part`]). Scroll mode is keyed by this id so scrolling
+    /// The id that names the focused terminal surface; scroll mode is keyed by it, so scrolling
     /// back in one agent never suppresses typing in another.
     pub(crate) fn selected_terminal_surface_id(&self) -> Option<String> {
         self.part_pty_id(self.focused_part())
@@ -10067,16 +9724,8 @@ impl App {
 
     // ---- Agent tabs: per-session focused tab, switching, labels ----
 
-    /// The focused tab id for a session, defaulting to the tab the session's
-    /// `slot_tab_id` pointer names. Clamps back to that tab when the stored one
-    /// no longer exists, so every seam that resolves the focused tab is safe
-    /// after a tab close.
-    ///
-    /// The in-process `focused_tabs` `HashMap` is the live value and wins when it
-    /// has an entry for this session. When it has none (e.g. right after a
-    /// restart, before this process has focused anything itself), falls back to
-    /// the engine's persisted `AgentSession.last_focused_tab` via the shared
-    /// resolver so the remembered tab survives a restart too.
+    /// The focused tab id for a session: the tab the `slot_tab_id` pointer names, clamped back when
+    /// the stored one is gone; the in-process map wins over the persisted `last_focused_tab`.
     pub(crate) fn focused_tab_id(&self, session_id: &str) -> String {
         let session_ref = SessionIdRef::new(session_id);
         match self.focused_tabs.get(session_id) {
@@ -10106,23 +9755,18 @@ impl App {
         }
     }
 
-    /// The effective provider of a session's focused tab (Main resolves to the
-    /// session's running/pinned provider; an extra tab to its own, honoring a
-    /// swap-while-running pin). Used for the center title, caption, and
-    /// scroll-routing config lookup.
+    /// The effective provider of a session's focused tab (Main resolves to the session's
+    /// running/pinned provider), for the center title, caption and scroll-routing config lookup.
     pub(crate) fn focused_tab_provider(&self, session: &AgentSession) -> ProviderKind {
         let tab = self.focused_tab_id(&session.id);
-        // The pin -> tab-row -> session.provider chain is the single source of
-        // truth `Engine::tab_running_provider` owns; the TUI's other tab-label
-        // helper (`tab_provider_label` in render.rs) also delegates to it so the
-        // two call sites can't drift.
+        // The pin -> tab-row -> session.provider chain is `Engine::tab_running_provider`'s, which
+        // the other tab-label helper also delegates to, so the two call sites cannot drift.
         self.engine
             .tab_running_provider(session, TabIdRef::new(&tab))
     }
 
-    /// Ordered tab ids for a session as owned strings, for the render and input
-    /// paths that index the strip. The order is the engine's one display
-    /// ordering; this only spells it as `String`.
+    /// Ordered tab ids for a session as owned strings; the order is the engine's one display
+    /// ordering, and this only spells it as `String`.
     pub(crate) fn session_tab_ids(&self, session_id: &str) -> Vec<String> {
         self.engine
             .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
@@ -10131,23 +9775,11 @@ impl App {
             .collect()
     }
 
-    /// Set the focused tab for a session (Main clears the entry). Switching
-    /// forces a snapshot + PTY-size refresh and clears the terminal selection,
-    /// mirroring the side effects of a surface change.
-    ///
-    /// Also writes the choice through to the engine's persisted
-    /// `last_focused_tab` (a tiny synchronous UPDATE, like
-    /// `ToggleAgentAutoReopen`) so it survives a restart and is visible to the
-    /// web surface sharing the same SQLite file. This is a silent, best-effort
-    /// persist: a failure here must not block or roll back the (already
-    /// authoritative) in-process focus switch, so any error is intentionally
-    /// discarded, matching the wire command's "no status" contract.
+    /// Set the focused tab for a session (Main clears the entry) and force a snapshot and PTY-size
+    /// refresh. The choice is persisted best-effort, and a failure there never rolls back the switch.
     pub(crate) fn set_focused_tab(&mut self, session_id: &str, tab_id: &str) {
-        // The slot tab is the default focus, so focusing it is recorded as "no
-        // memory" on both the in-process map and the persisted column.
-        // The drawing of the strip is only refreshed when the strip is drawn, and
-        // a focus change made while it is not (a diff, a fullscreen overlay) must
-        // not be overridden by a later close elsewhere landing from the old one.
+        // The slot tab is the default focus, so focusing it records "no memory" in the map and the
+        // persisted column; the drawn strip is updated too, so a close from the old focus cannot undo it.
         if let Some(drawn) = self.last_tab_strip.as_mut()
             && drawn.session_id == session_id
         {
@@ -10216,17 +9848,11 @@ impl App {
         self.part_selection_origin(self.focused_part())
     }
 
-    /// The scroll state of `part`'s snapshot, as a [`SelectionOrigin`]. Callers
-    /// stamp it onto a new selection and pass it back in as the "now" frame
-    /// when testing live cells.
+    /// The scroll state of `part`'s snapshot as a [`SelectionOrigin`]; callers stamp it onto a new
+    /// selection and pass it back in as the "now" frame when testing live cells.
     pub(crate) fn part_selection_origin(&self, part: CenterPart) -> SelectionOrigin {
-        // The capacity the part's PTY was spawned with, read from the client
-        // rather than from config: capacity is fixed when the emulator is built
-        // and a live reload never reaches a running PTY, so reading
-        // `ui.agent_scrollback_lines` here would make a full ring read as
-        // unsaturated the moment someone raised the setting. A zero capacity, or
-        // no resolvable client, means "never saturated" rather than "always", so
-        // an unconfigured surface keeps the ordinary behaviour.
+        // Read capacity from the client, not config: a live reload never reaches a running PTY, so
+        // a raised setting would make a full ring read as unsaturated. Zero means "never saturated".
         let capacity = self
             .part_client(part)
             .map_or(0, dux_core::pty::PtyClient::scrollback_capacity);
@@ -10245,9 +9871,8 @@ impl App {
         self.refresh_part_snapshot(self.focused_part())
     }
 
-    /// Refresh `part`'s snapshot from the PTY it draws, reusing the existing
-    /// cell allocation. Returns `true` if a provider was found and the snapshot
-    /// was updated.
+    /// Refresh `part`'s snapshot from the PTY it draws, reusing the existing cell allocation;
+    /// returns `true` when a provider was found and the snapshot was updated.
     pub(crate) fn refresh_part_snapshot(&mut self, part: CenterPart) -> bool {
         let Some(client_id) = self.part_pty_id(part) else {
             return false;
@@ -10272,10 +9897,8 @@ impl App {
             provider.mark_dirty();
             snapshot.last_id = Some(client_id);
         }
-        // A rebuild means the grid MOVED (output, a scroll, a resize). The
-        // counter is what lets `drop_drifted_selection` tell "nothing has
-        // happened since this selection was stamped" from "the grid has moved
-        // and, at saturation, I can no longer say by how much".
+        // A rebuild means the grid MOVED. The counter lets `drop_drifted_selection` tell "nothing has
+        // happened since this selection was stamped" from "the grid moved an unknown distance".
         if provider.snapshot_into(
             &mut snapshot.buf,
             if collect_links {
@@ -10292,13 +9915,8 @@ impl App {
         true
     }
 
-    /// Retire what was stamped against `part`'s previous grid: the selection
-    /// and a withheld link press, when either was made on this part. Retired
-    /// EAGERLY rather than left to the release's own surface check, so
-    /// switching away and back cannot hand the record a grid it happens to
-    /// match again. The repeat-open guard is stamped against that same
-    /// picture, so it goes too: the cell it names belongs to another pty's
-    /// link now. What was stamped on the other part stays.
+    /// Retire what was stamped against `part`'s previous grid: the selection, a withheld link press
+    /// and the repeat-open guard, so switching away and back cannot hand the record a matching grid.
     fn retire_stamps_on_part(&mut self, part: CenterPart) {
         if self
             .terminal_selection
@@ -10353,9 +9971,8 @@ pub(crate) fn persist_runtime_projects_to_config_and_store(
     }
 
     if config.projects != config_project_configs {
-        // Only the projects change here, so only they are written: the base is
-        // the config before the change, and a key set on disk since it was read
-        // is left alone.
+        // Only the projects change here, so only they are written, against the config as read;
+        // a key set on disk since then is left alone.
         let base = config.clone();
         config.projects = config_project_configs;
         let written = dux_core::config_write::save_config_three_way(
@@ -10379,13 +9996,8 @@ pub(crate) fn sync_config_projects_with_store(
     _bindings: &RuntimeBindings,
     session_store: &SessionStore,
 ) -> Result<()> {
-    // The reconciliation DECISION (validate identity, merge per field, adopt
-    // config-only, write store-only back) is the core-owned
-    // `dux_core::config_sync::reconcile_config_projects`, shared with the web
-    // server's bootstrap. Only PERSISTING is a surface concern: the TUI renders
-    // the full commented template via `save_config`.
-    // Three-way against the config as read, so the sync writes only the
-    // projects it changed and never undoes a key set on disk meanwhile.
+    // The reconciliation decision is the core's `reconcile_config_projects`, shared with the web
+    // bootstrap; only persisting is a surface concern. Three-way, so it writes only changed projects.
     let base = config.clone();
     let mut written: Option<String> = None;
     dux_core::config_sync::reconcile_config_projects(config, session_store, |config| {
@@ -10405,28 +10017,8 @@ pub(crate) fn sync_config_projects_with_store(
     Ok(())
 }
 
-/// Pre-flight for the in-process flip from the TUI to the web server: resolve
-/// local-mode addresses (loopback:port on IPv4 and IPv6, plus the machine's
-/// Tailscale address:port when one was detected) and actually bind a std `TcpListener`
-/// for each before the TUI tears anything down. Returning the bound listeners
-/// rather than addresses means there is no rebind race when the web server
-/// adopts them.
-///
-/// Structurally local-only: it takes `port` and `tailscale_ip`, never a
-/// configurable bind host, so it can never open a public listener. Tailscale
-/// detection (`tailscale ip`) is a subprocess call the caller runs on a worker
-/// thread; nothing here blocks beyond the local `TcpListener::bind`.
-///
-/// Loopback is required on both families, so a bind failure there fails the
-/// whole pre-flight (the TUI stays up, the failing address is logged, and
-/// already-bound listeners drop), except that a machine without IPv6 skips the
-/// IPv6 loopback silently; the Tailscale leg is best-effort, so a failure there
-/// is dropped with a warning in the returned `warnings` and the flip proceeds
-/// loopback-only.
-///
-/// Each display URL reflects the listener's `local_addr`, so an ephemeral `:0`
-/// port resolves to the real port the user can open, and every later leg binds
-/// that same port. Returns `(listeners, urls, warnings)`.
+/// Resolve and bind local-mode addresses (loopback and Tailscale) and return the listeners, so there
+/// is no rebind race. A required loopback bind failure fails the pre-flight; Tailscale is best-effort.
 fn preflight_server_listeners(
     port: u16,
     tailscale_ip: Option<std::net::IpAddr>,
@@ -10434,9 +10026,8 @@ fn preflight_server_listeners(
     bind_preflight_addrs(&dux_core::config::local_addrs(port, tailscale_ip))
 }
 
-/// How many times a pre-flight on port 0 picks a port before a clash on the
-/// one it picked is reported like any other. Every attempt is a fresh port from
-/// the kernel, so a second clash in a row is already unusual.
+/// How many times a pre-flight on port 0 picks a port before a clash is reported like any other;
+/// every attempt is a fresh port, so a second clash in a row is unusual.
 const PREFLIGHT_PORT_PICKS: usize = 5;
 
 type Preflight = (Vec<std::net::TcpListener>, Vec<String>, Vec<String>);
@@ -10446,15 +10037,8 @@ fn bind_preflight_addrs(addrs: &[dux_core::config::PlanAddr]) -> Result<Prefligh
     bind_preflight_addrs_with(addrs, std::net::TcpListener::bind)
 }
 
-/// [`bind_preflight_addrs`] over a given bind, so a test can make the kernel's
-/// pick land where it wants.
-///
-/// On port 0 the first listener's port is one the kernel picked, and every later
-/// leg binds that same port. Something else holding it on another address (a
-/// dev server on `[::1]`, say) is a clash on a port nobody chose, so it means
-/// "pick again" rather than a refusal: everything bound so far is dropped and the
-/// whole pick starts over, up to [`PREFLIGHT_PORT_PICKS`] times. A configured
-/// port is never re-picked.
+/// [`bind_preflight_addrs`] over a given bind, so a test can place the kernel's pick. On port 0 a
+/// clash on the picked port starts the pick over, up to [`PREFLIGHT_PORT_PICKS`] times.
 fn bind_preflight_addrs_with(
     addrs: &[dux_core::config::PlanAddr],
     mut bind: impl FnMut(std::net::SocketAddr) -> std::io::Result<std::net::TcpListener>,
@@ -10519,8 +10103,7 @@ fn bind_preflight_once(
                     ));
                     return Err(PreflightFailure::PickedPortTaken(error));
                 }
-                // Loopback (required): the flip cannot serve without it. Log the
-                // failing address to dux.log, then fail the pre-flight so the TUI
+                // Loopback is required: log the failing address, then fail the pre-flight so the TUI
                 // surfaces the error and stays up.
                 dux_core::logger::error(&format!("[server] {error}"));
                 return Err(PreflightFailure::Refused(error));
@@ -10537,12 +10120,8 @@ fn bind_preflight_once(
     Ok((listeners, urls, warnings))
 }
 
-// The project-reconciliation helpers (`validate_project_records`,
-// `merge_project_records`, and the config-authoritative field merge) moved to
-// core `dux_core::config_sync` and are reached there via
-// `sync_config_projects_with_store` above. The low-level path helpers stay
-// reachable to the OTHER TUI callers below (`persist_runtime_projects_*`,
-// `runtime_project_to_config`) as re-exports of the single core source.
+// The project-reconciliation helpers live in core `dux_core::config_sync` and are reached through
+// `sync_config_projects_with_store`; the re-exports below serve the other TUI callers.
 pub(crate) use dux_core::config_sync::portable_project_path;
 use dux_core::config_sync::{expanded_project_path, same_expanded_project_path};
 
@@ -10576,29 +10155,22 @@ pub(crate) fn runtime_project_to_config(
     }
 }
 
-/// Enter raw mode and the alternate screen and build the terminal on them:
-/// what ratatui's `init` does, without the panic hook it installs, which
-/// restores the host terminal on a panic on ANY thread, including a worker
-/// panic dux catches and keeps running after. A partial failure is undone by
-/// the unconditional teardown in [`App::run`].
+/// Enter raw mode and the alternate screen and build the terminal on them, without ratatui's panic
+/// hook (which restores the host terminal on a panic on any thread). [`App::run`]'s teardown undoes it.
 fn enter_tui_terminal() -> std::io::Result<crate::screen_backend::ScreenTerminal> {
     crossterm::terminal::enable_raw_mode()?;
     execute!(stdout(), crossterm::terminal::EnterAlternateScreen)?;
     crate::screen_backend::screen_terminal()
 }
 
-/// Turn off the input modes [`App::run`] turns on beside raw mode and the
-/// alternate screen, which `ratatui::restore` does not know about. Left on,
-/// the user's shell prints every mouse move and focus change as escape text.
+/// Turn off the input modes [`App::run`] turns on beside raw mode and the alternate screen, which
+/// `ratatui::restore` does not know about.
 fn disable_input_modes() {
     write_disable_input_modes(&mut stdout(), &crate::host_keys::HOST_KEYS);
 }
 
-/// The bytes of [`disable_input_modes`], written to `out`: first the
-/// switch-off for the extended keys `record` says dux switched on (so the
-/// pop lands on the alternate screen, before `ratatui::restore` leaves it),
-/// then the input modes. Write errors are ignored: this runs while the
-/// terminal is handed back, a panic included.
+/// The bytes of [`disable_input_modes`], written to `out`: the extended-key switch-off first, so the
+/// pop lands on the alternate screen, then the input modes; write errors are ignored.
 pub(crate) fn write_disable_input_modes(
     out: &mut impl std::io::Write,
     record: &crate::host_keys::HostKeysRecord,
@@ -10612,7 +10184,6 @@ pub(crate) fn write_disable_input_modes(
     );
 }
 
-/// Write a host-keys plan's log line, if it has one.
 fn log_host_keys_plan(plan: &crate::host_keys::Plan) {
     match &plan.log {
         Some((crate::host_keys::LogLevel::Warn, line)) => logger::warn(line),
@@ -10630,9 +10201,8 @@ fn register_tui_thread() {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(thread::current().id());
 }
 
-/// Whether a panic on `thread` ends the terminal UI. Only the thread the UI
-/// runs on does: a worker's panic ends that worker (dux catches several and
-/// reports them), and the UI keeps drawing on a terminal that must stay set up.
+/// Whether a panic on `thread` ends the terminal UI: only the UI thread's does, since a worker's
+/// panic ends that worker and the UI keeps drawing on a terminal that must stay set up.
 fn panic_takes_the_tui_down(thread: thread::ThreadId) -> bool {
     *TUI_THREAD
         .lock()
@@ -10640,9 +10210,8 @@ fn panic_takes_the_tui_down(thread: thread::ThreadId) -> bool {
         == Some(thread)
 }
 
-/// Make a panic that ends the terminal UI hand the host terminal back: input
-/// modes off, alternate screen left, raw mode off, before the panic message is
-/// printed. Installed once per process; every run records its thread.
+/// Make a panic that ends the terminal UI hand the host terminal back: input modes off, alternate
+/// screen left, raw mode off, before the panic message is printed. Installed once per process.
 fn install_terminal_restore_panic_hook() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     register_tui_thread();
@@ -11169,7 +10738,6 @@ mod tests {
             .find(|(l, _)| l.to_lowercase().contains("changed since creation"))
             .expect("drift line present");
         assert_eq!(drift.1, AgentInfoTone::Warning);
-        // Every other line is Neutral.
         assert!(
             lines
                 .iter()
@@ -11202,7 +10770,6 @@ mod tests {
                 .iter()
                 .any(|(l, _)| l.to_lowercase().contains("changed since creation"))
         );
-        // With no drift, every line is Neutral, no Warning tone anywhere.
         assert!(
             lines
                 .iter()
