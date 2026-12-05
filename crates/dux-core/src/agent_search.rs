@@ -330,17 +330,10 @@ pub fn match_char_range(field: &str, query: &str) -> Option<(usize, usize)> {
             source_index.push(index);
         }
     }
-    if q.len() > lowered.len() {
-        return None;
-    }
-    for start in 0..=(lowered.len() - q.len()) {
-        if lowered[start..start + q.len()] == q[..] {
-            let from = source_index[start];
-            let to = source_index[start + q.len() - 1] + 1;
-            return Some((from, to));
-        }
-    }
-    None
+    let start = lowered
+        .windows(q.len())
+        .position(|window| window == &q[..])?;
+    Some((source_index[start], source_index[start + q.len() - 1] + 1))
 }
 
 /// Match a terminal row against a raw query: its label, its running foreground

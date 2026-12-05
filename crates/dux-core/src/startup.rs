@@ -520,15 +520,12 @@ fn wait_for_exit_unreaped(pid: u32) {
     let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return;
     };
-    loop {
-        match rustix::process::waitid(
+    let _ = crate::io_retry::retry_on_interrupt_errno(|| {
+        rustix::process::waitid(
             rustix::process::WaitId::Pid(pid),
             rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT,
-        ) {
-            Err(rustix::io::Errno::INTR) => {}
-            _ => return,
-        }
-    }
+        )
+    });
 }
 
 /// The error a run gives itself when its agent was deleted before the command

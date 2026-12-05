@@ -388,14 +388,7 @@ fn split_extension(name: &str) -> (&str, &str) {
 /// The longest prefix of `s` that fits in `max_bytes` and ends on a character
 /// boundary; a byte cut would panic or garble a name.
 fn truncate_at_char_boundary(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..s.floor_char_boundary(max_bytes)]
 }
 
 /// The `counter`th collision candidate for `name`, or `None` when no candidate

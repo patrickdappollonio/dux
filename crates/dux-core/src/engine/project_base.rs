@@ -6,7 +6,6 @@
 //! resolves the op into the final both surfaces show.
 
 use std::path::Path;
-use std::thread;
 
 use super::{
     ChangeBaseOutcome, Engine, EventReaction, ProjectFolderAction, ResolvedFinal, StatusUpdate,
@@ -73,9 +72,8 @@ impl Engine {
         // Matched against the holder in the worker, which canonicalizes: that
         // must not run on the engine's thread.
         let holders = self.holder_context_for_base_switch(&project);
-        let spawned = thread::Builder::new()
-            .name("dux-change-base-branch".to_string())
-            .spawn(move || {
+        let spawned =
+            super::spawn_worker::spawn_engine_thread("dux-change-base-branch", move || {
                 // A panic still answers: the busy is on screen and the folder
                 // is locked, and only this event releases both.
                 let result = switch_reporting_panics(|| {

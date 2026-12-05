@@ -213,10 +213,6 @@ pub struct ProviderItem {
 
 /// The providers of a loaded file, in its order, dux's own included.
 pub fn providers(file: &ConfigFile) -> Vec<ProviderItem> {
-    let built_in: Vec<&str> = crate::config::default_provider_commands()
-        .iter()
-        .map(|(name, _)| *name)
-        .collect();
     file.config
         .providers
         .commands
@@ -225,7 +221,7 @@ pub fn providers(file: &ConfigFile) -> Vec<ProviderItem> {
             let (shown, hidden) = shown_name(&file.raw, "providers", name);
             ProviderItem {
                 name: shown,
-                source: if built_in.contains(&name.as_str()) {
+                source: if crate::config::is_built_in_provider(name) {
                     "built in"
                 } else {
                     "yours"

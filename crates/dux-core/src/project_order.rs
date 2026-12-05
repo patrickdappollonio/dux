@@ -27,12 +27,7 @@ fn last_touched(project: &Project, sessions: &[AgentSession]) -> Option<DateTime
         .filter(|session| session.project_id() == Some(project.id.as_str()))
         .map(|session| session.created_at)
         .max();
-    match (project.created_at, newest_agent) {
-        (Some(added), Some(agent)) => Some(added.max(agent)),
-        (Some(added), None) => Some(added),
-        (None, Some(agent)) => Some(agent),
-        (None, None) => None,
-    }
+    project.created_at.max(newest_agent)
 }
 
 #[cfg(test)]

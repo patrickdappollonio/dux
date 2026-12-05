@@ -19,15 +19,9 @@ pub fn terminal_foreground_display(foreground_cmd: Option<&str>) -> Option<Strin
 /// The terminal's number, from the trailing digits of its "Terminal N" label;
 /// `None` when the label has none.
 fn terminal_number(label: &str) -> Option<u64> {
-    let digits: String = label
-        .chars()
-        .rev()
-        .take_while(char::is_ascii_digit)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    digits.parse().ok()
+    label[label.trim_end_matches(|c: char| c.is_ascii_digit()).len()..]
+        .parse()
+        .ok()
 }
 
 /// The terminal's display title: the running app's normalized name, else `label`,

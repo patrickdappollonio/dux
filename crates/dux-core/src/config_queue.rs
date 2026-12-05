@@ -813,23 +813,20 @@ fn flush_pending(
     if seq < state.written_seq {
         return;
     }
-    let result = save_against_base(path, state.base.as_ref(), &cfg, &[], Durability::NoFsync);
-    let result = match result {
+    match save_against_base(path, state.base.as_ref(), &cfg, &[], Durability::NoFsync) {
         Ok(text) => {
             state.record_write(cfg, &text);
             state.written_seq = seq;
-            Ok(())
         }
-        Err(error) => Err(error),
-    };
-    if let Err(e) = result {
-        crate::logger::error(&format!("lazy config write failed: {e:#}"));
-        // Nothing waits on this write, so the failure would show only as the preference
-        // reverting at the next start; say so while the user is still here to fix it.
-        if let Some(lane) = status_lane {
-            let _ = lane.send(WorkerEvent::PollerStatus(
-                crate::config_reload_status::lazy_write_failed(&format!("{e:#}")),
-            ));
+        Err(e) => {
+            crate::logger::error(&format!("lazy config write failed: {e:#}"));
+            // Nothing waits on this write, so the failure would show only as the preference
+            // reverting at the next start; say so while the user is still here to fix it.
+            if let Some(lane) = status_lane {
+                let _ = lane.send(WorkerEvent::PollerStatus(
+                    crate::config_reload_status::lazy_write_failed(&format!("{e:#}")),
+                ));
+            }
         }
     }
 }

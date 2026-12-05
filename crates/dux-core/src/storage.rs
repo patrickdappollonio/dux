@@ -1183,11 +1183,7 @@ impl SessionStore {
             let rows = stmt.query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
             })?;
-            let mut pending = Vec::new();
-            for row in rows {
-                pending.push(row?);
-            }
-            pending
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         if pending.is_empty() {
             return Ok(());
@@ -1258,11 +1254,7 @@ impl SessionStore {
                 "select id, session_id, provider, sort_order, created_at from agent_tabs",
             )?;
             let rows = stmt.query_map([], read_agent_tab)?;
-            let mut tabs = Vec::new();
-            for row in rows {
-                tabs.push(row?);
-            }
-            tabs
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut by_session: HashMap<&str, Vec<&AgentTab>> = HashMap::new();
         for tab in &tabs {
@@ -1383,11 +1375,7 @@ impl SessionStore {
             let rows = stmt.query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?;
-            let mut dangling = Vec::new();
-            for row in rows {
-                dangling.push(row?);
-            }
-            dangling
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         if dangling.is_empty() {
             return Ok(());
@@ -2096,11 +2084,7 @@ impl SessionStore {
              from agent_tabs order by session_id, sort_order, created_at",
         )?;
         let rows = stmt.query_map([], read_agent_tab)?;
-        let mut tabs = Vec::new();
-        for row in rows {
-            tabs.push(row?);
-        }
-        Ok(tabs)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Every tab except the one in its session's slot, which is reached through the
@@ -2117,11 +2101,7 @@ impl SessionStore {
              order by t.session_id, t.sort_order, t.created_at",
         )?;
         let rows = stmt.query_map([], read_agent_tab)?;
-        let mut tabs = Vec::new();
-        for row in rows {
-            tabs.push(row?);
-        }
-        Ok(tabs)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Retargets the provider of the tab in a session's slot, and the session's
@@ -2568,11 +2548,7 @@ impl SessionStore {
             })
         })?;
 
-        let mut projects = Vec::new();
-        for row in rows {
-            projects.push(row?);
-        }
-        Ok(projects)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Project id to `created_at`, kept out of [`SessionStore::load_projects`] because
@@ -3057,11 +3033,7 @@ impl SessionStore {
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut result = Vec::new();
-        for row in rows {
-            result.push(row?);
-        }
-        Ok(result)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Persists a brand-new agent: its session row, its first tab's row and the pointer

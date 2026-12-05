@@ -244,21 +244,9 @@ pub struct LineEndings {
 /// Classify `text`'s line endings as Monaco does on load: a lone CR counts with
 /// CRLF, CRLF wins only past half of all breaks, and no breaks at all is LF.
 pub fn line_endings(text: &str) -> LineEndings {
-    let bytes = text.as_bytes();
-    let (mut lf, mut crlf, mut cr) = (0usize, 0usize, 0usize);
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
-                crlf += 1;
-                i += 1;
-            }
-            b'\r' => cr += 1,
-            b'\n' => lf += 1,
-            _ => {}
-        }
-        i += 1;
-    }
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    let cr = text.matches('\r').count() - crlf;
     let total = lf + crlf + cr;
     let saves_as = if total > 0 && (cr + crlf) * 2 > total {
         Eol::Crlf

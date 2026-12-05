@@ -219,15 +219,13 @@ fn exited_within(child: &Child, deadline: Duration) -> Exit {
     };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let waited = loop {
-            match waitid(
+        let waited = crate::io_retry::retry_on_interrupt_errno(|| {
+            waitid(
                 WaitId::Pid(pid),
                 WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-            ) {
-                Err(rustix::io::Errno::INTR) => {}
-                other => break other.is_ok(),
-            }
-        };
+            )
+        })
+        .is_ok();
         let _ = tx.send(waited);
     });
     match rx.recv_timeout(deadline) {
