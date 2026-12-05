@@ -1,26 +1,16 @@
-//! THE single source of truth for welcome-screen tips, shared by every surface.
-//!
-//! Both the TUI's idle agent pane and the web UI's center-pane welcome screen
-//! render from this one list. Do NOT add surface-local tip lists. To add a
-//! tip, append a `WelcomeTip` here and provide BOTH renderings when the
-//! feature exists on both surfaces (`web: None` / `tui: None` mark a tip as
-//! surface-specific). Keep the tone playful and sassy: lead with the feature
-//! discovery, keep key/button references secondary. Wrap text in backticks to
-//! highlight it in an accent color on both surfaces (the backticks themselves
-//! are never rendered).
-//! TUI variants receive a resolver so keybinding labels stay accurate after
-//! rebinding. Never hardcode key names.
+//! The welcome-screen tips every surface renders: the TUI's idle agent pane and
+//! the web UI's center-pane welcome screen. A backticked word is drawn in an
+//! accent colour on both surfaces; the backticks themselves are never shown.
 
 use crate::action::Action;
 
-/// Resolves an [`Action`] to its current keybinding label (e.g. "Ctrl-g").
-/// Implemented by the TUI's `RuntimeBindings`; core stays keybinding-agnostic.
+/// Resolves an [`Action`] to its current keybinding label, through the TUI's
+/// `RuntimeBindings`; core stays keybinding-agnostic.
 pub(crate) type KeyLabelResolver<'a> = &'a dyn Fn(Action) -> String;
 
-/// What a TUI tip may ask the terminal UI about while it renders: the live
-/// key labels, and the glyphs the terminal UI is drawing right now, so a tip
-/// that names an icon names the one on screen (the plain set or the Nerd Font
-/// one). Core stays glyph-agnostic: the TUI hands the glyphs in.
+/// What a TUI tip may ask the terminal UI while it renders: the live key labels
+/// and the glyphs it is drawing right now, so a tip naming an icon names the one
+/// on screen. Core stays glyph- and keybinding-agnostic.
 pub struct TuiTipContext<'a> {
     resolve: KeyLabelResolver<'a>,
     /// The mark the terminal UI's sidebar draws on a standalone row.
@@ -54,10 +44,8 @@ impl<'a> TuiTipContext<'a> {
 /// One welcome tip, in the web's and the terminal UI's words.
 #[derive(Debug)]
 pub struct WelcomeTip {
-    /// Web rendering. Keybinding-free: reference web affordances (the cog app
-    /// menu, buttons, the ⋯ menu). The web has NO command palette and no
-    /// keyboard shortcut for its menu, so never point a web tip at one.
-    /// `None` = TUI-only tip.
+    /// Web rendering, which names no keys: the web has no command palette and no
+    /// keyboard shortcut for its menu. `None` = TUI-only tip.
     pub web: Option<&'static str>,
     /// TUI rendering, given the live key labels and glyphs. `None` = web-only tip.
     pub tui: Option<fn(&TuiTipContext<'_>) -> String>,
@@ -65,9 +53,6 @@ pub struct WelcomeTip {
 
 /// Every welcome tip.
 pub const WELCOME_TIPS: &[WelcomeTip] = &[
-    // --- shared tips, plus the TUI-only ones (`web: None`) whose feature has
-    // no web counterpart at all: a key-driven fullscreen, the help overlay,
-    // pane hopping, the sidebar key, screen redraw, the palette itself ---
     WelcomeTip {
         web: Some(
             "Lost? The `cog` up top opens the app menu. Preferences, config, macros, the lot, no keyboard archaeology required.",
@@ -193,8 +178,6 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Drag pane borders with the mouse to resize them. No keybindings required.".into()
         }),
     },
-    // Merged with the ShowTerminal flip tip above (web variant lives there) to
-    // avoid two near-duplicate web entries about companion terminals.
     WelcomeTip {
         web: None,
         tui: Some(|cx| {
@@ -238,13 +221,12 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Worktrees are the secret sauce: an agent in a project gets its own isolated branch. No conflicts, ever.".into()
         }),
     },
-    // The standalone star: one indicator, learned once, on both surfaces.
     WelcomeTip {
         web: Some(
             "Spot a ✷ in the sidebar? Standalone. That agent or terminal lives in your own folder, not a worktree dux made. Your folder, your rules.",
         ),
-        // The TUI names the star it is actually drawing, which is a Nerd Font
-        // glyph when `[ui] nerd_font_icons` is on.
+        // The TUI draws its own star, a Nerd Font glyph when
+        // `[ui] nerd_font_icons` is on.
         tui: Some(|cx| {
             format!(
                 "Spot a {} in the sidebar? Standalone. That agent or terminal lives in your own folder, not a worktree dux made. Your folder, your rules.",
@@ -481,7 +463,6 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             )
         }),
     },
-    // --- web-only additions (no TUI equivalent) ---
     WelcomeTip {
         web: Some(
             "Agents keep running when you close this tab. Come back any time; the terminal repaints like you never left.",
@@ -494,16 +475,14 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: None,
     },
-    // Web-only on purpose: the browser is where dux edits files, and the TUI's
-    // answer is to open the worktree in your own editor instead.
+    // Web-only on purpose: the TUI's answer is to open the worktree in your editor.
     WelcomeTip {
         web: Some(
             "Faster to fix the typo than to explain it? `Open editor` in the Changes pane header opens a real editor over the worktree, file tree and all.",
         ),
         tui: None,
     },
-    // Web-only on purpose: in the terminal UI, a dropped file is your terminal
-    // emulator's business, not dux's.
+    // Web-only on purpose: in the TUI a dropped file is your terminal's business.
     WelcomeTip {
         web: Some(
             "Drag a screenshot onto the terminal and dux saves it on the server and pastes its path into the prompt, ready for you to finish the sentence.",
@@ -517,13 +496,8 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
         ),
         tui: None,
     },
-    // --- shared again: serving dux over the web, from both sides ---
-    // The REACH tip: what a second front end BUYS you. Deliberately mechanism-
-    // light on both sides, because the tip right below already teaches the how
-    // (`start-web-server`), and because naming `dux server` here would be a
-    // half-truth in the TUI: one dux process owns the config directory
-    // (`crate::lockfile`), so a reader who ran it in a second shell alongside
-    // their running TUI would meet the lock rather than their agents.
+    // Mechanism-light: the next tip teaches the how, and naming `dux server` here
+    // would be a half-truth, since a second process meets the config lock.
     WelcomeTip {
         web: Some(
             "That agent grinding away in your terminal? It's this one. Same worktree, same branch, one engine wearing two faces.",
@@ -532,10 +506,8 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             "Your agents don't live in this window, they live in worktrees. Serve dux over the web and the very same sessions turn up on your phone, mid-thought. No protocol layer, no adapter.".into()
         }),
     },
-    // The in-process flip: discoverable from both sides. The web variant winks
-    // at how the user may have gotten here; the TUI variant advertises the way
-    // out. `start-web-server` is a palette-only command (no keybinding), so
-    // naming it literally is correct: there is no label to resolve.
+    // `start-web-server` is a palette-only command, so naming it literally is
+    // correct: there is no keybinding label to resolve.
     WelcomeTip {
         web: Some(
             "This whole web UI can be born from the terminal UI: the `start-web-server` command flips dux inside out, and the agents never notice.",
@@ -547,10 +519,8 @@ pub const WELCOME_TIPS: &[WelcomeTip] = &[
             )
         }),
     },
-    // The BACKGROUND mode, next to the flip on purpose: they are the two answers
-    // to the same question and the pair reads as a choice. Both names are
-    // palette-only commands with no keybinding, so naming them literally is
-    // correct; the palette's own key is resolved.
+    // `start-background-server` is palette-only too, so naming it literally is
+    // correct; the palette's own key comes from the resolver.
     WelcomeTip {
         web: Some(
             "Someone may be sitting in the terminal UI this very second: `serve_while_tui` runs both faces at once. First one to type drives, everybody else gets front-row seats.",

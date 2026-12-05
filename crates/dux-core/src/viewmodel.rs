@@ -1,7 +1,6 @@
-//! Serializable projection of `Engine` state for web clients. Selection, focus,
-//! and scroll position are intentionally excluded: those are client-side state
-//! under the independent-navigation model. This is a one-way `core -> client`
-//! view; it never deserializes.
+//! Serializable projection of `Engine` state for web clients. Selection, focus
+//! and scroll position are client-side state and stay out; the view is one-way
+//! `core -> client` and never deserializes.
 
 use serde::Serialize;
 
@@ -13,17 +12,9 @@ use crate::ids::TabIdRef;
 use crate::model::{AgentSession, Project, ProjectBranchStatus, ProviderKind};
 use crate::worker::{ResourceKind, ResourceStats};
 
-/// The projects/sessions/sidebar "spine" a web client reads via
-/// `GET /api/v1/workspace` (and the thin per-resource reads
-/// `GET /api/v1/projects`, `GET /api/v1/sessions`, `GET /api/v1/sessions/:id`).
-///
-/// The whole-document read is normally made once, at boot: the web layer serves
-/// it from a cached serialization that it also pushes to every connected client
-/// over `/ws/events` whenever it is rebuilt, carrying a revision so a client can
-/// order what it fetched against what it was pushed. The coarse
-/// `projects.changed` / `sessions.changed` events fire alongside, for a page too
-/// old to read the push. Changed files are served separately via
-/// `GET /api/v1/sessions/:id/changes`.
+/// The projects/sessions/sidebar spine a web client reads via
+/// `GET /api/v1/workspace` and receives as a push on `/ws/events`; changed files
+/// ride their own per-session read.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SpineView {
     /// Every project in the workspace.
@@ -39,38 +30,23 @@ pub struct SpineView {
     pub sidebar: crate::sidebar::SidebarModel,
 }
 
-/// The build-/config-static snapshot a web client fetches ONCE on load via
-/// `GET /api/v1/bootstrap`. These fields change only on a config reload, which
-/// signals the client to refetch with a `config.changed` event (see
-/// [`Engine::bootstrap`]).
+/// The build-/config-static snapshot a web client fetches once via
+/// `GET /api/v1/bootstrap` and refetches on `config.changed`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent settings and facts sent to the web client as JSON booleans"
 )]
 pub struct BootstrapView {
-    /// Configured provider command names, sorted. Surfaced so a client can
-    /// populate a per-project default-provider picker.
+    /// Configured provider command names, sorted, for a per-project
+    /// default-provider picker.
     pub available_providers: Vec<String>,
-    /// What config currently says a dropped file's path should look like for each
-    /// configured provider, keyed by the `[providers.<name>]` block name.
-    ///
-    /// The fallback the browser uses for a pane with no live process to read
-    /// from: a dormant tab, a tab whose launch has not reached the client yet, or
-    /// an older server. It rides the bootstrap document, so a config reload
-    /// refreshes it through the same `config.changed` refetch.
-    ///
-    /// Purely a projection of config: a live process never writes into it, and
-    /// what one launched with is published per tab on the spine in
-    /// [`AgentTabView::drop_paste`]. A provider name absent from this map
-    /// resolves to the default form (`bare`) and no length limit.
+    /// How a dropped file's path is formed for each configured provider, keyed by
+    /// block name: the browser's fallback for a pane with no live process. A name
+    /// absent here means `bare`; a live tab's own form rides [`AgentTabView::drop_paste`].
     pub provider_drop_paste: BTreeMap<String, DropPasteView>,
-    /// Text macros from `[macros]` in `config.toml`, in config (`IndexMap`) order.
-    /// The web surfaces these two ways: the terminal-pane quick-picker filters
-    /// by the focused target's surface and types one into that pane, and the
-    /// macro-editor dialog lists/edits them (which is why `text` is exposed: the
-    /// web session is authenticated). A config reload that changes `[macros]`
-    /// rebuilds this, delivered by a `config.changed` refetch.
+    /// Text macros from `[macros]`, in config order, for the quick-picker and the
+    /// macro editor; a `config.changed` reload rebuilds them.
     pub macros: Vec<MacroView>,
     /// The version of `macros` ([`crate::wire::macros_version`]), sent back on a
     /// whole-list save so a list changed since is refused, not overwritten.
@@ -79,307 +55,171 @@ pub struct BootstrapView {
     pub welcome_tips: Vec<String>,
     /// Mirrors the binary's display version ('vX.Y.Z' or 'development'); the web shows it in the sidebar brand block.
     pub dux_version: String,
-    /// Mirrors `defaults.enable_randomized_pet_name_by_default`. When true, the
-    /// web new-agent dialog pre-checks its "Use randomized pet name" box (and
-    /// requests a generated name on open), matching the TUI's prompt default.
+    /// Mirrors `defaults.enable_randomized_pet_name_by_default`, which pre-checks
+    /// the web's "Use randomized pet name" box.
     pub randomize_agent_names_by_default: bool,
-    /// Mirrors `defaults.copy_uncommitted_changes_by_default`. Seeds the web
-    /// create dialog's "Copy uncommitted changes" checkbox; the per-agent
-    /// choice rides the create request, so this stays read-only exposure.
+    /// Mirrors `defaults.copy_uncommitted_changes_by_default`, seeding the create
+    /// dialog's "Copy uncommitted changes" checkbox.
     pub copy_uncommitted_changes_by_default: bool,
-    /// Whether the new-agent-from-PR flow is available (GitHub integration on +
-    /// `gh` installed and authenticated; see `Engine::pr_agent_command_available`).
-    /// The web dialog hides/disables its "From PR" mode with a quiet explanation
-    /// when false, matching the TUI's gating of the `new-agent-from-pr` command.
+    /// Whether the new-agent-from-PR flow is available: GitHub integration on and
+    /// `gh` installed and authenticated.
     pub gh_available: bool,
-    /// Mirrors the raw `config.ui.github_integration` flag, distinct from
-    /// `gh_available`, which is the composite (integration on AND `gh`
-    /// installed/authed). Distinct from `gh_available` so the web can reason
-    /// about the user's raw preference independently of whether `gh` is
-    /// currently reachable (a banner the user can't currently see is still a
-    /// real preference once `gh` comes back).
+    /// Mirrors the raw `config.ui.github_integration` flag, so the web can tell the
+    /// user's preference from whether `gh` is currently reachable.
     pub github_integration: bool,
-    /// The hosts an address typed into the clone dialog is read as GitHub's
-    /// on ([`Engine::clone_github_hosts`]), so the browser suggests the same
-    /// destination folder the clone will use. It moves when the GitHub
-    /// integration is switched, from a browser or from the terminal UI, and
-    /// when a `gh` probe moves the host policy; each of those has browsers
-    /// refetch this document.
+    /// The hosts an address typed into the clone dialog is read as GitHub's on, so
+    /// the browser suggests the folder the clone will use.
     pub github_hosts: crate::gh::GithubHosts,
     /// Mirrors `config.ui.copy_on_select`: whether selecting text in the web
-    /// terminal auto-copies it (default true). Read by the terminal pane and by
-    /// the web's Preferences dialog.
+    /// terminal auto-copies it.
     pub copy_on_select: bool,
-    /// Mirrors `config.ui.terminal_font_family`: a font name installed on the
-    /// viewing device, placed ahead of dux's bundled terminal font stack.
-    /// Empty means "use the bundled stack only." Web UI only.
+    /// Mirrors `config.ui.terminal_font_family`: a font on the viewing device,
+    /// placed ahead of dux's bundled terminal font stack.
     pub terminal_font_family: String,
-    /// Mirrors `config.ui.terminal_font_size`, already normalized through
-    /// [`crate::config::normalized_terminal_font_size`] so the browser never
-    /// receives an out-of-range value. Web UI only.
+    /// Mirrors `config.ui.terminal_font_size`, normalized so the browser never
+    /// receives an out-of-range value.
     pub terminal_font_size: u16,
-    /// Mirrors `config.ui.compose_bar`: WHEN the web's touch terminal shows the
-    /// compose bar (the buffered phone typing surface with native autocorrect)
-    /// and redirects a terminal tap into it. One of `"auto"` (the default,
-    /// decided in the browser from `pointer: coarse`), `"always"` or `"never"`.
-    ///
-    /// Normalized through [`crate::config::ComposeBarMode`] on the way out, so
-    /// the browser never receives a value it has no case for. Read by the
-    /// terminal pane and by the web's Preferences dialog. Web-only.
+    /// Mirrors `config.ui.compose_bar`, normalized to `"auto"`, `"always"` or
+    /// `"never"`: when the web's touch terminal shows the compose bar and redirects
+    /// a terminal tap into it.
     pub compose_bar: String,
-    /// Mirrors `config.ui.mobile_accessory_bar`: whether the web's mobile
-    /// terminal screens show the accessory key bar (Esc/Tab/Ctrl/Alt/arrows),
-    /// default true. A pure render gate read by the terminal pane and by the
-    /// web's Preferences dialog. Web-only.
+    /// Mirrors `config.ui.mobile_accessory_bar`: whether the web's mobile terminal
+    /// screens show the accessory key bar.
     pub mobile_accessory_bar: bool,
     /// Mirrors `config.ui.upload_write_gitignore`: whether the agent upload
-    /// directory keeps a `.gitignore` holding a single `*`, so a file dropped
-    /// or pasted onto an agent stays invisible to git. Published so the web's
-    /// Preferences dialog shows the row's real current value. Its companion
-    /// `ui.upload_directory` is deliberately not a preference row: editing a path
-    /// in a text field needs a directory picker to be worth offering. Web-only
-    /// behavior, as the setting itself is.
+    /// directory keeps a `.gitignore` holding `*`, so a dropped file stays
+    /// invisible to git.
     pub upload_write_gitignore: bool,
-    /// Mirrors `config.ui.upload_pasted_text_chars`, already normalized: how many
-    /// characters a text paste onto an agent pane may run to before the web saves
-    /// it as a `.txt` file and pastes that file's path instead of typing the
-    /// text. `0` switches the behaviour off.
-    ///
-    /// Normalized here as well as at load, like `terminal_font_size`, because
-    /// `set_settings` and the raw config editor both put a fresh value in memory
-    /// without going through `load_config`, and an out-of-range number reaching
-    /// the browser would turn every prompt into a file.
-    ///
-    /// A terminal has no use for it: a long paste into a shell is a command or a
-    /// heredoc, and dux never files one away.
+    /// Mirrors `config.ui.upload_pasted_text_chars`, normalized here as at load:
+    /// how many characters a pasted text may run to before the web saves it as a
+    /// file and pastes the path; `0` switches it off.
     pub upload_pasted_text_chars: usize,
-    /// Mirrors `config.ui.auto_reopen_agents`: the GLOBAL startup auto-reopen
-    /// switch (default false). When on, agents that were running when dux last
-    /// exited (and have their per-agent opt-in) are relaunched at startup, by
-    /// the TUI and by `dux serve` alike. Read by the web's Preferences dialog.
+    /// Mirrors `config.ui.auto_reopen_agents`, the global startup auto-reopen
+    /// switch that per-agent opt-in can turn back on.
     pub auto_reopen_agents: bool,
-    /// Mirrors `config.ui.attention_grace_seconds`: seconds the attention
-    /// indicators stay visible in the web UI after the browser tab returns to
-    /// the foreground, before the focused agent's needs-attention flag
-    /// clears (default 3; 0 clears immediately). Web-only; read by the
-    /// terminal pane's viewed-ping scheduling.
+    /// Mirrors `config.ui.attention_grace_seconds`: how long the attention
+    /// indicators stay up after the browser tab returns to the foreground.
     pub attention_grace_seconds: u64,
-    /// Mirrors `config.capabilities.web_notifications`: whether the web UI bridges
-    /// an agent's notification sequences to a browser desktop Notification (default
-    /// true). The browser still only fires after the visitor grants permission and
-    /// only while the tab is backgrounded. Older servers omit it (treated as true).
+    /// Mirrors `config.capabilities.web_notifications`: bridge notification
+    /// sequences to a browser Notification; older servers omit it, treated as true.
     pub web_notifications: bool,
-    /// Mirrors `config.capabilities.hyperlinks`: whether the web terminal renders
-    /// OSC 8 hyperlinks as clickable (http/https only). Older servers omit it
-    /// (treated as true).
+    /// Mirrors `config.capabilities.hyperlinks`: render OSC 8 links clickable
+    /// (http/https only); older servers omit it, treated as true.
     pub hyperlinks: bool,
-    /// The normalized `config.capabilities.clipboard_passthrough` mode ("focused",
-    /// "always", or "off"), governing whether an agent's OSC 52 clipboard SET
-    /// reaches the visitor's browser clipboard. Serialized as its canonical string
-    /// (an unrecognized config value normalizes to "focused").
-    ///
-    /// `config.capabilities.passthrough` is resolved into this value rather than
-    /// published beside it, so the browser reads one answer: `passthrough =
-    /// false` publishes "off" here. It deliberately does not touch
-    /// `web_notifications`, the only switch over browser desktop notifications.
-    /// Older servers omit this field, so the web falls back to "focused".
+    /// The normalized `config.capabilities.clipboard_passthrough` mode
+    /// (`"focused"`, `"always"` or `"off"`), with the `passthrough` master switch
+    /// resolved in; older servers omit it, so the web falls back to `"focused"`.
     pub clipboard_passthrough: String,
-    /// Mirrors `config.ui.pr_banner_position` ("top" | "bottom"). Desktop web
-    /// places the PR banner lane above the terminal when "top" and below it when
-    /// "bottom", matching the TUI's `pr_banner_at_bottom` semantics. Mobile
-    /// ignores this and always renders the banner on top.
+    /// Mirrors `config.ui.pr_banner_position` (`"top"` or `"bottom"`); mobile
+    /// ignores it and always renders the banner on top.
     pub pr_banner_position: String,
-    /// Mirrors `config.ui.hide_finished_pull_requests`, which the pull request
-    /// bar's menu and the Preferences dialog show and flip.
+    /// Mirrors `config.ui.hide_finished_pull_requests`, shown in the PR bar's menu
+    /// and in Preferences.
     pub hide_finished_pull_requests: bool,
-    /// Mirrors `config.ui.agent_sort`. The web flat agent list initializes its
-    /// sort control from this so a chosen order (including the manual drag order)
-    /// survives restarts and is shared across clients. Older servers omit it, so
-    /// the web treats a missing value as "active".
+    /// Mirrors `config.ui.agent_sort`, which the flat agent list initializes its
+    /// sort control from; a missing value reads as `"active"`.
     pub agent_sort: String,
-    /// Mirrors `config.ui.agent_scrollback_lines`. The web sizes each xterm.js
-    /// instance's scrollback to this so it can retain the full history the
-    /// reconnect repaint replays. Without it, xterm.js silently caps at its
-    /// 1000-line default and trims the replayed history.
+    /// Mirrors `config.ui.agent_scrollback_lines`, sizing each xterm.js
+    /// scrollback to the history a reconnect repaint replays.
     pub agent_scrollback_lines: usize,
-    /// Mirrors `config.ui.show_changes_pane`. The desktop web hides the
-    /// right-hand Changes pane when false. The runtime hide/show controls (the
-    /// Changes actions menu's hide item, the header's show button) persist this
-    /// same preference on every flip; the browser's client-side override is
-    /// only an optimistic echo, dropped once the refreshed bootstrap confirms
-    /// the value. Older servers omit it, so the web treats a missing value as
-    /// `true`.
+    /// Mirrors `config.ui.show_changes_pane`; older servers omit it, so a missing
+    /// value reads as `true`.
     pub show_changes_pane: bool,
-    /// Global environment variables from `[env]` in `config.toml`, applied to
-    /// every spawned provider/terminal. Surfaced so a client can pre-fill an
-    /// edit dialog.
+    /// Global environment variables from `[env]`, applied to every spawned
+    /// provider and terminal.
     pub global_env: std::collections::BTreeMap<String, String>,
-    /// The version of `global_env` ([`crate::wire::global_env_version`]), sent
-    /// back on the global environment dialog's save for the same reason.
+    /// The version of `global_env`, echoed back on a save so a stale list is
+    /// refused.
     pub global_env_version: String,
-    /// Mirrors `config.ui.status_clear_seconds`. The web honors it for toast
-    /// auto-dismiss, and every tone dismisses: an info/success toast clears
-    /// this many seconds after it arrives, a warning at
-    /// [`WARNING_CLEAR_FACTOR`](crate::statusline::WARNING_CLEAR_FACTOR) times
-    /// that and an error at four times, so this one value grades them all. 0 disables auto-clear
-    /// for those final states. (A busy toast is not a final state: the web
-    /// retires it on its own fixed leak guard, comfortably longer than
-    /// `statusline::BUSY_TIMEOUT`.)
+    /// Mirrors `config.ui.status_clear_seconds`: the web's toast auto-dismiss
+    /// delay, with warnings and errors graded to multiples of it; `0` disables
+    /// auto-clear.
     pub status_clear_seconds: u16,
-    /// Mirrors the top-level `shutdown_timeout_seconds`, already clamped to
-    /// [`MAX_SHUTDOWN_TIMEOUT_SECONDS`](crate::config::MAX_SHUTDOWN_TIMEOUT_SECONDS):
-    /// how long dux waits for a child it has asked to shut down before forcing
-    /// it. Deliberately the top-level value and not `server.shutdown_timeout_seconds`,
-    /// because this is the grace a per-agent detach actually gets. The detach
-    /// confirmation quotes it, so it is projected rather than hardcoded in the
-    /// browser, and clamped so the dialog cannot promise a wait that will not
-    /// happen.
+    /// Mirrors the top-level `shutdown_timeout_seconds`, clamped like every
+    /// shutdown path: the grace a per-agent detach gets, which its confirmation
+    /// quotes.
     pub shutdown_timeout_seconds: u64,
-    /// Mirrors `config.server.title`: the operator-chosen display name for this
-    /// dux instance. The web shows it as the browser tab title and the brand
-    /// wordmark above the version in the projects pane, and resolves an
-    /// empty/whitespace value to "dux". Older servers omit it (the web treats a
-    /// missing value as "dux").
+    /// Mirrors `config.server.title`: the operator's display name, shown as the
+    /// browser tab title and the brand wordmark; empty reads as `"dux"`.
     pub title: String,
-    /// Mirrors `config.server.favicon`: empty means the original full-color yellow
-    /// duck; one of the curated tint colors (violet, blue, sky, cyan, teal, green,
-    /// amber, orange, red, pink, rose) recolors a flat duck silhouette. The web
-    /// resolves and applies it; an unrecognized value falls back to the default
-    /// duck. Older servers omit it (the web treats a missing value as the default).
+    /// Mirrors `config.server.favicon`: empty is the full-colour duck, a curated
+    /// tint recolours it; an unrecognized value reads as the default.
     pub favicon: String,
-    /// The per-agent tab cap (`config.ui.agent_tabs_max`, normalized/clamped),
-    /// INCLUDING the session-slot tab. The web disables the "+" add-tab affordance once a
-    /// session already has this many tabs; the server re-enforces it on create.
-    /// Older servers omit it, so the web falls back to a sane default.
+    /// The per-agent tab cap from `config.ui.agent_tabs_max`, the session-slot tab
+    /// included; the server re-enforces it on create.
     pub agent_tabs_max: u16,
-    /// Mirrors `config.ui.always_show_tab_strip`: when true the web always
-    /// renders the agent tab strip and the terminal dock's strip, even when a
-    /// session has only one tab. Default false shows them only once the agent
-    /// has two or more tabs or two or more terminals.
-    /// Changing it from the web's Preferences dialog persists the new value
-    /// here.
-    /// Older servers omit it, so the web treats a missing value as `false`.
+    /// Mirrors `config.ui.always_show_tab_strip`: render the tab strips even when a
+    /// session has only one tab.
     pub always_show_tab_strip: bool,
-    /// Mirrors `config.ui.tab_reaches_agent`: when true the TUI's typeable
-    /// center pane sends Tab and Shift-Tab to the agent instead of cycling
-    /// panes. Projected only so the web's Preferences dialog can show and
-    /// change it; nothing in the web UI reads it for its own behavior. Older
-    /// servers omit it, so the web treats a missing value as `false`.
+    /// Mirrors `config.ui.tab_reaches_agent`; projected for the Preferences dialog
+    /// only, since the web's own Tab does not reach the agent.
     pub tab_reaches_agent: bool,
-    /// Mirrors `config.ui.nerd_font_icons`: whether the TUI draws its icons
-    /// from a Nerd Font. Projected only so the web's Preferences dialog can
-    /// show and change it; the web draws its own icons. Older servers omit it,
-    /// so the web treats a missing value as `false`.
+    /// Mirrors `config.ui.nerd_font_icons`; projected for the Preferences dialog
+    /// only, since the web draws its own icons.
     pub nerd_font_icons: bool,
-    /// Mirrors `config.ui.extended_keys`: whether the TUI asks its host
-    /// terminal for extended keys (`"auto"`, `"on"` or `"off"`). Normalized
-    /// through [`crate::config::ExtendedKeysMode`] on the way out, so the
-    /// browser only ever sees a mode it knows. Projected only so the web's
-    /// Preferences dialog can show and change it; the web's own keys are
-    /// unaffected. Older servers omit it, so the web treats a missing value as
-    /// `"auto"`.
+    /// Mirrors `config.ui.extended_keys` (`"auto"`, `"on"` or `"off"`), normalized;
+    /// projected for the Preferences dialog only.
     pub extended_keys: String,
-    /// Mirrors `config.ui.attention_indicator`: whether an attention
-    /// glyph/dot/tab-title/favicon cue is shown at all when an agent asks for
-    /// attention (default true). The settings modal's "Both surfaces" group
-    /// exposes this alongside `attention_on_bell`. Older servers omit it, so
-    /// the web treats a missing value as `true`. Keep this in sync with the web
-    /// `settingsDescriptors.ts` (see the cross-reference comment there).
+    /// Mirrors `config.ui.attention_indicator`: whether an attention cue is shown
+    /// at all when an agent asks for attention.
     pub attention_indicator: bool,
-    /// Mirrors `config.ui.attention_on_bell`: whether a plain terminal bell is
-    /// also treated as an attention request (default true; has no effect when
-    /// `attention_indicator` is false). Older servers omit it, so the web
-    /// treats a missing value as `true`.
+    /// Mirrors `config.ui.attention_on_bell`: treat a plain terminal bell as an
+    /// attention request too; no effect when `attention_indicator` is off.
     pub attention_on_bell: bool,
-    /// Mirrors `config.defaults.provider`: the GLOBAL default provider for new
-    /// agents in projects without a project-specific override, matching the
-    /// TUI's `change-default-provider` palette command. Distinct from
-    /// `ProjectView::default_provider`, which is the effective PER-PROJECT
-    /// value (global default or project override). Named `global_` here so it
-    /// cannot be confused with that per-project field when read alongside it.
-    /// Older servers omit it, so the web falls back to "claude".
+    /// Mirrors `config.defaults.provider`: the global default for new agents,
+    /// distinct from the effective per-project `default_provider`.
     pub(crate) global_default_provider: String,
     /// Version token for the provider list and default provider ([`crate::wire::providers_version`]).
     pub providers_version: String,
-    /// The first-run welcome screen's content, from `dux_core::welcome_screen`.
-    /// Projected unconditionally, because the app menu can open the screen on
-    /// demand and the content is config-static. Distinct from `welcome_tips`,
-    /// the rotating idle-pane tip list.
+    /// The first-run welcome screen's content; distinct from `welcome_tips`, the
+    /// rotating idle-pane tip list, and projected unconditionally.
     pub welcome_screen: WelcomeScreenView,
-    /// `dux_core::urls::WEBSITE`: where the welcome screen's secondary button
-    /// goes. Projected rather than hardcoded client-side so the surfaces cannot
-    /// disagree about a dux URL (see the `urls` module docs).
+    /// The website URL the welcome screen's secondary button goes to, projected so
+    /// the surfaces cannot disagree about a dux URL.
     pub website_url: String,
-    /// The first-load screen this launch should show, or `None` for neither.
-    ///
-    /// Not engine state, and [`Engine::bootstrap`] always leaves it `None`: the
-    /// web server computes the plan once at startup, holds it in memory and
-    /// injects it on every request, so a browser connecting a minute later still
-    /// receives the screen. The version is stamped as seen when the user
-    /// dismisses it, never when the plan is computed.
+    /// The first-load screen this launch should show, or `None`. Not engine state:
+    /// the web server computes it once and injects it per request. The version is
+    /// stamped as seen on dismissal, never when the plan is computed.
     pub pending_first_load: Option<PendingFirstLoadView>,
-    /// Mirrors `config.ui.disable_automated_welcome_screen`: suppresses the
-    /// AUTOMATIC first-run welcome only. The app menu's "Welcome screen…" still
-    /// opens it. Read by the web's Preferences dialog.
+    /// Mirrors `config.ui.disable_automated_welcome_screen`: suppresses only the
+    /// automatic first-run welcome.
     pub disable_automated_welcome_screen: bool,
-    /// Mirrors `config.ui.disable_release_notes`: suppresses the AUTOMATIC
-    /// what's-new screen after a version change only. The app menu's "What's
-    /// new…" still opens it. Read by the web's Preferences dialog.
+    /// Mirrors `config.ui.disable_release_notes`: suppresses only the automatic
+    /// what's-new screen after a version change.
     pub disable_release_notes: bool,
-    /// Mirrors `config.server.file_drop_max_bytes`: the per-file size cap for a
-    /// file dropped onto a pane, where `0` switches the feature OFF.
-    ///
-    /// Projected so a browser can tell whether the feature exists at all; the
-    /// server stays the enforcement and refuses the upload either way.
-    ///
-    /// Not yet known is not enabled: an older server omits the field, and the
-    /// browser renders before the bootstrap document arrives, so an absent value
-    /// is treated as off rather than advertising a drop target for a feature that
-    /// may be switched off.
+    /// Mirrors `config.server.file_drop_max_bytes`, the per-file size cap where `0`
+    /// switches the feature off. An absent value means off, so an older server never
+    /// advertises a drop target it cannot serve.
     pub file_drop_max_bytes: usize,
-    /// Mirrors `config.server.replay_wait_seconds`: how long, in seconds of
-    /// VISIBLE time, a terminal pane waits for its screen to arrive after its
-    /// connection opens before it offers Reconnect.
-    ///
-    /// One of the timings the browser's attach state machine needs and the server
-    /// never reads. They ride this document like every other config-derived
-    /// value, so a config reload retimes every open tab with no restart.
+    /// Mirrors `config.server.replay_wait_seconds` in seconds of visible time: how
+    /// long a pane waits for its screen before offering Reconnect.
     pub replay_wait_seconds: u32,
     /// Mirrors `config.server.reconnect_backoff_cap_seconds`: the longest gap
-    /// the browser leaves between two automatic reconnect attempts.
+    /// between two automatic reconnect attempts.
     pub reconnect_backoff_cap_seconds: u32,
-    /// Mirrors `config.server.reconnect_attempts`: how many consecutive
-    /// reconnect attempts the browser makes before it stops trying, where `0`
-    /// means never give up.
+    /// Mirrors `config.server.reconnect_attempts`: how many consecutive attempts
+    /// the browser makes, where `0` means never give up.
     pub reconnect_attempts: u32,
     /// Mirrors `config.server.reconnect_attempt_timeout_seconds`: how long one
-    /// attempt may sit unopened before it is abandoned and counted as failed.
+    /// attempt may sit unopened before it counts as failed.
     pub reconnect_attempt_timeout_seconds: u32,
     /// Mirrors `config.server.changes_request_timeout_seconds`: how long the
-    /// Changes pane waits for one changed-files request before giving it up.
+    /// Changes pane waits for one changed-files request.
     pub changes_request_timeout_seconds: u32,
-    /// Mirrors `config.server.new_agent_request_timeout_seconds`: how long the
-    /// New agent form waits for the server's first answer to its create.
+    /// Mirrors `config.server.new_agent_request_timeout_seconds`: how long the New
+    /// agent form waits for the server's first answer.
     pub new_agent_request_timeout_seconds: u32,
-    /// Mirrors `config.server.heartbeat_seconds`: how often a visible page
-    /// checks that its terminal connection is really alive.
+    /// Mirrors `config.server.heartbeat_seconds`: how often a visible page checks
+    /// that its terminal connection is alive.
     pub heartbeat_seconds: u32,
-    /// Mirrors `config.server.heartbeat_deadline_seconds`: how long, in seconds
-    /// of VISIBLE time, the page waits for that answer before forcing a plain
-    /// reconnect.
+    /// Mirrors `config.server.heartbeat_deadline_seconds` in seconds of visible
+    /// time: how long the page waits for that answer before a plain reconnect.
     pub heartbeat_deadline_seconds: u32,
-    /// Mirrors `config.server.tailscale` as its canonical tri-state name
-    /// ("auto" | "yes" | "no"), so the Preferences row shows the saved mode. An
-    /// unrecognized config value projects as "auto", which is what the serve
-    /// path degrades it to.
+    /// Mirrors `config.server.tailscale` as `"auto"`, `"yes"` or `"no"`; an
+    /// unrecognized value projects as `"auto"`.
     pub tailscale_mode: String,
-    /// Whether the RUN was started with `--no-tailscale`, which outranks the
-    /// saved mode for as long as it lasts.
-    ///
-    /// Not engine state, and [`Engine::bootstrap`] always leaves it `false`: the
-    /// flag belongs to the process that parsed the command line, so the web
-    /// server injects it per request, as it does `pending_first_load`. Without it
-    /// the Preferences row offers a mode the run will refuse.
+    /// Whether the run was started with `--no-tailscale`, which outranks the saved
+    /// mode. Not engine state: the web server injects it per request.
     pub tailscale_forced_no: bool,
 }
 
@@ -492,9 +332,8 @@ pub struct ProvidersView {
     pub providers: Vec<ProviderEntryView>,
 }
 
-/// One numbered getting-started step, projected from
-/// `dux_core::welcome_screen::WelcomeStep`. The number is carried, not derived
-/// from an array index, so the client never has to re-derive the sequence.
+/// One getting-started step projected from `dux_core::welcome_screen::WelcomeStep`,
+/// whose number the client reads as-is rather than deriving from the index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WelcomeStepView {
     /// The step's position in the sequence, from 1.
@@ -505,11 +344,8 @@ pub struct WelcomeStepView {
     pub detail: String,
 }
 
-/// The first-run welcome screen's content, projected from
-/// `dux_core::welcome_screen::WelcomeScreen`.
-///
-/// Plain prose and titles: the client renders text, never Markdown. Core does
-/// the trimming so neither surface needs a Markdown renderer.
+/// The first-run welcome screen's content, as plain prose and titles: the
+/// client renders text and never Markdown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WelcomeScreenView {
     /// The line under the welcome screen's title.
@@ -521,8 +357,7 @@ pub struct WelcomeScreenView {
 }
 
 impl WelcomeScreenView {
-    /// Project the welcome content for the machine whose config lives at
-    /// `config_path`.
+    /// Project the welcome content core built for this machine.
     pub fn from_core(screen: crate::welcome_screen::WelcomeScreen) -> Self {
         Self {
             tagline: screen.tagline.to_string(),
@@ -540,20 +375,15 @@ impl WelcomeScreenView {
     }
 }
 
-/// The pending first-load screen: which one, plus the release notes when the
-/// screen is the what's-new one.
-///
-/// Deliberately minimal. The welcome screen needs no payload here because its
-/// content rides [`BootstrapView::welcome_screen`] unconditionally, so this
-/// carries only what is specific to THIS launch.
+/// The pending first-load screen: which one, plus the release notes when it is
+/// the what's-new one. Carries only what is specific to this launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingFirstLoadView {
-    /// `"welcome"` | `"whats_new"`. A string, not a bool, so a third screen can
-    /// be added without reshaping the wire.
+    /// `"welcome"` or `"whats_new"`: a string, not a bool, so a third screen can be
+    /// added without reshaping the wire.
     pub screen: String,
-    /// The release notes for the running version. `Some` exactly when `screen`
-    /// is `"whats_new"`: the gate never shows that screen without notes in hand
-    /// (a failed fetch downgrades the plan to "show nothing").
+    /// The release notes for the running version; `Some` exactly when the screen is
+    /// `"whats_new"`, since that screen is never shown without notes.
     pub notes: Option<crate::release_notes::ReleaseNotes>,
 }
 
@@ -580,9 +410,8 @@ impl PendingFirstLoadView {
     }
 }
 
-/// A single text macro projected for web clients, from
-/// `dux_core::config::MacroEntry`. Order in [`BootstrapView::macros`] matches the
-/// config `IndexMap`.
+/// A single text macro projected from `dux_core::config::MacroEntry`, in config
+/// `IndexMap` order within [`BootstrapView::macros`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MacroView {
     /// The macro's name (its `[macros]` key).
@@ -619,25 +448,17 @@ pub struct ProjectView {
     pub branch_status: String,
     /// Whether the project's path is gone from disk.
     pub path_missing: bool,
-    /// The project's configured leading/default branch, if known. Surfaced so a
-    /// client can show the default branch in a project-info view. `None` when it
-    /// has not been detected yet (e.g. a missing checkout).
+    /// The project's configured leading branch, `None` until it has been detected
+    /// (a missing checkout never has).
     pub leading_branch: Option<String>,
-    /// When this project was first added, as an RFC 3339 / ISO 8601 string.
-    /// Empty when no store row exists yet (a freshly constructed project that
-    /// has not been persisted). Surfaced so a client can show an "added" date.
+    /// When the project was first added, RFC 3339, empty when no store row exists
+    /// yet.
     pub created_at: String,
 }
 
-/// The serialized workspace of an agent: a tagged union, one variant per
-/// [`crate::model::AgentWorkspace`] variant, mirroring [`TerminalOwnerView`]'s
-/// shape. Because the client receives the tag it can switch on it exhaustively
-/// (see `crates/dux-web/web/src/lib/agentWorkspace.ts`, whose switches end in
-/// `assertNever`) instead of inferring an agent's kind from whether some string
-/// happened to be empty.
-///
-/// The git fields live inside the managed variant, so there is no shape in which
-/// a standalone agent carries a branch name at all.
+/// The serialized workspace of an agent: a tagged union mirroring
+/// [`crate::model::AgentWorkspace`], so the client switches on the tag instead
+/// of inferring a kind from an empty string; git fields live only in `Managed`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentWorkspaceView {
@@ -647,68 +468,52 @@ pub enum AgentWorkspaceView {
         project_id: String,
         /// The branch the working copy is on now.
         branch_name: String,
-        /// The branch this agent was created on, immutable. Distinct from
-        /// `branch_name` (the current branch, which tracks the worktree). When
-        /// they differ the current branch has drifted since creation.
+        /// The branch this agent was created on, immutable; when it differs from
+        /// `branch_name` the current branch has drifted.
         initial_branch: String,
-        /// Where the agent's branch came from ("created" | "attached" |
-        /// "adopted" | "unknown"), which decides whether deleting the agent may
-        /// delete the branch. The delete dialog's copy turns on it.
+        /// Where the branch came from ("created" | "attached" | "adopted" | "unknown"),
+        /// which decides whether deleting the agent may delete it.
         branch_provenance: String,
         /// The branch this agent was forked from (its fork point / leading
         /// branch).
         source_branch: String,
         /// The working copy's path on the server.
         worktree_path: String,
-        /// The same path shortened against the server's home directory, for
-        /// display. Computed here for the same reason the folder's label is:
-        /// the browser may not be on the server's machine.
+        /// The path shortened against the server's home directory; computed here
+        /// because the browser may not be on the server's machine.
         worktree_label: String,
-        /// Whether that directory is gone from disk. An agent can delete its own
-        /// working copy from inside it, and everything downstream (the changes
-        /// panel, the row, the recreate action) turns on this one fact.
+        /// Whether that directory is gone from disk; the changes panel and the row
+        /// both turn on it.
         worktree_missing: bool,
         /// The sentence explaining why the changes region is quiet, when it is.
         /// Empty while the working copy is there.
         quiet_reason: String,
-        /// Whether the working copy has no branch checked out right now (a
-        /// detached checkout, a rebase or a bisect in progress). `branch_name`
-        /// then still names the branch it was last on, and the changes panel
-        /// says so until a branch is checked out again.
+        /// Whether the working copy has no branch checked out (a detached checkout, a
+        /// rebase, a bisect); `branch_name` then still names the last branch.
         no_branch_checked_out: bool,
-        /// Whether this agent's provider resumes its prior conversation when it
-        /// comes up in the same directory. Carried because the recreate
-        /// confirmation promises exactly that, and a provider with no
-        /// directory-scoped resume (copilot ships with none) would have it
-        /// promising something that cannot happen.
+        /// Whether this agent's provider resumes its prior conversation here; the
+        /// recreate confirmation promises exactly this.
         conversation_resumes: bool,
-        /// What the recreate confirmation says about the running tabs and
-        /// offers to restart, decided here so the browser asks no CLI question
-        /// of its own. `None` while the working copy is there.
+        /// What the recreate confirmation says about the running tabs; `None` while the
+        /// working copy is there.
         recreate: Option<RecreateView>,
     },
     /// A standalone agent's folder: one the user chose, or one dux created.
     Folder {
-        /// The folder as it exists on the SERVER's filesystem.
+        /// The folder on the server's filesystem.
         folder_path: String,
         /// Whether dux created the folder, which is what lets the delete
         /// dialog offer to delete it with the agent.
         created_by_dux: bool,
         /// The same folder shortened against the server's home directory, for
-        /// display. Computed here because the browser may not be on the
-        /// server's machine and so cannot shorten it correctly itself.
+        /// display, because the browser may not be on the server's machine.
         folder_label: String,
-        /// The live repository verdict for the folder: "`working_repo`" |
-        /// "`inside_repo_rooted_elsewhere`" | "`no_repo`" | "indeterminate" |
-        /// "unprobed" (nobody has looked yet; it gates as "indeterminate" does,
-        /// but its quiet reason reads as a wait rather than a fault). The changes
-        /// region renders a real repository view for the first and its quiet copy
-        /// otherwise. Decided on the server so both surfaces show the same answer
-        /// the server acted on.
+        /// The live repository verdict for the folder: "working_repo",
+        /// "inside_repo_rooted_elsewhere", "no_repo", "indeterminate" or "unprobed",
+        /// decided on the server so both surfaces show the same answer.
         repo_status: String,
-        /// The sentence explaining why the changes region is quiet, when it is.
-        /// Carried rather than re-authored client-side so the TUI and the web
-        /// say the same thing.
+        /// The sentence explaining why the changes region is quiet, carried so both
+        /// surfaces say the same thing.
         quiet_reason: String,
     },
 }
@@ -716,9 +521,8 @@ pub enum AgentWorkspaceView {
 /// The recreate confirmation's view of an agent whose working copy is gone.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RecreateView {
-    /// The running tabs sorted by what each does once the copy is back, or the
-    /// slot tab alone when none is running: what the running-tab paragraph is
-    /// written from.
+    /// The running tabs sorted by what each does once the copy is back, or the slot
+    /// tab alone when none is running.
     pub running: crate::working_copy::RunningTabs,
     /// The providers of the running tabs the confirmation offers to restart,
     /// one per tab in strip order. Empty means the dialog has no checkbox.
@@ -728,9 +532,8 @@ pub struct RecreateView {
 use crate::working_copy::ConversationResume;
 
 impl AgentWorkspaceView {
-    /// Project the model workspace, folding in the live repository verdict a
-    /// folder needs (the model does not carry it: it is engine state, refreshed
-    /// by a probe).
+    /// Project the model workspace, folding in the folder repository verdict, which
+    /// the model does not carry because a probe refreshes it.
     pub(crate) fn from_workspace(
         workspace: &crate::model::AgentWorkspace,
         repo_status: crate::git::FolderRepoStatus,
@@ -779,9 +582,8 @@ impl AgentWorkspaceView {
     }
 }
 
-/// The wire spelling of a [`crate::git::FolderRepoStatus`]. Its own function
-/// rather than a method on the enum, because the enum lives in `git` and the
-/// wire vocabulary belongs here with the rest of the projections.
+/// The wire spelling of a [`crate::git::FolderRepoStatus`], kept here because the
+/// wire vocabulary lives with the projections.
 fn folder_repo_status_wire(status: crate::git::FolderRepoStatus) -> &'static str {
     match status {
         crate::git::FolderRepoStatus::WorkingRepo => "working_repo",
@@ -834,72 +636,45 @@ pub struct SessionView {
     /// Moves whenever the agent's pull requests, their preferences or its
     /// branch list change, so a client re-reads what it derived from them.
     pub pr_revision: u64,
-    /// The id of this agent's **session-slot tab**: its first tab. Closing that
-    /// tab hands the slot on, so the pointer moves; what cannot be closed is an
-    /// agent's only tab. Published so the browser never has to infer slot-ness
-    /// from the session id (see `AgentSession::slot_tab_id`); every slot-ness
-    /// decision in the web client reads this field.
+    /// The id of this agent's session-slot tab, its first tab. Every slot-ness
+    /// decision in the web client reads this field rather than comparing a tab id
+    /// with the session id.
     pub slot_tab_id: String,
-    /// Whether this agent has a live provider process to ask to shut down, which
-    /// is what the browser's "Detach agent…" entry is gated on.
-    ///
-    /// Projected rather than derived in the browser from the tab rows: the
-    /// engine's own [`Engine::live_tab_ids`] is the one oracle the teardown and
-    /// the terminal UI's palette gate also ask, and three surfaces re-deriving
-    /// it is three chances to answer differently for the same agent. In
-    /// particular it is NOT `status == "active"` and not in-flight aware: a tab
-    /// whose launch has not produced a PTY yet has no process to ask anything
-    /// of.
+    /// Whether this agent has a live provider process to shut down, which gates the
+    /// browser's "Detach agent…" entry. It is not `status == "active"`: a tab whose
+    /// launch has no PTY yet has no process to ask anything of.
     pub detachable: bool,
-    /// Provider tabs for this session in strip order, the session-slot tab (the
-    /// one named by `slot_tab_id`) wherever the user left it. Always non-empty.
-    /// The client shows the tab strip only when `tabs.len() >= 2`.
+    /// Provider tabs in strip order, the slot tab wherever the user left it. Always
+    /// non-empty; the client shows a strip only with two or more.
     pub tabs: Vec<AgentTabView>,
     /// Whether the session's PTY has emitted any output yet. The web UI shows a
     /// readiness spinner until this is true.
     pub has_output: bool,
-    /// Whether the agent is actively streaming output right now (PTY data within
-    /// [`crate::engine::AGENT_STREAMING_WINDOW`]). A hysteresis boolean, not a
-    /// timestamp: it stays `true` for the whole window after the latest byte, so
-    /// a steadily streaming agent produces a stable `working: true` until a
-    /// transition.
+    /// Whether the agent is streaming output right now (PTY data within
+    /// [`crate::engine::AGENT_STREAMING_WINDOW`]). A hysteresis boolean, so it stays
+    /// true for the whole window after the latest byte.
     pub working: bool,
-    /// Whether the user is currently typing into any of this agent's tabs (a
-    /// keystroke landed within [`crate::engine::AGENT_INPUT_SUPPRESSION_WINDOW`]).
-    /// Rolled up any-tab like `working`, and deliberately disjoint from it:
-    /// `working` already excludes typing (via [`crate::engine::Engine::is_agent_streaming`]),
-    /// so a tab is at most one of typing/working at a time.
+    /// Whether the user is typing into any of this agent's tabs, which is
+    /// deliberately disjoint from `working`: that excludes typing.
     pub typing: bool,
-    /// Whether any of this agent's tabs currently needs attention (a permission
-    /// prompt, a finished turn) that the user has not yet looked at. Rolled up
-    /// any-tab, mirroring `working`. Memory-only runtime state; the web surfaces
-    /// this as a sidebar dot, a browser-tab count, and a favicon dot.
+    /// Whether any of this agent's tabs needs attention the user has not looked at;
+    /// rolled up any-tab like `working`.
     pub needs_attention: bool,
-    /// Session creation time as an RFC 3339 / ISO 8601 string. Exposed so both
-    /// surfaces can compute the same "recently created" display order over the
-    /// shared `config.ui.agent_sort` mode, so a sort set on either stays in sync
-    /// by construction.
+    /// Session creation time, RFC 3339, so both surfaces can compute the same
+    /// "recently created" order.
     pub created_at: String,
     /// Session last-update time as an RFC 3339 / ISO 8601 string. Mirror of
     /// `created_at`; backs the shared "recently updated" display sort.
     pub updated_at: String,
-    /// The tab id the user last focused on this agent, verbatim from
-    /// [`crate::model::AgentSession::last_focused_tab`]. `None` (or a value
-    /// naming a tab no longer in `tabs`) means "no memory" and callers should
-    /// resolve to the session-slot tab (`id`). See
-    /// `crates/dux-web/web/src/lib/agentTabs.ts`'s `resolveFocusedTab` for the
-    /// web-side resolver and [`crate::model::AgentSession::resolved_focused_tab`]
-    /// for the shared rule.
+    /// The tab id the user last focused, or `None` (or a vanished tab) for "no
+    /// memory", which callers resolve to the session-slot tab. See
+    /// `crates/dux-web/web/src/lib/agentTabs.ts`'s `resolveFocusedTab`.
     pub last_focused_tab: Option<String>,
 }
 
-/// The serialized owner of a terminal: a TAGGED union, one variant per
-/// [`crate::model::TerminalOwner`] variant, carrying the owner's id. This is the
-/// wire counterpart of the owner methods on `TerminalOwner`: because the client
-/// receives the tag, it can switch on it exhaustively (see
-/// `crates/dux-web/web/src/lib/terminalOwner.ts`, whose switches end in
-/// `assertNever`) instead of inferring ownership from which collection a
-/// terminal happened to be nested in.
+/// The serialized owner of a terminal: a tagged union mirroring
+/// [`crate::model::TerminalOwner`], so the client switches on the tag instead of
+/// inferring ownership from which collection it arrived in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TerminalOwnerView {
@@ -913,11 +688,9 @@ pub enum TerminalOwnerView {
         /// The project that owns the terminal.
         project_id: String,
     },
-    /// A standalone terminal, belonging to no agent and no project. There is no
-    /// owner id to send, so it carries what its row names it by: the directory it
-    /// opened in, home collapsed to `~` ([`crate::home_path::shorten_home`]),
-    /// which is the row's second line and the sidebar search key. Collapsed
-    /// server-side because the browser may be on another machine.
+    /// A standalone terminal, owned by no agent and no project, carrying the
+    /// directory it opened in with home collapsed to `~`: the row's second line and
+    /// the sidebar search key.
     Standalone {
         /// The directory the terminal opened in, home collapsed to `~`.
         cwd_label: String,
@@ -925,15 +698,9 @@ pub enum TerminalOwnerView {
 }
 
 impl crate::model::TerminalOwner {
-    /// Presentation: project the owner onto the wire. Exhaustive, so a new owner
-    /// kind cannot reach the browser as an untagged or missing owner.
-    ///
-    /// `cwd` is the directory the terminal was spawned in
-    /// ([`crate::pty::PtyClient::spawn_dir`]); only the standalone kind uses it,
-    /// because only it names itself by where it is. Deliberately the spawn
-    /// directory rather than a live probe: this string feeds the spine's change
-    /// fingerprint, so a value that moved on every `cd` would churn the sidebar
-    /// and make the row's search key unstable.
+    /// Project the owner onto the wire, exhaustively, so a new owner kind cannot
+    /// reach the browser untagged. `cwd` is the spawn directory, not a live probe:
+    /// this feeds the spine's change fingerprint, which a `cd` must not churn.
     pub(crate) fn to_view(&self, cwd: &std::path::Path) -> TerminalOwnerView {
         match self.as_ref() {
             crate::model::TerminalOwnerRef::Session(id) => TerminalOwnerView::Session {
@@ -954,78 +721,51 @@ impl crate::model::TerminalOwner {
 pub struct TerminalView {
     /// The terminal's unique id.
     pub id: String,
-    /// Who this terminal belongs to, tagged. Every terminal carries its own
-    /// owner now that they arrive as one flat collection rather than nested
-    /// under the session or project that owns them.
+    /// Who this terminal belongs to, tagged: terminals arrive as one flat
+    /// collection, so each must carry its own owner.
     pub owner: TerminalOwnerView,
     /// The terminal's display label.
     pub label: String,
     /// Whether the terminal's PTY has emitted any output yet.
     pub has_output: bool,
     /// Whether this terminal is busy ([`crate::engine::Engine::terminal_is_working`]):
-    /// it is streaming output right now, OR a foreground app is running in it even
-    /// while quiet (a set `foreground_cmd`, i.e. the shell no longer owns the
-    /// terminal foreground). Typing takes precedence, so this excludes the echo of
-    /// the user's own typing. Terminals have no detached or needs-attention notion,
-    /// so those fields are deliberately absent here.
+    /// streaming output, or a foreground app running even while quiet. Typing is
+    /// excluded, as it is for an agent tab.
     pub working: bool,
-    /// Whether the user is currently typing into this terminal (a keystroke
-    /// landed within [`crate::engine::AGENT_INPUT_SUPPRESSION_WINDOW`]). Disjoint
-    /// from `working`, which excludes typing.
+    /// Whether the user is typing into this terminal, which is disjoint from
+    /// `working`.
     pub typing: bool,
-    /// The command currently running in the foreground of this terminal, or
-    /// `None` when the shell itself is idle in the foreground. Projected verbatim
-    /// from [`crate::model::CompanionTerminal::foreground_cmd`], which the engine
-    /// refreshes at most every ~2s
-    /// ([`crate::engine::FOREGROUND_REFRESH_INTERVAL`]), so this field changes
-    /// slowly and the coarse `sessions.changed` signal stays calm. The web UI
-    /// shows this as the terminal's title when present, falling back to `label`.
+    /// The command running in the terminal's foreground, `None` when the shell
+    /// itself is idle there. The engine refreshes it slowly
+    /// ([`crate::engine::FOREGROUND_REFRESH_INTERVAL`]), so it churns little.
     pub foreground_cmd: Option<String>,
-    /// The manual (drag) position, ascending: an agent's terminal's own
-    /// [`crate::model::CompanionTerminal::sort_order`], or for a tab of a
-    /// terminal row its row's [`crate::model::TerminalRow::sort_order`], the
-    /// same for every tab. The base order both surfaces render before applying
-    /// the active sort mode. Runtime-only, like the terminal itself.
+    /// The manual drag position, ascending: an agent terminal's own, or the row's
+    /// for a terminal in a row. The base order both surfaces render before the
+    /// active sort mode applies.
     pub sort_order: u64,
-    /// Terminal spawn time as an RFC 3339 / ISO 8601 string. Same representation
-    /// as [`SessionView::created_at`], so both surfaces can compute the same
-    /// "recently created" order across terminals and agents. Immutable.
+    /// Terminal spawn time, RFC 3339, in the same representation as
+    /// [`SessionView::created_at`] so one "recently created" order spans both.
     pub created_at: String,
-    /// Terminal last-activity time as an RFC 3339 / ISO 8601 string: the wall
-    /// clock of the terminal's most recent PTY activity
-    /// ([`crate::engine::Engine::terminal_activity_at`]), falling back to `created_at`
-    /// when the terminal has not emitted or received anything yet. Backs the
-    /// shared "recently updated" display sort; mirror of [`SessionView::updated_at`].
+    /// Terminal last-activity time, RFC 3339, falling back to `created_at` when the
+    /// terminal has emitted nothing yet; it backs the shared "recently updated"
+    /// order.
     pub updated_at: String,
-    /// The connection id currently holding input+sizing ownership of this
-    /// terminal's PTY, or `None` when nobody drives it.
-    ///
-    /// The exact mirror of [`AgentTabView::input_owner`], for the same reason and
-    /// with the same wire shape: ownership lives in the web layer's registry, not
-    /// in the engine, so the engine projects `None` here and the spine overlay
-    /// stamps the real value. A string, so it compares directly against the
-    /// `owner` field of the `pty.owner` handover frames and the PTY handshake,
-    /// which is what a client matches against its own PTY-socket ids.
-    ///
-    /// A terminal pane's take-over card reads it to tell a stale driver name from
-    /// a fresh one.
+    /// The connection id holding input and sizing ownership of this PTY, or `None`
+    /// when nobody drives it. The engine always projects `None`: the web layer's
+    /// registry stamps the value onto the built spine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_owner: Option<String>,
-    /// The raw `User-Agent` of the device behind [`Self::input_owner`], when it
-    /// sent one. Stamped by the same overlay, so a page with no socket of the
-    /// row can still name who drives it.
+    /// The raw `User-Agent` behind [`Self::input_owner`], when it sent one, so a
+    /// page with no socket can still name who drives the row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_owner_device: Option<String>,
-    /// A project or standalone terminal's manual place in the agents list: the
-    /// agent its row sits right after in the stored agent order, absent for the
-    /// top. Projected from [`crate::model::TerminalRow::list_after`], the same
-    /// for every tab of the row; an agent's own terminals are not list rows and
-    /// never carry it.
+    /// A project or standalone terminal's place in the agents list: the agent its
+    /// row sits after, absent for the top. An agent's own terminals are not list
+    /// rows and never carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_after: Option<String>,
-    /// The row of the agents list a project or standalone terminal is a tab
-    /// of, and its place among the row's tabs. Absent for an agent's own
-    /// terminal, which sits with its agent.
+    /// The agents-list row a project or standalone terminal is a tab of, and its
+    /// place there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row: Option<TerminalRowPlaceView>,
 }
@@ -1034,8 +774,8 @@ pub struct TerminalView {
 /// row id, its tabs in `tab_index` order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TerminalRowPlaceView {
-    /// The row's id (`trow-N`). It stays the same for the row's whole life,
-    /// whichever of its tabs close, and is what a whole-row request names.
+    /// The row's id (`trow-N`), fixed for the row's whole life whichever of its tabs
+    /// close, and what a whole-row request names.
     pub id: String,
     /// This terminal's place among the row's tabs, from 0. The tab at 0 is
     /// the one the row is named after.
@@ -1044,9 +784,8 @@ pub struct TerminalRowPlaceView {
     pub tab_count: usize,
 }
 
-/// The base order of the flat terminal collection: `sort_order` ascending, the
-/// tabs of one row together in tab order, and the id breaking any other tie so
-/// the order never depends on the map it was read from.
+/// The base order of the flat terminal collection: `sort_order`, then a row's tabs
+/// together in tab order, then the id so the order never depends on the map.
 fn sort_terminal_views(terminals: &mut [TerminalView]) {
     terminals.sort_by(|a, b| {
         let place = |view: &TerminalView| {
@@ -1061,22 +800,19 @@ fn sort_terminal_views(terminals: &mut [TerminalView]) {
 }
 
 /// The wire shape of [`crate::tab_verdict::TabRunVerdict`]: the enum flattened
-/// into a stable kind plus the payload that kind carries, so a browser can word
-/// the sentence without knowing Rust's variants.
+/// into a stable kind plus that kind's payload, so a browser can word the sentence.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct TabRunVerdictView {
-    /// One of `launch_failed`, `exited`, `exited_unknown`, `rapid_clean_exit`
-    /// (see [`crate::tab_verdict::TabRunEnding::wire_kind`]). A client that does
-    /// not recognise a kind must fall back to its generic sentence rather than
-    /// printing the kind.
+    /// One of `launch_failed`, `exited`, `exited_unknown` or `rapid_clean_exit`. A
+    /// client that does not recognise a kind must fall back to its generic sentence
+    /// rather than printing the kind.
     pub ending: String,
     /// The exit status, for `exited` only.
     pub status: Option<u32>,
     /// The spawn error, for `launch_failed` only.
     pub error: Option<String>,
-    /// When the run ended, on the server's run clock
-    /// ([`crate::tab_verdict::run_clock_seconds`]). Fixed for the life of the
-    /// verdict, so an aging verdict never changes the published document.
+    /// When the run ended, on the server's run clock, fixed for the life of the
+    /// verdict so an aging verdict never changes the published document.
     pub ended_at: u64,
     /// The last visible non-blank lines of the run, already capped and
     /// character-truncated by the engine.
@@ -1096,10 +832,8 @@ impl TabRunVerdictView {
 }
 
 /// One provider tab of an agent, projected for the tab strip. The session-slot
-/// tab is the one named by `SessionView::slot_tab_id`, wherever it sits. Closing
-/// it hands the slot to the leftmost other tab, and no tab is privileged for
-/// resume, which is decided per provider by liveness at launch (see
-/// `Engine::tab_resume_decision`) rather than by position.
+/// tab is the one named by `SessionView::slot_tab_id`, wherever it sits; no tab is
+/// privileged for resume, which is decided per provider by liveness.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -1111,121 +845,59 @@ pub struct AgentTabView {
     /// Effective provider name (the running pin if a swap happened while live,
     /// otherwise the tab's configured provider).
     pub provider: String,
-    /// Position in the strip, counting from 0 on the left. The session-slot tab
-    /// can be anywhere, named by `SessionView::slot_tab_id`. Display ordering
-    /// only: no tab is privileged (resume is decided dynamically at launch by
-    /// liveness, not by position).
+    /// Position in the strip from 0, display ordering only: no tab is privileged
+    /// (resume is decided at launch by liveness, not position).
     pub order: u32,
-    /// When the tab was created, in milliseconds since the epoch. Duplicate
-    /// provider labels are numbered by it, so a tab keeps its name when it is
-    /// dragged to another place.
+    /// When the tab was created, in milliseconds since the epoch: duplicate provider
+    /// labels are numbered by it, so a tab keeps its name when dragged.
     pub created_at_ms: i64,
     /// Whether this tab's PTY is actively streaming (per-tab hysteresis boolean).
     pub working: bool,
-    /// Whether the user is currently typing into this tab (a keystroke landed
-    /// within [`crate::engine::AGENT_INPUT_SUPPRESSION_WINDOW`]). Disjoint from
-    /// `working`, which excludes typing.
+    /// Whether the user is currently typing into this tab, which is disjoint from
+    /// `working`.
     pub typing: bool,
     /// Whether this specific tab needs attention (unacknowledged). The tab strip
     /// marks the flagged tab's pill; the sidebar rolls this up across tabs.
     pub needs_attention: bool,
     /// Whether this tab's PTY has emitted any output yet.
     pub has_output: bool,
-    /// Whether a live PTY exists for this tab right now. `false` for a dormant
-    /// extra tab (e.g. reopened after a restart). The web client renders the
-    /// dormant card from this flag *without* subscribing, because subscribing
-    /// would force-launch the provider.
+    /// Whether a live PTY exists for this tab right now; a dormant tab has none, and
+    /// the web renders its dormant card from this flag without subscribing.
     pub has_live_process: bool,
-    /// Whether this tab's last run ended badly: a launch that failed, or a
-    /// process that exited non-zero. Only meaningful while `has_live_process` is
-    /// `false`, and it separates a tab that is simply not running yet from one
-    /// that tried and failed: the web starts the first on selection and shows the
-    /// second its diagnosis card, so a failing tab cannot relaunch itself every
-    /// time the user looks at it.
-    ///
-    /// Uniform across every tab, and memory-only, so a restart clears it (see
-    /// [`crate::engine::Engine::failed_tab_runs`]).
-    ///
-    /// Derived from `last_run_verdict`: true exactly when a verdict exists. Kept
-    /// as its own field because every gate that reads it asks only the yes/no
-    /// question.
+    /// Whether this tab's last run ended badly, meaningful only while
+    /// `has_live_process` is false: the web starts a not-yet-running tab on
+    /// selection and shows a failed one its diagnosis card instead.
     pub last_run_failed: bool,
-    /// Why the last run ended badly, when it ended, and the last lines it had on
-    /// screen: what the dormant card prints instead of "something went wrong".
-    /// `None` exactly when `last_run_failed` is false.
-    ///
-    /// When the run ended on the server's run clock rather than an age or a
-    /// wall-clock timestamp: an age would change the document every second, and
-    /// the engine's clock is a monotonic `Instant` with no wall-clock spelling.
-    /// The browser ages it against the run clock reading each delivery carries.
+    /// Why the last run ended badly, when, and the last lines it had on screen;
+    /// `None` exactly when `last_run_failed` is false. Ended at a run-clock reading
+    /// so an aging verdict does not churn the document.
     pub(crate) last_run_verdict: Option<TabRunVerdictView>,
-    /// What this tab's live process launched with, for a file dropped onto its
-    /// pane; `None` when no process is live.
-    ///
-    /// It rides the spine rather than the bootstrap document because it changes
-    /// when a process launches or terminates, which is what refreshes the spine
-    /// (`sessions.changed`); the bootstrap document is refreshed by
-    /// `config.changed` instead, so a tab relaunched under a different provider
-    /// stayed quoted for the previous one until a reconnect.
-    ///
-    /// Per tab rather than per provider name: two tabs of one provider can have
-    /// launched either side of an edit to `[providers.<name>] web_dragdrop_paste`
-    /// and each needs the form it started with, and this still answers after the
-    /// user renames or removes that block while the tab runs.
-    ///
-    /// The browser resolves a pane as this, then
-    /// [`BootstrapView::provider_drop_paste`] by provider name, then the
-    /// defaults, so a live tab keeps what it launched with and a config edit
-    /// takes effect on its next launch. Retired with the process by
-    /// [`crate::engine::Engine::clear_tab_runtime`].
+    /// What this tab's live process launched with, `None` when none is live. It
+    /// rides the spine because a launch or termination refreshes the spine, and it
+    /// is per tab because two tabs of one provider can differ.
     pub drop_paste: Option<DropPasteView>,
     /// The ownership-registry participant id that currently owns input for this
-    /// tab's PTY, or `None` when nobody does.
-    ///
-    /// The engine never fills this field. The shared registry lives in
-    /// [`crate::pty_owners`], and the serving layer overlays its live snapshot
-    /// onto the `/spine` document (before fingerprinting, so an ownership flip
-    /// fires `sessions.changed` like any other spine change) and onto the REST
-    /// reads. A `SessionView` obtained from the engine directly always has `None`
-    /// here.
-    ///
-    /// The value is the owning registry connection id, stringified: a PTY
-    /// socket's id or the background-serving TUI's seat, never the events-socket
-    /// `X-Connection-Id`. Publishing the identity rather than a per-client
-    /// "elsewhere" boolean keeps the spine one shared document: each client
-    /// compares the id against its own live PTY-socket ids and decides "owned,
-    /// and not by me" locally, without ever attaching to that agent.
+    /// tab's PTY, or `None`. The engine leaves it `None`; the serving layer overlays
+    /// its live registry snapshot before fingerprinting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_owner: Option<String>,
-    /// The raw `User-Agent` of the device behind [`Self::input_owner`], when it
-    /// sent one. Stamped by the same overlay, so a page with no socket of the
-    /// row can still name who drives it.
+    /// The raw `User-Agent` behind [`Self::input_owner`], when it sent one, stamped
+    /// by the same overlay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_owner_device: Option<String>,
 }
 
-/// Everything the browser needs to write a DROPPED file's path into one pane:
-/// the form the path takes, and the CLI that will read it.
-///
-/// The two are published together, never separately, because they answer to the
-/// same question (which CLI is on the other end of this paste) and mixing sources
-/// would describe a CLI that is not there. A pane resolves ONE of these and reads
-/// both halves out of it.
+/// Everything the browser needs to write a dropped file's path into one pane:
+/// the form the path takes, and the CLI that will read it. They are published
+/// together because mixing sources would describe a CLI that is not there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DropPasteView {
     /// The paste form, normalized to a name [`crate::config::WebDragDropPaste`]
-    /// recognizes (a misspelled config value resolves to `"bare"` here, having
-    /// already been warned about once at load).
+    /// recognizes; a misspelled value resolves to `"bare"` here.
     pub form: String,
     /// The file name of the command being run, which identifies the CLI receiving
-    /// the paste and keys the browser's measured per-CLI paste-length table.
-    ///
-    /// Deliberately not the provider's block name: a provider's name and the
-    /// command it runs are independent, so `[providers.myagent] command =
-    /// "codex"` is a real Codex and `[providers.codex] command =
-    /// "something-else"` is not, and keying by the name gets both wrong. See
-    /// [`crate::config::ProviderCommandConfig::command_file_name`] for why it is
-    /// the file name and not the whole string.
+    /// the paste and keys the browser's per-CLI paste-length table. Not the block
+    /// name: a provider's name and its command are independent.
     pub command_name: String,
 }
 
@@ -1367,20 +1039,17 @@ pub struct ChangedFileView {
     pub deletions: usize,
     /// Whether git calls the file binary, so it has no line counts.
     pub binary: bool,
-    /// True when the repository excludes this path from diffs (`-diff` in a
-    /// `.gitattributes`). Like a binary it has no line counts; unlike a binary
-    /// it is text the editor opens and diffs perfectly well, so the browser
-    /// must not report the two the same way.
+    /// True when a `.gitattributes` `-diff` rule excludes the path from diffs: like
+    /// a binary it has no line counts, but it is text the editor opens, so the two
+    /// must not read the same.
     pub diff_excluded: bool,
-    /// Where a rename came from, so a browser can tell that the source
-    /// directory's listing moved too. Omitted for every other status, which
-    /// leaves the payload every other consumer reads exactly as it was.
+    /// Where a rename came from, so a browser can tell the source directory's
+    /// listing moved too; omitted for every other status.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub renamed_from: Option<String>,
-    /// Present only on a row that stands for a whole folder, as
-    /// `"kind": "directory", "file_count": N` or `"kind": "nested_repository"`.
-    /// Absent on an ordinary file row, so a client that predates folding
-    /// reads every file row exactly as before and a folder row as a path.
+    /// Present only on a row standing for a whole folder, flattened onto the row;
+    /// absent on an ordinary file row, so a client that predates folding reads every
+    /// file row exactly as before.
     #[serde(flatten)]
     pub folder: Option<FolderView>,
 }
@@ -1390,12 +1059,9 @@ pub struct ChangedFileView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderView {
-    /// A folder standing for `file_count` files at any depth. The other two
-    /// fields are omitted when there is nothing to say: `nested_repositories`
-    /// when there are none, `fingerprint` when the folder was too large to
-    /// fingerprint (a staged one's comes from the index). The fingerprint
-    /// travels as hex text, because a 64-bit number does not survive a
-    /// JavaScript number.
+    /// A folder standing for `file_count` files at any depth. Fields are omitted
+    /// when there is nothing to say: no nested repositories, or no fingerprint for a
+    /// folder too large. The fingerprint is hex, since 64 bits do not survive JSON.
     Directory {
         /// How many files the folder stands for, at any depth.
         file_count: usize,
@@ -1418,9 +1084,8 @@ pub enum FolderView {
         /// that staging it left out. Omitted when there are none.
         #[serde(skip_serializing_if = "is_zero")]
         linked_worktrees_not_staged: usize,
-        /// The bare repositories inside the folder (worktree-relative paths),
-        /// whose files are counted in `file_count` but kept by a delete.
-        /// Omitted when there are none.
+        /// The bare repositories inside the folder (worktree-relative paths), whose
+        /// files `file_count` includes but a delete keeps.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         bare_repositories: Vec<String>,
         /// How many of `file_count` sit inside those bare repositories.
@@ -1480,22 +1145,18 @@ pub struct ProcessInfoView {
     pub cpu_percent: f32,
     /// Its resident memory, in bytes.
     pub rss_bytes: u64,
-    /// True for the entry that IS the row's root process. The breakdown
-    /// includes the root so it sums to the row total; this marks it so it does
-    /// not read as a phantom duplicate of the row above.
+    /// True for the entry that IS the row's root process, which the breakdown
+    /// includes so it sums to the row total.
     pub is_root: bool,
 }
 
-/// One resource-monitor row projected for web clients (`GET /api/v1/resources`).
-///
-/// Deliberately a separate type from [`crate::worker::ResourceStats`]: that is
-/// the engine's sampling type, this is the wire contract, and the browser joins
-/// a row to the spine by `id` rather than by parsing `label`.
+/// One resource-monitor row projected for web clients, a separate type from
+/// [`crate::worker::ResourceStats`] because it is the wire contract: the browser
+/// joins a row to the spine by `id`, never by parsing `label`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResourceStatsView {
-    /// The spine id to join on: a tab id for `agent`, a terminal id for
-    /// `terminal`. Absent for the `dux` and `total` rows, which describe no
-    /// single spine entity.
+    /// The spine id to join on: a tab id for `agent`, a terminal id for `terminal`;
+    /// absent for the `dux` and `total` rows.
     pub id: Option<String>,
     /// One of `dux`, `agent`, `terminal`, `total`.
     pub kind: String,
@@ -1503,10 +1164,9 @@ pub struct ResourceStatsView {
     pub label: String,
     /// The root process's id, when the row has one.
     pub pid: Option<u32>,
-    /// A percentage of the whole machine, in the cores dux can use: 100 is
-    /// every core fully busy. It can read past 100 (a fractional CPU quota is
-    /// rounded down to whole cores, short bursts under a quota go over, and
-    /// sampling adds noise), so no surface may clamp it.
+    /// A percentage of the whole machine in the cores dux can use; it can read past
+    /// 100 (fractional quotas, short bursts, sampling noise), so no surface may
+    /// clamp it.
     pub cpu_percent: f32,
     /// The resident memory of the whole tree, in bytes.
     pub rss_bytes: u64,
@@ -1514,12 +1174,8 @@ pub struct ResourceStatsView {
     pub process_count: usize,
     /// The processes in the tree, the root included.
     pub children: Vec<ProcessInfoView>,
-    /// Whether the breakdown carries information beyond the row itself, i.e.
-    /// whether the client should offer an expand affordance. Computed by core
-    /// (`ResourceStats::has_breakdown`) rather than re-derived from
-    /// `children.length` in the browser, so the two surfaces cannot drift on
-    /// the rule: `children` always contains the root, so the threshold is
-    /// `> 1`, and a leaf's lone entry is not a breakdown.
+    /// Whether the breakdown carries anything beyond the row itself, computed here
+    /// rather than from `children.length` so both surfaces apply one rule.
     pub has_breakdown: bool,
 }
 
@@ -1629,14 +1285,11 @@ impl MacroView {
 
 impl Engine {
     /// Project the projects/sessions/sidebar spine served via
-    /// `GET /api/v1/workspace`, pushed on `/ws/events`, and read by the thin
-    /// per-resource endpoints. It is the one projection of those three fields,
-    /// so the REST read and the change-detection that emits
-    /// `projects.changed`/`sessions.changed` share one source of truth.
+    /// `GET /api/v1/workspace`, pushed on `/ws/events` and read by the thin
+    /// per-resource endpoints, so REST and change detection share one projection.
     pub fn spine(&self) -> SpineView {
-        // Group extra tabs by session id in ONE pass (O(total tabs)) so each
-        // per-session projection costs only its own tab count, instead of every
-        // `project_session` re-scanning the whole `agent_tabs` map (O(S * T)).
+        // Group extra tabs by session id once, so each per-session projection costs
+        // only its own tab count instead of rescanning every tab map entry.
         let mut extras_by_session: std::collections::HashMap<&str, Vec<&crate::model::AgentTab>> =
             std::collections::HashMap::new();
         for t in self.agent_tabs.values() {
@@ -1671,9 +1324,8 @@ impl Engine {
         }
     }
 
-    /// Project one companion terminal into its [`TerminalView`]. Shared by both
-    /// build sites so their field set (and the `updated_at` derivation) can never
-    /// drift.
+    /// Project one companion terminal into its [`TerminalView`], shared by both
+    /// build sites so their field set cannot drift.
     fn terminal_view(&self, id: &str, t: &crate::model::CompanionTerminal) -> TerminalView {
         let row = self.terminal_rows.row_of(id);
         TerminalView {
@@ -1685,8 +1337,6 @@ impl Engine {
             input_owner_device: None,
             label: t.label.clone(),
             has_output: t.client.has_output(),
-            // A terminal is Working when it is streaming output OR a foreground app
-            // is running in it (see `terminal_is_working`); typing takes precedence.
             working: self.terminal_is_working(id),
             typing: self.is_typing(id),
             foreground_cmd: t.foreground_cmd.clone(),
@@ -1698,10 +1348,8 @@ impl Engine {
                 tab_count: row.tabs.len(),
             }),
             created_at: t.created_at.to_rfc3339(),
-            // The wall-clock time of the last activity, recorded when it
-            // happened, so the same activity reads the same on every rebuild,
-            // in `created_at`'s RFC 3339 representation. No activity yet →
-            // fall back to the spawn time.
+            // The wall clock of the last activity, recorded when it happened so every
+            // rebuild reads the same; no activity yet falls back to the spawn time.
             updated_at: self
                 .terminal_activity_at
                 .get(id)
@@ -1710,14 +1358,9 @@ impl Engine {
         }
     }
 
-    /// EVERY companion terminal as one flat, owner-bearing [`TerminalView`] list,
-    /// ordered by the manual `sort_order`. The single terminal projection: there
-    /// is no per-owner variant to forget to extend.
-    ///
-    /// The order is the same global `sort_order` ascending the two nested
-    /// projections produced within their own groups, and both surfaces re-apply
-    /// the active sort mode over this base, so flattening changes nothing the
-    /// user sees.
+    /// EVERY companion terminal as one flat, owner-bearing list, ordered by the
+    /// manual `sort_order`: the single terminal projection, with no per-owner
+    /// variant to forget to extend.
     fn terminal_views(&self) -> Vec<TerminalView> {
         let mut terminals: Vec<TerminalView> = self
             .companion_terminals
@@ -1728,12 +1371,9 @@ impl Engine {
         terminals
     }
 
-    /// Every terminal owned by `owner`, in the same order
-    /// as the flat [`Engine::terminal_views`].
-    ///
-    /// The flat, owner-tagged collection is what the browser receives. The thin
-    /// REST reads nest a terminal inside its owner instead, and re-nest through
-    /// this, which is why it is public.
+    /// Every terminal owned by `owner`, in the same order as the flat
+    /// [`Engine::terminal_views`]. The thin REST reads nest a terminal inside its
+    /// owner and re-nest through this, which is why it is public.
     pub fn terminal_views_for_owner(
         &self,
         owner: crate::model::TerminalOwnerRef<'_>,
@@ -1748,41 +1388,32 @@ impl Engine {
         terminals
     }
 
-    /// The set of project ids that own at least one live project terminal. Feeds
-    /// the sidebar split so a project with a live terminal never sinks below the
-    /// "no agents" separator.
+    /// The project ids that own at least one live project terminal, so the sidebar
+    /// never sinks a project with one below the "no agents" separator.
     pub(crate) fn project_ids_with_terminals(&self) -> std::collections::HashSet<String> {
         self.companion_terminals
             .values()
             .filter_map(|t| match t.owner.as_ref() {
                 crate::model::TerminalOwnerRef::Project(pid) => Some(pid.to_string()),
-                // Neither a session terminal nor a standalone terminal keeps a
-                // project row above the "no agents" separator: the first belongs
-                // to an agent the project already lists, and the second belongs
-                // to no project at all.
+                // Neither kind keeps a project row above the "no agents" separator: a
+                // session terminal's agent is already listed, and a standalone one has
+                // no project.
                 crate::model::TerminalOwnerRef::Session(_)
                 | crate::model::TerminalOwnerRef::Standalone => None,
             })
             .collect()
     }
 
-    /// Project a single session into its [`SessionView`], looking up its PR
-    /// status, output, and streaming flag exactly as [`Engine::spine`] does, so
-    /// the per-session REST read (`GET /api/v1/sessions/:id`) can project ONLY
-    /// the requested session instead of building the whole spine.
-    ///
-    /// A session does not carry its terminals: they live in the spine's one
-    /// flat [`SpineView::terminals`] collection, each tagged with its owner.
+    /// Project a single session into its [`SessionView`] exactly as
+    /// [`Engine::spine`] does, so the per-session REST read can project only the
+    /// requested session. Its terminals ride the spine's one flat collection.
     fn project_session(
         &self,
         s: &AgentSession,
         extra_tabs: &[&crate::model::AgentTab],
     ) -> SessionView {
         // The sidebar-facing status ORs over any live tab; the persisted
-        // `desired_running` intent stays agent-level and is never touched here.
-        // Tab ids come from the precomputed `extra_tabs` slice plus the slot id,
-        // never from `tab_ids_for_session`, which rescans the whole `agent_tabs`
-        // map and would cost O(sessions * tabs) per spine build.
+        // `desired_running` intent stays agent-level. Tab ids come from `extra_tabs`.
         let has_output = std::iter::once(s.slot_tab_id())
             .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
             .any(|id| {
@@ -1793,9 +1424,7 @@ impl Engine {
         let working = std::iter::once(s.slot_tab_id())
             .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
             .any(|id| self.is_agent_streaming(id.as_str()));
-        // Typing rolls up any-tab too, and is disjoint from `working` (which
-        // excludes typing). Uses the shared any-tab rollup so the sidebar row and
-        // the per-session read agree.
+        // Typing rolls up any-tab too, and is disjoint from `working`, which excludes it.
         let typing = self.session_is_typing(&s.id);
         // Attention rolls up any-tab, exactly like `working`: the sidebar row
         // marks the agent if any of its tabs (session-slot or extra) is flagged.
@@ -1938,24 +1567,22 @@ impl Engine {
             has_live_process: self.providers.contains_key(id),
             last_run_failed: self.tab_last_run_failed(id.as_str()),
             last_run_verdict: self.tab_run_verdict(id.as_str()).map(TabRunVerdictView::of),
-            // Read off the live process's launch: both halves come from the one
-            // recorded entry, never topped up from current config, because an
-            // edit after the launch does not reach a running process.
+            // Both halves come from the one recorded launch entry, never topped up
+            // from current config: an edit after the launch does not reach a running
+            // process.
             drop_paste: self.launched_drop_paste.get(id).map(|l| DropPasteView {
                 form: l.form.as_str().to_string(),
                 command_name: l.command_name.clone(),
             }),
-            // Always `None` from the engine: input ownership lives in the web
-            // layer's per-PTY-socket registry, which overlays it onto the built
-            // spine (see the field doc).
+            // Always `None` from the engine: the web layer's registry overlays it
+            // (see the field doc).
             input_owner: None,
             input_owner_device: None,
         }
     }
 
-    /// Project ONLY the session with `id` into a [`SessionView`], or `None` if no
-    /// such session exists. Serves `GET /api/v1/sessions/:id` without building the
-    /// whole projects/sessions/sidebar spine just to find one session.
+    /// Project only the session with `id`, serving `GET /api/v1/sessions/:id`
+    /// without building the whole spine.
     pub fn session_view(&self, id: &str) -> Option<SessionView> {
         self.sessions.iter().find(|s| s.id == id).map(|s| {
             let extras: Vec<&crate::model::AgentTab> = self
@@ -1975,14 +1602,9 @@ impl Engine {
         available_providers
     }
 
-    /// How a drop pastes into each provider, by provider name.
-    ///
-    /// What CONFIG says, and nothing else. A live process never writes here:
-    /// what a tab launched with is published on the SPINE, per tab, because
-    /// that is what a launch and a termination refresh. Folding launched
-    /// entries in here collapsed a per-tab answer onto a per-provider key
-    /// (two sibling tabs of one provider could not both be right) AND left
-    /// the browser's copy stale for the life of the process.
+    /// How a drop pastes into each provider, by block name: what config says and
+    /// nothing else. A launched tab's own entry rides the spine, because a launch
+    /// and a termination refresh the spine, not the config document.
     fn provider_drop_paste(&self) -> BTreeMap<String, DropPasteView> {
         self.config
             .providers
@@ -2041,8 +1663,7 @@ impl Engine {
     }
 
     /// Project the build-/config-static snapshot served once via
-    /// `GET /api/v1/bootstrap`. Delivered as a one-shot REST read invalidated by
-    /// `config.changed`.
+    /// `GET /api/v1/bootstrap` and invalidated by `config.changed`.
     pub fn bootstrap(&self) -> BootstrapView {
         BootstrapView {
             available_providers: self.available_providers(),
@@ -2069,9 +1690,8 @@ impl Engine {
             terminal_font_size: crate::config::normalized_terminal_font_size(
                 self.config.ui.terminal_font_size,
             ),
-            // Normalized rather than passed through: `set_settings` and the raw
-            // config editor both put a value in memory without going through
-            // `load_config`, so this is the last place to catch a typo.
+            // Normalized here because `set_settings` and the raw config editor both
+            // put a value in memory without going through `load_config`.
             compose_bar: self.compose_bar_name(),
             mobile_accessory_bar: self.config.ui.mobile_accessory_bar,
             upload_write_gitignore: self.config.ui.upload_write_gitignore,
@@ -2082,16 +1702,14 @@ impl Engine {
             attention_grace_seconds: self.config.ui.attention_grace_seconds,
             web_notifications: self.config.capabilities.web_notifications,
             hyperlinks: self.config.capabilities.hyperlinks,
-            // The `passthrough` master switch is resolved in, so the browser gets
-            // one answer. Browser notifications are not one of its consequences:
-            // `web_notifications` is the only switch over those and is published
-            // untouched above.
+            // The `passthrough` master switch is resolved in, so the browser reads
+            // one answer; `web_notifications` is published untouched above.
             clipboard_passthrough: self.clipboard_passthrough_name(),
             pr_banner_position: self.pr_banner_position_name(),
             hide_finished_pull_requests: self.config.ui.hide_finished_pull_requests,
             tailscale_mode: self.config.server.tailscale_mode().as_str().to_string(),
             // Always `false` here: `--no-tailscale` is the serving process's own
-            // fact, and the bootstrap ROUTE injects it. See the field's doc.
+            // fact, and the bootstrap route injects it.
             tailscale_forced_no: false,
             agent_sort: self.agent_sort_name(),
             agent_scrollback_lines: self.config.ui.agent_scrollback_lines,
@@ -2125,15 +1743,14 @@ impl Engine {
             )),
             website_url: crate::urls::WEBSITE.to_string(),
             // Always `None` here: the pending screen lives in the web server's
-            // memory, not the engine's, and the bootstrap ROUTE injects it. See
-            // the field's doc.
+            // memory, and the bootstrap route injects it.
             pending_first_load: None,
             disable_automated_welcome_screen: self.config.ui.disable_automated_welcome_screen,
             disable_release_notes: self.config.ui.disable_release_notes,
             file_drop_max_bytes: self.config.server.file_drop_max_bytes,
-            // The browser runs these as sent: each rule (0 meaning the default,
-            // a ceiling, a deadline kept above the beat) is applied here, once,
-            // by the function `dux config get` reports too.
+            // Every rule (0 meaning the default, a ceiling, a deadline above the
+            // beat) is applied here once, by the same functions `dux config get`
+            // reports.
             replay_wait_seconds: self.config.server.replay_wait_seconds,
             reconnect_backoff_cap_seconds:
                 crate::config_effective::effective_reconnect_backoff_cap_seconds(
@@ -2265,7 +1882,6 @@ mod tests {
         engine.projects.push(sample_project("p1", "/repo"));
         engine.sessions.push(sample_session("s1", "p1", "feature"));
 
-        // Projects and sessions live on the spine projection.
         let spine = engine.spine();
         assert_eq!(spine.projects.len(), 1);
         assert_eq!(spine.projects[0].id, "p1");
@@ -2492,7 +2108,6 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         assert_eq!(engine.bootstrap().macros, Vec::<MacroView>::new());
 
-        // Simulate a config reload that introduces a new macro.
         let mut new_config = engine.config.clone();
         new_config.macros.entries.insert(
             "fresh".to_string(),
@@ -2551,7 +2166,6 @@ mod tests {
     fn project_leading_branch_and_created_at_are_projected() {
         let (mut engine, _tmp) = test_engine();
 
-        // A project with a known leading branch and a stored created_at.
         let mut with = sample_project("p1", "/repo");
         with.leading_branch = Some("trunk".to_string());
         let added = chrono::DateTime::parse_from_rfc3339("2026-02-03T04:05:06+00:00")
@@ -2560,7 +2174,6 @@ mod tests {
         with.created_at = Some(added);
         engine.projects.push(with);
 
-        // A project with no detected leading branch and no store row yet.
         let mut without = sample_project("p2", "/repo2");
         without.leading_branch = None;
         without.created_at = None;
@@ -2863,7 +2476,6 @@ mod tests {
             .create_companion_terminal("s1", 24, 80)
             .expect("term");
 
-        // No activity yet: updated_at falls back to created_at exactly.
         let view = engine.spine().terminals[0].clone();
         assert_eq!(view.id, tid);
         assert_eq!(
@@ -2993,7 +2605,6 @@ mod tests {
             "activity on any tab must light the sidebar"
         );
 
-        // Tabs: the session-slot tab first (nothing has been reordered), then the extra tab.
         assert_eq!(session.tabs.len(), 2);
         assert_eq!(session.tabs[0].id, "s1-slot");
         assert_eq!(session.tabs[0].order, 0);
@@ -3022,10 +2633,9 @@ mod tests {
 
     #[test]
     fn the_session_view_publishes_which_tab_is_the_slot_tab() {
-        // The browser reads `slot_tab_id` instead of comparing a tab id against
-        // the session id, so the wire has to carry it, and `tabs[0]` has to be
-        // the tab it names. TWIN of the web's `isFirstTab` cases in
-        // `lib/agentTabs.test.ts`; keep the two in lockstep.
+        // The browser reads `slot_tab_id` rather than comparing a tab id against
+        // the session id, so the wire has to carry it, and `tabs[0]` has to be the
+        // tab it names.
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo"));
         engine.sessions.push(sample_session("s1", "p1", "feature"));
@@ -3354,7 +2964,6 @@ mod tests {
             "a Some foreground_cmd must project verbatim"
         );
 
-        // Clearing the model field projects back to null.
         engine
             .companion_terminals
             .get_mut(&terminal_id)
@@ -3412,7 +3021,6 @@ mod tests {
         .expect("spawn cat provider");
         engine.providers.insert(TabId::new("s1-slot"), client);
 
-        // Before any output, the session is not ready.
         assert!(!engine.spine().sessions[0].has_output);
 
         engine
@@ -3570,7 +3178,7 @@ mod tests {
 
         let boot = engine.bootstrap();
 
-        // A default Config configures these five providers.
+        // A default Config configures the built-in providers.
         for provider in ["claude", "codex", "copilot", "opencode", "grok"] {
             assert!(
                 boot.available_providers.iter().any(|p| p == provider),
@@ -3578,7 +3186,6 @@ mod tests {
                 boot.available_providers
             );
         }
-        // The list is sorted.
         let mut sorted = boot.available_providers.clone();
         sorted.sort();
         assert_eq!(boot.available_providers, sorted);
