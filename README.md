@@ -381,6 +381,9 @@ dux projects set <p> --provider codex --auto-reopen   # Also: --inherit-provider
 dux projects set-base <p> <branch>  # Switch the project's folder to a branch new agents start from; prints how the checkout ended
 dux projects startup logs <p>       # The newest startup command log; also: --list, --name <log>
 dux projects worktrees ls <p>       # The project's worktrees, and which agent holds each
+dux projects worktrees rm <p> <wt>  # Remove a worktree no agent has; also: --delete-branch, --keep-branch (kept by default)
+dux projects leftovers ls <p>       # Folders a removal left behind; also: rm <p> <folder> [--delete-branch <name>|--delete-branches]
+dux projects env ls <p>             # The project's variable names; also: --show, set <p> <name> [--stdin], rm <p> <name>
 dux projects move <p> <to>          # Place a project: top, bottom, up, down, or a position counted from 1
 dux agents ls                       # Also: --project <p>, --worktrees
 dux agents show <a>                 # Also: rename <a> <name> [--rename-branch], set <a> [--provider] [--auto-reopen|--no-auto-reopen]

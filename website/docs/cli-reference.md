@@ -262,6 +262,8 @@ dux projects [OPTIONS] <COMMAND>
 - [`dux projects rm`](#dux-projects-rm): Remove a project. Its agents' worktrees stay on disk unless `--delete-worktrees` is given.
 - [`dux projects set-base`](#dux-projects-set-base): Switch a project's folder to another branch and make it the branch new agents start from. Asks first, naming the project and the branch, and prints how the checkout ended: git refuses a switch that would lose uncommitted changes in the folder, and a branch an agent has checked out cannot be the base.
 - [`dux projects worktrees`](#dux-projects-worktrees): The worktrees of a project.
+- [`dux projects leftovers`](#dux-projects-leftovers): The folders a worktree removal left behind.
+- [`dux projects env`](#dux-projects-env): The environment variables a project's agents and terminals start with, on top of the global ones.
 - [`dux projects startup`](#dux-projects-startup): The startup command a project runs in each new worktree.
 - [`dux projects move`](#dux-projects-move): Place a project among projects.
 
@@ -386,6 +388,7 @@ dux projects worktrees [OPTIONS] <COMMAND>
 ```
 
 - [`dux projects worktrees ls`](#dux-projects-worktrees-ls): List a project's worktrees.
+- [`dux projects worktrees rm`](#dux-projects-worktrees-rm): Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is deleted only when dux recorded that it created it, which it never has for a worktree no agent has, so it is kept. A worktree an agent is using is refused: delete the agent instead.
 
 ### `dux projects worktrees ls`
 
@@ -405,6 +408,147 @@ dux projects worktrees ls [OPTIONS] <PROJECT>
 |---|---|---|
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
 | `-q`, `--quiet` |  | Print only the ids, one per line. |
+
+### `dux projects worktrees rm`
+
+Also: `remove`
+
+Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is deleted only when dux recorded that it created it, which it never has for a worktree no agent has, so it is kept. A worktree an agent is using is refused: delete the agent instead.
+
+```text
+dux projects worktrees rm [OPTIONS] <PROJECT> <WORKTREE>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+| `<WORKTREE>` | Required. The worktree: its folder's whole path, the folder's name, or its branch, as `dux projects worktrees ls` lists them. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--delete-branch` |  | Delete the worktree's branch too. git refuses a branch another worktree has checked out, and the output says so. |
+| `--keep-branch` |  | Keep the worktree's branch. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+
+### `dux projects leftovers`
+
+The folders a worktree removal left behind.
+
+```text
+dux projects leftovers [OPTIONS] <COMMAND>
+```
+
+- [`dux projects leftovers ls`](#dux-projects-leftovers-ls): List the folders a worktree removal left behind, with the branches each keeps and whether dux can delete them.
+- [`dux projects leftovers rm`](#dux-projects-leftovers-rm): Delete one left-over folder, with everything in it. Asks first, naming the folder and every branch it deletes; no branch is deleted unless named. When dux declines (something uses the folder, or it is not one dux left), its reason is printed and nothing is deleted.
+
+### `dux projects leftovers ls`
+
+Also: `list`
+
+List the folders a worktree removal left behind, with the branches each keeps and whether dux can delete them.
+
+```text
+dux projects leftovers ls [OPTIONS] <PROJECT>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
+| `-q`, `--quiet` |  | Print only the ids, one per line. |
+
+### `dux projects leftovers rm`
+
+Also: `remove`
+
+Delete one left-over folder, with everything in it. Asks first, naming the folder and every branch it deletes; no branch is deleted unless named. When dux declines (something uses the folder, or it is not one dux left), its reason is printed and nothing is deleted.
+
+```text
+dux projects leftovers rm [OPTIONS] <PROJECT> <FOLDER>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+| `<FOLDER>` | Required. The folder: its whole path, its name, or a branch it keeps, as `dux projects leftovers ls` lists them. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--delete-branch` | `<NAME>` | Delete this branch the folder keeps too; repeat it for each one. |
+| `--delete-branches` |  | Delete every branch the folder keeps that dux can delete. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+
+### `dux projects env`
+
+The environment variables a project's agents and terminals start with, on top of the global ones.
+
+```text
+dux projects env [OPTIONS] <COMMAND>
+```
+
+- [`dux projects env ls`](#dux-projects-env-ls): List a project's variable names; values are printed only with `--show`.
+- [`dux projects env set`](#dux-projects-env-set): Set one variable of a project, leaving its others as they are; the value is asked for without echo, or read from stdin, never taken as an argument. A name or value no agent could start with is refused before anything is saved. Agents and terminals already running keep what they started with.
+- [`dux projects env rm`](#dux-projects-env-rm): Remove one variable of a project, leaving its others as they are. Asks first, naming the project and the variable.
+
+### `dux projects env ls`
+
+Also: `list`
+
+List a project's variable names; values are printed only with `--show`.
+
+```text
+dux projects env ls [OPTIONS] <PROJECT>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--show` |  | Print the values too, which may be secrets. |
+| `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
+| `-q`, `--quiet` |  | Print only the ids, one per line. |
+
+### `dux projects env set`
+
+Set one variable of a project, leaving its others as they are; the value is asked for without echo, or read from stdin, never taken as an argument. A name or value no agent could start with is refused before anything is saved. Agents and terminals already running keep what they started with.
+
+```text
+dux projects env set [OPTIONS] <PROJECT> <NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+| `<NAME>` | Required. The variable's name, for example `DATABASE_URL`. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--stdin` |  | Read the value from standard input. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+
+### `dux projects env rm`
+
+Also: `remove`
+
+Remove one variable of a project, leaving its others as they are. Asks first, naming the project and the variable.
+
+```text
+dux projects env rm [OPTIONS] <PROJECT> <NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+| `<NAME>` | Required. The variable's name, as `dux projects env ls` lists it. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
 
 ### `dux projects startup`
 
