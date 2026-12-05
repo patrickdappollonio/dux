@@ -392,7 +392,6 @@ impl Dux {
             dux: self,
             jar: format!("/tmp/jar-{}", suffix()),
             base: format!("http://127.0.0.1:{DUX_PORT}"),
-            headers: Vec::new(),
         }
     }
 
@@ -499,14 +498,6 @@ impl Dux {
     /// Everything the container has printed so far (dux's output and dux.log).
     pub fn logs(&self) -> String {
         self.logs.text()
-    }
-
-    /// Wait until the container has printed `needle`.
-    pub async fn wait_for_log(&self, needle: &str, within: Duration) {
-        eventually(&format!("the log line {needle:?}"), within, || async {
-            self.logs().contains(needle).then_some(())
-        })
-        .await;
     }
 
     /// Whether dux answers `/healthz` from this machine right now.
@@ -726,24 +717,9 @@ pub struct Inside<'a> {
     dux: &'a Dux,
     jar: String,
     base: String,
-    headers: Vec<(String, String)>,
 }
 
 impl Inside<'_> {
-    /// Send this header on every request from now on.
-    #[must_use]
-    pub fn with_header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_string(), value.to_string()));
-        self
-    }
-
-    /// Talk to another loopback port inside the container (a sidecar's).
-    #[must_use]
-    pub fn on_port(mut self, port: u16) -> Self {
-        self.base = format!("http://127.0.0.1:{port}");
-        self
-    }
-
     /// `GET path`, as [`Self::request`] sends it.
     ///
     /// # Panics
@@ -760,15 +736,6 @@ impl Inside<'_> {
     /// As [`Self::request`] does.
     pub async fn post_json(&self, path: &str, body: &serde_json::Value) -> Response {
         self.request("POST", path, Some(body)).await
-    }
-
-    /// `POST path` with no body, as [`Self::request`] sends it.
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::request`] does.
-    pub async fn post_empty(&self, path: &str) -> Response {
-        self.request("POST", path, None).await
     }
 
     /// `POST /api/v1/auth/login` with `password`.
@@ -818,9 +785,6 @@ impl Inside<'_> {
                 " -H {}",
                 shell_quote(&format!("Origin: {}", self.base))
             );
-        }
-        for (name, value) in &self.headers {
-            let _ = write!(command, " -H {}", shell_quote(&format!("{name}: {value}")));
         }
         let script = match body {
             Some(body) => {

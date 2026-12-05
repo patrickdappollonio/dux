@@ -168,14 +168,6 @@ impl Browser {
             .to_string()
     }
 
-    /// The visible text of the whole page.
-    pub async fn page_text(&self) -> String {
-        match self.driver.find(Locator::Css("body")).await {
-            Ok(body) => body.text().await.unwrap_or_default(),
-            Err(_) => String::new(),
-        }
-    }
-
     /// End the `WebDriver` session.
     pub async fn quit(self) {
         let _ = self.driver.clone().close().await;
