@@ -385,6 +385,80 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         Vetted::Function("crates/dux-tui/src/config_cli.rs", "read_env_value"),
         "asks for a variable's value, or reads it from stdin",
     ),
+    (
+        "dux_core::flat_list::FlatSortMode",
+        Vetted::Data,
+        "the order the sidebar sorts its rows by; it has no code of its own",
+    ),
+    (
+        "dux_core::flat_list::FlatRow",
+        Vetted::Data,
+        "one row of the sidebar, an agent or a terminal; it has no code of its own",
+    ),
+    (
+        "dux_core::flat_list::TerminalRowFacts",
+        Vetted::Data,
+        "a terminal row as the ordering decision reads it; it has no code of its own",
+    ),
+    (
+        "dux_core::flat_list::AgentRowFacts",
+        Vetted::Type("crates/dux-core/src/flat_list.rs", "AgentRowFacts"),
+        "what a surface knows about each agent for the ordering decision, and nothing that reads state",
+    ),
+    (
+        "dux_core::flat_list::order_rows",
+        Vetted::Function("crates/dux-core/src/flat_list.rs", "order_rows"),
+        "orders the agents and terminal rows by the chosen sort mode",
+    ),
+    (
+        "dux_core::wire::SidebarPlacement",
+        Vetted::Data,
+        "where one project or standalone terminal row sits in the sidebar's hand-placed order; it \
+         has no code of its own",
+    ),
+    (
+        "dux_core::model::AgentSession",
+        Vetted::Type("crates/dux-core/src/model.rs", "AgentSession"),
+        "an agent as dux holds it, read only for its name, state and timestamps",
+    ),
+    (
+        "dux_core::model::AgentWorkspace",
+        Vetted::Type("crates/dux-core/src/model.rs", "AgentWorkspace"),
+        "where an agent lives, a managed working copy or a folder",
+    ),
+    (
+        "dux_core::model::BranchProvenance",
+        Vetted::Type("crates/dux-core/src/model.rs", "BranchProvenance"),
+        "who made an agent's branch",
+    ),
+    (
+        "dux_core::model::FolderWorkspace",
+        Vetted::Type("crates/dux-core/src/model.rs", "FolderWorkspace"),
+        "a standalone agent's folder",
+    ),
+    (
+        "dux_core::model::ManagedWorkspace",
+        Vetted::Data,
+        "a managed working copy's fields; it has no code of its own",
+    ),
+    (
+        "dux_core::model::ProviderKind",
+        Vetted::Type("crates/dux-core/src/model.rs", "ProviderKind"),
+        "a provider's name",
+    ),
+    (
+        "dux_core::model::SessionStatus",
+        Vetted::Type("crates/dux-core/src/model.rs", "SessionStatus"),
+        "an agent's lifecycle state",
+    ),
+    (
+        "dux_core::config_effective::effective_agent_sort",
+        Vetted::Function(
+            "crates/dux-core/src/config_effective.rs",
+            "effective_agent_sort",
+        ),
+        "the sort mode a configured value names, falling back to active",
+    ),
 ];
 
 fn workspace() -> PathBuf {

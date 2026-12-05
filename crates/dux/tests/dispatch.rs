@@ -290,6 +290,28 @@ fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() 
 }
 
 #[test]
+fn ordering_commands_answer_with_no_dux_running_and_never_create_the_database() {
+    for args in [
+        &["projects", "move", "p", "top"][..],
+        &["agents", "move", "a", "top"][..],
+        &["agents", "sort", "manual"][..],
+        &["agents", "tabs", "move", "a", "t", "top"][..],
+        &["terminals", "move", "t", "top"][..],
+    ] {
+        let dir = home("no-dux-ordering");
+        let run = dux_in(&dir, args, &[]);
+        assert_eq!(run.code(), 4, "{args:?}: {}", run.stderr());
+        assert_eq!(
+            run.stderr(),
+            "dux isn't running; start it with \"dux\" or \"dux server\"\n",
+            "{args:?}"
+        );
+        assert_eq!(run.stdout(), "", "{args:?}");
+        assert!(!dir.join("sessions.sqlite3").exists(), "{args:?}");
+    }
+}
+
+#[test]
 fn remotes_are_saved_listed_made_default_and_forgotten() {
     let dir = home("remotes");
     let run = dux_in(

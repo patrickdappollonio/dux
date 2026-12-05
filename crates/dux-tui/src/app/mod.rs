@@ -960,6 +960,20 @@ fn changed_files_read_busy(label: &str) -> String {
     format!("Reading changed files for \"{label}\"\u{2026}")
 }
 
+/// A project's display name: the trimmed name the user gave, or the folder's
+/// own name when that is empty, or "project" for a path with no last part.
+pub(crate) fn project_display_name(name: &str, path: &str) -> String {
+    if name.trim().is_empty() {
+        PathBuf::from(path)
+            .file_name()
+            .and_then(|part| part.to_str())
+            .unwrap_or("project")
+            .to_string()
+    } else {
+        name.trim().to_string()
+    }
+}
+
 /// How long a selection-driven changed-files read may take before the status
 /// line explains the empty pane.
 pub(crate) const SLOW_CHANGED_FILES_READ: Duration = Duration::from_millis(300);

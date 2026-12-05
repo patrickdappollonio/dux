@@ -1921,21 +1921,8 @@ port = 3890
 
 #[cfg(test)]
 mod set_speaks_per_surface_tests {
+    use super::test_support::NoSecrets;
     use super::*;
-
-    struct NoSecrets;
-    impl SecretSource for NoSecrets {
-        fn read_stdin(&mut self) -> Result<Password> {
-            bail!("no stdin")
-        }
-        fn prompt_twice(
-            &mut self,
-            _: &str,
-            _: Option<Meter<'_>>,
-        ) -> Result<Option<(Password, Password)>> {
-            Ok(None)
-        }
-    }
 
     #[test]
     fn set_never_says_the_terminal_ui_will_not_start_with_a_file_it_starts_with() {
@@ -2336,3 +2323,37 @@ mod plaintext_shape_get_tests;
 
 #[cfg(test)]
 mod appended_password_tests;
+
+#[cfg(test)]
+mod test_support {
+    use super::*;
+
+    /// A secret source that supplies no password, for the config tests that
+    /// never set one.
+    pub(crate) struct NoSecrets;
+
+    impl SecretSource for NoSecrets {
+        fn read_stdin(&mut self) -> Result<Password> {
+            bail!("no stdin")
+        }
+        fn prompt_twice(
+            &mut self,
+            _: &str,
+            _: Option<Meter<'_>>,
+        ) -> Result<Option<(Password, Password)>> {
+            Ok(None)
+        }
+    }
+
+    /// The paths of a fresh config, all under `dir`.
+    pub(crate) fn paths_in(dir: &std::path::Path) -> DuxPaths {
+        DuxPaths {
+            root: dir.to_path_buf(),
+            config_path: dir.join("config.toml"),
+            sessions_db_path: dir.join("sessions.sqlite3"),
+            worktrees_root: dir.join("worktrees"),
+            lock_path: dir.join("dux.lock"),
+            socket_path: dir.join("dux.sock"),
+        }
+    }
+}

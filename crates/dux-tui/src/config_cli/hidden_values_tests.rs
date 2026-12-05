@@ -1,4 +1,5 @@
 //! `get` and `set` never print a value below a key dux does not name.
+use super::test_support::NoSecrets;
 use super::*;
 
 const SECRET: &str = "sk-live-VALUE0123456789";
@@ -61,20 +62,6 @@ fn get_a_table_never_prints_the_value_of_a_hidden_key() {
         "values below hidden keys were printed:\n{}",
         leaks.join("\n----\n")
     );
-}
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
 }
 
 fn set_all(body: &str, key: &str, value: &str) -> String {

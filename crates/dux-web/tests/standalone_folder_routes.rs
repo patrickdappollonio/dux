@@ -13,13 +13,20 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use dux_core::config::DuxPaths;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn standalone_session(
     id: &str,
@@ -56,14 +63,7 @@ struct Fixture {
 async fn boot() -> Fixture {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     let created =
         dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").expect("create");
     std::fs::create_dir(created.path.join("notes")).expect("seed");
@@ -100,18 +100,7 @@ async fn boot() -> Fixture {
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     Fixture {
         addr,
         made: created.path,

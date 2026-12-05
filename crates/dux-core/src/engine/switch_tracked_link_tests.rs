@@ -3,20 +3,7 @@
 
 use std::path::Path;
 
-use crate::engine::test_support::{sample_project, test_engine};
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = crate::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use crate::engine::test_support::{git, sample_project, test_engine};
 
 /// What `feat` does to the tracked link.
 #[derive(Clone, Copy, PartialEq, Eq)]

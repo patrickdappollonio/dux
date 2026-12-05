@@ -612,9 +612,9 @@ impl App {
                     StatusTone::Info,
                     format!(
                         "Expanded \"{label}\": {} and {} directly inside, {} in all.",
-                        plural(folders, "folder", "folders"),
-                        plural(files, "file", "files"),
-                        plural(total, "file", "files"),
+                        dux_core::model::count_words(folders, "folder", "folders"),
+                        dux_core::model::count_words(files, "file", "files"),
+                        dux_core::model::count_words(total, "file", "files"),
                     ),
                 )
             }
@@ -998,11 +998,6 @@ fn delete_untracked_folder(
         Some(confirmed),
         || check.clear(&claims, "delete"),
     )
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    let noun = if count == 1 { one } else { many };
-    format!("{} {noun}", dux_core::model::group_thousands(count))
 }
 
 #[cfg(test)]

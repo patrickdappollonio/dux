@@ -38,10 +38,11 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
-    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
-    delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
-    refusal, require_configured_provider, scope_from_headers, unknown_session,
+    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op,
+    changed_or_refusal, create_failed, delete_operation_response, delete_wire_response,
+    dispatch_guarded, dispatch_guarded_unrecorded, engine_unavailable, followed_change,
+    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
+    require_configured_provider, scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 
@@ -59,6 +60,7 @@ pub fn routes() -> Router<AppState> {
             post(check_pull_request_clone_destination),
         )
         .route("/api/v1/sessions/reorder-global", post(reorder_agents))
+        .route("/api/v1/sidebar/order", post(apply_sidebar_order))
         .route(
             "/api/v1/sessions/{id}",
             patch(patch_session).delete(delete_session),
@@ -1851,15 +1853,34 @@ async fn reorder_agents(
     }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
+/// `POST /api/v1/sidebar/order`. Place a row in the sidebar in one step: the
+/// agent order, the terminal order, the project and standalone rows' places and
+/// the sort, all refused whole when any list is no longer the one sent.
+async fn apply_sidebar_order(
+    State(state): State<AppState>,
+    Query(operation): Query<OperationQuery>,
+    headers: HeaderMap,
+    Json(order): Json<dux_core::wire::SidebarOrder>,
+) -> Response {
+    let command = WireCommand::ApplySidebarOrder { order };
+    let scope = scope_from_headers(&headers, &state.connections);
+    if operation.asked() {
+        return match state
+            .engine
+            .apply_wire_operation_err(command, scope, OperationKind::SidebarMove)
+            .await
+        {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(e) => changed_or_refusal(e),
+        };
+    }
+    match state.engine.apply_wire_scoped_err(command, scope).await {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => changed_or_refusal(e),
+    }
 }
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1902,6 +1923,114 @@ mod tests {
             answered.ends_with("Another device drives it."),
             "{answered}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let order = |expected_sort: &str| {
+            serde_json::json!({
+                "expected_session_ids": [],
+                "expected_terminal_ids": [],
+                "expected_sort": expected_sort,
+                "session_ids": [],
+                "terminal_ids": [],
+                "placements": [],
+                "sort": "manual",
+            })
+        };
+        let post = |body: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(post(order("active"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+        let resp = app.oneshot(post(order("active"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_command_line_sidebar_order_refuses_a_stale_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let post = |expected_sort: &str| {
+            let body = serde_json::json!({
+                "expected_session_ids": [],
+                "expected_terminal_ids": [],
+                "expected_sort": expected_sort,
+                "session_ids": [],
+                "terminal_ids": [],
+                "placements": [],
+                "sort": "manual",
+            });
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order?operation=1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(post("active")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+        let resp = app.oneshot(post("active")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_command_line_sidebar_order_refuses_a_stale_agent_or_terminal_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let sort = {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/bootstrap")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            body["agent_sort"].clone()
+        };
+        for (sessions, terminals) in [(vec!["gone"], vec![]), (vec![], vec!["gone"])] {
+            let body = serde_json::json!({
+                "expected_session_ids": sessions,
+                "expected_terminal_ids": terminals,
+                "expected_sort": sort,
+                "session_ids": sessions,
+                "terminal_ids": terminals,
+                "placements": [],
+                "sort": "manual",
+            });
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order?operation=1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], "changed", "{body}");
+        }
     }
 
     #[tokio::test]
@@ -2390,14 +2519,7 @@ mod tests {
         run_git(&repo, &["commit", "--allow-empty", "-m", "init"]);
         run_git(&repo, &["branch", existing_branch]);
 
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
             &paths.config_path,
@@ -2654,14 +2776,7 @@ mod tests {
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
     ) -> (TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
         let now = chrono::Utc::now();
@@ -2793,14 +2908,7 @@ mod tests {
     /// the keyed op, so the happy HTTP path is testable with zero gh calls.
     fn router_with_seeded_session_and_gh(id: &str) -> (TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let project_dir = tmp.path().join("plain-project");
         std::fs::create_dir_all(&project_dir).unwrap();
@@ -2968,6 +3076,52 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Each ordering route answers `?operation=1`, as the command line sends it,
+    /// with `202` and a finished record of its own kind.
+    #[tokio::test]
+    async fn every_ordering_route_answers_a_followed_change_with_its_record() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let routes = [
+            (
+                "/api/v1/sidebar/order?operation=1",
+                serde_json::json!({
+                    "expected_session_ids": ["s1"],
+                    "expected_terminal_ids": [],
+                    "expected_sort": "active",
+                    "session_ids": ["s1"],
+                    "terminal_ids": [],
+                    "placements": [],
+                    "sort": "manual",
+                }),
+                "sidebar.move",
+            ),
+            (
+                "/api/v1/projects/reorder?operation=1",
+                serde_json::json!({ "project_ids": [], "expected_project_ids": [] }),
+                "project.move",
+            ),
+            (
+                "/api/v1/sessions/s1/tabs/reorder?operation=1",
+                serde_json::json!({ "tab_ids": ["s1-slot"], "expected_tab_ids": ["s1-slot"] }),
+                "tab.move",
+            ),
+        ];
+        for (uri, body, kind) in routes {
+            let resp = send_json(&app, "POST", uri, Some(body)).await;
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record["kind"], kind, "{uri}");
+            assert_eq!(record["state"], "succeeded", "{uri}: {record}");
+        }
     }
 
     /// Every pull-request change answers `?operation=1` with `202` and a

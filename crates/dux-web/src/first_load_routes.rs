@@ -29,7 +29,7 @@ use dux_core::wire::WireStatus;
 
 use crate::engine_actor::EngineHandle;
 use crate::event_bus::EventBus;
-use crate::rest_common::scope_from_headers;
+use crate::rest_common::{engine_unavailable, scope_from_headers};
 use crate::server::AppState;
 
 /// The status key for the on-demand release-notes fetch; its `Busy` and final share
@@ -202,11 +202,7 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
 async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let scope = scope_from_headers(&headers, &state.connections);
     let Some(inputs) = state.engine.first_load_inputs().await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the engine is unavailable; retry shortly",
-        )
-            .into_response();
+        return engine_unavailable();
     };
 
     state.engine.emit_status(

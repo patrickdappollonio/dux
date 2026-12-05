@@ -1,24 +1,13 @@
 //! A shell entering a worktree while its removal waits, links judged at their
 //! own path, and a rename the plan accepts.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::engine::test_support::{sample_project, sample_session, test_engine};
-use crate::engine::{BeginDeleteSessionOutcome, Engine};
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = crate::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use crate::engine::BeginDeleteSessionOutcome;
+use crate::engine::test_support::{
+    agent_worktree, git, pump_until_removed, sample_project, test_engine,
+};
 
 fn init_repo(repo: &Path) {
     std::fs::create_dir_all(repo).unwrap();
@@ -28,48 +17,6 @@ fn init_repo(repo: &Path) {
     std::fs::write(repo.join("f.txt"), "hi").unwrap();
     git(repo, &["add", "."]);
     git(repo, &["commit", "-m", "init"]);
-}
-
-fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
-    let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
-    let mut session = sample_session(&format!("s-{name}"), "p1", name);
-    if let Some(managed) = session.workspace.as_managed_mut() {
-        managed.worktree_path = worktree.to_string_lossy().into_owned();
-    }
-    engine.sessions.push(session);
-    worktree
-}
-
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "test helper: the Result is the worker's answer under test, and a worker that never answers fails the test by panicking"
-)]
-fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
-        for removal in engine.reap_terminating_ptys().removals {
-            let _ = engine.dispatch_deferred_worktree_removal(removal);
-        }
-        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(100)) else {
-            continue;
-        };
-        let outcome = match &event {
-            crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } => {
-                Some(result.clone().map(|_| ()))
-            }
-            _ => None,
-        };
-        engine.process_worker_event(event);
-        if let Some(outcome) = outcome {
-            return outcome;
-        }
-    }
-    panic!("the removal never reported");
 }
 
 /// A shell dux started (a project terminal, say) in its own session.

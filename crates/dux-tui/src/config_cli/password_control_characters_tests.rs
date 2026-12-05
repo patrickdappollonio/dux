@@ -1,16 +1,6 @@
 //! A password no browser password field can type is never stored.
+use super::test_support::paths_in;
 use super::*;
-
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 struct Stdin(String);
 impl SecretSource for Stdin {

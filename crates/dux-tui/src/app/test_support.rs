@@ -905,6 +905,65 @@ fn test_app_cannot_launch_a_real_agent_cli() {
     dux_core::test_provider::assert_fixture_config_is_harmless(&app.engine.config);
 }
 
+/// Spawn a shell that echoes what it is given for half a second and install it
+/// as the fixture agent's slot provider.
+pub(crate) fn install_cat_pty(app: &mut App) {
+    let client = crate::pty::PtyClient::spawn(
+        "sh",
+        &["-c".to_string(), "cat; sleep 0.5".to_string()],
+        std::path::Path::new("."),
+        10,
+        10,
+        100,
+    )
+    .expect("spawn pty");
+    app.engine
+        .providers
+        .insert(dux_core::ids::TabId::new("session-1-slot"), client);
+}
+
+/// A changed file as the changes lists record it: `path` under `status`, with
+/// `additions` and `deletions` counted, and none of the binary, diff-excluded,
+/// rename or folder flags set.
+pub(crate) fn changed_file(
+    path: &str,
+    status: &str,
+    additions: usize,
+    deletions: usize,
+) -> dux_core::model::ChangedFile {
+    dux_core::model::ChangedFile {
+        path: path.to_string(),
+        status: status.to_string(),
+        additions,
+        deletions,
+        binary: false,
+        diff_excluded: false,
+        renamed_from: None,
+        kind: dux_core::model::ChangedFileKind::File,
+    }
+}
+
+/// Draw the whole app once at `width` by `height` and return the painted cells.
+pub(crate) fn render_at(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+        .expect("terminal");
+    terminal.draw(|frame| app.render(frame)).expect("render");
+    terminal.backend().buffer().clone()
+}
+
+/// Every row of `buf` read back as text, top to bottom, joined by newlines.
+pub(crate) fn screen(buf: &ratatui::buffer::Buffer) -> String {
+    let width = usize::from(buf.area.width);
+    buf.content()
+        .iter()
+        .map(|c| c.symbol().to_string())
+        .collect::<Vec<_>>()
+        .chunks(width)
+        .map(<[std::string::String]>::concat)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) fn finish_ui_jobs(app: &mut App) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !app.ui_jobs.is_idle() {

@@ -15,7 +15,7 @@ use dux_core::engine::{
     Command, Engine, EventReaction, InFlightKey, ProjectPersistenceView, PrunedPtyKind,
 };
 use dux_core::ids::{TabId, TabIdRef};
-use dux_core::model::TerminalOwner;
+use dux_core::model::{TerminalOwner, TerminalRoute};
 use dux_core::operations::{OperationKind, OperationView};
 use dux_core::pty::{PtyClient, PtyViewerGuard};
 use dux_core::status_text::StatusText;
@@ -101,6 +101,9 @@ pub(crate) struct WireError {
     pub(crate) message: String,
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
     pub(crate) internal: bool,
+    /// The change was refused because a list it carried is no longer current
+    /// ([`dux_core::wire::StaleOrder`]).
+    pub(crate) stale_order: bool,
 }
 
 impl From<String> for WireError {
@@ -109,6 +112,7 @@ impl From<String> for WireError {
             message,
             attached: None,
             internal: false,
+            stale_order: false,
         }
     }
 }
@@ -1260,6 +1264,19 @@ impl EngineHandle {
         origin: StatusScope,
         kind: OperationKind,
     ) -> Result<(WireCommandOutcome, OperationView), String> {
+        self.apply_wire_operation_err(command, origin, kind)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    /// [`apply_wire_operation`](Self::apply_wire_operation), keeping what kind
+    /// of refusal it was.
+    pub(crate) async fn apply_wire_operation_err(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        kind: OperationKind,
+    ) -> Result<(WireCommandOutcome, OperationView), WireError> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
@@ -1276,16 +1293,15 @@ impl EngineHandle {
                 RowAsker::current(),
             ))
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
+            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
         let outcome = rx
             .await
-            .map_err(|_| "engine reply dropped".to_string())?
-            .map_err(|e| e.message)?;
+            .map_err(|_| WireError::from("engine reply dropped".to_string()))??;
         let record = outcome
             .operation
             .clone()
             .map(|record| *record)
-            .ok_or_else(|| MISSING_OPERATION_RECORD.to_string())?;
+            .ok_or_else(|| WireError::from(MISSING_OPERATION_RECORD.to_string()))?;
         Ok((outcome, record))
     }
 
@@ -1358,16 +1374,8 @@ impl EngineHandle {
         &self,
         through: RowChange,
     ) -> Result<dux_core::engine::DrivenFolders, crate::rest_common::RouteRejection> {
-        use axum::response::IntoResponse;
-        let unavailable = || {
-            crate::rest_common::RouteRejection::from(
-                (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    "the engine is unavailable; retry shortly",
-                )
-                    .into_response(),
-            )
-        };
+        let unavailable =
+            || crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable());
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::AdmitRowChange(
@@ -1738,6 +1746,14 @@ impl EngineHandle {
             return None;
         }
         rx.await.unwrap_or(None)
+    }
+
+    /// Whether companion terminal `terminal_id` exists and is owned at `route`, so a
+    /// nested route can refuse a terminal that belongs elsewhere.
+    pub async fn terminal_at_route(&self, terminal_id: &str, route: TerminalRoute<'_>) -> bool {
+        self.terminal_owner_of(terminal_id.to_string())
+            .await
+            .is_some_and(|owner| owner.is_at_route(route))
     }
 
     /// The owner (session or project) of companion terminal `terminal_id`, or `None`
@@ -4484,6 +4500,7 @@ fn handle_apply_wire_request(
             internal: e
                 .downcast_ref::<dux_core::wire::PersistenceError>()
                 .is_some(),
+            stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
             message: e.to_string(),
         }
     });
@@ -5857,14 +5874,7 @@ mod tests {
     fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         (tmp, paths)
     }

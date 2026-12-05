@@ -32,6 +32,9 @@ pub enum RowChange {
     /// A new order for every terminal: the row of each agent whose own
     /// terminals would change places.
     TerminalOrder(Vec<String>),
+    /// A whole sidebar order: as [`Self::TerminalOrder`] for its terminals,
+    /// unless its lists are stale, which the order's own check refuses first.
+    SidebarOrder(Box<crate::wire::SidebarOrder>),
     /// Starting this agent: its row, and the row of every agent running in
     /// its folder, which a start stops.
     StartAgent(String),
@@ -188,6 +191,11 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         }
         WireCommand::ReorderTerminals { terminal_ids } => {
             RowChange::TerminalOrder(terminal_ids.clone())
+        }
+        // Placing a project or standalone row, like `PlaceTerminalInList`, changes
+        // no row; only an agent's own terminals changing places does.
+        WireCommand::ApplySidebarOrder { order } => {
+            RowChange::SidebarOrder(Box::new(order.clone()))
         }
         // Ends every agent and terminal of the project.
         WireCommand::RemoveProject { project_id } | WireCommand::DeleteProject { project_id } => {
@@ -368,6 +376,15 @@ impl Engine {
                 .into_iter()
                 .map(|row| (row, Reach::Named))
                 .collect(),
+            RowChange::SidebarOrder(order) => {
+                if self.check_sidebar_order_is_current(order).is_err() {
+                    return Vec::new();
+                }
+                self.agents_reordered_by(&order.terminal_ids)
+                    .into_iter()
+                    .map(|row| (row, Reach::Named))
+                    .collect()
+            }
             RowChange::StartAgent(session_id) => {
                 let mut rows = named(RowKey::Agent(session_id.clone()));
                 rows.extend(self.agents_a_start_would_stop(session_id));
@@ -395,12 +412,10 @@ impl Engine {
             }
             RowChange::Project(project_id) => {
                 let scope = self.project_scope(project_id);
-                let agents = scope.agents.iter().map(|session_id| {
-                    (
-                        RowKey::Agent(session_id.clone()),
-                        Reach::Also(self.agent_label(session_id)),
-                    )
-                });
+                let agents = scope
+                    .agents
+                    .iter()
+                    .map(|session_id| self.also_agent(session_id));
                 let owner = TerminalOwner::Project(project_id.clone());
                 let mut terminal_rows: Vec<(RowKey, Reach)> = Vec::new();
                 for (id, terminal) in &self.companion_terminals {
@@ -432,12 +447,7 @@ impl Engine {
                     .filter(|session| {
                         crate::project_browser::same_directory(session.directory(), &checkout)
                     })
-                    .map(|session| {
-                        (
-                            RowKey::Agent(session.id.clone()),
-                            Reach::Also(session.display_label()),
-                        )
-                    })
+                    .map(|session| self.also_agent(&session.id))
                     .collect()
             }
             RowChange::SaveProviders(entries) => self.agents_changed_by_provider_save(entries),
@@ -481,12 +491,7 @@ impl Engine {
                         .filter_map(|tab| self.running_provider_pins.get(tab))
                         .any(|pinned| is_affected(pinned.as_str()))
             })
-            .map(|session| {
-                (
-                    RowKey::Agent(session.id.clone()),
-                    Reach::Also(session.display_label()),
-                )
-            })
+            .map(|session| self.also_agent(&session.id))
             .collect()
     }
 
@@ -496,12 +501,7 @@ impl Engine {
         self.launch_conflict_scope(session_id)
             .agents
             .iter()
-            .map(|other| {
-                (
-                    RowKey::Agent(other.clone()),
-                    Reach::Also(self.agent_label(other)),
-                )
-            })
+            .map(|other| self.also_agent(other))
             .collect()
     }
 
@@ -509,6 +509,14 @@ impl Engine {
         self.session_by_id(session_id).map_or_else(
             || session_id.to_string(),
             crate::model::AgentSession::display_label,
+        )
+    }
+
+    /// The row for an agent, reached "also" by the label a sentence names it with.
+    fn also_agent(&self, session_id: &str) -> (RowKey, Reach) {
+        (
+            RowKey::Agent(session_id.to_string()),
+            Reach::Also(self.agent_label(session_id)),
         )
     }
 

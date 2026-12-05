@@ -511,18 +511,27 @@ struct AgentSortBody {
 }
 
 /// `POST /api/v1/ui/agent-sort`. Set the web agent-list sort mode (`ui.agent_sort`)
-/// to an explicit value; the engine rejects unknown modes.
+/// to an explicit value; the engine rejects unknown modes. With `?operation=1`, a
+/// `202` whose record says what the engine did, failed for an unknown mode.
 async fn set_agent_sort(
     State(state): State<AppState>,
+    Query(operation): Query<OperationQuery>,
     headers: HeaderMap,
     Json(body): Json<AgentSortBody>,
 ) -> Response {
-    dispatch(
-        &state,
-        &headers,
-        WireCommand::SetAgentSort { sort: body.sort },
-    )
-    .await
+    let command = WireCommand::SetAgentSort { sort: body.sort };
+    if !operation.asked() {
+        return dispatch(&state, &headers, command).await;
+    }
+    let scope = scope_from_headers(&headers, &state.connections);
+    match state
+        .engine
+        .apply_wire_operation(command, scope, OperationKind::SidebarSort)
+        .await
+    {
+        Ok((_, record)) => operation_accepted(&record),
+        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+    }
 }
 
 /// `POST /api/v1/ui/toggle-github-integration`. Flip GitHub PR integration
@@ -921,6 +930,50 @@ mod tests {
         assert_eq!(providers[0]["settings"]["command"], "my-cli");
         assert_eq!(providers[1]["name"], "claude");
         assert_eq!(providers[1]["source"], "built in");
+    }
+
+    /// Followed, the sort answers a record that says what the engine did,
+    /// failed for a mode it does not know; unfollowed, the browser's `200` as
+    /// before, even for that mode.
+    #[tokio::test]
+    async fn a_followed_sort_answers_what_the_engine_did() {
+        let (_tmp, app) = router_no_auth();
+        let sort = |uri: &'static str, mode: &'static str| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(json_req("POST", uri, &format!(r#"{{"sort":"{mode}"}}"#)))
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+
+        let (status, body) = sort("/api/v1/ui/agent-sort?operation=1", "manual").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let record: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(record["kind"], "sidebar.sort", "{record}");
+        assert_eq!(record["state"], "succeeded", "{record}");
+
+        let (status, body) = sort("/api/v1/ui/agent-sort?operation=1", "mystery").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let record: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(record["state"], "failed", "{record}");
+        assert!(
+            record["message"]
+                .as_str()
+                .unwrap()
+                .contains("Unknown agent sort"),
+            "{record}"
+        );
+
+        let (status, body) = sort("/api/v1/ui/agent-sort", "mystery").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "");
     }
 
     #[tokio::test]
@@ -1388,10 +1441,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "reading config.toml answered: {}",
+            String::from_utf8_lossy(&bytes)
+        );
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         v["content"].as_str().unwrap().to_string()
     }
@@ -2032,16 +2091,16 @@ mod tests {
     #[tokio::test]
     async fn set_settings_applies_the_defaults_group_end_to_end() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .clone()
-            .oneshot(json_req(
+        let (status, reply) = answer(
+            &app,
+            json_req(
                 "PATCH",
                 "/api/v1/config/settings",
                 r#"{"defaults":{"enable_randomized_pet_name_by_default":true,"provider":"codex"}}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the PATCH answered: {reply}");
 
         let raw = read_raw_config_text(&app).await;
         assert!(

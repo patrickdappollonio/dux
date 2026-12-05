@@ -25,15 +25,20 @@ use std::net::{SocketAddr, TcpListener};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use dux_core::config::DuxPaths;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
+use dux_core::config::DuxPaths;
 use dux_web::server::{RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 
 const SAMPLE: &str = include_str!("../../dux-core/tests/fixtures/sample_release_notes.md");
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 // ── a local stand-in for the GitHub releases API ─────────────────────────────
 
@@ -128,14 +133,7 @@ async fn boot_with(
 ) -> Server {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     if !config.is_empty() {
         std::fs::write(&paths.config_path, config).expect("write the test file");

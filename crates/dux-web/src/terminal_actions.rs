@@ -30,7 +30,7 @@ use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound, operation_accepted,
-    refusal, scope_from_headers, ticket_accepted, unknown_session,
+    refusal, scope_from_headers, ticket_accepted, unknown_project, unknown_session,
 };
 use crate::server::AppState;
 use std::sync::{Arc, OnceLock};
@@ -191,9 +191,12 @@ async fn delete_standalone_terminal(
     if !id_within_bound(&tid) {
         return unknown_terminal();
     }
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(TerminalRoute::Standalone) => {}
-        _ => return unknown_terminal(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, TerminalRoute::Standalone)
+        .await
+    {
+        return unknown_terminal();
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -216,9 +219,12 @@ async fn delete_terminal(
     }
     // Route membership is decided by the owner's exhaustive `is_at_route`: an
     // unknown terminal or another owner's is a 404, never a cross-owner delete.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(TerminalRoute::Session(&id)) => {}
-        _ => return unknown_terminal(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, TerminalRoute::Session(&id))
+        .await
+    {
+        return unknown_terminal();
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -240,9 +246,12 @@ async fn delete_project_terminal(
         return unknown_project();
     }
     // The same exhaustive `is_at_route`: a session-owned terminal is a 404 here.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(TerminalRoute::Project(&id)) => {}
-        _ => return unknown_terminal(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, TerminalRoute::Project(&id))
+        .await
+    {
+        return unknown_terminal();
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -484,8 +493,4 @@ fn unknown_terminal() -> Response {
 
 fn unknown_terminal_row() -> Response {
     (StatusCode::NOT_FOUND, "unknown terminal").into_response()
-}
-
-fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
 }

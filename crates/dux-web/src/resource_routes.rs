@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::response::IntoResponse;
-use axum::{Json, Router, extract::State, http::StatusCode, response::Response, routing::get};
+use axum::{Json, Router, extract::State, response::Response, routing::get};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -15,6 +15,7 @@ use dux_core::resource_stats::ResourceCollector;
 use dux_core::viewmodel::ResourceStatsView;
 
 use crate::engine_actor::EngineHandle;
+use crate::rest_common::engine_unavailable;
 use crate::server::AppState;
 
 /// How long a sample is served before a fresh walk; one second matches the poll
@@ -196,12 +197,7 @@ pub fn routes() -> Router<AppState> {
 async fn get_resources(State(state): State<AppState>) -> Response {
     match state.resources.get().await {
         Some(rows) => Json(ResourcesResponseBody { rows }).into_response(),
-        // Mirrors `workspace_routes::engine_unavailable`.
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the engine is unavailable; retry shortly",
-        )
-            .into_response(),
+        None => engine_unavailable(),
     }
 }
 
@@ -210,7 +206,7 @@ mod tests {
     use super::*;
     use crate::test_support::test_engine_handle;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
     async fn body_json(resp: axum::response::Response) -> serde_json::Value {

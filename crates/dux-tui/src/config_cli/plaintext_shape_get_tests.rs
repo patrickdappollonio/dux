@@ -1,17 +1,8 @@
+use super::test_support::paths_in;
 use super::*;
 
 const S: &str = "PLAINSECRETzz9q";
 
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 fn get_all(body: &str, args: &[&str]) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let paths = paths_in(tmp.path());

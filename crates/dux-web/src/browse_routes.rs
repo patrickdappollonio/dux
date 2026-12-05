@@ -351,14 +351,7 @@ mod tests {
         )
         .unwrap();
 
-        let paths = dux_core::config::DuxPaths {
-            root: cfg_root.path().to_path_buf(),
-            config_path: cfg_root.path().join("config.toml"),
-            sessions_db_path: cfg_root.path().join("sessions.sqlite3"),
-            worktrees_root: cfg_root.path().join("worktrees"),
-            lock_path: cfg_root.path().join("dux.lock"),
-            socket_path: cfg_root.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(cfg_root.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);

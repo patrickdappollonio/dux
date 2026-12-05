@@ -16,56 +16,31 @@
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 
 use axum::Router;
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 
-fn sample_session(id: &str, worktree: &str) -> dux_core::model::AgentSession {
-    let n = chrono::Utc::now();
-    dux_core::model::AgentSession {
-        id: id.to_string(),
-        slot_tab_id: format!("{id}-slot"),
-        provider: dux_core::model::ProviderKind::new("claude"),
-        title: None,
-        started_providers: Vec::new(),
-        desired_running: true,
-        auto_reopen_enabled: false,
-        status: dux_core::model::SessionStatus::Detached,
-        created_at: n,
-        updated_at: n,
-        last_focused_tab: None,
-        workspace: dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
-            project_id: "p1".to_string(),
-            project_path: None,
-            source_branch: "main".to_string(),
-            branch_name: format!("{id}-branch"),
-            initial_branch: format!("{id}-branch"),
-            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
-            worktree_path: worktree.to_string(),
-        }),
-    }
-}
+#[path = "support/sample_session.rs"]
+mod sample_session;
+use sample_session::sample_session;
 
-fn git(repo: &Path, args: &[&str]) {
-    let out = dux_core::test_git::fixture_git()
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+#[path = "support/git.rs"]
+mod git_support;
+use git_support::git;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// Boot a server with one session (`s1`) whose worktree is a real git
 /// repository holding a committed file, a subdirectory to move into, and a
@@ -89,14 +64,7 @@ async fn boot() -> (
     git(&wt, &["add", "src/moveme.txt"]);
     git(&wt, &["commit", "-m", "init"]);
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
@@ -124,18 +92,7 @@ async fn boot() -> (
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp, wt)
 }
 

@@ -10,6 +10,18 @@ use crate::model::{AgentTab, ProviderKind};
 use crate::statusline::StatusTone;
 use crate::worker::{AgentLaunchKind, CreateAgentRequest, WorkerEvent};
 
+/// A managed test session `s1` in project `p1` on `branch`, whose working copy
+/// is the folder at `path`.
+fn session_in(path: &std::path::Path, branch: &str) -> crate::model::AgentSession {
+    let mut session = sample_session("s1", "p1", branch);
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = path.to_string_lossy().into_owned();
+    session
+}
+
 fn drain_poller_warnings(engine: &mut crate::engine::Engine) -> Vec<String> {
     let mut warnings = Vec::new();
     while let Ok(event) = engine.worker_rx.try_recv() {
@@ -34,6 +46,44 @@ fn collect_warning_statuses(reaction: &EventReaction, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Process worker events until a launch reports ready, collecting the warning
+/// statuses on the way; answers whether it became ready within the bounded wait.
+fn run_until_launch_ready(engine: &mut crate::engine::Engine) -> (bool, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(event) = engine.worker_rx.try_recv() {
+            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
+                ready = true;
+            }
+            let reaction = engine.process_worker_event(event);
+            collect_warning_statuses(&reaction, &mut warnings);
+            if ready {
+                break;
+            }
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    (ready, warnings)
+}
+
+/// A config directory at `root` with its worktrees folder and session store
+/// created, the shape a create job reads.
+fn paths_in(root: &std::path::Path) -> crate::config::DuxPaths {
+    let paths = crate::config::DuxPaths {
+        root: root.to_path_buf(),
+        config_path: root.join("config.toml"),
+        sessions_db_path: root.join("sessions.sqlite3"),
+        worktrees_root: root.join("worktrees"),
+        lock_path: root.join("dux.lock"),
+        socket_path: root.join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    paths
 }
 
 #[test]
@@ -281,12 +331,7 @@ fn starting_an_agent_with_a_missing_provider_launches_fallback_and_warns() {
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/missing");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/missing");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session);
 
@@ -303,22 +348,7 @@ fn starting_an_agent_with_a_missing_provider_launches_fallback_and_warns() {
         .apply(Command::DispatchAgentLaunch { request })
         .expect("dispatch launch");
 
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
-                ready = true;
-            }
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "launch did not become ready");
     assert_eq!(
         engine.running_provider_for(&engine.sessions[0]).as_str(),
@@ -337,12 +367,7 @@ fn starting_a_dormant_tab_with_a_missing_provider_launches_fallback_and_warns() 
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "gone-default".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/tab-missing");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let session = session_in(tmp.path(), "feat/tab-missing");
     engine.sessions.push(session);
 
     let tab = AgentTab {
@@ -366,22 +391,7 @@ fn starting_a_dormant_tab_with_a_missing_provider_launches_fallback_and_warns() 
         })
         .expect("dispatch tab launch");
 
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
-                ready = true;
-            }
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "tab launch did not become ready");
     assert_eq!(
         engine
@@ -402,16 +412,7 @@ fn creating_a_standalone_agent_with_a_missing_provider_launches_fallback_and_war
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("notes");
     std::fs::create_dir_all(&folder).unwrap();
-    let paths = crate::config::DuxPaths {
-        root: tmp.path().to_path_buf(),
-        config_path: tmp.path().join("config.toml"),
-        sessions_db_path: tmp.path().join("sessions.sqlite3"),
-        worktrees_root: tmp.path().join("worktrees"),
-        lock_path: tmp.path().join("dux.lock"),
-        socket_path: tmp.path().join("dux.sock"),
-    };
-    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    let paths = paths_in(tmp.path());
 
     let mut config: Config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
@@ -476,16 +477,7 @@ fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns(
     run_git(&["config", "user.email", "t@t"]);
     run_git(&["commit", "--allow-empty", "-m", "init"]);
 
-    let paths = crate::config::DuxPaths {
-        root: tmp.path().to_path_buf(),
-        config_path: tmp.path().join("config.toml"),
-        sessions_db_path: tmp.path().join("sessions.sqlite3"),
-        worktrees_root: tmp.path().join("worktrees"),
-        lock_path: tmp.path().join("dux.lock"),
-        socket_path: tmp.path().join("dux.sock"),
-    };
-    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    let paths = paths_in(tmp.path());
 
     let mut config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
@@ -583,16 +575,7 @@ fn setup_managed_create_fixture() -> (
         external_wt.to_str().unwrap(),
     ]);
 
-    let paths = crate::config::DuxPaths {
-        root: tmp.path().to_path_buf(),
-        config_path: tmp.path().join("config.toml"),
-        sessions_db_path: tmp.path().join("sessions.sqlite3"),
-        worktrees_root: tmp.path().join("worktrees"),
-        lock_path: tmp.path().join("dux.lock"),
-        socket_path: tmp.path().join("dux.sock"),
-    };
-    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    let paths = paths_in(tmp.path());
 
     let mut config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
@@ -706,12 +689,7 @@ fn startup_auto_reopen_failure_with_missing_provider_emits_web_followup_warning(
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/reopen");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/reopen");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session.clone());
 
@@ -753,12 +731,7 @@ fn tab_resume_decision_detects_collision_against_resolved_fallback_provider() {
         .expect("codex")
         .resume_args = Some(vec!["--continue".to_string()]);
 
-    let mut session = sample_session("s1", "p1", "feat/collide");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/collide");
     session.provider = ProviderKind::new("echo");
     session.started_providers = vec!["codex".to_string()];
     engine.sessions.push(session.clone());
@@ -800,12 +773,7 @@ fn reconnect_with_missing_provider_matching_default_omits_contradictory_divergen
     project.explicit_default_provider = None;
     engine.projects.push(project);
 
-    let mut session = sample_session("s1", "p1", "feat/no-diverge");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/no-diverge");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session);
 
@@ -1051,12 +1019,7 @@ fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning()
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/fallback");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/fallback");
     session.provider = ProviderKind::new("echo");
     session.started_providers = vec!["codex".to_string()];
     let slot_id = session.slot_tab_id().to_owned();
@@ -1083,22 +1046,7 @@ fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning()
         "expected Retried outcome"
     );
 
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
-                ready = true;
-            }
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "resume fallback launch did not become ready");
     assert!(
         warnings.is_empty(),
@@ -1205,12 +1153,7 @@ fn a_tab_running_a_removed_provider_does_not_block_resuming_the_new_one_of_that_
             ..Default::default()
         },
     );
-    let mut session = sample_session("s1", "p1", "feat/one");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/one");
     session.provider = ProviderKind::new("claude");
     session.started_providers = vec!["mytool".to_string()];
     let slot = session.slot_tab_id().to_owned();
@@ -1299,12 +1242,7 @@ fn the_missing_provider_warning_follows_the_set_of_things_missing_a_provider() {
 #[test]
 fn a_startup_reopen_with_a_missing_provider_adds_no_warning_of_its_own() {
     let (mut engine, tmp) = test_engine();
-    let mut session = sample_session("s1", "p1", "feat/reopen");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/reopen");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session.clone());
     let mut request = engine.build_agent_launch_request(
@@ -1323,20 +1261,7 @@ fn a_startup_reopen_with_a_missing_provider_adds_no_warning_of_its_own() {
             request: Box::new(request),
         })
         .expect("dispatch launch");
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            ready |= matches!(event, WorkerEvent::AgentLaunchReady(_));
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "launch did not become ready");
     let slot = engine.sessions[0].slot_tab_id().to_owned();
     engine.providers.remove(&slot);

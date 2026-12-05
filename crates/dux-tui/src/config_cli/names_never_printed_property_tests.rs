@@ -5,6 +5,7 @@
 //! every structural position: each fixed table, each map of user-chosen
 //! names, under values that are not tables, and under misplaced password
 //! hashes.
+use super::test_support::{NoSecrets, paths_in};
 use super::*;
 use dux_core::start_check_fixtures::{
     BINDING_VALUE_POSITIONS, BROKEN_PLAINTEXT_PASSWORD_FILES, NAME_POSITIONS as POSITIONS,
@@ -31,31 +32,6 @@ const TABLES: &[&str] = &[
     "keys",
     "projects",
 ];
-
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
 
 /// Everything dux prints about `body`, printer by printer.
 fn printed(body: &str) -> Vec<(String, String)> {

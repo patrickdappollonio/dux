@@ -487,6 +487,10 @@ pub enum WireCommand {
     ReorderProjects {
         /// Every project, in the new order.
         project_ids: Vec<String>,
+        /// The project ids the caller read; when present and no longer the
+        /// current order, the reorder is refused with [`StaleOrder`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_project_ids: Option<Vec<String>>,
     },
     /// Persist a global runtime order for every companion terminal, whatever its owner;
     /// `terminal_ids` must list exactly the current set. Runtime-only, so it resets on restart.
@@ -503,6 +507,14 @@ pub enum WireCommand {
         #[serde(default)]
         after_agent: Option<String>,
     },
+    /// Place a row in the sidebar in one step: the agents' order, the terminal
+    /// order, the project and standalone rows' places and the sort, all at once.
+    /// Refused as a whole with [`StaleOrder`] when any list changed since the
+    /// caller read it.
+    ApplySidebarOrder {
+        /// The whole order, and the order it was computed from.
+        order: SidebarOrder,
+    },
     /// Put one terminal row's tabs in a new order; `terminal_ids` must list exactly the row's
     /// tabs, the first naming the row. Runtime-only, like the terminals.
     ReorderTerminalRowTabs {
@@ -518,6 +530,10 @@ pub enum WireCommand {
         session_id: String,
         /// Every tab of the agent, in the new order.
         tab_ids: Vec<String>,
+        /// The tab ids the caller read; when present and no longer the current
+        /// strip, the reorder is refused with [`StaleOrder`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_tab_ids: Option<Vec<String>>,
     },
     /// Swap which CLI a session uses, validated against the configured provider list. It does
     /// not relaunch a running agent: the new provider applies on the next launch, and the current
@@ -875,6 +891,7 @@ impl WireCommand {
                 | WireCommand::ToggleRandomizedPetNameDefault {}
                 | WireCommand::TogglePrBannerPosition {}
                 | WireCommand::SetAgentSort { .. }
+                | WireCommand::ApplySidebarOrder { .. }
                 | WireCommand::ToggleCopyOnSelect {}
                 | WireCommand::ToggleGithubIntegration {}
                 | WireCommand::ToggleAlwaysShowTabStrip {}
@@ -973,6 +990,55 @@ pub fn is_stale_set(message: &str) -> bool {
     [StaleSet::Macros, StaleSet::GlobalEnv, StaleSet::Providers]
         .iter()
         .any(|stale| stale.to_string() == message)
+}
+
+/// A move refused because the list changed after the command read it. Nothing
+/// was applied; the command reads the list again and retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaleOrder;
+
+impl std::fmt::Display for StaleOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "The list changed after this command read it, so nothing was moved. \
+             Run the command again to place the row from the new order.",
+        )
+    }
+}
+
+impl std::error::Error for StaleOrder {}
+
+/// One project or standalone terminal row placed right after an agent in the
+/// sidebar's hand-placed order, or first when `after_agent` is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SidebarPlacement {
+    /// The terminal whose row moves.
+    pub terminal_id: String,
+    /// The agent its row sits right after; absent for the top.
+    #[serde(default)]
+    pub after_agent: Option<String>,
+}
+
+/// The whole sidebar order one move wants, beside the order it was computed
+/// from. Every list must match what the engine holds, or the move is refused
+/// as stale and nothing changes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SidebarOrder {
+    /// Every live agent id, in the order the command read.
+    pub expected_session_ids: Vec<String>,
+    /// Every terminal id, in the manual order the command read.
+    pub expected_terminal_ids: Vec<String>,
+    /// The sort mode in force when the command read the list.
+    pub expected_sort: String,
+    /// Every agent id, in the new stored order.
+    pub session_ids: Vec<String>,
+    /// Every terminal id, in the new manual order.
+    pub terminal_ids: Vec<String>,
+    /// The project and standalone terminal rows whose place moves.
+    #[serde(default)]
+    pub placements: Vec<SidebarPlacement>,
+    /// The sort mode to leave in force.
+    pub sort: String,
 }
 
 /// Settings for one provider in a [`WireCommand::SaveProviders`] payload.
@@ -2136,6 +2202,30 @@ impl Engine {
     }
 
     fn apply_wire_inner(&mut self, command: WireCommand) -> anyhow::Result<WireCommandOutcome> {
+        // A move that carries the list it was computed from is checked and
+        // applied whole here, before the commands that only know the new order.
+        let command = match command {
+            WireCommand::ApplySidebarOrder { order } => {
+                self.apply_sidebar_order(order)?;
+                return Ok(WireCommandOutcome::quiet());
+            }
+            WireCommand::ReorderProjects {
+                project_ids,
+                expected_project_ids: Some(expected),
+            } => {
+                self.reorder_projects_expecting(&expected, &project_ids)?;
+                return Ok(WireCommandOutcome::quiet());
+            }
+            WireCommand::ReorderAgentTabs {
+                session_id,
+                tab_ids,
+                expected_tab_ids: Some(expected),
+            } => {
+                self.reorder_agent_tabs_expecting(&session_id, &expected, &tab_ids)?;
+                return Ok(WireCommandOutcome::quiet());
+            }
+            other => other,
+        };
         // The groups own disjoint sets of variants, so the order they are offered in does not
         // matter; what no group claims uses the shared tail below.
         let mut pending = command;
@@ -5292,7 +5382,7 @@ impl Engine {
             WireCommand::ReloadConfig {} => Command::ReloadConfig,
             WireCommand::RecoverConfig {} => Command::RecoverConfig,
             WireCommand::ReorderAgents { session_ids } => Command::ReorderAgents { session_ids },
-            WireCommand::ReorderProjects { project_ids } => {
+            WireCommand::ReorderProjects { project_ids, .. } => {
                 Command::ReorderProjects { project_ids }
             }
             WireCommand::ReorderTerminals { terminal_ids } => {
@@ -5315,6 +5405,7 @@ impl Engine {
             WireCommand::ReorderAgentTabs {
                 session_id,
                 tab_ids,
+                ..
             } => Command::ReorderAgentTabs {
                 session_id,
                 tab_ids,
@@ -5484,14 +5575,19 @@ impl Engine {
             | WireCommand::ReorderProjects { .. }
             | WireCommand::ReorderTerminals { .. }
             | WireCommand::PlaceTerminalInList { .. }
+            | WireCommand::ApplySidebarOrder { .. }
             | WireCommand::ReorderTerminalRowTabs { .. }
             | WireCommand::ReorderAgentTabs { .. }
-            | WireCommand::WatchChangedFiles { .. } => {
-                unreachable!(
-                    "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-hide-finished-pull-requests/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
-                )
-            }
+            | WireCommand::WatchChangedFiles { .. } => Self::unreachable_changes_command(),
         })
+    }
+
+    /// The variants `apply_wire` handles before the mapping above; reaching
+    /// here means that interception broke.
+    fn unreachable_changes_command() -> ! {
+        unreachable!(
+            "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-hide-finished-pull-requests/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
+        )
     }
 
     fn session_or_unknown(&self, session_id: &str) -> anyhow::Result<&crate::model::AgentSession> {
@@ -14034,6 +14130,7 @@ mod tests {
             cmd,
             WireCommand::ReorderProjects {
                 project_ids: vec!["c".to_string(), "a".to_string(), "b".to_string()],
+                expected_project_ids: None,
             }
         );
     }
@@ -14044,6 +14141,7 @@ mod tests {
         let cmd = engine
             .wire_to_command(WireCommand::ReorderProjects {
                 project_ids: vec!["c".to_string(), "a".to_string()],
+                expected_project_ids: None,
             })
             .expect("reconstruct");
         match cmd {

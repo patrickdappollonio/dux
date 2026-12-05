@@ -13,8 +13,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -23,7 +21,7 @@ use ratatui::layout::Rect;
 
 use super::components::MARKER_GLYPHS;
 use super::modal::{ModalFamily, modal_spec};
-use super::test_support::{default_bindings, test_app};
+use super::test_support::{default_bindings, render_at, screen, test_app};
 use super::*;
 use crate::model::ProviderKind;
 
@@ -49,21 +47,7 @@ struct PickerFixture {
 }
 
 fn render(app: &mut App) -> Buffer {
-    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("terminal");
-    terminal.draw(|frame| app.render(frame)).expect("render");
-    terminal.backend().buffer().clone()
-}
-
-fn screen(buf: &Buffer) -> String {
-    let width = usize::from(buf.area.width);
-    buf.content()
-        .iter()
-        .map(|c| c.symbol().to_string())
-        .collect::<Vec<_>>()
-        .chunks(width)
-        .map(<[std::string::String]>::concat)
-        .collect::<Vec<_>>()
-        .join("\n")
+    render_at(app, WIDTH, HEIGHT)
 }
 
 fn row_text(buf: &Buffer, y: u16) -> String {

@@ -104,6 +104,8 @@ pub struct Refused {
     pub error: CliError,
     /// The id of the operation it named as in the way, when it named one.
     pub operation: Option<String>,
+    /// Whether the dux refused it because the list it read changed under it.
+    pub changed: bool,
 }
 
 impl From<CliError> for Refused {
@@ -111,6 +113,7 @@ impl From<CliError> for Refused {
         Self {
             error,
             operation: None,
+            changed: false,
         }
     }
 }
@@ -167,6 +170,7 @@ impl Client {
                 .ok()
                 .and_then(|json| json.get("operation")?.as_str().map(str::to_string));
             return Err(Refused {
+                changed: Client::changed_refusal(&reply),
                 error: self.refusal(&reply),
                 operation,
             });
@@ -477,11 +481,10 @@ pub(crate) fn part_line(part: &RecordPart) -> String {
 mod tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const RUNNING: &str = r#"{"id":"op-7","kind":"agent.delete","state":"running","message":"","created":[],"removed":["a1"],"parts":[]}"#;
     const DONE: &str = r#"{"id":"op-7","kind":"agent.delete","state":"partial","message":"Deleted agent web; its branch was kept.","created":[],"removed":["a1"],"parts":[{"part":"worktree","subject":"/w/web","outcome":"removed"},{"part":"branch","subject":"web","outcome":"refused","reason":"not merged"}]}"#;
 

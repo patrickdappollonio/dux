@@ -306,9 +306,7 @@ pub fn file_follow(
 mod tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
-
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
     const CONNECTIONS: &str = r#"[
         {"id":"e1","surface":"browser","browser":"3f9a61c2",

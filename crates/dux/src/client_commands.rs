@@ -669,6 +669,9 @@ fn change_on_dux(
         )
     })?;
     let planned = plan(&client, &cwd)?;
+    if let Some(message) = planned.nothing_message() {
+        return Ok(message.to_string());
+    }
     if let Some(notice) = &planned.notice {
         note(err, notice);
     }
@@ -821,6 +824,13 @@ pub(crate) fn projects(
         } => read_on_dux(selection, |client| {
             workspace::projects_startup_logs(client, &project, log_pick(&pick))
         }),
+        ProjectsSub::Move {
+            project,
+            to,
+            change,
+        } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::projects_move(client, &project, to)
+        }),
     }
 }
 
@@ -830,6 +840,16 @@ fn log_pick(flags: &StartupLogFlags) -> workspace::LogPick<'_> {
         (Some(name), _) => workspace::LogPick::Named(name),
         (None, true) => workspace::LogPick::List,
         (None, false) => workspace::LogPick::Newest,
+    }
+}
+
+/// What a pair of opposite flags answers: the first when given, else the
+/// second's opposite, else nothing.
+fn flag_pair_answer(pair: (bool, bool)) -> Option<bool> {
+    match pair {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
     }
 }
 
@@ -876,11 +896,7 @@ pub(crate) fn agents(
             no_auto_reopen,
             guarded,
         } => {
-            let auto_reopen = match (auto_reopen, no_auto_reopen) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
+            let auto_reopen = flag_pair_answer((auto_reopen, no_auto_reopen));
             guarded_answer_on_dux(selection, &guarded, |client, force| {
                 workspace::agents_set(client, &agent, provider.as_deref(), auto_reopen, force)
             })
@@ -905,14 +921,9 @@ pub(crate) fn agents(
         } => {
             // Neither flag of a pair leaves that box to how the branch came
             // to be, as the delete dialogs' defaults do.
-            let answer = |delete: bool, keep: bool| match (delete, keep) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
-            let branch = answer(delete_branch, keep_branch);
-            let others = answer(delete_other_branches, keep_other_branches);
-            let folder = answer(delete_folder, keep_folder);
+            let branch = flag_pair_answer((delete_branch, keep_branch));
+            let others = flag_pair_answer((delete_other_branches, keep_other_branches));
+            let folder = flag_pair_answer((delete_folder, keep_folder));
             let worktree = if delete_worktree {
                 workspace::Worktrees::Delete
             } else {
@@ -936,6 +947,14 @@ pub(crate) fn agents(
         AgentsSub::Startup { command } => startup(command, selection, err),
         AgentsSub::Tabs { command } => tabs(command, selection, err),
         AgentsSub::Prs { command } => prs(command, selection, err),
+        AgentsSub::Move { agent, to, change } => {
+            change_on_dux(selection, err, &change, |client, _| {
+                workspace::agents_move(client, &agent, to)
+            })
+        }
+        AgentsSub::Sort { mode, change } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::agents_sort(client, &mode.name())
+        }),
     }
 }
 
@@ -1111,6 +1130,14 @@ fn tabs(command: TabsSub, selection: &Selection, err: &mut impl Write) -> Result
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::tabs_make_first(client, &agent, &tab, force)
         }),
+        TabsSub::Move {
+            agent,
+            tab,
+            to,
+            guarded,
+        } => guarded_on_dux(selection, err, &guarded, |client, force| {
+            workspace::tabs_move(client, &agent, &tab, to, force)
+        }),
     }
 }
 
@@ -1148,6 +1175,13 @@ pub(crate) fn terminals(
                 workspace::terminals_rm(client, &terminal, what, force)
             })
         }
+        TerminalsSub::Move {
+            terminal,
+            to,
+            change,
+        } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::terminals_move(client, &terminal, to)
+        }),
     }
 }
 

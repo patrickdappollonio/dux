@@ -2,57 +2,17 @@
 //! and a session registered after the delete stays current in the pending
 //! row.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::engine::test_support::{
-    sample_project, sample_session, sample_standalone_session, test_engine,
+    agent_worktree, kill, repo, sample_project, sample_standalone_session, test_engine,
 };
 use crate::engine::{BeginDeleteSessionOutcome, Engine};
 use crate::ids::TabId;
 use crate::process_sessions::ProcessSession;
 use crate::pty::PtyClient;
 use crate::storage::PendingWorktreeRemoval;
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = crate::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--initial-branch=main"]);
-    git(&repo, &["config", "user.email", "t@example.com"]);
-    git(&repo, &["config", "user.name", "t"]);
-    std::fs::write(repo.join("f.txt"), "hi").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "init"]);
-    repo
-}
-
-fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
-    let worktree = root.join("worktrees").join("p1-name").join(name);
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        repo,
-        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
-    );
-    let mut session = sample_session(&format!("s-{name}"), "p1", name);
-    if let Some(managed) = session.workspace.as_managed_mut() {
-        managed.worktree_path = worktree.to_string_lossy().into_owned();
-    }
-    engine.sessions.push(session);
-    worktree
-}
 
 fn setsid_command(cwd: &Path, script: &str) -> std::process::Command {
     let mut command = std::process::Command::new("sh");
@@ -94,12 +54,6 @@ fn leaderless_job_in(cwd: &Path, pidfile: &Path) -> (ProcessSession, i32) {
 fn alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid)
         .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-}
-
-fn kill(pid: i32) {
-    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-    }
 }
 
 /// The deleted agent's CLI, still running, so the removal is parked waiting

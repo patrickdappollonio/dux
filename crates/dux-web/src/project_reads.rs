@@ -15,7 +15,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::rest_common::id_within_bound;
+use crate::rest_common::{id_within_bound, unknown_project};
 use crate::server::AppState;
 
 /// Upper bound on the `?path=` query value before any filesystem touch (matches
@@ -71,13 +71,13 @@ struct BranchesReply {
 /// and `500` when git cannot list.
 async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     if !id_within_bound(&id) {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return unknown_project();
     }
     let Some(spine) = state.engine.spine().await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
     };
     let Some(project) = spine.projects.into_iter().find(|p| p.id == id) else {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return unknown_project();
     };
     let missing = || {
         (
@@ -219,12 +219,12 @@ struct WorktreeCountsReply {
 
 async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     if !id_within_bound(&id) {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return unknown_project();
     }
     // Resolve the project and classification inputs from the engine, then classify
     // off-thread: classification shells to git, so it must not run on the reactor.
     match state.engine.project_worktree_inputs(id).await {
-        None => (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        None => unknown_project(),
         Some(inputs) => {
             let ops = state.engine.worktree_ops().clone();
             match tokio::task::spawn_blocking(move || {
@@ -432,7 +432,7 @@ async fn delete_worktree(
     Query(query): Query<DeleteWorktreeQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return unknown_project();
     }
     if query.path.is_empty() {
         return (StatusCode::BAD_REQUEST, "path is required").into_response();
@@ -453,7 +453,7 @@ async fn delete_worktree(
         .admit_manager_removal(id, requested, branch)
         .await
     {
-        None => return (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        None => return unknown_project(),
         Some(dux_core::worktree_manager::RemovalAdmission::Refused(outcome)) => Ok(Ok(outcome)),
         Some(dux_core::worktree_manager::RemovalAdmission::Admitted(ticket)) => {
             tokio::task::spawn_blocking(move || ticket.run()).await
@@ -996,7 +996,7 @@ async fn delete_leftover_folder(
     Json(body): Json<DeleteLeftoverFolderBody>,
 ) -> Response {
     if !id_within_bound(&id) {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return unknown_project();
     }
     if body.path.is_empty() {
         return (StatusCode::BAD_REQUEST, "path is required").into_response();
@@ -1012,7 +1012,7 @@ async fn delete_leftover_folder(
         .admit_leftover_removal(id, requested, body.delete_branches)
         .await
     {
-        None => return (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        None => return unknown_project(),
         Some(dux_core::leftover_folders::LeftoverAdmission::Refused(outcome)) => Ok(Ok(outcome)),
         Some(dux_core::leftover_folders::LeftoverAdmission::Admitted(ticket)) => {
             tokio::task::spawn_blocking(move || ticket.run()).await

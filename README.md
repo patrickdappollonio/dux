@@ -369,8 +369,11 @@ Projects, agents, their tabs and worktrees, and terminals live in the running du
 their commands talk to it (over its control socket on this machine, or `--remote <name>`)
 and say so when no dux is running. A change asks first (`--yes` answers for you, and is
 needed without a terminal), waits until it has really finished and prints how it went,
-ending with the id of anything it created. One that would cut off somebody using a
-terminal is refused, naming them, unless you add `--dangerously-ignore-connected`.
+ending with the id of anything it created. The ordering commands (`dux projects move`,
+`dux agents move`, `dux terminals move`, `dux agents sort` and `dux agents tabs move`)
+ask the same way; each prints one sentence saying what it did, and a move that changes
+nothing says so and asks nothing. A change that would cut off somebody using a terminal
+is refused, naming them, unless you add `--dangerously-ignore-connected`.
 
 ```bash
 dux projects ls                     # Also: show <p>, add <path> [--name] [--checkout-default] [--init], rm <p> [--delete-worktrees]
@@ -378,6 +381,7 @@ dux projects set <p> --provider codex --auto-reopen   # Also: --inherit-provider
 dux projects set-base <p> <branch>  # Switch the project's folder to a branch new agents start from; prints how the checkout ended
 dux projects startup logs <p>       # The newest startup command log; also: --list, --name <log>
 dux projects worktrees ls <p>       # The project's worktrees, and which agent holds each
+dux projects move <p> <to>          # Place a project: top, bottom, up, down, or a position counted from 1
 dux agents ls                       # Also: --project <p>, --worktrees
 dux agents show <a>                 # Also: rename <a> <name> [--rename-branch], set <a> [--provider] [--auto-reopen|--no-auto-reopen]
 dux agents add --project <p> --name feat   # Also: --existing-branch, --copy-uncommitted, --from-pr <pr> [--review-copy], --from-worktree <path>, --fork <a>, --standalone <folder> [--provider], --new-folder [--provider]
@@ -386,9 +390,11 @@ dux agents stop <a>                 # Also: start <a>; --force stops at once, or
 dux agents recreate <a>             # Check the branch out again where a missing working copy was; also: --restart-tabs
 dux agents startup rerun <a>        # Run the startup command again and print how it ended; also: startup logs <a> [--list|--name <log>]
 dux agents rm <a> --delete-worktree --keep-branch   # Also: --delete-branch, --delete-other-branches, --keep-other-branches, --delete-folder, --keep-folder (a standalone agent's folder); with no branch flag only the branch dux created goes
-dux agents tabs ls <a>              # Also: add <a> [--provider], set <a> <tab> --provider <name>, rm|start|stop <a> <tab>, make-first <a> <tab>
+dux agents move <a> <to>            # Place a row in the sidebar among agents and terminal rows; a real move switches the sort to manual
+dux agents sort <mode>              # active, updated, created, name, name_desc, or manual
+dux agents tabs ls <a>              # Also: add <a> [--provider], set <a> <tab> --provider <name>, rm|start|stop <a> <tab>, make-first <a> <tab>, move <a> <tab> <to>
 dux agents prs ls <a>               # Also: attach <a> <ref>, detach|hide|unhide <a> <ref>, sort <a> auto|manual, move <a> <ref> <to>, branches <a>
-dux terminals ls                    # Also: add [--agent <a> | --project <p> | --row <row>], rm <t> [--row]
+dux terminals ls                    # Also: add [--agent <a> | --project <p> | --row <row>], rm <t> [--row], move <t> <to>
 ```
 
 `dux config diff` is derived from the config structure rather than from a list
