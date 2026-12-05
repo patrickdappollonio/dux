@@ -15471,12 +15471,15 @@ mod tests {
         };
     }
 
-    /// Drain the app's events until `done` holds, for up to ten seconds of
-    /// wall-clock time. The bound is time rather than a count of polls, so a
-    /// slow or loaded machine gets the same chance as a fast one; a condition
-    /// that already holds returns at once, so a fast run pays nothing for it.
-    fn drain_until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    /// Drain the app's events until `done` holds or `timeout` elapses,
+    /// panicking with `what` if the condition never becomes true.
+    fn drain_until_with_timeout(
+        app: &mut App,
+        what: &str,
+        timeout: std::time::Duration,
+        mut done: impl FnMut(&App) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + timeout;
         while std::time::Instant::now() < deadline {
             app.drain_events();
             if done(app) {
@@ -15485,6 +15488,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         app.drain_events();
+        assert!(
+            done(app),
+            "timed out waiting for {what}; status: {:?}",
+            app.status.text()
+        );
+    }
+
+    fn drain_until(app: &mut App, what: &str, done: impl FnMut(&App) -> bool) {
+        drain_until_with_timeout(app, what, std::time::Duration::from_secs(10), done);
+    }
+
+    #[test]
+    #[should_panic(expected = "timed out waiting for a condition that never holds")]
+    fn drain_until_panics_naming_what_it_waited_for_on_timeout() {
+        let mut app = test_app(default_bindings());
+        drain_until_with_timeout(
+            &mut app,
+            "a condition that never holds",
+            std::time::Duration::from_millis(20),
+            |_| false,
+        );
     }
 
     #[test]
@@ -15505,7 +15529,9 @@ mod tests {
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
         assert_eq!(app.status.message(), "Reloading config.toml.");
 
-        drain_until(&mut app, |app| app.engine.config.ui.right_width_pct == 37);
+        drain_until(&mut app, "reloaded config width 37", |app| {
+            app.engine.config.ui.right_width_pct == 37
+        });
 
         assert_eq!(app.right_width_pct, 37);
         assert!(app.view_prefs.show_diff_line_numbers);
@@ -15539,7 +15565,7 @@ mod tests {
             ))))
             .expect("queue the reload");
 
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "reloaded worker-built project", |app| {
             app.engine
                 .projects
                 .first()
@@ -15573,7 +15599,7 @@ not_a_real_action = ["x"]
             .expect("start reload config");
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
 
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "config reload failure modal", |app| {
             matches!(app.prompt, PromptState::ConfigReloadFailed { .. })
         });
 
@@ -15620,7 +15646,7 @@ not_a_real_action = ["x"]
 
             app.execute_command("reload-config")
                 .expect("start reload config");
-            drain_until(&mut app, |app| {
+            drain_until(&mut app, "config reload failure modal", |app| {
                 matches!(app.prompt, PromptState::ConfigReloadFailed { .. })
             });
 
@@ -15656,7 +15682,9 @@ not_a_real_action = ["x"]
         // SAFETY: raising a signal whose handler only sets an atomic flag.
         unsafe { libc::raise(libc::SIGUSR1) };
         assert!(app.reload_config_on_signal(), "the signal starts a reload");
-        drain_until(&mut app, |app| app.engine.config.ui.right_width_pct == 38);
+        drain_until(&mut app, "SIGUSR1-reloaded config width 38", |app| {
+            app.engine.config.ui.right_width_pct == 38
+        });
         assert_eq!(app.engine.config.ui.right_width_pct, 38);
         assert!(!app.reload_config_on_signal(), "one signal is one reload");
     }
@@ -15676,7 +15704,7 @@ not_a_real_action = ["x"]
 
         app.execute_command("reload-config")
             .expect("start reload config");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "config reload failure modal", |app| {
             matches!(app.prompt, PromptState::ConfigReloadFailed { .. })
         });
         assert_eq!(app.engine.config, before);
@@ -15834,7 +15862,9 @@ not_a_real_action = ["x"]
         .expect("write valid config");
         app.execute_command("reload-config")
             .expect("start reload config");
-        drain_until(&mut app, |app| app.engine.config.server.auth.has_password());
+        drain_until(&mut app, "reloaded config password", |app| {
+            app.engine.config.server.auth.has_password()
+        });
         assert_eq!(app.engine.config.server.auth, config.server.auth);
     }
 
@@ -19168,7 +19198,7 @@ not_a_real_action = ["x"]
         // a busy, and the question follows the answer.
         assert!(matches!(app.prompt, PromptState::None));
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "confirm-use-existing-branch prompt", |app| {
             matches!(app.prompt, PromptState::ConfirmUseExistingBranch { .. })
         });
 
@@ -19373,7 +19403,7 @@ not_a_real_action = ["x"]
 
         let project = app.selected_project().cloned().expect("selected project");
         app.begin_new_agent_for_project(project);
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "missing leading branch error status", |app| {
             app.status
                 .text()
                 .contains("leading branch \"missing-main\"")
@@ -19715,7 +19745,7 @@ not_a_real_action = ["x"]
         app.execute_command("refresh-changes")
             .expect("refresh changes");
         // The read runs on a worker, so the final lands on a later drain.
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
 
@@ -19762,7 +19792,7 @@ not_a_real_action = ["x"]
 
         app.execute_command("refresh-changes")
             .expect("refresh changes");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
 
@@ -19813,7 +19843,7 @@ not_a_real_action = ["x"]
             app.engine.unstaged_files
         );
 
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
         assert_eq!(
@@ -19841,7 +19871,9 @@ not_a_real_action = ["x"]
         // The user moves on before the answer lands.
         *app.engine.watched_worktree.lock().expect("watch lock") =
             Some(std::path::PathBuf::from("/tmp/dux-some-other-worktree"));
-        drain_until(&mut app, |app| app.pending_changed_files_refresh.is_none());
+        drain_until(&mut app, "stale changed-files refresh to clear", |app| {
+            app.pending_changed_files_refresh.is_none()
+        });
 
         assert!(
             !app.status.message().contains("refreshed"),
@@ -19876,7 +19908,7 @@ not_a_real_action = ["x"]
 
         app.execute_command("refresh-changes")
             .expect("refresh changes");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
 
@@ -20517,7 +20549,7 @@ not_a_real_action = ["x"]
 
         app.copy_selected_path().unwrap();
         // Result arrives via WorkerEvent; wait for it.
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "agent path clipboard copy status", |app| {
             app.status.text() == "Agent's path copied to clipboard."
         });
 
@@ -20532,7 +20564,7 @@ not_a_real_action = ["x"]
         app.clipboard = Clipboard::from_fn(|_| Ok(()));
 
         app.copy_selected_path().unwrap();
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "agent path clipboard copy status", |app| {
             app.status.text() == "Agent's path copied to clipboard."
         });
 
@@ -20582,7 +20614,7 @@ not_a_real_action = ["x"]
         }
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "project path clipboard copy status", |app| {
             app.status.text() == "Project's path copied to clipboard."
         });
 
@@ -20681,7 +20713,7 @@ not_a_real_action = ["x"]
         app.clipboard = Clipboard::from_fn(clipboard_fail);
 
         app.copy_selected_path().unwrap();
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "clipboard copy failure status", |app| {
             app.status.text().contains("Clipboard copy failed")
         });
 
@@ -27571,7 +27603,7 @@ cyan = "#00ffff"
         app.add_project(project_dir.to_string_lossy().as_ref(), String::new());
 
         crate::app::test_support::finish_ui_jobs(&mut app);
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "added project status", |app| {
             app.status
                 .text()
                 .contains("Added project \"second-project\" to workspace")
@@ -30813,7 +30845,7 @@ cyan = "#00ffff"
 
         assert!(matches!(app.prompt, PromptState::None));
         // The discard runs on a worker; its final replaces the busy.
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
         let contents = std::fs::read_to_string(
@@ -30884,7 +30916,7 @@ cyan = "#00ffff"
         git(&["commit", "-m", "track ghost"]);
 
         app.resolve_confirm_discard_file(ConfirmAnswer::Confirm);
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
 
@@ -30964,7 +30996,7 @@ cyan = "#00ffff"
         app.execute_commit().expect("execute_commit");
         // The live check runs on the commit's worker; its refusal is the final.
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
 
@@ -31010,7 +31042,7 @@ cyan = "#00ffff"
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Busy);
         // The user starts writing the next message while the first commits.
         app.commit_input.text = "the second commit, half typed".to_string();
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
         assert_eq!(
@@ -31052,7 +31084,7 @@ cyan = "#00ffff"
             app.commit_input.text, "the first commit",
             "kept until the commit lands"
         );
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "busy status to settle", |app| {
             app.status.tone() != crate::statusline::StatusTone::Busy
         });
 
@@ -31848,9 +31880,11 @@ cyan = "#00ffff"
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 44, 5));
         app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 52, 5));
         app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 52, 5));
-        drain_until(&mut app, |app| {
-            app.status.text() == "Startup command log text copied to clipboard."
-        });
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
 
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
         assert_eq!(
@@ -32000,7 +32034,7 @@ cyan = "#00ffff"
         let (older, newer) = seed_two_startup_runs(&app);
 
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup command logs picker to open", |app| {
             matches!(app.prompt, PromptState::StartupCommandLogs(_))
         });
 
@@ -32030,7 +32064,7 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
         seed_two_startup_runs(&app);
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup command logs picker to open", |app| {
             matches!(app.prompt, PromptState::StartupCommandLogs(_))
         });
 
@@ -32040,7 +32074,7 @@ cyan = "#00ffff"
             1,
             "the selection moves without waiting on the disk"
         );
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "older startup log preview", |app| {
             startup_logs_prompt(app).content == "old log"
         });
         assert_eq!(startup_logs_prompt(&app).content, "old log");
@@ -32104,7 +32138,7 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
         let _ = seed_two_startup_runs(&app);
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup command logs picker to open", |app| {
             matches!(app.prompt, PromptState::StartupCommandLogs(_))
         });
 
@@ -32150,11 +32184,11 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
         let (older, _) = seed_two_startup_runs(&app);
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup command logs picker to open", |app| {
             matches!(app.prompt, PromptState::StartupCommandLogs(_))
         });
         tap(&mut app, KeyCode::Down);
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "older startup log preview", |app| {
             startup_logs_prompt(app).content == "old log"
         });
 
@@ -32180,7 +32214,7 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
 
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "empty startup command logs status", |app| {
             app.status.message().contains("No startup command")
         });
 
@@ -32520,9 +32554,11 @@ cyan = "#00ffff"
             body.x + 4,
             body.y,
         ));
-        drain_until(&mut app, |app| {
-            app.status.text() == "Startup command log text copied to clipboard."
-        });
+        drain_until(
+            &mut app,
+            "startup command log clipboard copy status",
+            |app| app.status.text() == "Startup command log text copied to clipboard.",
+        );
 
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Info);
         assert_eq!(
@@ -32649,7 +32685,9 @@ cyan = "#00ffff"
     }
 
     fn settle_pr_clone_check(app: &mut App) {
-        drain_until(app, |app| app.pr_clone_check_rx.is_none());
+        drain_until(app, "pull request clone folder check", |app| {
+            app.pr_clone_check_rx.is_none()
+        });
         assert!(
             app.pr_clone_check_rx.is_none(),
             "the folder check never answered"
@@ -32864,7 +32902,9 @@ cyan = "#00ffff"
 
         // The clone's final ends the git it ran, so nothing outlives the
         // test's folder: git refuses a source that is no repository.
-        drain_until(&mut app, |app| !app.engine.is_in_flight(&key));
+        drain_until(&mut app, "clone operation to leave in-flight", |app| {
+            !app.engine.is_in_flight(&key)
+        });
         assert!(!app.engine.is_in_flight(&key), "the clone is still running");
         assert_eq!(app.status.tone(), crate::statusline::StatusTone::Error);
         assert!(
@@ -32915,7 +32955,9 @@ cyan = "#00ffff"
         tap(&mut app, KeyCode::Enter);
         assert!(matches!(app.prompt, PromptState::None));
         let key = InFlightKey::Clone(taken.canonicalize().unwrap());
-        drain_until(&mut app, |app| !app.engine.is_in_flight(&key));
+        drain_until(&mut app, "clone operation to leave in-flight", |app| {
+            !app.engine.is_in_flight(&key)
+        });
         assert!(!app.engine.is_in_flight(&key), "the clone is still running");
         app.execute_command("clone-project").unwrap();
         assert_eq!(typed(&app), submitted);
@@ -32962,9 +33004,14 @@ cyan = "#00ffff"
             }
         };
         app.engine.worker_tx.send(succeeded).unwrap();
-        drain_until(&mut app, |app| {
-            !app.engine.is_in_flight(&key) && !app.engine.is_in_flight(&InFlightKey::CreateAgent)
-        });
+        drain_until(
+            &mut app,
+            "clone and agent creation to leave in-flight",
+            |app| {
+                !app.engine.is_in_flight(&key)
+                    && !app.engine.is_in_flight(&InFlightKey::CreateAgent)
+            },
+        );
         assert!(!app.engine.is_in_flight(&InFlightKey::CreateAgent));
         app.execute_command("clone-project").unwrap();
         assert_eq!(typed(&app).0, "");
@@ -34018,7 +34065,7 @@ cyan = "#00ffff"
 
         // Wait for the process to exit.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "resume fallback relaunch", |app| {
             app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
                 && !app
                     .engine
@@ -34079,7 +34126,7 @@ cyan = "#00ffff"
 
         // Wait for the process to produce output and exit.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "session to detach", |app| {
             app.engine.sessions[0].status == SessionStatus::Detached
         });
 
@@ -34136,7 +34183,7 @@ cyan = "#00ffff"
 
         // Wait for the process to produce its one line and exit.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "resume fallback relaunch", |app| {
             app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
                 && !app
                     .engine
@@ -34181,7 +34228,7 @@ cyan = "#00ffff"
         app.session_surface = SessionSurface::Agent;
 
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "provider to exit and clear", |app| {
             !app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
         });
 
@@ -34215,7 +34262,7 @@ cyan = "#00ffff"
             .mark_session_status(&session_id, SessionStatus::Active);
 
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "provider to exit and clear", |app| {
             !app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
         });
 
@@ -34250,7 +34297,7 @@ cyan = "#00ffff"
             .mark_session_status(&session_id, SessionStatus::Active);
 
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "provider to exit and clear", |app| {
             !app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
         });
 
@@ -34290,7 +34337,7 @@ cyan = "#00ffff"
         app.session_surface = SessionSurface::Agent;
 
         std::thread::sleep(std::time::Duration::from_millis(200));
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "quick nonzero exit error status", |app| {
             app.status.text().contains("custom provider failed")
         });
 
@@ -34319,7 +34366,7 @@ cyan = "#00ffff"
         app.engine.sessions[0].desired_running = true;
 
         app.restore_sessions();
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup auto-reopen agent launch", |app| {
             app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
                 && !app
                     .engine
@@ -34397,7 +34444,7 @@ cyan = "#00ffff"
         app.selected_left = 1;
         app.session_surface = SessionSurface::Agent;
 
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "hung resume timeout fallback relaunch", |app| {
             app.engine.providers.contains_key(TabIdRef::new(&slot_tab))
                 && !app
                     .engine
@@ -39680,7 +39727,7 @@ cyan = "#00ffff"
 
         app.execute_command("toggle-project-auto-reopen-agents")
             .expect("toggle project auto-reopen");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "project auto-reopen disabled status", |app| {
             app.status
                 .text()
                 .contains("Startup auto-reopen disabled for project")
@@ -39776,7 +39823,7 @@ cyan = "#00ffff"
         }
 
         app.apply_change_project_default_provider();
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "project default provider changed status", |app| {
             app.status.text().contains("changed to claude")
         });
 
@@ -39957,11 +40004,15 @@ cyan = "#00ffff"
         }
 
         app.apply_change_project_default_provider();
-        drain_until(&mut app, |app| {
-            app.status
-                .text()
-                .contains("now inherits the global default provider")
-        });
+        drain_until(
+            &mut app,
+            "project default provider inherited status",
+            |app| {
+                app.status
+                    .text()
+                    .contains("now inherits the global default provider")
+            },
+        );
 
         let persisted = app
             .engine
@@ -43607,7 +43658,7 @@ cyan = "#00ffff"
         let (older, newer) = seed_two_startup_runs(&app);
 
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup command logs picker to open", |app| {
             matches!(app.prompt, PromptState::StartupCommandLogs(_))
         });
         render_once(&mut app);
@@ -43640,7 +43691,7 @@ cyan = "#00ffff"
             1,
             "the click must select the older run"
         );
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "older startup log preview", |app| {
             startup_logs_prompt(app).content == "old log"
         });
 
@@ -43782,7 +43833,7 @@ cyan = "#00ffff"
         let (older, _newer) = seed_two_startup_runs(&app);
 
         app.open_startup_command_logs().expect("open logs");
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "startup command logs picker to open", |app| {
             matches!(app.prompt, PromptState::StartupCommandLogs(_))
         });
         render_once(&mut app);
@@ -43795,7 +43846,7 @@ cyan = "#00ffff"
             1,
             "the query must highlight the older run"
         );
-        drain_until(&mut app, |app| {
+        drain_until(&mut app, "older startup log preview", |app| {
             startup_logs_prompt(app).content == "old log"
         });
 
