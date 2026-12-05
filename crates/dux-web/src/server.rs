@@ -4275,13 +4275,7 @@ mod tests {
         let read = send_as_a_program(app.clone(), "GET", "/api/v1/providers", "").await;
         assert_eq!(read.status, 200);
 
-        let reply = send_as_a_program(
-            app,
-            "PUT",
-            "/api/v1/providers",
-            r#"{"providers":[]}"#,
-        )
-        .await;
+        let reply = send_as_a_program(app, "PUT", "/api/v1/providers", r#"{"providers":[]}"#).await;
 
         assert_eq!(reply.status, 400);
         assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");

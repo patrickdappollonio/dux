@@ -190,18 +190,13 @@ fn listed(items: &[String]) -> String {
 }
 
 /// What uses `entry` as a question names it, and whether any of it is running.
-fn uses(entry: &ProviderEntryView, with_default: bool) -> (Vec<String>, bool) {
+fn uses(entry: &ProviderEntryView) -> (Vec<String>, bool) {
     let usage = &entry.usage;
-    let mut items = Vec::new();
-    if with_default && usage.is_default {
-        items.push("the default for new agents".to_string());
-    }
-    items.extend(
-        usage
-            .projects
-            .iter()
-            .map(|project| format!("project {}", project.name)),
-    );
+    let mut items: Vec<String> = usage
+        .projects
+        .iter()
+        .map(|project| format!("project {}", project.name))
+        .collect();
     let running = |running: bool| if running { " (running)" } else { "" };
     items.extend(
         usage
@@ -215,20 +210,125 @@ fn uses(entry: &ProviderEntryView, with_default: bool) -> (Vec<String>, bool) {
             .iter()
             .map(|tab| format!("a tab on agent {}{}", tab.agent_name, running(tab.running))),
     );
-    let any_running = usage.agents.iter().any(|agent| agent.running)
-        || usage.tabs.iter().any(|tab| tab.running);
+    let any_running =
+        usage.agents.iter().any(|agent| agent.running) || usage.tabs.iter().any(|tab| tab.running);
     (items, any_running)
 }
 
-/// What a stopped dux's file edit cannot reach, for a change that moves what used `name`.
-fn sessions_unseen(stopped: &StoppedDux<'_>, name: &str) -> String {
-    format!(
-        "dux is not running, so this changes {} alone. Agents and tabs are kept in dux's \
-         session database, which only a running dux changes: any that use {name} keep that \
-         name, and when dux starts it runs the default provider for new agents in its place \
-         and says so.",
-        stopped.paths().config_path.display()
-    )
+/// What a stopped dux's file edit cannot reach, for a change that moves what used `entry`;
+/// `None` through a running dux, or for a built-in provider, which is never moved.
+fn sessions_unseen(place: Place<'_>, entry: &ProviderEntryView) -> Option<String> {
+    let Place::File(stopped) = place else {
+        return None;
+    };
+    (!entry.built_in).then(|| {
+        format!(
+            "dux is not running, so this changes {} alone. Agents and tabs are kept in dux's \
+             session database, which only a running dux changes: any that use {} keep that \
+             name, and when dux starts it runs the default provider for new agents in its \
+             place and says so.",
+            stopped.paths().config_path.display(),
+            entry.name
+        )
+    })
+}
+
+fn plan_add(
+    view: &ProvidersView,
+    planned: &mut Planned,
+    name: &str,
+    settings: &Settings,
+) -> Result<String, CliError> {
+    refuse_taken(
+        view,
+        name,
+        &format!("change it with \"dux providers edit {name}\"."),
+    )?;
+    let mut new = WireProviderSettings {
+        command: String::new(),
+        args: Vec::new(),
+        resume_args: Vec::new(),
+        resume_wait_timeout_ms: 0,
+        install_hint: None,
+        forward_scroll: None,
+        web_dragdrop_paste: None,
+    };
+    settings.apply_to(&mut new);
+    let question = format!("Add provider {name}, which runs {}", new.command.trim());
+    planned.entries.push(WireProviderEntry {
+        name: name.to_string(),
+        renamed_from: None,
+        is_new: true,
+        settings: new,
+    });
+    Ok(question)
+}
+
+fn plan_rename(
+    view: &ProvidersView,
+    planned: &mut Planned,
+    place: Place<'_>,
+    from: &str,
+    to: &str,
+) -> Result<String, CliError> {
+    let entry = find(view, from)?;
+    refuse_taken(
+        view,
+        to,
+        &format!("{from} cannot take its name; choose another name."),
+    )?;
+    if let Some(slot) = planned.entries.iter_mut().find(|slot| slot.name == from) {
+        slot.name = to.to_string();
+        slot.renamed_from = Some(from.to_string());
+    }
+    planned.notice = sessions_unseen(place, entry);
+    let (mut items, _) = uses(entry);
+    if entry.usage.is_default {
+        items.insert(0, "the default for new agents".to_string());
+    }
+    Ok(if items.is_empty() {
+        format!("Rename provider {from} to {to}")
+    } else {
+        format!(
+            "Rename provider {from} to {to}, moving {} to {to} with it",
+            listed(&items)
+        )
+    })
+}
+
+fn plan_remove(
+    view: &ProvidersView,
+    planned: &mut Planned,
+    place: Place<'_>,
+    name: &str,
+    new_default: Option<&str>,
+) -> Result<String, CliError> {
+    let entry = find(view, name)?;
+    if entry.usage.is_default && new_default.is_none() {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "Provider {name} is the default for new agents, so removing it needs \
+                 --default naming the provider that takes its place."
+            ),
+        ));
+    }
+    planned.entries.retain(|slot| slot.name != name);
+    planned.default_provider = new_default.map(str::to_string);
+    planned.notice = sessions_unseen(place, entry);
+    let mut question = format!("Remove provider {name}");
+    if let Some(next) = new_default {
+        let _ = write!(question, ", making {next} the default for new agents");
+    }
+    let (items, any_running) = uses(entry);
+    if !items.is_empty() {
+        let target = new_default.unwrap_or(&view.default_provider);
+        let _ = write!(question, ", and move {} to {target}", listed(&items));
+    }
+    if any_running {
+        let _ = write!(question, "; running ones keep {name} until they restart");
+    }
+    Ok(question)
 }
 
 /// Plan `change` on the set `view`, read from `place`: what to ask and what to save.
@@ -238,44 +338,23 @@ fn sessions_unseen(stopped: &StoppedDux<'_>, name: &str) -> String {
 /// Fails when the change names a provider the set lacks, or one it already has, or
 /// removes the default for new agents without naming the one that takes its place.
 pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<Planned, CliError> {
-    let mut entries: Vec<WireProviderEntry> = view.providers.iter().map(kept).collect();
-    let mut default_provider = None;
-    let mut notice = None;
-    let question = match change {
-        Change::Add { name, settings } => {
-            refuse_taken(
-                view,
-                name,
-                &format!("change it with \"dux providers edit {name}\"."),
-            )?;
-            let mut new = WireProviderSettings {
-                command: String::new(),
-                args: Vec::new(),
-                resume_args: Vec::new(),
-                resume_wait_timeout_ms: 0,
-                install_hint: None,
-                forward_scroll: None,
-                web_dragdrop_paste: None,
-            };
-            settings.apply_to(&mut new);
-            let question = format!("Add provider {name}, which runs {}", new.command.trim());
-            entries.push(WireProviderEntry {
-                name: name.clone(),
-                renamed_from: None,
-                is_new: true,
-                settings: new,
-            });
-            question
-        }
+    let mut planned = Planned {
+        notice: None,
+        question: String::new(),
+        entries: view.providers.iter().map(kept).collect(),
+        default_provider: None,
+        version: Some(view.version.clone()),
+    };
+    planned.question = match change {
+        Change::Add { name, settings } => plan_add(view, &mut planned, name, settings)?,
         Change::Edit {
             name,
             settings,
             restore_shipped,
         } => {
             let entry = find(view, name)?;
-            let mut changed = wire_settings(&entry.settings);
-            if *restore_shipped {
-                let shipped = entry.shipped.as_ref().ok_or_else(|| {
+            let start = if *restore_shipped {
+                entry.shipped.as_ref().ok_or_else(|| {
                     CliError::new(
                         Exit::Failed,
                         format!(
@@ -283,11 +362,13 @@ pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<P
                              shipped values to put back."
                         ),
                     )
-                })?;
-                changed = wire_settings(shipped);
-            }
+                })?
+            } else {
+                &entry.settings
+            };
+            let mut changed = wire_settings(start);
             settings.apply_to(&mut changed);
-            if let Some(slot) = entries.iter_mut().find(|slot| slot.name == *name) {
+            if let Some(slot) = planned.entries.iter_mut().find(|slot| slot.name == *name) {
                 slot.settings = changed;
             }
             if *restore_shipped {
@@ -296,76 +377,16 @@ pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<P
                 format!("Change the settings of provider {name}")
             }
         }
-        Change::Rename { from, to } => {
-            let entry = find(view, from)?;
-            refuse_taken(
-                view,
-                to,
-                &format!("{from} cannot take its name; choose another name."),
-            )?;
-            if let Some(slot) = entries.iter_mut().find(|slot| slot.name == *from) {
-                slot.name.clone_from(to);
-                slot.renamed_from = Some(from.clone());
-            }
-            let (items, _) = uses(entry, true);
-            if let Place::File(stopped) = place
-                && !entry.built_in
-            {
-                notice = Some(sessions_unseen(stopped, from));
-            }
-            if items.is_empty() {
-                format!("Rename provider {from} to {to}")
-            } else {
-                format!(
-                    "Rename provider {from} to {to}, moving {} to {to} with it",
-                    listed(&items)
-                )
-            }
-        }
+        Change::Rename { from, to } => plan_rename(view, &mut planned, place, from, to)?,
         Change::Remove { name, new_default } => {
-            let entry = find(view, name)?;
-            if entry.usage.is_default && new_default.is_none() {
-                return Err(CliError::new(
-                    Exit::Usage,
-                    format!(
-                        "Provider {name} is the default for new agents, so removing it needs \
-                         --default naming the provider that takes its place."
-                    ),
-                ));
-            }
-            entries.retain(|slot| slot.name != *name);
-            default_provider.clone_from(new_default);
-            let target = new_default.as_deref().unwrap_or(&view.default_provider);
-            let mut question = format!("Remove provider {name}");
-            if let Some(next) = new_default {
-                let _ = write!(question, ", making {next} the default for new agents");
-            }
-            let (items, any_running) = uses(entry, false);
-            if !items.is_empty() {
-                let _ = write!(question, ", and move {} to {target}", listed(&items));
-            }
-            if any_running {
-                let _ = write!(question, "; running ones keep {name} until they restart");
-            }
-            if let Place::File(stopped) = place
-                && !entry.built_in
-            {
-                notice = Some(sessions_unseen(stopped, name));
-            }
-            question
+            plan_remove(view, &mut planned, place, name, new_default.as_deref())?
         }
         Change::SetDefault { name } => {
-            default_provider = Some(name.clone());
+            planned.default_provider = Some(name.clone());
             format!("Make provider {name} the default for new agents")
         }
     };
-    Ok(Planned {
-        notice,
-        question,
-        entries,
-        default_provider,
-        version: Some(view.version.clone()),
-    })
+    Ok(planned)
 }
 
 /// Save `planned` through the running dux, refused as changed when the set is no
@@ -511,7 +532,10 @@ mod tests {
     fn a_removal_names_every_use_and_saves_the_rest_with_the_version_read() {
         let dir = private_dir();
         let (fake, _lock, client) = running(dir.path(), |_| {
-            Reply::json(200, r#"{"version":"v2","message":"Removed mine and moved it all."}"#)
+            Reply::json(
+                200,
+                r#"{"version":"v2","message":"Removed mine and moved it all."}"#,
+            )
         });
         let removal = Change::Remove {
             name: "mine".into(),

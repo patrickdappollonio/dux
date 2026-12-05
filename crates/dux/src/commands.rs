@@ -1143,9 +1143,8 @@ impl ProviderSettingsArgs {
         &self,
         command: Option<String>,
     ) -> dux_core::client::providers::Settings {
-        let list = |given: &[String], none: bool| {
-            (none || !given.is_empty()).then(|| given.to_vec())
-        };
+        let list =
+            |given: &[String], none: bool| (none || !given.is_empty()).then(|| given.to_vec());
         dux_core::client::providers::Settings {
             command,
             args: list(&self.args, self.no_args),
@@ -1885,7 +1884,14 @@ codes:
         use dux_core::client::providers::Settings;
         assert_eq!(
             provider_settings(&[
-                "add", "mine", "--command", "my-cli", "--arg", "--fast", "--arg", "-v",
+                "add",
+                "mine",
+                "--command",
+                "my-cli",
+                "--arg",
+                "--fast",
+                "--arg",
+                "-v",
             ]),
             Settings {
                 command: Some("my-cli".into()),
@@ -1925,7 +1931,16 @@ codes:
         for refused in [
             &["providers", "edit", "mine"][..],
             &["providers", "add", "mine"],
-            &["providers", "add", "mine", "--command", "x", "--arg", "a", "--no-args"],
+            &[
+                "providers",
+                "add",
+                "mine",
+                "--command",
+                "x",
+                "--arg",
+                "a",
+                "--no-args",
+            ],
             &["providers", "edit", "mine", "--file-drop-paste", "quoted"],
             &["providers", "edit", "mine", "--forward-scroll", "sometimes"],
             &["providers", "rename", "mine"],
@@ -1936,8 +1951,21 @@ codes:
         }
         for accepted in [
             &["providers", "edit", "codex", "--restore-shipped", "--yes"][..],
-            &["providers", "rename", "mine", "yours", "--dangerously-ignore-connected"],
-            &["providers", "remove", "mine", "--default", "claude", "--yes"],
+            &[
+                "providers",
+                "rename",
+                "mine",
+                "yours",
+                "--dangerously-ignore-connected",
+            ],
+            &[
+                "providers",
+                "remove",
+                "mine",
+                "--default",
+                "claude",
+                "--yes",
+            ],
             &["providers", "set-default", "claude", "--yes"],
         ] {
             assert!(parse(accepted).is_ok(), "{accepted:?}");

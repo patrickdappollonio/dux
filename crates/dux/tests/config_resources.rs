@@ -344,12 +344,20 @@ fn providers_through_the_running_dux(root: &Path) {
     assert!(section.contains("command = \"my-cli\"\n"), "{section}");
     assert!(section.contains("args = [\"--fast\"]\n"), "{section}");
 
-    let run = dux(root, &["providers", "add", "mine", "--command", "x", "--yes"], "");
+    let run = dux(
+        root,
+        &["providers", "add", "mine", "--command", "x", "--yes"],
+        "",
+    );
     assert_eq!(run.code(), 1, "{}", run.stderr());
     assert!(run.stderr().contains("already"), "{}", run.stderr());
 
     // A change is asked about first; with no terminal to ask on, nothing changes.
-    let run = dux(root, &["providers", "edit", "mine", "--command", "other"], "");
+    let run = dux(
+        root,
+        &["providers", "edit", "mine", "--command", "other"],
+        "",
+    );
     assert_eq!(run.code(), 3, "{}", run.stderr());
     assert!(run.stderr().contains("mine"), "{}", run.stderr());
 
@@ -379,23 +387,7 @@ fn providers_through_the_running_dux(root: &Path) {
         "{section}"
     );
 
-    // A built-in provider is edited, then put back to what dux ships.
-    let run = dux(
-        root,
-        &["providers", "edit", "codex", "--command", "codex-beta", "--yes"],
-        "",
-    );
-    assert_eq!(run.code(), 0, "{}", run.stderr());
-    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
-    assert!(provider_section(&file, "codex").contains("command = \"codex-beta\"\n"));
-    let run = dux(
-        root,
-        &["providers", "edit", "codex", "--restore-shipped", "--yes"],
-        "",
-    );
-    assert_eq!(run.code(), 0, "{}", run.stderr());
-    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
-    assert!(provider_section(&file, "codex").contains("command = \"codex\"\n"));
+    a_built_in_provider_edited_and_put_back(root);
 
     let run = dux(root, &["providers", "set-default", "mine", "--yes"], "");
     assert_eq!(run.code(), 0, "{}", run.stderr());
@@ -450,9 +442,17 @@ fn providers_with_no_dux_running() {
     let run = dux(&stopped, &["providers", "rm", "mine"], "");
     assert_eq!(run.code(), 3, "{}", run.stderr());
     assert!(run.stderr().contains("project web"), "{}", run.stderr());
-    assert!(run.stderr().contains("session database"), "{}", run.stderr());
+    assert!(
+        run.stderr().contains("session database"),
+        "{}",
+        run.stderr()
+    );
 
-    let run = dux(&stopped, &["providers", "rename", "mine", "yours", "--yes"], "");
+    let run = dux(
+        &stopped,
+        &["providers", "rename", "mine", "yours", "--yes"],
+        "",
+    );
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert!(
         run.stdout().starts_with("Renamed mine to yours.\n"),
@@ -471,7 +471,10 @@ fn providers_with_no_dux_running() {
         config
             .replace("[providers.mine]", "[providers.yours]")
             .replace("by hand\"\n", "by hand\"\nargs = []\n")
-            .replace("default_provider = \"mine\"", "default_provider = \"yours\"")
+            .replace(
+                "default_provider = \"mine\"",
+                "default_provider = \"yours\""
+            )
     );
 
     // The same refusal a running dux gives, word for word.
@@ -511,4 +514,31 @@ fn providers_with_no_dux_running() {
     assert!(!stopped.join("sessions.sqlite3").exists());
 
     let _ = std::fs::remove_dir_all(&stopped);
+}
+
+/// A built-in provider is edited, then put back to what dux ships.
+fn a_built_in_provider_edited_and_put_back(root: &Path) {
+    let run = dux(
+        root,
+        &[
+            "providers",
+            "edit",
+            "codex",
+            "--command",
+            "codex-beta",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
+    assert!(provider_section(&file, "codex").contains("command = \"codex-beta\"\n"));
+    let run = dux(
+        root,
+        &["providers", "edit", "codex", "--restore-shipped", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
+    assert!(provider_section(&file, "codex").contains("command = \"codex\"\n"));
 }
