@@ -395,12 +395,10 @@ impl Engine {
             }
             RowChange::Project(project_id) => {
                 let scope = self.project_scope(project_id);
-                let agents = scope.agents.iter().map(|session_id| {
-                    (
-                        RowKey::Agent(session_id.clone()),
-                        Reach::Also(self.agent_label(session_id)),
-                    )
-                });
+                let agents = scope
+                    .agents
+                    .iter()
+                    .map(|session_id| self.also_agent(session_id));
                 let owner = TerminalOwner::Project(project_id.clone());
                 let mut terminal_rows: Vec<(RowKey, Reach)> = Vec::new();
                 for (id, terminal) in &self.companion_terminals {
@@ -432,12 +430,7 @@ impl Engine {
                     .filter(|session| {
                         crate::project_browser::same_directory(session.directory(), &checkout)
                     })
-                    .map(|session| {
-                        (
-                            RowKey::Agent(session.id.clone()),
-                            Reach::Also(session.display_label()),
-                        )
-                    })
+                    .map(|session| self.also_agent(&session.id))
                     .collect()
             }
             RowChange::SaveProviders(entries) => self.agents_changed_by_provider_save(entries),
@@ -481,12 +474,7 @@ impl Engine {
                         .filter_map(|tab| self.running_provider_pins.get(tab))
                         .any(|pinned| is_affected(pinned.as_str()))
             })
-            .map(|session| {
-                (
-                    RowKey::Agent(session.id.clone()),
-                    Reach::Also(session.display_label()),
-                )
-            })
+            .map(|session| self.also_agent(&session.id))
             .collect()
     }
 
@@ -496,12 +484,7 @@ impl Engine {
         self.launch_conflict_scope(session_id)
             .agents
             .iter()
-            .map(|other| {
-                (
-                    RowKey::Agent(other.clone()),
-                    Reach::Also(self.agent_label(other)),
-                )
-            })
+            .map(|other| self.also_agent(other))
             .collect()
     }
 
@@ -509,6 +492,14 @@ impl Engine {
         self.session_by_id(session_id).map_or_else(
             || session_id.to_string(),
             crate::model::AgentSession::display_label,
+        )
+    }
+
+    /// The row for an agent, reached "also" by the label a sentence names it with.
+    fn also_agent(&self, session_id: &str) -> (RowKey, Reach) {
+        (
+            RowKey::Agent(session_id.to_string()),
+            Reach::Also(self.agent_label(session_id)),
         )
     }
 
