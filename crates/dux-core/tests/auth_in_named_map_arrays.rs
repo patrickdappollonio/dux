@@ -1,14 +1,9 @@
 //! An auth setting inside an ARRAY written where a map of user-chosen names
 //! goes: the key is a field of an array element, never a name the user chose.
-use dux_core::auth::{Password, hash_password};
 use dux_core::config::{Surface, check_start, config_from_text_as_loaded};
 
-fn hash() -> String {
-    hash_password(&Password::new(
-        "correct horse battery staple veranda".into(),
-    ))
-    .expect("hash the test password")
-}
+mod support;
+use support::hash;
 
 fn assert_dux_server_refuses(text: &str) {
     let loaded = config_from_text_as_loaded(text);

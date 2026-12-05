@@ -1,14 +1,9 @@
 //! Auth settings written where dux does not read them must stop the start rather
 //! than let dux serve reading the mistake as less protection.
-use dux_core::auth::{Password, hash_password};
 use dux_core::config::{config_from_text_as_loaded, start_problems_of};
 
-fn hash() -> String {
-    hash_password(&Password::new(
-        "correct horse battery staple veranda".into(),
-    ))
-    .expect("hash the test password")
-}
+mod support;
+use support::hash;
 
 fn assert_refused(text: &str) {
     let loaded = config_from_text_as_loaded(text);
