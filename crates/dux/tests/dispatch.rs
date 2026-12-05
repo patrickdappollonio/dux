@@ -647,9 +647,7 @@ fn dangerously_ignore_connected_on_a_provider_rename_or_removal_reaches_the_save
     let dir = home("provider-force");
     let _dux = serve_as_dux(&dir, |method, path| match (method, path) {
         ("GET", "/api/v1/providers") => (200, PROVIDERS.as_str()),
-        ("PUT", "/api/v1/providers?force_connected=true") => {
-            (200, r#"{"message":"Went ahead."}"#)
-        }
+        ("PUT", "/api/v1/providers?force_connected=true") => (200, r#"{"message":"Went ahead."}"#),
         ("PUT", "/api/v1/providers") => (423, "Another device is driving agent feat."),
         _ => (404, "{}"),
     });

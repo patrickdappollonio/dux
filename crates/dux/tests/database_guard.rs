@@ -150,7 +150,10 @@ const VETTED: &[(&str, Vetted, &str)] = &[
     ),
     (
         "dux_core::engine::DefaultRemoved",
-        Vetted::Type("crates/dux-core/src/engine/providers_save.rs", "DefaultRemoved"),
+        Vetted::Type(
+            "crates/dux-core/src/engine/providers_save.rs",
+            "DefaultRemoved",
+        ),
         "the refusal of removing the default provider without naming the next; it only formats",
     ),
     (

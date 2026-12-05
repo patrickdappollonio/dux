@@ -544,7 +544,8 @@ fn add_edit_and_set_default_with_no_dux_running(stopped: &Path) {
     );
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert!(
-        run.stdout().starts_with("Saved provider settings.\nSaved in "),
+        run.stdout()
+            .starts_with("Saved provider settings.\nSaved in "),
         "{}",
         run.stdout()
     );

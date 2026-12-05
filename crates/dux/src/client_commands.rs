@@ -14,8 +14,9 @@ use std::io::Write;
 
 use crate::commands::{
     AddAgentArgs, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format, GuardedChangeFlags,
-    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub, ProviderGuardFlags, ProvidersSub,
-    PrsSub, RemoteSource, RemoteSub, ServerSub, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
+    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub,
+    ProviderGuardFlags, ProvidersSub, PrsSub, RemoteSource, RemoteSub, ServerSub, TabsSub,
+    TerminalsSub, ThemesSub, WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved

@@ -260,7 +260,9 @@ async fn put_json_stated(
                 .method("PUT")
                 .uri(uri)
                 .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(payload).expect("serialize PUT body")))
+                .body(Body::from(
+                    serde_json::to_vec(payload).expect("serialize PUT body"),
+                ))
                 .expect("build PUT request"),
         )
         .await
@@ -2640,8 +2642,12 @@ async fn put_providers_while_the_configuration_reloads_is_stated_as_in_the_way()
         |engine| engine.reloading = true,
     );
     let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
-    let (status, body, failure) =
-        put_json_stated(&h.app, "/api/v1/providers", &save_payload_from_get(&initial)).await;
+    let (status, body, failure) = put_json_stated(
+        &h.app,
+        "/api/v1/providers",
+        &save_payload_from_get(&initial),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body.as_str().unwrap_or_default(),

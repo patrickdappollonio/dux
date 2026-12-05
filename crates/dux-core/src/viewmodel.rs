@@ -2183,10 +2183,11 @@ mod tests {
         project.explicit_default_provider = Some(ProviderKind::new("mytool"));
         engine.projects.push(project);
 
-        let from_file = crate::config_resources::providers_view(&crate::config_resources::ConfigFile {
-            raw: String::new(),
-            config: engine.config.clone(),
-        });
+        let from_file =
+            crate::config_resources::providers_view(&crate::config_resources::ConfigFile {
+                raw: String::new(),
+                config: engine.config.clone(),
+            });
         assert_eq!(from_file, engine.providers_view());
         let mytool = from_file
             .providers
