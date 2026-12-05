@@ -1984,8 +1984,8 @@ impl ProviderCommandConfig {
     }
 
     /// The effective [`WebDragDropPaste`] for this provider: the configured value when
-    /// it names a form dux knows, else [`WebDragDropPaste::Bare`]. Silent; `load_config`
-    /// warns once (see `warn_on_unknown_web_dragdrop_paste_forms`).
+    /// it names a form dux knows, else [`WebDragDropPaste::Bare`]. Silent: nothing warns
+    /// at load about an unknown form.
     pub fn resolved_web_dragdrop_paste(&self) -> WebDragDropPaste {
         self.web_dragdrop_paste
             .as_deref()

@@ -2787,10 +2787,7 @@ mod tests {
         assert!(registry.recordings_settled_within(Duration::ZERO).is_ok());
     }
 
-    /// A factory reset never kills a process whose folder it can't read; it
-    /// keeps that folder instead. It ends exactly
-    /// what `judge_cwds` puts inside, judged one process at a time, so
-    /// a process whose OWN folder cannot be read is never put in `inside`, even
+    /// A process whose own folder cannot be read is never judged inside, even
     /// when its shell stands in the folder.
     #[test]
     fn a_process_whose_folder_cannot_be_read_is_never_counted_inside() {
@@ -2803,7 +2800,7 @@ mod tests {
         report
             .found
             .insert(100, std::path::PathBuf::from("/work/wt/src"));
-        // The way a removal's last look asks: the job on its own.
+        // The job judged on its own.
         let verdict = judge_cwds(
             &|dir| crate::worktree_ops::folder_contains(&folder, dir),
             &table[1..=1],

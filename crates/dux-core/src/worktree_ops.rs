@@ -442,8 +442,7 @@ impl CaseRule {
 }
 
 /// A key two spellings of one relative path share under [`spelled_same`]'s
-/// comparison, for names read from disk against paths git reports, with the
-/// case rule spelled out so it can be tested on either platform.
+/// comparison, for names read from disk against paths git reports.
 pub(crate) fn case_key_with(path: &Path, case: CaseRule) -> PathBuf {
     if case == CaseRule::Exact {
         return path.to_path_buf();
