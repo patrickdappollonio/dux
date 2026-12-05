@@ -255,7 +255,6 @@ while [ -s "$WORK/queue" ]; do
     *) continue ;;
   esac
 
-  # Relative chunk names become full asset paths for the next round.
   while IFS= read -r ref; do
     [ -n "$ref" ] || continue
     chunk="assets/$(printf '%s' "$ref" | tr -d "\"'\`" | sed 's|^\./||')"

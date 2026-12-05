@@ -1,12 +1,7 @@
 name: Journeys
 
-# The container journey suite (crates/dux-journeys): the real dux binary in
-# Docker, driven over HTTP, WebSockets and a real browser, with nginx, Caddy and
-# a stand-in Tailscale where a journey needs them. Linux only: the binary built
-# here is mounted into a Linux container.
-#
-# Every push runs it, and a newer push to the same ref cancels the run still
-# going for the older one: only the newest commit's answer is worth waiting for.
+# The container journey suite: the real dux binary in Docker, driven over HTTP,
+# WebSockets and a browser, with nginx, Caddy and a stand-in Tailscale (Linux only).
 on:
   push:
 
@@ -19,9 +14,8 @@ permissions:
   contents: read
 
 env:
-  # Which journeys run. `auth` is every journey: the smoke journeys, which prove
-  # the harness, the journeys for the web password login, and the command-line
-  # journeys.
+  # Which journeys run. `auth` is every journey: the smoke journeys that prove the
+  # harness, the web password login journeys, and the command-line journeys.
   JOURNEY_FEATURES: auth
   # The image the harness uses instead of building its own: the cached build
   # step below produces it.
@@ -34,8 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      # The journeys need the web UI in the binary (a browser journey loads it),
-      # and DUX_DISABLE_UI_BUILD would leave a notice page there instead. Same
+      # The browser journey loads the web UI, so the build must include it; same
       # guard as test.yml, inline because this workflow has a single job.
       - name: Fail if the frontend-build escape hatch is set
         run: |
@@ -69,17 +62,15 @@ jobs:
       - name: Build the dux binary
         run: cargo build --profile journeys --bin dux
 
-      # The third-party images (the journey image's base, nginx, Caddy), pinned
-      # by digest in the one file the harness reads too; how to move one forward
-      # is written at its top.
+      # The third-party images, pinned by digest in the file the harness also reads;
+      # how to move one forward is written at its top.
       - name: Read the pinned images
         run: grep -E '^JOURNEY_[A-Z_]+_IMAGE=' tools/preview-env/journey-images.env >> "$GITHUB_ENV"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # The preview environment's image with its journey tools on and its agent
-      # CLIs off. Layers come from the Actions cache, so an unchanged Dockerfile
-      # costs a cache restore rather than a package install.
+      # The preview environment's image with journey tools on and agent CLIs off.
+      # Layers come from the Actions cache, so an unchanged Dockerfile costs a restore.
       - name: Build the journey image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

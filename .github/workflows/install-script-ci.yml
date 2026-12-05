@@ -21,11 +21,8 @@ permissions:
   contents: read
 
 jobs:
-  # Offline, no release needed: builds a real archive and drives install.sh's
-  # checksum verification through every outcome, including that a mismatch leaves
-  # the install directory empty. The `install` job below cannot show that, because
-  # it installs a REAL release and so only ever sees the happy path (or, for
-  # releases published before checksums existed, the missing-checksum warning).
+  # Offline and release-free, it drives every checksum outcome, including that a
+  # mismatch leaves the install directory empty; the install job only sees a real release.
   verify-checksum-logic:
     name: Checksum verification unit tests
     runs-on: ubuntu-latest
