@@ -11,13 +11,8 @@ import {
   SHEET_POSITIONER_STYLE,
 } from "@/components/ui/popupSheet"
 
-// A popover opened without a Trigger must name an `anchor`: the positioner
-// stays transparent until it has placed the popup against one, and that holds
-// for the phone sheet too, whose geometry overrides the placement but not the
-// transparency.
-//
-// An open popover (a bottom sheet on a phone) closes on the browser's Back, the
-// way Escape closes it (`useBackDismiss`).
+// A popover opened without a Trigger must pass `anchor`: base-ui keeps the
+// positioner transparent until anchored, including in mobile sheet mode.
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
   const back = useBackDismiss(props)
   return <PopoverPrimitive.Root data-slot="popover" {...props} {...back} />
@@ -47,9 +42,6 @@ function PopoverContent({
   const sheetPopupRef = React.useRef<HTMLDivElement | null>(null)
   const [attachPopup, closeFocus] = usePopupFinalFocus(finalFocus)
   if (isMobile) {
-    // The bottom-sheet presentation, shared with the dropdown menus, on the same
-    // parts as the desktop branch so the popover contract rides through unchanged.
-    // The align and side props are accepted and ignored: the sheet style wins.
     return (
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Backdrop

@@ -24,10 +24,8 @@ function ScrollArea({
     >
       <ScrollAreaPrimitive.Viewport
         data-slot="scroll-area-viewport"
-        // Inset: the viewport is the scrolling box, and the ring a Tab stop draws
-        // around it would be cut by any card that clips its overflow. The scroll
-        // padding is the same for a control inside: a browser scrolls a focused one
-        // just into view, flush with the edge, which would cut its 3px ring.
+        // Inset ring avoids clipping by overflow-hidden cards; scroll-py-1 keeps a
+        // focused descendant's 3px ring from being clipped flush against the edge.
         ref={viewportRef}
         onScroll={onViewportScroll}
         className="size-full scroll-py-1 rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-1"

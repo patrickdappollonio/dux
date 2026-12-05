@@ -249,7 +249,6 @@ describe("ScrollListRows", () => {
       expect(fireEvent.keyDown(screen.getByRole("option"), { key })).toBe(false)
     }
     expect(onMove.mock.calls.map(([i]) => i)).toEqual([2, 0, 0, 2])
-    // Any other key is left alone.
     expect(fireEvent.keyDown(listbox, { key: "a" })).toBe(true)
     expect(onMove).toHaveBeenCalledTimes(4)
   })

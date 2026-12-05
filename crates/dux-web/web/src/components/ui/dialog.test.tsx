@@ -135,7 +135,6 @@ describe("DialogContent destructive backdrop", () => {
     )
     const el = overlay()
     expect(el?.className).toContain("backdrop-grayscale")
-    // blur stays on the base overlay for the destructive variant too
     expect(el?.className).toContain(
       "supports-backdrop-filter:backdrop-blur-sm",
     )

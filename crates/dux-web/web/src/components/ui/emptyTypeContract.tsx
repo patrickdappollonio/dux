@@ -1,6 +1,5 @@
-// What a caller of `EmptyState` cannot write, checked by `tsc -b` in the build:
-// each line under a directive is a compile error, and a directive with no error
-// under it is one. Nothing imports this file, so none of it reaches the bundle.
+// Compile-time type contract for EmptyState, verified by `tsc -b` (unimported
+// so excluded from the bundle).
 import { EmptyState } from "./empty"
 
 export function EmptyStateTypeContract() {
