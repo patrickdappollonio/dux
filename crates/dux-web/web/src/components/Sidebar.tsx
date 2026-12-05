@@ -2,7 +2,7 @@ import { Plus, SquareTerminal } from "lucide-react"
 import type * as React from "react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { agentRowVisual } from "@/lib/agentRow"
+import { agentRowVisual, ATTENTION_LOOK } from "@/lib/agentRow"
 
 import { LauncherCorner } from "@/components/LauncherCorner"
 import { AgentVitalsTooltip } from "@/components/AgentVitalsTooltip"
@@ -132,7 +132,7 @@ function CollapsedAgentIcon({
               working={working}
               look={
                 attention
-                  ? "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none"
+                  ? ATTENTION_LOOK
                   : // Typing tints the rail icon violet (no pulse) so the
                     // icon-only rail still distinguishes typing from working.
                     typing

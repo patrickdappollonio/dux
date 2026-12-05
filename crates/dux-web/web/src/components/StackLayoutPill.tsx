@@ -4,6 +4,7 @@ import { layoutControls } from "@/components/stackLayoutControls"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
 import { Button } from "@/components/ui/button"
+import { ATTENTION_LOOK } from "@/lib/agentRow"
 import type { ComputerLayout, LayoutAction } from "@/lib/layoutModel"
 import type { SessionView } from "@/lib/types"
 
@@ -82,7 +83,7 @@ function AgentStateDot({ session }: { session: SessionView }) {
             working={working}
             look={
               attention
-                ? "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none"
+                ? ATTENTION_LOOK
                 : "text-dux-working"
             }
             bounce={false}

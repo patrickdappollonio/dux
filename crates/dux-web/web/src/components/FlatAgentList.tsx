@@ -61,7 +61,7 @@ import {
 import { EmptyState } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
-import { agentRowVisual } from "@/lib/agentRow"
+import { agentRowVisual, ATTENTION_LOOK } from "@/lib/agentRow"
 import {
   AGENT_MATCH_RANK,
   type AgentMatch,
@@ -587,7 +587,7 @@ function AgentFlatRow({
                 working={working}
                 look={
                   attention
-                    ? "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none"
+                    ? ATTENTION_LOOK
                     : "text-sidebar-accent-foreground"
                 }
                 frameRef={frameRef}
