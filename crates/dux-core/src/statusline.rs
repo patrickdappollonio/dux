@@ -2891,7 +2891,7 @@ mod tests {
         assert_eq!(keys, [Some("pr-sync"), Some("launch")], "{late:?}");
         assert_eq!(late[0].segments.as_deref(), named().segments());
         assert!(late[0].sticky);
-        assert!(fresh.take_late_finals().is_empty());
+        assert_eq!(fresh.take_late_finals(), []);
     }
 
     #[test]

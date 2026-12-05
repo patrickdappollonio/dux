@@ -13412,6 +13412,36 @@ mod tests {
         assert_resting_on_the_tips_screen(&mut app);
     }
 
+    fn open_provider_picker_and_read_marks(app: &mut App, expected_tab_id: &str) -> Vec<String> {
+        app.open_change_agent_provider_prompt();
+        match &app.prompt {
+            PromptState::ChangeAgentProvider(prompt) => {
+                assert_eq!(prompt.tab_id, expected_tab_id);
+                prompt
+                    .options
+                    .iter()
+                    .filter(|o| o.is_current)
+                    .map(|o| o.provider.as_str().to_string())
+                    .collect()
+            }
+            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
+        }
+    }
+
+    fn select_provider_in_open_picker(app: &mut App, provider: &str) {
+        match &mut app.prompt {
+            PromptState::ChangeAgentProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|o| o.provider.as_str() == provider)
+                    .expect("provider option");
+            }
+            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
+        }
+        app.apply_change_agent_provider();
+    }
+
     #[test]
     fn change_agent_provider_picker_marks_and_retargets_extra_tab_against_its_own_provider() {
         let mut app =
@@ -13439,90 +13469,38 @@ mod tests {
             .position(|item| matches!(item, LeftItem::Session(0)))
             .expect("select s1");
 
-        // On the first (slot) tab: claude is current, codex is not.
         app.set_focused_tab("s1", "s1-slot");
-        app.open_change_agent_provider_prompt();
-        match &app.prompt {
-            PromptState::ChangeAgentProvider(prompt) => {
-                assert_eq!(prompt.tab_id, "s1-slot");
-                let current: Vec<&str> = prompt
-                    .options
-                    .iter()
-                    .filter(|o| o.is_current)
-                    .map(|o| o.provider.as_str())
-                    .collect();
-                assert_eq!(current, vec!["claude"]);
-            }
-            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
-        }
+        assert_eq!(
+            open_provider_picker_and_read_marks(&mut app, "s1-slot"),
+            vec!["claude"]
+        );
 
-        // On extra tab t1 (codex): codex must be marked current, NOT claude.
         app.set_focused_tab("s1", "t1");
-        app.open_change_agent_provider_prompt();
-        match &mut app.prompt {
-            PromptState::ChangeAgentProvider(prompt) => {
-                assert_eq!(prompt.tab_id, "t1");
-                let current: Vec<&str> = prompt
-                    .options
-                    .iter()
-                    .filter(|o| o.is_current)
-                    .map(|o| o.provider.as_str())
-                    .collect();
-                assert_eq!(
-                    current,
-                    vec!["codex"],
-                    "extra tab picker must mark the extra tab's provider as current"
-                );
-                // Confirming codex refuses as already current.
-                prompt.selected = prompt
-                    .options
-                    .iter()
-                    .position(|o| o.provider.as_str() == "codex")
-                    .expect("codex option");
-            }
-            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
-        }
-        app.apply_change_agent_provider();
+        assert_eq!(
+            open_provider_picker_and_read_marks(&mut app, "t1"),
+            vec!["codex"],
+            "extra tab picker must mark the extra tab's provider as current"
+        );
+        select_provider_in_open_picker(&mut app, "codex");
         assert!(
             app.status.text().contains("already uses codex"),
             "confirming extra tab's current provider must refuse: {}",
             app.status.text()
         );
         assert_eq!(
-            app.engine
-                .agent_tabs
-                .get(TabIdRef::new("t1"))
-                .expect("t1")
-                .provider
-                .as_str(),
+            app.engine.agent_tabs[TabIdRef::new("t1")].provider.as_str(),
             "codex"
         );
 
-        // Switching extra tab t1 to the first tab's provider (claude) must succeed.
         app.open_change_agent_provider_prompt();
-        match &mut app.prompt {
-            PromptState::ChangeAgentProvider(prompt) => {
-                prompt.selected = prompt
-                    .options
-                    .iter()
-                    .position(|o| o.provider.as_str() == "claude")
-                    .expect("claude option");
-            }
-            other => panic!("expected ChangeAgentProvider prompt, got {other:?}"),
-        }
-        app.apply_change_agent_provider();
+        select_provider_in_open_picker(&mut app, "claude");
         assert!(
             app.status.text().contains("will use claude next launch"),
             "switching extra tab to first tab's provider must succeed: {}",
             app.status.text()
         );
         assert_eq!(
-            app.engine
-                .agent_tabs
-                .get(TabIdRef::new("t1"))
-                .expect("t1")
-                .provider
-                .as_str(),
+            app.engine.agent_tabs[TabIdRef::new("t1")].provider.as_str(),
             "claude"
         );
         let persisted_tabs = app

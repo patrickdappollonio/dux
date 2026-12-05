@@ -457,6 +457,7 @@ mod tests {
                     frames.push(frame);
                 }
             }
+            let _ = stream.write_all(&[0x88, 0x80, 0, 0, 0, 0]);
             frames
         })
     }
@@ -476,6 +477,31 @@ mod tests {
         reader.join().expect("ws reader thread")
     }
 
+    fn start_companion_on_loopback(
+        companion: &mut WebCompanion,
+        engine: &mut dux_core::engine::Engine,
+    ) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        companion
+            .start(
+                engine,
+                vec![listener],
+                vec![format!("http://{addr}")],
+                ServeClaims::Nothing,
+                StartupNotes::default(),
+            )
+            .expect("background serve starts");
+        addr
+    }
+
+    fn count_status_key(frames: &[serde_json::Value], key: &str) -> usize {
+        frames
+            .iter()
+            .filter(|f| f["event"] == "status" && f["key"] == key)
+            .count()
+    }
+
     #[test]
     fn starting_the_background_server_keeps_other_held_unwatched_messages_for_the_first_browser() {
         let (mut engine, _scratch) =
@@ -486,8 +512,6 @@ mod tests {
         companion.start_control_socket(&mut engine);
         assert!(companion.has_core() && !companion.is_serving());
 
-        // An unwatched warning and an unwatched error arrive while only the control
-        // socket core is running, before the background web server starts.
         companion.on_reaction(
             &mut engine,
             &EventReaction::Status(
@@ -502,49 +526,30 @@ mod tests {
             ),
         );
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        companion
-            .start(
-                &mut engine,
-                vec![listener],
-                vec![format!("http://{addr}")],
-                ServeClaims::Nothing,
-                StartupNotes::default(),
-            )
-            .expect("background serve starts");
+        let addr = start_companion_on_loopback(&mut companion, &mut engine);
 
-        // The first browser receives the standing missing-providers warning AND both
-        // other messages that were held before the background server started.
         let first_frames = connect_and_collect(
             &mut companion,
             &mut engine,
             addr,
             Duration::from_millis(350),
         );
-        let has_key = |frames: &[serde_json::Value], key: &str| {
-            frames
-                .iter()
-                .filter(|f| f["event"] == "status" && f["key"] == key)
-                .count()
-        };
         assert_eq!(
-            has_key(&first_frames, MISSING_PROVIDERS_STATUS_KEY),
+            count_status_key(&first_frames, MISSING_PROVIDERS_STATUS_KEY),
             1,
             "first browser must see missing-providers once: {first_frames:?}"
         );
         assert_eq!(
-            has_key(&first_frames, "pr-sync"),
+            count_status_key(&first_frames, "pr-sync"),
             1,
             "first browser must see the warning held before background serve started: {first_frames:?}"
         );
         assert_eq!(
-            has_key(&first_frames, "launch:alpha"),
+            count_status_key(&first_frames, "launch:alpha"),
             1,
             "first browser must see the error held before background serve started: {first_frames:?}"
         );
 
-        // A second browser connecting right after does not replay the carried warning/error.
         let second_frames = connect_and_collect(
             &mut companion,
             &mut engine,
@@ -552,17 +557,24 @@ mod tests {
             Duration::from_millis(250),
         );
         assert_eq!(
-            has_key(&second_frames, "pr-sync"),
+            count_status_key(&second_frames, "pr-sync"),
             0,
             "second browser must not replay carried warning: {second_frames:?}"
         );
         assert_eq!(
-            has_key(&second_frames, "launch:alpha"),
+            count_status_key(&second_frames, "launch:alpha"),
             0,
             "second browser must not replay carried error: {second_frames:?}"
         );
 
-        // Stopping and restarting while unwatched preserves a new held error across the cycle.
+        let disconnect_deadline = Instant::now() + Duration::from_secs(2);
+        while companion.browsers() != 0 && Instant::now() < disconnect_deadline {
+            companion.service(&mut engine);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(companion.browsers(), 0, "second browser disconnected");
+        std::thread::sleep(Duration::from_millis(20));
+
         companion.on_reaction(
             &mut engine,
             &EventReaction::Status(
@@ -571,17 +583,7 @@ mod tests {
             ),
         );
         companion.stop(&mut engine);
-        let listener2 = TcpListener::bind("127.0.0.1:0").expect("bind second loopback");
-        let addr2 = listener2.local_addr().expect("second local addr");
-        companion
-            .start(
-                &mut engine,
-                vec![listener2],
-                vec![format!("http://{addr2}")],
-                ServeClaims::Nothing,
-                StartupNotes::default(),
-            )
-            .expect("second background serve starts");
+        let addr2 = start_companion_on_loopback(&mut companion, &mut engine);
         let after_restart = connect_and_collect(
             &mut companion,
             &mut engine,
@@ -589,7 +591,7 @@ mod tests {
             Duration::from_millis(350),
         );
         assert_eq!(
-            has_key(&after_restart, "worktree-remove:beta"),
+            count_status_key(&after_restart, "worktree-remove:beta"),
             1,
             "error held before stop/start must survive to the next serve's first browser: {after_restart:?}"
         );

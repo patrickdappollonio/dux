@@ -1336,6 +1336,37 @@ mod tests {
         (engine, tmp)
     }
 
+    fn start_background_serve_on_loopback(
+        engine: &mut dux_core::engine::Engine,
+    ) -> (BackgroundServer, std::net::SocketAddr) {
+        let (listener, addr) = loopback_listener();
+        let server = BackgroundServer::start(
+            engine,
+            vec![listener],
+            vec![format!("http://{addr}")],
+            dux_core::background_serve::ServeClaims::Nothing,
+            &dux_core::serve_log::StartupNotes::default(),
+        )
+        .expect("background serve starts");
+        (server, addr)
+    }
+
+    fn missing_provider_message(frames: &[serde_json::Value]) -> Option<&str> {
+        frames
+            .iter()
+            .find(|f| {
+                f["event"] == "status" && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+            })
+            .and_then(|f| f["message"].as_str())
+    }
+
+    fn has_missing_provider_clear(frames: &[serde_json::Value]) -> bool {
+        frames.iter().any(|f| {
+            f["event"] == "status_cleared"
+                && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+        })
+    }
+
     #[test]
     fn missing_provider_warning_in_background_serve_starts_updates_and_withdraws_past_replay_window()
      {
@@ -1343,21 +1374,9 @@ mod tests {
             "[defaults]\nprovider = \"ghost\"\n",
             Some("gone-agent"),
         );
-        // Simulate the terminal UI having already drained the boot warning before
-        // starting the background server.
         while engine.worker_rx.try_recv().is_ok() {}
+        let (mut server, addr) = start_background_serve_on_loopback(&mut engine);
 
-        let (listener, addr) = loopback_listener();
-        let mut server = BackgroundServer::start(
-            &mut engine,
-            vec![listener],
-            vec![format!("http://{addr}")],
-            dux_core::background_serve::ServeClaims::Nothing,
-            &dux_core::serve_log::StartupNotes::default(),
-        )
-        .expect("background serve starts");
-
-        // Advance past the 30-second replay window before the first browser connects.
         let past_window = std::time::Instant::now()
             + dux_core::statusline::FINAL_REPLAY_WINDOW
             + std::time::Duration::from_secs(1);
@@ -1369,24 +1388,15 @@ mod tests {
             &mut engine,
             &rx,
             std::time::Duration::from_secs(5),
-            |frames| {
-                frames.iter().any(|f| {
-                    f["event"] == "status"
-                        && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
-                })
-            },
+            |frames| missing_provider_message(frames).is_some(),
         );
-        let initial_msg = initial
-            .iter()
-            .find(|f| f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY)
-            .and_then(|f| f["message"].as_str())
+        let initial_msg = missing_provider_message(&initial)
             .expect("first browser receives standing missing-providers warning");
         assert!(
             initial_msg.contains("ghost") && initial_msg.contains("gone-agent"),
             "initial warning must name both missing providers: {initial_msg}"
         );
 
-        // Update: repair the global default to codex while agent s1 still names gone-agent.
         engine.config.set_default_provider("codex");
         engine.reconcile_missing_providers();
         let updated = pump_until_frames(
@@ -1394,27 +1404,13 @@ mod tests {
             &mut engine,
             &rx,
             std::time::Duration::from_secs(5),
-            |frames| {
-                frames.iter().any(|f| {
-                    f["event"] == "status"
-                        && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
-                })
-            },
+            |frames| missing_provider_message(frames).is_some(),
         );
         assert!(
-            !updated.iter().any(|f| {
-                f["event"] == "status_cleared"
-                    && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
-            }),
+            !has_missing_provider_clear(&updated),
             "warning must update rather than withdraw while gone-agent is still missing: {updated:?}"
         );
-        let updated_msg = updated
-            .iter()
-            .find(|f| {
-                f["event"] == "status" && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
-            })
-            .and_then(|f| f["message"].as_str())
-            .expect("updated warning");
+        let updated_msg = missing_provider_message(&updated).expect("updated warning");
         assert!(
             !updated_msg.contains("ghost")
                 && updated_msg.contains("gone-agent")
@@ -1422,7 +1418,6 @@ mod tests {
             "updated warning must name gone-agent with fallback codex: {updated_msg}"
         );
 
-        // Advance past the 30-second replay window again, then withdraw the last missing ref.
         let past_second_window = past_window
             + dux_core::statusline::FINAL_REPLAY_WINDOW
             + std::time::Duration::from_secs(1);
@@ -1447,18 +1442,10 @@ mod tests {
             &mut engine,
             &rx,
             std::time::Duration::from_secs(5),
-            |frames| {
-                frames.iter().any(|f| {
-                    f["event"] == "status_cleared"
-                        && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
-                })
-            },
+            has_missing_provider_clear,
         );
         assert!(
-            cleared.iter().any(|f| {
-                f["event"] == "status_cleared"
-                    && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
-            }),
+            has_missing_provider_clear(&cleared),
             "withdrawing >30s after raising must emit status_cleared: {cleared:?}"
         );
 
