@@ -1,0 +1,682 @@
+//! `dux providers add`, `edit`, `rename`, `rm` and `set-default`: each reads the
+//! whole provider set, changes one entry, and saves the whole set back, through a
+//! running dux with its version check, or on `config.toml` when this machine runs
+//! none. Both go through the one set of save rules and sentences.
+
+use std::fmt::Write as _;
+
+use serde::Deserialize;
+
+use super::connect::Client;
+use super::transport::{Method, Request};
+use super::workspace::{IfAttached, with_force};
+use super::{CliError, Exit};
+use crate::config_resources::{self as resources, StoppedDux};
+use crate::viewmodel::{ProviderEntryView, ProviderSettingsView, ProvidersView};
+use crate::wire::{WireProviderEntry, WireProviderSettings};
+
+const PROVIDERS_PATH: &str = "/api/v1/providers";
+
+/// The settings a command names; each one left out stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// The program to run.
+    pub command: Option<String>,
+    /// The arguments every launch passes, replacing the ones there are.
+    pub args: Option<Vec<String>>,
+    /// The arguments a resumed launch adds, replacing the ones there are.
+    pub resume_args: Option<Vec<String>>,
+    /// How long a resumed launch may stay silent, in milliseconds; 0 turns it off.
+    pub resume_wait_timeout_ms: Option<u64>,
+    /// The install hint, or `Some(None)` to remove it.
+    pub install_hint: Option<Option<String>>,
+    /// Whether scrolling is forwarded: `Some(None)` is auto.
+    pub forward_scroll: Option<Option<bool>>,
+    /// How the web UI pastes a dropped file's path.
+    pub file_drop_paste: Option<String>,
+}
+
+impl Settings {
+    fn apply_to(&self, settings: &mut WireProviderSettings) {
+        if let Some(command) = &self.command {
+            settings.command.clone_from(command);
+        }
+        if let Some(args) = &self.args {
+            settings.args.clone_from(args);
+        }
+        if let Some(args) = &self.resume_args {
+            settings.resume_args.clone_from(args);
+        }
+        if let Some(timeout) = self.resume_wait_timeout_ms {
+            settings.resume_wait_timeout_ms = timeout;
+        }
+        if let Some(hint) = &self.install_hint {
+            settings.install_hint.clone_from(hint);
+        }
+        if let Some(forward) = self.forward_scroll {
+            settings.forward_scroll = forward;
+        }
+        if let Some(paste) = &self.file_drop_paste {
+            settings.web_dragdrop_paste = Some(paste.clone());
+        }
+    }
+}
+
+/// One provider change, as a command asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Add a provider.
+    Add {
+        /// Its name.
+        name: String,
+        /// Its settings; `command` is required.
+        settings: Settings,
+    },
+    /// Change an existing provider's settings.
+    Edit {
+        /// Its name.
+        name: String,
+        /// The settings to change.
+        settings: Settings,
+        /// Start from the values dux ships, before `settings` are applied.
+        restore_shipped: bool,
+    },
+    /// Rename a provider of the user's own.
+    Rename {
+        /// Its name now.
+        from: String,
+        /// Its new name.
+        to: String,
+    },
+    /// Remove a provider of the user's own.
+    Remove {
+        /// Its name.
+        name: String,
+        /// The provider that becomes the default for new agents.
+        new_default: Option<String>,
+    },
+    /// Make a provider the default for new agents.
+    SetDefault {
+        /// Its name.
+        name: String,
+    },
+}
+
+/// Where a change is read from and saved to.
+#[derive(Clone, Copy, Debug)]
+pub enum Place<'a> {
+    /// A running dux.
+    Dux(&'a Client),
+    /// This machine's `config.toml`, with no dux running.
+    File(&'a StoppedDux<'a>),
+}
+
+/// A change ready to be asked about and saved.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    /// Printed before the question: what the change cannot see or reach.
+    pub notice: Option<String>,
+    /// The question asked before it is saved, naming what it changes.
+    pub question: String,
+    entries: Vec<WireProviderEntry>,
+    default_provider: Option<String>,
+    version: Option<String>,
+}
+
+/// Read the provider set as `place` holds it.
+///
+/// # Errors
+///
+/// Fails when the running dux cannot be reached or refuses, or the file cannot be read.
+pub fn read(place: Place<'_>) -> Result<ProvidersView, CliError> {
+    match place {
+        Place::Dux(client) => client.get_json(PROVIDERS_PATH),
+        Place::File(stopped) => resources::read(&stopped.paths().config_path)
+            .map(|file| resources::providers_view(&file))
+            .map_err(|error| CliError::new(Exit::Failed, error)),
+    }
+}
+
+fn wire_settings(view: &ProviderSettingsView) -> WireProviderSettings {
+    WireProviderSettings {
+        command: view.command.clone(),
+        args: view.args.clone(),
+        resume_args: view.resume_args.clone(),
+        resume_wait_timeout_ms: view.resume_wait_timeout_ms,
+        install_hint: view.install_hint.clone(),
+        forward_scroll: view.forward_scroll,
+        web_dragdrop_paste: Some(view.web_dragdrop_paste.clone()),
+    }
+}
+
+fn kept(entry: &ProviderEntryView) -> WireProviderEntry {
+    WireProviderEntry {
+        name: entry.name.clone(),
+        renamed_from: None,
+        is_new: false,
+        settings: wire_settings(&entry.settings),
+    }
+}
+
+fn find<'a>(view: &'a ProvidersView, name: &str) -> Result<&'a ProviderEntryView, CliError> {
+    view.providers
+        .iter()
+        .find(|entry| entry.name == name)
+        .ok_or_else(|| {
+            CliError::new(
+                Exit::Failed,
+                format!("No provider is named {name}; \"dux providers ls\" lists them."),
+            )
+        })
+}
+
+fn refuse_taken(view: &ProvidersView, name: &str, then: &str) -> Result<(), CliError> {
+    if view.providers.iter().any(|entry| entry.name == name) {
+        return Err(CliError::new(
+            Exit::Failed,
+            format!("A provider named {name} already exists, so {then}"),
+        ));
+    }
+    Ok(())
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// What uses `entry` as a question names it, and whether any of it is running.
+fn uses(entry: &ProviderEntryView, with_default: bool) -> (Vec<String>, bool) {
+    let usage = &entry.usage;
+    let mut items = Vec::new();
+    if with_default && usage.is_default {
+        items.push("the default for new agents".to_string());
+    }
+    items.extend(
+        usage
+            .projects
+            .iter()
+            .map(|project| format!("project {}", project.name)),
+    );
+    let running = |running: bool| if running { " (running)" } else { "" };
+    items.extend(
+        usage
+            .agents
+            .iter()
+            .map(|agent| format!("agent {}{}", agent.name, running(agent.running))),
+    );
+    items.extend(
+        usage
+            .tabs
+            .iter()
+            .map(|tab| format!("a tab on agent {}{}", tab.agent_name, running(tab.running))),
+    );
+    let any_running = usage.agents.iter().any(|agent| agent.running)
+        || usage.tabs.iter().any(|tab| tab.running);
+    (items, any_running)
+}
+
+/// What a stopped dux's file edit cannot reach, for a change that moves what used `name`.
+fn sessions_unseen(stopped: &StoppedDux<'_>, name: &str) -> String {
+    format!(
+        "dux is not running, so this changes {} alone. Agents and tabs are kept in dux's \
+         session database, which only a running dux changes: any that use {name} keep that \
+         name, and when dux starts it runs the default provider for new agents in its place \
+         and says so.",
+        stopped.paths().config_path.display()
+    )
+}
+
+/// Plan `change` on the set `view`, read from `place`: what to ask and what to save.
+///
+/// # Errors
+///
+/// Fails when the change names a provider the set lacks, or one it already has, or
+/// removes the default for new agents without naming the one that takes its place.
+pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<Planned, CliError> {
+    let mut entries: Vec<WireProviderEntry> = view.providers.iter().map(kept).collect();
+    let mut default_provider = None;
+    let mut notice = None;
+    let question = match change {
+        Change::Add { name, settings } => {
+            refuse_taken(
+                view,
+                name,
+                &format!("change it with \"dux providers edit {name}\"."),
+            )?;
+            let mut new = WireProviderSettings {
+                command: String::new(),
+                args: Vec::new(),
+                resume_args: Vec::new(),
+                resume_wait_timeout_ms: 0,
+                install_hint: None,
+                forward_scroll: None,
+                web_dragdrop_paste: None,
+            };
+            settings.apply_to(&mut new);
+            let question = format!("Add provider {name}, which runs {}", new.command.trim());
+            entries.push(WireProviderEntry {
+                name: name.clone(),
+                renamed_from: None,
+                is_new: true,
+                settings: new,
+            });
+            question
+        }
+        Change::Edit {
+            name,
+            settings,
+            restore_shipped,
+        } => {
+            let entry = find(view, name)?;
+            let mut changed = wire_settings(&entry.settings);
+            if *restore_shipped {
+                let shipped = entry.shipped.as_ref().ok_or_else(|| {
+                    CliError::new(
+                        Exit::Failed,
+                        format!(
+                            "Provider {name} is your own, not one dux ships, so it has no \
+                             shipped values to put back."
+                        ),
+                    )
+                })?;
+                changed = wire_settings(shipped);
+            }
+            settings.apply_to(&mut changed);
+            if let Some(slot) = entries.iter_mut().find(|slot| slot.name == *name) {
+                slot.settings = changed;
+            }
+            if *restore_shipped {
+                format!("Put back the values dux ships for provider {name}")
+            } else {
+                format!("Change the settings of provider {name}")
+            }
+        }
+        Change::Rename { from, to } => {
+            let entry = find(view, from)?;
+            refuse_taken(
+                view,
+                to,
+                &format!("{from} cannot take its name; choose another name."),
+            )?;
+            if let Some(slot) = entries.iter_mut().find(|slot| slot.name == *from) {
+                slot.name.clone_from(to);
+                slot.renamed_from = Some(from.clone());
+            }
+            let (items, _) = uses(entry, true);
+            if let Place::File(stopped) = place
+                && !entry.built_in
+            {
+                notice = Some(sessions_unseen(stopped, from));
+            }
+            if items.is_empty() {
+                format!("Rename provider {from} to {to}")
+            } else {
+                format!(
+                    "Rename provider {from} to {to}, moving {} to {to} with it",
+                    listed(&items)
+                )
+            }
+        }
+        Change::Remove { name, new_default } => {
+            let entry = find(view, name)?;
+            if entry.usage.is_default && new_default.is_none() {
+                return Err(CliError::new(
+                    Exit::Usage,
+                    format!(
+                        "Provider {name} is the default for new agents, so removing it needs \
+                         --default naming the provider that takes its place."
+                    ),
+                ));
+            }
+            entries.retain(|slot| slot.name != *name);
+            default_provider.clone_from(new_default);
+            let target = new_default.as_deref().unwrap_or(&view.default_provider);
+            let mut question = format!("Remove provider {name}");
+            if let Some(next) = new_default {
+                let _ = write!(question, ", making {next} the default for new agents");
+            }
+            let (items, any_running) = uses(entry, false);
+            if !items.is_empty() {
+                let _ = write!(question, ", and move {} to {target}", listed(&items));
+            }
+            if any_running {
+                let _ = write!(question, "; running ones keep {name} until they restart");
+            }
+            if let Place::File(stopped) = place
+                && !entry.built_in
+            {
+                notice = Some(sessions_unseen(stopped, name));
+            }
+            question
+        }
+        Change::SetDefault { name } => {
+            default_provider = Some(name.clone());
+            format!("Make provider {name} the default for new agents")
+        }
+    };
+    Ok(Planned {
+        notice,
+        question,
+        entries,
+        default_provider,
+        version: Some(view.version.clone()),
+    })
+}
+
+/// Save `planned` through the running dux, refused as changed when the set is no
+/// longer the one it was planned on; prints the dux's own sentence.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses the change, or when whether it
+/// was saved is unknown.
+pub fn send(
+    client: &Client,
+    planned: &Planned,
+    if_attached: IfAttached,
+) -> Result<String, CliError> {
+    #[derive(Deserialize)]
+    struct Saved {
+        message: String,
+    }
+    let body = serde_json::json!({
+        "providers": planned.entries,
+        "default_provider": planned.default_provider,
+        "version": planned.version,
+    });
+    let reply = client.send(Request {
+        method: Method::Put,
+        path: with_force(PROVIDERS_PATH.to_string(), if_attached),
+        body: Some(body.to_string().into_bytes()),
+        bearer: None,
+        timeout: None,
+    })?;
+    if reply.status == 200 {
+        return serde_json::from_slice::<Saved>(&reply.body)
+            .map(|saved| format!("{}\n", saved.message))
+            .map_err(|_| {
+                CliError::new(
+                    Exit::Unknown,
+                    format!(
+                        "{} took the change and answered something this client cannot read, so \
+                         whether it was saved is unknown.\nCheck before running it again.",
+                        client.target()
+                    ),
+                )
+            });
+    }
+    Err(client
+        .server_error(&reply)
+        .unwrap_or_else(|| client.refusal(&reply)))
+}
+
+/// Save `planned` in the file while no dux runs, under the running dux's rules.
+///
+/// # Errors
+///
+/// Fails when those rules refuse the change, or the file cannot be read or written.
+pub fn write(stopped: &StoppedDux<'_>, planned: &Planned) -> Result<String, CliError> {
+    let (message, written) = resources::save_providers_in_file(
+        stopped,
+        &planned.entries,
+        planned.default_provider.clone(),
+    )
+    .map_err(|error| CliError::new(Exit::Failed, format!("{error:#}")))?;
+    if !written {
+        return Ok(format!("{message}\n"));
+    }
+    Ok(format!(
+        "{message}\nSaved in {}. dux is not running, so it applies the next time dux starts.\n",
+        stopped.paths().config_path.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::stated::{FAILURE_HEADER, Failure};
+    use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
+
+    const SETTINGS: &str = r#"{"command":"x","args":[],"resume_args":[],
+        "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":null,
+        "web_dragdrop_paste":"bare"}"#;
+
+    /// The set a running dux lists: claude, and `mine`, the default for new agents,
+    /// which a project, a running agent and a tab on another agent use.
+    fn listed() -> String {
+        format!(
+            r#"{{"default_provider":"mine","version":"v1","providers":[
+            {{"name":"claude","built_in":true,"settings":{SETTINGS},"shipped":{SETTINGS},
+              "usage":{{"is_default":false,"projects":[],"agents":[],"tabs":[]}}}},
+            {{"name":"mine","built_in":false,"settings":{SETTINGS},"shipped":null,
+              "usage":{{"is_default":true,"projects":[{{"id":"p1","name":"web"}}],
+                "agents":[{{"id":"a1","name":"feat","running":true}}],
+                "tabs":[{{"id":"t1","session_id":"a2","agent_name":"fix","running":false}}]}}}}
+            ]}}"#
+        )
+    }
+
+    /// A running dux on this machine that lists [`listed`] and answers a save with `saved`.
+    fn running(
+        dir: &std::path::Path,
+        saved: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> (FakeDux, crate::lockfile::SingleInstanceLock, Client) {
+        let socket = dir.join("dux.sock");
+        let list = listed();
+        let fake = FakeDux::unix(&socket, move |seen| {
+            match (seen.method.as_str(), seen.path.as_str()) {
+                ("GET", "/api/v1/build") => {
+                    Reply::json(200, r#"{"version":"v1","process":"p","api":1}"#)
+                }
+                ("GET", PROVIDERS_PATH) => Reply::json(200, &list),
+                ("PUT", _) => saved(seen),
+                _ => Reply::json(404, "{}"),
+            }
+        });
+        let lock_path = dir.join("dux.lock");
+        let lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client =
+            crate::client::connect::connect(&crate::client::connect::Target::Local, &lock_path)
+                .unwrap();
+        (fake, lock, client)
+    }
+
+    fn planned(client: &Client, change: &Change) -> Result<Planned, CliError> {
+        let place = Place::Dux(client);
+        plan(&read(place)?, change, place)
+    }
+
+    fn saves(fake: &FakeDux) -> Vec<Seen> {
+        fake.seen()
+            .into_iter()
+            .filter(|seen| seen.method == "PUT")
+            .collect()
+    }
+
+    #[test]
+    fn a_removal_names_every_use_and_saves_the_rest_with_the_version_read() {
+        let dir = private_dir();
+        let (fake, _lock, client) = running(dir.path(), |_| {
+            Reply::json(200, r#"{"version":"v2","message":"Removed mine and moved it all."}"#)
+        });
+        let removal = Change::Remove {
+            name: "mine".into(),
+            new_default: Some("claude".into()),
+        };
+        let planned = planned(&client, &removal).unwrap();
+        assert_eq!(
+            planned.question,
+            "Remove provider mine, making claude the default for new agents, and move project \
+             web, agent feat (running) and a tab on agent fix to claude; running ones keep mine \
+             until they restart"
+        );
+        assert_eq!(
+            send(&client, &planned, IfAttached::Refuse).unwrap(),
+            "Removed mine and moved it all.\n"
+        );
+        let saved = saves(&fake);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].path, PROVIDERS_PATH);
+        let body: serde_json::Value = serde_json::from_str(&saved[0].body).unwrap();
+        assert_eq!(body["version"], "v1");
+        assert_eq!(body["default_provider"], "claude");
+        let names: Vec<&str> = body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["claude"]);
+    }
+
+    #[test]
+    fn a_rename_moves_its_uses_and_says_so() {
+        let dir = private_dir();
+        let (fake, _lock, client) = running(dir.path(), |_| {
+            Reply::json(200, r#"{"message":"Renamed mine to yours."}"#)
+        });
+        let rename = Change::Rename {
+            from: "mine".into(),
+            to: "yours".into(),
+        };
+        let planned = planned(&client, &rename).unwrap();
+        assert_eq!(
+            planned.question,
+            "Rename provider mine to yours, moving the default for new agents, project web, \
+             agent feat (running) and a tab on agent fix to yours with it"
+        );
+        send(&client, &planned, IfAttached::GoAhead).unwrap();
+        let saved = saves(&fake);
+        assert_eq!(saved[0].path, "/api/v1/providers?force_connected=true");
+        let body: serde_json::Value = serde_json::from_str(&saved[0].body).unwrap();
+        assert_eq!(body["providers"][1]["name"], "yours");
+        assert_eq!(body["providers"][1]["renamed_from"], "mine");
+        assert_eq!(body["default_provider"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_change_the_set_cannot_take_is_refused_before_anything_is_saved() {
+        let dir = private_dir();
+        let (fake, _lock, client) = running(dir.path(), |_| Reply::json(200, "{}"));
+        for (change, exit, said) in [
+            (
+                Change::Remove {
+                    name: "mine".into(),
+                    new_default: None,
+                },
+                Exit::Usage,
+                "--default",
+            ),
+            (
+                Change::Edit {
+                    name: "nope".into(),
+                    settings: Settings::default(),
+                    restore_shipped: false,
+                },
+                Exit::Failed,
+                "No provider is named nope",
+            ),
+            (
+                Change::Add {
+                    name: "mine".into(),
+                    settings: Settings::default(),
+                },
+                Exit::Failed,
+                "already exists",
+            ),
+            (
+                Change::Rename {
+                    from: "mine".into(),
+                    to: "claude".into(),
+                },
+                Exit::Failed,
+                "already exists",
+            ),
+            (
+                Change::Edit {
+                    name: "mine".into(),
+                    settings: Settings::default(),
+                    restore_shipped: true,
+                },
+                Exit::Failed,
+                "no shipped values",
+            ),
+        ] {
+            let refused = planned(&client, &change).unwrap_err();
+            assert_eq!(refused.exit, exit, "{change:?}");
+            assert!(refused.message.contains(said), "{}", refused.message);
+        }
+        assert!(saves(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_save_says_the_dux_s_refusal_or_that_its_outcome_is_unknown() {
+        let changed = r#"{"error":"changed","message":"The provider list changed after this dialog read it, so nothing was saved. Reload to see the change, then make your edit again."}"#;
+        for (reply, exit, said) in [
+            (
+                Reply::json(409, changed),
+                Exit::Refused,
+                "The provider list changed",
+            ),
+            (
+                Reply::with_headers(423, &[], "Another device is driving agent feat."),
+                Exit::Refused,
+                "Another device is driving agent feat.\nThe command line cannot take over.",
+            ),
+            (
+                Reply::with_headers(400, &[], "Provider \"mine\" has no command."),
+                Exit::Failed,
+                "Provider \"mine\" has no command.",
+            ),
+            (
+                Reply::with_headers(
+                    400,
+                    &[(FAILURE_HEADER, Failure::NoAnswer.token().to_string())],
+                    "engine reply dropped",
+                ),
+                Exit::Unknown,
+                "may or may not have been",
+            ),
+            (
+                Reply::with_headers(500, &[], "Could not save provider settings."),
+                Exit::Unknown,
+                "whether the change was made is unknown",
+            ),
+            (
+                Reply::json(200, "not json"),
+                Exit::Unknown,
+                "whether it was saved is unknown",
+            ),
+        ] {
+            let dir = private_dir();
+            let reply = std::sync::Mutex::new(Some(reply));
+            let (_fake, _lock, client) = running(dir.path(), move |_| {
+                reply.lock().unwrap().take().expect("one save")
+            });
+            let planned = planned(
+                &client,
+                &Change::SetDefault {
+                    name: "claude".into(),
+                },
+            )
+            .unwrap();
+            let refused = send(&client, &planned, IfAttached::Refuse).unwrap_err();
+            assert_eq!(refused.exit, exit, "{}", refused.message);
+            assert!(refused.message.contains(said), "{}", refused.message);
+        }
+    }
+}

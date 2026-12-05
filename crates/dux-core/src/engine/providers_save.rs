@@ -528,6 +528,89 @@ fn build_provider_save_plan(
     })
 }
 
+/// Whether `plan` would leave `config` as it is: nothing to write.
+fn plan_changes_nothing(config: &Config, plan: &ProviderSavePlan) -> bool {
+    let same_order = plan
+        .candidate
+        .providers
+        .commands
+        .keys()
+        .eq(config.providers.commands.keys());
+    plan.candidate == *config
+        && same_order
+        && plan.deleted.is_empty()
+        && plan.renames.is_empty()
+        && config.missing_default_provider.as_deref().is_none()
+}
+
+/// A whole-set save of the providers in `config.toml` while no dux runs.
+pub(crate) struct FileProviderSave {
+    /// The config to write, or `None` when the save changes nothing.
+    pub(crate) candidate: Option<Config>,
+    /// Each renamed provider, old name to new.
+    pub(crate) renames: Vec<(String, String)>,
+    /// What the save did, as a running dux says it.
+    pub(crate) message: StatusText,
+}
+
+/// The save a running dux makes of `entries`, under the same rules and refusals, for a
+/// `config` read from the file: only its projects are moved, as no agent or tab is known.
+pub(crate) fn plan_file_provider_save(
+    config: &Config,
+    entries: &[WireProviderEntry],
+    default_provider: Option<String>,
+) -> anyhow::Result<FileProviderSave> {
+    let plan = build_provider_save_plan(config, entries, default_provider)?;
+    if plan_changes_nothing(config, &plan) {
+        return Ok(FileProviderSave {
+            candidate: None,
+            renames: Vec::new(),
+            message: "Provider settings unchanged.".into(),
+        });
+    }
+    let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+    let summary = DeleteMoveSummary {
+        moved_default: deleted_set.contains(plan.current_default.as_str()),
+        moved_projects: config
+            .projects
+            .iter()
+            .filter(|project| {
+                project
+                    .default_provider
+                    .as_deref()
+                    .is_some_and(|provider| deleted_set.contains(provider))
+            })
+            .map(|project| {
+                project.name.clone().unwrap_or_else(|| {
+                    std::path::Path::new(&project.path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("project")
+                        .to_string()
+                })
+            })
+            .collect(),
+        moved_agents: Vec::new(),
+        moved_tabs: 0,
+        running_moved: 0,
+    };
+    let message = match (!plan.renames.is_empty(), !plan.deleted.is_empty()) {
+        (true, true) => crate::status_text![
+            rename_status_message(&plan.renames),
+            " ",
+            delete_status_message(&plan.deleted, &plan.next_default, &summary)
+        ],
+        (true, false) => rename_status_message(&plan.renames),
+        (false, true) => delete_status_message(&plan.deleted, &plan.next_default, &summary),
+        (false, false) => "Saved provider settings.".into(),
+    };
+    Ok(FileProviderSave {
+        candidate: Some(plan.candidate),
+        renames: plan.renames,
+        message,
+    })
+}
+
 /// Whether an in-flight key marks work on an agent, a tab or a project. No
 /// wildcard, so a new key does not compile until it is answered here.
 fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
@@ -648,18 +731,7 @@ impl Engine {
 
         let plan = build_provider_save_plan(&self.config, entries, default_provider)?;
         self.ensure_no_in_flight_provider_conflict(&plan)?;
-        let same_order = plan.candidate.providers.commands.keys().eq(self
-            .config
-            .providers
-            .commands
-            .keys());
-        let repairing_default = self.config.missing_default_provider.as_deref().is_some();
-        if plan.candidate == self.config
-            && same_order
-            && plan.deleted.is_empty()
-            && plan.renames.is_empty()
-            && !repairing_default
-        {
+        if plan_changes_nothing(&self.config, &plan) {
             return Ok(WireStatus::new("info", "Provider settings unchanged."));
         }
 

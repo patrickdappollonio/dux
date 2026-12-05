@@ -1257,7 +1257,7 @@ impl Planned {
 }
 
 /// `path` with `force_connected=true` appended when `if_attached` says to go ahead.
-fn with_force(mut path: String, if_attached: IfAttached) -> String {
+pub(crate) fn with_force(mut path: String, if_attached: IfAttached) -> String {
     if if_attached == IfAttached::GoAhead {
         let separator = if path.contains('?') { '&' } else { '?' };
         path.push(separator);

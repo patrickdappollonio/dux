@@ -224,7 +224,7 @@ pub struct BootstrapView {
 }
 
 /// Normalized settings of one configured provider for `GET /api/v1/providers`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderSettingsView {
     /// Program dux runs for this provider.
     pub command: String,
@@ -261,7 +261,7 @@ impl ProviderSettingsView {
 }
 
 /// One project whose explicit default provider names a provider.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderProjectUseView {
     /// Project id.
     pub id: String,
@@ -270,7 +270,7 @@ pub struct ProviderProjectUseView {
 }
 
 /// One agent whose configured provider (its first tab) names a provider.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderAgentUseView {
     /// Session id.
     pub id: String,
@@ -281,7 +281,7 @@ pub struct ProviderAgentUseView {
 }
 
 /// One extra tab whose configured provider names a provider.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderTabUseView {
     /// Tab id.
     pub id: String,
@@ -294,7 +294,7 @@ pub struct ProviderTabUseView {
 }
 
 /// Everything in the running dux that currently names a provider.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderUsageView {
     /// True when the effective global default provider names this provider.
     pub is_default: bool,
@@ -307,7 +307,7 @@ pub struct ProviderUsageView {
 }
 
 /// One configured provider as returned by `GET /api/v1/providers`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderEntryView {
     /// Provider name (the `<name>` in `[providers.<name>]`).
     pub name: String,
@@ -322,7 +322,7 @@ pub struct ProviderEntryView {
 }
 
 /// Complete providers snapshot returned by `GET /api/v1/providers`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProvidersView {
     /// Effective global default provider for new agents.
     pub default_provider: String,

@@ -234,6 +234,92 @@ pub fn providers(file: &ConfigFile) -> Vec<ProviderItem> {
         .collect()
 }
 
+/// The providers of a loaded file as a provider change reads them: the projects that use
+/// each are known, its agents and tabs are not, as dux keeps those in its session database.
+pub fn providers_view(file: &ConfigFile) -> crate::viewmodel::ProvidersView {
+    use crate::viewmodel::{
+        ProviderEntryView, ProviderProjectUseView, ProviderSettingsView, ProviderUsageView,
+    };
+    let config = &file.config;
+    let default_provider = config.default_provider().as_str().to_string();
+    let providers = config
+        .providers
+        .commands
+        .iter()
+        .map(|(name, settings)| {
+            let shipped = crate::config::shipped_provider_config(name)
+                .map(|stock| ProviderSettingsView::from_config(&stock));
+            let projects = config
+                .projects
+                .iter()
+                .filter(|project| project.default_provider.as_deref() == Some(name.as_str()))
+                .map(|project| ProviderProjectUseView {
+                    id: project.id.clone(),
+                    name: project.name.clone().unwrap_or_else(|| {
+                        Path::new(&project.path)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("project")
+                            .to_string()
+                    }),
+                })
+                .collect();
+            ProviderEntryView {
+                name: name.clone(),
+                built_in: shipped.is_some(),
+                settings: ProviderSettingsView::from_config(settings),
+                shipped,
+                usage: ProviderUsageView {
+                    is_default: default_provider == *name,
+                    projects,
+                    agents: Vec::new(),
+                    tabs: Vec::new(),
+                },
+            }
+        })
+        .collect();
+    crate::viewmodel::ProvidersView {
+        version: crate::wire::providers_version(config),
+        default_provider,
+        providers,
+    }
+}
+
+/// Save `entries` as the whole provider set in the file, under the rules and with the
+/// sentences of a running dux's save; `false` when there was nothing to write.
+pub(crate) fn save_providers_in_file(
+    stopped: &StoppedDux<'_>,
+    entries: &[crate::wire::WireProviderEntry],
+    default_provider: Option<String>,
+) -> anyhow::Result<(String, bool)> {
+    let path = &stopped.paths.config_path;
+    let file = read(path).map_err(anyhow::Error::msg)?;
+    let save = crate::engine::plan_file_provider_save(&file.config, entries, default_provider)?;
+    let Some(candidate) = save.candidate else {
+        return Ok((save.message.to_string(), false));
+    };
+    // Every setting counts as seen, so only what the save changes is written,
+    // as `dux macros add` writes only its macro, and no default is filled in.
+    let projects = &file.config.projects;
+    let seen = crate::config_write::union_seen(
+        Some(&crate::config_write::seen_of_read(&file.raw, projects)),
+        &crate::config_write::render_config_plain(&file.config),
+        projects,
+    );
+    let base = (!file.raw.is_empty()).then(|| crate::config_write::SaveBase {
+        config: &file.config,
+        seen: Some(&seen),
+    });
+    crate::config_write::save_config_three_way_renaming(
+        path,
+        base,
+        &candidate,
+        &save.renames,
+        crate::config_write::Durability::Fsync,
+    )?;
+    Ok((save.message.to_string(), true))
+}
+
 /// One keybinding as listed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyItem {

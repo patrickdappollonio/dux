@@ -120,6 +120,31 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "why a hidden pull request is hidden, as a server answers with it; it has no code of its own",
     ),
     (
+        "dux_core::viewmodel::ProvidersView",
+        Vetted::Data,
+        "the provider set a server lists, with each one's uses; it has no code of its own",
+    ),
+    (
+        "dux_core::viewmodel::ProviderEntryView",
+        Vetted::Data,
+        "one provider a server lists, with its uses; it has no code of its own",
+    ),
+    (
+        "dux_core::viewmodel::ProviderSettingsView",
+        Vetted::Type("crates/dux-core/src/viewmodel.rs", "ProviderSettingsView"),
+        "a provider's settings as listed, read from its config block",
+    ),
+    (
+        "dux_core::wire::WireProviderEntry",
+        Vetted::Data,
+        "one provider as a whole-set save sends it; it has no code of its own",
+    ),
+    (
+        "dux_core::wire::WireProviderSettings",
+        Vetted::Data,
+        "a provider's settings as a save sends them; it has no code of its own",
+    ),
+    (
         "dux_core::pr_reference::parse_typed_reference",
         Vetted::Function(
             "crates/dux-core/src/pr_reference.rs",

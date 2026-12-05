@@ -1055,6 +1055,166 @@ pub(crate) enum ProvidersSub {
         /// The provider's name, as `dux providers ls` lists it.
         name: String,
     },
+    /// Add a provider: a program dux runs for agents. Settings not given take
+    /// their defaults.
+    Add(AddProviderArgs),
+    /// Change one or more settings of a provider, built-in ones included;
+    /// settings not given stay as they are.
+    Edit(EditProviderArgs),
+    /// Rename a provider of your own. The default for new agents, and every
+    /// project, agent and tab that uses it, move to the new name with it.
+    Rename {
+        /// The provider's name now.
+        name: String,
+        /// Its new name: ASCII letters, digits, hyphens and underscores.
+        new_name: String,
+        #[command(flatten)]
+        guarded: GuardedConfirmFlags,
+    },
+    /// Remove a provider of your own. Every project, agent and tab that uses
+    /// it moves to the default provider for new agents; a running one keeps it
+    /// until it restarts.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// The provider's name, as `dux providers ls` lists it.
+        name: String,
+        /// The provider that becomes the default for new agents. Required when
+        /// the one removed is the default.
+        #[arg(long, value_name = "PROVIDER")]
+        default: Option<String>,
+        #[command(flatten)]
+        guarded: GuardedConfirmFlags,
+    },
+    /// Make a provider the default for new agents.
+    SetDefault {
+        /// The provider's name, as `dux providers ls` lists it.
+        name: String,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
+}
+
+/// The settings `dux providers add` and `dux providers edit` take.
+#[derive(Args, Debug)]
+pub(crate) struct ProviderSettingsArgs {
+    /// An argument every launch passes to the program; repeat it for each, in
+    /// order. Replaces the arguments the provider has.
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub args: Vec<String>,
+    /// Pass the program no arguments. Not with --arg.
+    #[arg(long, conflicts_with = "args")]
+    pub no_args: bool,
+    /// An argument added when dux resumes an earlier conversation; repeat it
+    /// for each, in order. Replaces the resume arguments the provider has.
+    #[arg(long = "resume-arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub resume_args: Vec<String>,
+    /// Resume with no added arguments, for a program that cannot resume a
+    /// conversation. Not with --resume-arg.
+    #[arg(long, conflicts_with = "resume_args")]
+    pub no_resume_args: bool,
+    /// How long, in milliseconds, a resumed launch may show nothing before dux
+    /// stops it and starts a fresh conversation; 0 waits as long as it takes.
+    #[arg(long, value_name = "MS")]
+    pub resume_wait_timeout: Option<u64>,
+    /// The hint dux shows when the program is not found, such as how to
+    /// install it.
+    #[arg(long, value_name = "TEXT")]
+    pub install_hint: Option<String>,
+    /// Show no install hint. Not with --install-hint.
+    #[arg(long, conflicts_with = "install_hint")]
+    pub no_install_hint: bool,
+    /// Whether scrolling in the agent pane goes to the program: auto when the
+    /// program asks for the mouse or owns the whole screen, always, or never.
+    #[arg(long, value_name = "WHEN", value_parser = ["auto", "always", "never"])]
+    pub forward_scroll: Option<String>,
+    /// How the web UI writes the path of a file dropped or pasted into the
+    /// program's prompt: bare, single_quoted, double_quoted or
+    /// backslash_escaped.
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_parser = ["bare", "single_quoted", "double_quoted", "backslash_escaped"]
+    )]
+    pub file_drop_paste: Option<String>,
+}
+
+impl ProviderSettingsArgs {
+    /// The settings given, with `command` as the program to run.
+    pub(crate) fn settings(
+        &self,
+        command: Option<String>,
+    ) -> dux_core::client::providers::Settings {
+        let list = |given: &[String], none: bool| {
+            (none || !given.is_empty()).then(|| given.to_vec())
+        };
+        dux_core::client::providers::Settings {
+            command,
+            args: list(&self.args, self.no_args),
+            resume_args: list(&self.resume_args, self.no_resume_args),
+            resume_wait_timeout_ms: self.resume_wait_timeout,
+            install_hint: if self.no_install_hint {
+                Some(None)
+            } else {
+                self.install_hint.clone().map(Some)
+            },
+            forward_scroll: self.forward_scroll.as_deref().map(|when| match when {
+                "always" => Some(true),
+                "never" => Some(false),
+                _ => None,
+            }),
+            file_drop_paste: self.file_drop_paste.clone(),
+        }
+    }
+}
+
+/// `dux providers add`.
+#[derive(Args, Debug)]
+pub(crate) struct AddProviderArgs {
+    /// The new provider's name: ASCII letters, digits, hyphens and underscores.
+    pub name: String,
+    /// The program dux runs for it, found on PATH or given as a path.
+    #[arg(long, value_name = "PROGRAM")]
+    pub command: String,
+    #[command(flatten)]
+    pub settings: ProviderSettingsArgs,
+    #[command(flatten)]
+    pub confirm: ConfirmFlags,
+}
+
+/// `dux providers edit`: at least one setting, or --restore-shipped.
+#[derive(Args, Debug)]
+#[command(group(
+    clap::ArgGroup::new("setting")
+        .args([
+            "command",
+            "restore_shipped",
+            "args",
+            "no_args",
+            "resume_args",
+            "no_resume_args",
+            "resume_wait_timeout",
+            "install_hint",
+            "no_install_hint",
+            "forward_scroll",
+            "file_drop_paste",
+        ])
+        .required(true)
+        .multiple(true)
+))]
+pub(crate) struct EditProviderArgs {
+    /// The provider's name, as `dux providers ls` lists it.
+    pub name: String,
+    /// The program dux runs for it, found on PATH or given as a path.
+    #[arg(long, value_name = "PROGRAM")]
+    pub command: Option<String>,
+    /// Put back every setting of a built-in provider as dux ships it; any
+    /// other setting given is then applied on top.
+    #[arg(long)]
+    pub restore_shipped: bool,
+    #[command(flatten)]
+    pub settings: ProviderSettingsArgs,
+    #[command(flatten)]
+    pub confirm: ConfirmFlags,
 }
 
 #[derive(Args, Debug)]
@@ -1705,6 +1865,83 @@ codes:
         }
         for args in REFUSED_CHANGES {
             assert!(parse(args).is_err(), "{args:?} should be refused");
+        }
+    }
+
+    fn provider_settings(args: &[&str]) -> dux_core::client::providers::Settings {
+        let mut all = vec!["providers"];
+        all.extend_from_slice(args);
+        let Some(Command::Providers(cmd)) = parse(&all).expect("parses").command else {
+            panic!("expected providers");
+        };
+        match cmd.command {
+            ProvidersSub::Add(add) => add.settings.settings(Some(add.command)),
+            ProvidersSub::Edit(edit) => edit.settings.settings(edit.command),
+            other => panic!("expected add or edit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn provider_settings_are_read_as_typed_and_an_edit_needs_one() {
+        use dux_core::client::providers::Settings;
+        assert_eq!(
+            provider_settings(&[
+                "add", "mine", "--command", "my-cli", "--arg", "--fast", "--arg", "-v",
+            ]),
+            Settings {
+                command: Some("my-cli".into()),
+                args: Some(vec!["--fast".into(), "-v".into()]),
+                ..Settings::default()
+            }
+        );
+        assert_eq!(
+            provider_settings(&[
+                "edit",
+                "mine",
+                "--no-args",
+                "--no-resume-args",
+                "--no-install-hint",
+                "--forward-scroll",
+                "auto",
+                "--resume-wait-timeout",
+                "0",
+                "--file-drop-paste",
+                "double_quoted",
+            ]),
+            Settings {
+                command: None,
+                args: Some(Vec::new()),
+                resume_args: Some(Vec::new()),
+                resume_wait_timeout_ms: Some(0),
+                install_hint: Some(None),
+                forward_scroll: Some(None),
+                file_drop_paste: Some("double_quoted".into()),
+            }
+        );
+        assert_eq!(
+            provider_settings(&["edit", "mine", "--forward-scroll", "never"]).forward_scroll,
+            Some(Some(false))
+        );
+
+        for refused in [
+            &["providers", "edit", "mine"][..],
+            &["providers", "add", "mine"],
+            &["providers", "add", "mine", "--command", "x", "--arg", "a", "--no-args"],
+            &["providers", "edit", "mine", "--file-drop-paste", "quoted"],
+            &["providers", "edit", "mine", "--forward-scroll", "sometimes"],
+            &["providers", "rename", "mine"],
+            &["providers", "set-default"],
+        ] {
+            let error = parse(refused).expect_err("refused");
+            assert_eq!(error.exit_code(), 2, "{refused:?}");
+        }
+        for accepted in [
+            &["providers", "edit", "codex", "--restore-shipped", "--yes"][..],
+            &["providers", "rename", "mine", "yours", "--dangerously-ignore-connected"],
+            &["providers", "remove", "mine", "--default", "claude", "--yes"],
+            &["providers", "set-default", "claude", "--yes"],
+        ] {
+            assert!(parse(accepted).is_ok(), "{accepted:?}");
         }
     }
 
