@@ -60,13 +60,13 @@ import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivati
 import { SORT_MODIFIERS } from "@/lib/dragBounds"
 import {
   prActivity,
+  prHasKey,
   prIconClass,
   prKeyOf,
   prName,
   prOrigin,
   prRowAction,
   prStateLabel,
-  samePrKey,
   sessionPrs,
 } from "@/lib/pr"
 import { moveItem } from "@/lib/reorder"
@@ -680,11 +680,7 @@ function BranchesView({
   hidden: PrView[]
   branches: BranchesState
 }) {
-  const lookup = (list: PrView[], key: PrKeyView) =>
-    list.find((pr) => {
-      const own = prKeyOf(pr)
-      return own !== null && samePrKey(own, key)
-    })
+  const lookup = (list: PrView[], key: PrKeyView) => list.find((pr) => prHasKey(pr, key))
   const find = (key: PrKeyView) => lookup(prs, key)
   const hiddenWords = (key: PrKeyView) => {
     const pr = lookup(hidden, key)
