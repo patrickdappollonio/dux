@@ -1860,6 +1860,18 @@ mod tests {
 
     use super::*;
 
+    /// The paths of a config whose every file lives under `root`.
+    fn paths_under(root: &std::path::Path) -> DuxPaths {
+        DuxPaths {
+            root: root.to_path_buf(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        }
+    }
+
     /// A writer that refuses every write with its kind.
     struct Refusing(std::io::ErrorKind);
 
@@ -1914,14 +1926,7 @@ mod tests {
     #[test]
     fn config_diff_reports_no_agents_folder_for_a_fresh_install_or_an_unset_one() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-            worktrees_root: tmp.path().join("worktrees"),
-        };
+        let paths = paths_under(tmp.path());
         crate::config::ensure_config(&paths).expect("first start");
         let unset = fs::read_to_string(&paths.config_path)
             .unwrap()
@@ -1943,14 +1948,7 @@ mod tests {
     #[test]
     fn config_regenerate_and_restore_docs_have_nothing_to_do_on_a_fresh_install() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-            worktrees_root: tmp.path().join("worktrees"),
-        };
+        let paths = paths_under(tmp.path());
         crate::config::ensure_config(&paths).expect("first start");
         let held_back = dux_core::config_keys::HeldBack::Masked;
         let mut out = Vec::new();
@@ -1968,14 +1966,7 @@ mod tests {
     #[test]
     fn a_dangling_config_link_is_named_rather_than_read_as_no_file() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-            worktrees_root: tmp.path().join("worktrees"),
-        };
+        let paths = paths_under(tmp.path());
         std::os::unix::fs::symlink(tmp.path().join("gone.toml"), &paths.config_path).expect("link");
         let held_back = dux_core::config_keys::HeldBack::Masked;
         let outcomes = [
@@ -2015,14 +2006,7 @@ mod tests {
     #[test]
     fn a_reset_grace_falls_back_to_the_default_when_the_config_will_not_load() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let default_grace = dux_core::config::shutdown_grace(
             dux_core::config::Config::default().shutdown_timeout_seconds,
         );
@@ -2050,14 +2034,7 @@ mod tests {
     fn factory_reset_ends_a_recorded_dux_job_before_removing_its_worktree() {
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let worktree = paths.worktrees_root.join("proj").join("feat");
         fs::create_dir_all(&worktree).expect("worktree");
         let mut command = std::process::Command::new("sleep");
@@ -2142,14 +2119,7 @@ mod tests {
     fn a_factory_reset_stops_a_project_terminals_program_in_a_kept_repository() {
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let project_repo = paths.worktrees_root.join("vendor");
         fs::create_dir_all(&project_repo).expect("project dir");
         fs::write(project_repo.join("keep.txt"), "mine\n").expect("seed");
@@ -2216,14 +2186,7 @@ mod tests {
     fn a_factory_reset_stops_a_terminal_job_working_outside_the_worktrees() {
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).expect("repo");
         let worktree = paths.worktrees_root.join("proj").join("feat");
@@ -2289,14 +2252,7 @@ mod tests {
     fn factory_reset_never_removes_a_worktree_a_recorded_terminal_job_works_in() {
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).expect("repo");
         let worktree = paths.worktrees_root.join("proj").join("feat");
@@ -2380,14 +2336,7 @@ mod tests {
         }
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().join("dux"),
-            config_path: tmp.path().join("dux").join("config.toml"),
-            sessions_db_path: tmp.path().join("dux").join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("dux").join("worktrees"),
-            lock_path: tmp.path().join("dux").join("dux.lock"),
-            socket_path: tmp.path().join("dux").join("dux.sock"),
-        };
+        let paths = paths_under(&tmp.path().join("dux"));
         fs::create_dir_all(&paths.root).expect("root");
         let folder = tmp.path().join("my-notes");
         fs::create_dir_all(&folder).expect("folder");
@@ -2528,14 +2477,7 @@ mod tests {
     #[test]
     fn a_factory_reset_removes_the_folders_dux_created_and_keeps_chosen_ones() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let created =
             dux_core::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
                 .expect("created");
@@ -2593,14 +2535,7 @@ mod tests {
     #[test]
     fn a_factory_reset_keeps_a_created_folder_that_is_a_projects_repository() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let created =
             dux_core::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
                 .expect("created");
@@ -2716,14 +2651,7 @@ mod tests {
     #[test]
     fn a_factory_reset_finishes_deleting_a_folder_whose_agent_is_gone() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let created =
             dux_core::agent_folders::create_agent_folder(&tmp.path().join("agents"), "otter")
                 .expect("created");
@@ -2758,14 +2686,7 @@ mod tests {
     #[test]
     fn a_factory_reset_keeps_a_standalone_agents_folder_inside_the_managed_root() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         // A managed worktree dux made, and a standalone folder the user chose
         // that happens to live beside it under the same root.
         let managed = paths.worktrees_root.join("proj").join("feat");
@@ -2826,14 +2747,7 @@ mod tests {
     #[test]
     fn a_factory_reset_keeps_a_standalone_folder_inside_a_managed_worktree() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let managed_worktree = paths.worktrees_root.join("proj").join("feat");
         let occupied = managed_worktree.join("notes");
         fs::create_dir_all(&occupied).expect("occupied dir");
@@ -2907,14 +2821,7 @@ mod tests {
     #[test]
     fn a_factory_reset_keeps_a_projects_repository_inside_a_managed_worktree() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let managed_worktree = paths.worktrees_root.join("proj").join("feat");
         let project_repo = managed_worktree.join("vendor");
         fs::create_dir_all(&project_repo).expect("project dir");
@@ -3821,14 +3728,7 @@ mod tests {
 
     #[test]
     fn config_path_subcommand() {
-        let paths = DuxPaths {
-            root: PathBuf::from("/tmp/test"),
-            config_path: PathBuf::from("/tmp/test/config.toml"),
-            sessions_db_path: PathBuf::from("/tmp/test/sessions.sqlite3"),
-            worktrees_root: PathBuf::from("/tmp/test/worktrees"),
-            lock_path: PathBuf::from("/tmp/test/dux.lock"),
-            socket_path: PathBuf::from("/tmp/test/dux.sock"),
-        };
+        let paths = paths_under(std::path::Path::new("/tmp/test"));
         let result = run(&["path".to_string()], &paths);
         assert!(result.is_ok());
     }
@@ -4082,14 +3982,7 @@ mod tests {
             let tempdir = TempDir::new().expect("tempdir");
             let root = tempdir.path().join("dux");
             fs::create_dir_all(&root).expect("root");
-            let paths = DuxPaths {
-                config_path: root.join("config.toml"),
-                sessions_db_path: root.join("sessions.sqlite3"),
-                worktrees_root: root.join("worktrees"),
-                lock_path: root.join("dux.lock"),
-                socket_path: root.join("dux.sock"),
-                root,
-            };
+            let paths = paths_under(&root);
             Self {
                 _tempdir: tempdir,
                 paths,
@@ -4807,14 +4700,7 @@ mod tests {
     fn a_factory_reset_stops_a_job_in_the_target_of_a_link_it_only_unlinks() {
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let elsewhere = tmp.path().join("elsewhere");
         fs::create_dir_all(&elsewhere).expect("elsewhere");
         fs::write(elsewhere.join("keep.txt"), "mine\n").expect("seed");
@@ -4870,14 +4756,7 @@ mod tests {
     fn a_factory_reset_stops_a_job_in_a_kept_repository_whose_session_started_in_a_worktree() {
         use std::os::unix::process::CommandExt;
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = paths_under(tmp.path());
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).expect("repo");
         let worktree = paths.worktrees_root.join("proj").join("feat");
