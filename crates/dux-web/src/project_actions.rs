@@ -1519,7 +1519,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK, "{body}");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "PATCH {body} answered: {}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     /// Wait until the project's three scalar settings read `expected`, as the
