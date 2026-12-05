@@ -171,6 +171,16 @@ pub enum WireCommand {
         /// Every project environment variable, by name.
         env: BTreeMap<String, String>,
     },
+    /// Set or remove one of a project's environment variables, merged into the
+    /// saved ones by the save itself so a concurrent change of another survives.
+    ChangeProjectEnvVar {
+        /// The project the variable belongs to.
+        project_id: String,
+        /// The variable's name.
+        name: String,
+        /// Its new value, or `None` to remove it.
+        value: Option<String>,
+    },
     /// Re-read `config.toml` from disk and apply it. An empty struct variant, not a unit one,
     /// so it deserializes from both the bare command and one carrying an `args` object.
     ReloadConfig {},
@@ -2263,7 +2273,8 @@ impl Engine {
             WireCommand::UpdateProjectProvider { .. }
             | WireCommand::UpdateProjectAutoReopen { .. }
             | WireCommand::UpdateProjectStartupCommand { .. }
-            | WireCommand::UpdateProjectEnv { .. } => {
+            | WireCommand::UpdateProjectEnv { .. }
+            | WireCommand::ChangeProjectEnvVar { .. } => {
                 anyhow::bail!(
                     "a project setting is not saved through apply_wire, which would answer \
                      before the write: use Engine::dispatch_project_setting and wait for the \
@@ -5027,6 +5038,7 @@ impl Engine {
                 | WireCommand::UpdateProjectAutoReopen { .. }
                 | WireCommand::UpdateProjectStartupCommand { .. }
                 | WireCommand::UpdateProjectEnv { .. }
+                | WireCommand::ChangeProjectEnvVar { .. }
         ) {
             anyhow::bail!("only a project setting is saved this way");
         }
@@ -5113,6 +5125,24 @@ impl Engine {
                         project_id,
                         project_name,
                         env,
+                    }),
+                    status_op_id: None,
+                }
+            }
+            WireCommand::ChangeProjectEnvVar {
+                project_id,
+                name,
+                value,
+            } => {
+                // An agent's launch refuses what this refuses, so it is never saved.
+                crate::config::check_global_env_var(&name, value.as_deref().unwrap_or_default())?;
+                let project_name = self.project_name(&project_id)?;
+                Command::PersistProject {
+                    action: Box::new(ProjectPersistenceAction::ChangeEnvVar {
+                        project_id,
+                        project_name,
+                        name,
+                        value,
                     }),
                     status_op_id: None,
                 }
@@ -5515,6 +5545,7 @@ impl Engine {
             | WireCommand::UpdateProjectAutoReopen { .. }
             | WireCommand::UpdateProjectStartupCommand { .. }
             | WireCommand::UpdateProjectEnv { .. }
+            | WireCommand::ChangeProjectEnvVar { .. }
             | WireCommand::AddProject { .. }
             | WireCommand::RemoveProject { .. }
             | WireCommand::DeleteProject { .. }

@@ -31,6 +31,9 @@ use crate::pr_reference::TypedReference;
 use crate::prose::Prose;
 use crate::status_text::ReviewCopyOutlook;
 
+mod project_env;
+pub use project_env::{ProjectVariable, project_env_ls, project_env_rm, project_env_variable};
+
 #[derive(Clone, Debug, Deserialize)]
 struct Project {
     id: String,

@@ -16,7 +16,7 @@ use crate::commands::{
     AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
     GuardedChangeFlags, GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub,
     ProjectStartupSub, ProjectsSub, ProvidersSub, PrsSub, ReloadCmd, RemoteSource, RemoteSub,
-    ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
+    ProjectEnvSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -819,6 +819,7 @@ pub(crate) fn projects(
         } => read_on_dux(selection, |client| {
             workspace::worktrees_ls(client, &project, shape(&list))
         }),
+        ProjectsSub::Env { command } => project_env(command, selection),
         ProjectsSub::Startup {
             command: ProjectStartupSub::Logs { project, pick },
         } => read_on_dux(selection, |client| {
@@ -830,6 +831,54 @@ pub(crate) fn projects(
             change,
         } => change_on_dux(selection, err, &change, |client, _| {
             workspace::projects_move(client, &project, to)
+        }),
+    }
+}
+
+/// `dux projects env`.
+fn project_env(command: ProjectEnvSub, selection: &Selection) -> Result<String, CliError> {
+    match command {
+        ProjectEnvSub::Ls {
+            project,
+            show,
+            list,
+        } => read_on_dux(selection, |client| {
+            let values = if show {
+                dux_core::config_keys::HeldBack::Shown
+            } else {
+                dux_core::config_keys::HeldBack::Masked
+            };
+            workspace::project_env_ls(client, &project, values, shape(&list))
+        }),
+        ProjectEnvSub::Set {
+            project,
+            name,
+            stdin,
+            confirm,
+        } => {
+            let (_, client) = running(selection)?;
+            let variable = workspace::project_env_variable(&client, &project, &name)?;
+            let (input, answer_stdin) = if stdin {
+                (SecretInput::Stdin, Stdin::CarriesValue)
+            } else {
+                (SecretInput::Prompt, Stdin::Free)
+            };
+            ask(
+                &variable.set_question(),
+                client.target(),
+                confirm.yes.consent(),
+                answer_stdin,
+            )?;
+            let value = dux_tui::read_env_value(input, &name)
+                .map_err(|error| CliError::new(Exit::Failed, format!("{error:#}")))?;
+            workspace::perform_answered(&client, &variable.set(value.expose())?)
+        }
+        ProjectEnvSub::Rm {
+            project,
+            name,
+            confirm,
+        } => answer_on_dux(selection, confirm.yes.consent(), |client| {
+            workspace::project_env_rm(client, &project, &name)
         }),
     }
 }

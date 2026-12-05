@@ -2200,7 +2200,8 @@ fn project_persistence_failure_message(action: ProjectPersistenceAction, error: 
         ProjectPersistenceAction::UpdateStartupCommand { project_name, .. } => {
             format!("Could not save the startup command for project \"{project_name}\": {error}")
         }
-        ProjectPersistenceAction::UpdateEnv { project_name, .. } => {
+        ProjectPersistenceAction::UpdateEnv { project_name, .. }
+        | ProjectPersistenceAction::ChangeEnvVar { project_name, .. } => {
             format!("Could not save environment variables for project \"{project_name}\": {error}")
         }
     }

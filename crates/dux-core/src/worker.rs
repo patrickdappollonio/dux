@@ -1279,6 +1279,18 @@ pub enum ProjectPersistenceAction {
         /// global ones.
         env: BTreeMap<String, String>,
     },
+    /// Set or remove one of a project's environment variables, leaving the
+    /// others as the save finds them.
+    ChangeEnvVar {
+        /// The project changed.
+        project_id: String,
+        /// Its display name.
+        project_name: String,
+        /// The variable's name.
+        name: String,
+        /// Its new value, or `None` to remove it.
+        value: Option<String>,
+    },
 }
 
 #[cfg(test)]

@@ -221,6 +221,7 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::UpdateProjectAutoReopen { .. }
         | WireCommand::UpdateProjectStartupCommand { .. }
         | WireCommand::UpdateProjectEnv { .. }
+        | WireCommand::ChangeProjectEnvVar { .. }
         | WireCommand::AddProject { .. }
         | WireCommand::AddProjectCheckoutDefault { .. }
         | WireCommand::AddProjectCreateInitialCommit { .. }

@@ -676,6 +676,12 @@ pub(crate) enum ProjectsSub {
         #[command(subcommand)]
         command: WorktreesSub,
     },
+    /// The environment variables a project's agents and terminals start
+    /// with, on top of the global ones.
+    Env {
+        #[command(subcommand)]
+        command: ProjectEnvSub,
+    },
     /// The startup command a project runs in each new worktree.
     Startup {
         #[command(subcommand)]
@@ -690,6 +696,48 @@ pub(crate) enum ProjectsSub {
         to: dux_core::client::workspace::MoveTo,
         #[command(flatten)]
         change: ChangeFlags,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum ProjectEnvSub {
+    /// List a project's variable names; values are printed only with --show.
+    #[command(visible_alias = "list")]
+    Ls {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// Print the values too, which may be secrets.
+        #[arg(long)]
+        show: bool,
+        #[command(flatten)]
+        list: ListFlags,
+    },
+    /// Set one variable of a project, leaving its others as they are; the value
+    /// is asked for without echo, or read from stdin, never taken as an
+    /// argument. A name or value no agent could start with is refused before
+    /// anything is saved. Agents and terminals already running keep what they
+    /// started with.
+    Set {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The variable's name, for example `DATABASE_URL`.
+        name: String,
+        /// Read the value from standard input.
+        #[arg(long)]
+        stdin: bool,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
+    /// Remove one variable of a project, leaving its others as they are. Asks
+    /// first, naming the project and the variable.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The variable's name, as `dux projects env ls` lists it.
+        name: String,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
     },
 }
 
@@ -1934,6 +1982,11 @@ these exit codes:
             "5",
         ],
         &["terminals", "move", "t", "bottom", "--no-wait"],
+        &["projects", "env", "ls", "app", "--show", "--format", "json"],
+        &["projects", "env", "list", "app"],
+        &["projects", "env", "set", "app", "T", "--stdin", "--yes"],
+        &["projects", "env", "rm", "app", "T", "--yes"],
+        &["projects", "env", "remove", "app", "T"],
     ];
 
     const REFUSED_CHANGES: &[&[&str]] = &[
@@ -2066,6 +2119,10 @@ these exit codes:
         &["agents", "sort", "sideways"],
         &["agents", "tabs", "move", "a", "t", "sideways"],
         &["terminals", "move", "t", "sideways"],
+        &["projects", "env", "set", "app", "T", "the-value"],
+        &["projects", "env", "set", "app"],
+        &["projects", "env", "rm", "app"],
+        &["projects", "env", "set", "app", "T", "--no-wait"],
     ];
 
     #[test]

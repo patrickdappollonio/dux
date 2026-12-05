@@ -185,6 +185,7 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
 
     let (project, agent) = a_project_and_an_agent_in_it(&root, &repo);
     project_settings_through_the_command_line(&root);
+    project_environment_through_the_command_line(&root, port);
     agent_settings_and_rename_through_the_command_line(&root);
     repairs_through_the_command_line(&root, port, &repo, &agent);
     the_agents_tabs(&root, port, &agent);
@@ -403,6 +404,63 @@ fn project_settings_through_the_command_line(root: &Path) {
     assert!(shown.contains("auto_reopen: off"), "{shown}");
     assert!(shown.contains("startup_command: (none)"), "{shown}");
     assert!(shown.contains("startup_command_set: false"), "{shown}");
+}
+
+/// A project's variables are set and removed one at a time, leaving the
+/// others; a value is printed only with --show, and one no agent could start
+/// with is refused without being repeated.
+fn project_environment_through_the_command_line(root: &Path, port: u16) {
+    for (name, value) in [("API_TOKEN", "s3cret-token\n"), ("PORT", "8080")] {
+        let run = ok(dux(
+            root,
+            &["projects", "env", "set", "hello", name, "--stdin", "--yes"],
+            value,
+        ));
+        assert_eq!(
+            run.stdout(),
+            format!(
+                "Set {name} in project hello's environment (the value is not shown). Agents and \
+                 terminals of the project started from now on get it; running ones keep what \
+                 they started with.\n"
+            )
+        );
+    }
+    let names = ok(dux(root, &["projects", "env", "ls", "hello"], "")).stdout();
+    assert_eq!(names, "NAME\nAPI_TOKEN\nPORT\n");
+    let shown = ok(dux(root, &["projects", "env", "ls", "hello", "--show"], "")).stdout();
+    assert!(shown.contains("s3cret-token"), "{shown}");
+
+    let refused = dux(
+        root,
+        &["projects", "env", "set", "hello", "PORT", "--stdin", "--yes"],
+        "leak-${unclosed",
+    );
+    assert_eq!(refused.code(), 1, "{}", refused.stderr());
+    assert!(!refused.stderr().contains("leak"), "{}", refused.stderr());
+    assert!(refused.stderr().contains("was not saved"), "{}", refused.stderr());
+
+    let asked = dux(root, &["projects", "env", "rm", "hello", "API_TOKEN"], "");
+    assert_eq!(asked.code(), 3, "{}", asked.stderr());
+    assert!(
+        asked
+            .stderr()
+            .starts_with("Remove API_TOKEN from project hello's environment on this machine's dux?"),
+        "{}",
+        asked.stderr()
+    );
+    ok(dux(
+        root,
+        &["projects", "env", "rm", "hello", "API_TOKEN", "--yes"],
+        "",
+    ));
+    let projects = get(port, "/api/v1/projects");
+    assert_eq!(projects[0]["env"], serde_json::json!({ "PORT": "8080" }));
+    let gone = dux(
+        root,
+        &["projects", "env", "rm", "hello", "API_TOKEN", "--yes"],
+        "",
+    );
+    assert_eq!(gone.code(), 1, "{}", gone.stderr());
 }
 
 /// An agent's provider and auto-reopen, a tab's provider, and a rename with

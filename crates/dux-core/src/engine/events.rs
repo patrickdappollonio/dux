@@ -2423,6 +2423,31 @@ impl Engine {
                     env_count,
                 }
             }
+            ProjectPersistenceAction::ChangeEnvVar {
+                project_id,
+                project_name,
+                name,
+                value,
+            } => {
+                // Completions arrive in the order the saves ran, so applying each
+                // change to the variables in memory keeps them what was saved.
+                let project = self.projects.iter_mut().find(|p| p.id == *project_id);
+                let env_count = project.map_or(0, |project| {
+                    match value {
+                        Some(value) => {
+                            project.env.insert(name.clone(), value.clone());
+                        }
+                        None => {
+                            project.env.remove(name);
+                        }
+                    }
+                    project.env.len()
+                });
+                ProjectPersistenceView::EnvUpdated {
+                    project_name: project_name.clone(),
+                    env_count,
+                }
+            }
         }
     }
 

@@ -2037,6 +2037,14 @@ fn write_project_action(
         } => {
             store.update_project_env(project_id, env)?;
         }
+        ProjectPersistenceAction::ChangeEnvVar {
+            project_id,
+            name,
+            value,
+            ..
+        } => {
+            store.change_project_env_var(project_id, name, value.as_deref())?;
+        }
     }
     Ok(())
 }

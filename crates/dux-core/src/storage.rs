@@ -2678,6 +2678,46 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Set (`Some`) or remove (`None`) one of a project's variables, reading
+    /// and writing the saved set in one transaction.
+    pub(crate) fn change_project_env_var(
+        &self,
+        project_id: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(saved) = tx
+            .query_row(
+                "select env from projects where id = ?1",
+                params![project_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let mut env = deserialize_project_env(&saved);
+        match value {
+            Some(value) => {
+                env.insert(name.to_string(), value.to_string());
+            }
+            None => {
+                env.remove(name);
+            }
+        }
+        tx.execute(
+            "update projects set env = ?2, updated_at = ?3 where id = ?1",
+            params![
+                project_id,
+                serialize_project_env(&env),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn delete_project(&self, id: &str) -> Result<()> {
         self.conn
             .execute("delete from projects where id = ?1", params![id])?;
