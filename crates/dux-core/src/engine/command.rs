@@ -729,7 +729,14 @@ impl Engine {
                 session_id,
                 branch_name,
                 new_enabled,
-            } => self.apply_toggle_agent_auto_reopen(&session_id, &branch_name, new_enabled),
+            } => {
+                let reopen = if new_enabled {
+                    crate::model::AutoReopen::Enabled
+                } else {
+                    crate::model::AutoReopen::Disabled
+                };
+                self.apply_toggle_agent_auto_reopen(&session_id, &branch_name, reopen)
+            }
 
             Command::DeleteTerminal { terminal_id } => Ok(self.apply_delete_terminal(terminal_id)),
 
@@ -796,8 +803,9 @@ impl Engine {
         &mut self,
         session_id: &str,
         branch_name: &str,
-        enabled: bool,
+        reopen: crate::model::AutoReopen,
     ) -> anyhow::Result<EventReaction> {
+        let enabled = reopen == crate::model::AutoReopen::Enabled;
         if let Some(current) = self.sessions.iter_mut().find(|c| c.id == session_id) {
             // Persist first so a DB failure leaves in-memory state
             // untouched and the UI keeps showing the still-true value.
@@ -807,11 +815,6 @@ impl Engine {
             self.session_store.upsert_session(&candidate)?;
             *current = candidate;
         } else {
-            let reopen = if enabled {
-                crate::model::AutoReopen::Enabled
-            } else {
-                crate::model::AutoReopen::Disabled
-            };
             self.session_store
                 .set_auto_reopen_enabled(session_id, reopen)?;
         }

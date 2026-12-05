@@ -66,7 +66,12 @@ impl LogLevel {
 
     /// The byte the logger stores the level as, which is its discriminant.
     pub(crate) const fn as_u8(self) -> u8 {
-        self as u8
+        match self {
+            Self::Error => 0,
+            Self::Warn => 1,
+            Self::Info => 2,
+            Self::Debug => 3,
+        }
     }
 
     /// The inverse of [`Self::as_u8`]. Anything else means a corrupted store,
