@@ -24162,11 +24162,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_clears_in_center_agent_mode() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
 
         app.note_focused_agent_viewed();
 
@@ -24228,11 +24224,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_does_not_clear_while_terminal_unfocused() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         // The terminal window is not focused: viewing must not stamp.
         app.terminal_focus.on_focus_lost();
 
@@ -24250,11 +24242,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_does_not_clear_within_refocus_grace() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         // Default grace is 3 s; a fresh refocus is still inside it.
         app.terminal_focus.on_focus_lost();
         app.terminal_focus
@@ -24270,11 +24258,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_clears_after_refocus_grace() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         // Backdate the regain so the (default 3 s) grace has fully elapsed.
         app.terminal_focus.on_focus_lost();
         app.terminal_focus.on_focus_gained(
@@ -24293,11 +24277,7 @@ not_a_real_action = ["x"]
 
     #[test]
     fn note_focused_agent_viewed_clears_immediately_with_zero_grace() {
-        let mut app = test_app(default_bindings());
-        let tab_id = seed_selected_attention(&mut app);
-        app.focus = FocusPane::Center;
-        app.center_mode = CenterMode::Agent;
-        app.active_terminal_id = None;
+        let (mut app, tab_id) = viewed_agent_app();
         app.engine.config.ui.attention_grace_seconds = 0;
         app.terminal_focus.on_focus_lost();
         app.terminal_focus
@@ -24594,6 +24574,17 @@ not_a_real_action = ["x"]
             }
             other => panic!("expected command prompt, got {other:?}"),
         }
+    }
+
+    /// A test app with an attention-flagged session selected in the center
+    /// agent view, and that session's tab id.
+    fn viewed_agent_app() -> (App, String) {
+        let mut app = test_app(default_bindings());
+        let tab_id = seed_selected_attention(&mut app);
+        app.focus = FocusPane::Center;
+        app.center_mode = CenterMode::Agent;
+        app.active_terminal_id = None;
+        (app, tab_id)
     }
 
     /// A test app whose agent terminal is loading: the state the loading-phase
