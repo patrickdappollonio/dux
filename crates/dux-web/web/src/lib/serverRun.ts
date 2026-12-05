@@ -1,41 +1,29 @@
-// Publishes run-identity probe results to pane state keyed by server counters: a
-// ghost connection id may be used only under a confirmed run stamp, and a
-// replay-generation high-water mark retires whenever the run is not confirmed
-// unchanged. Socket admission is a separate policy in `serverValidated.ts`.
+// Publishes run-identity probe results to pane state keyed by server counters.
+// Socket admission is a separate policy in `serverValidated.ts`.
 
-/// What the probe said about the run behind this reconnect.
 export type ServerRunProbe =
-  /// Same build, same process id: nothing to retire.
   | "same"
-  /// A different run answered. The page is being reloaded; whatever is read
-  /// between now and then must not trust the old run's counters.
+  /// Different run; page is reloading and old server counters are stale.
   | "changed"
-  /// The probe could not say (it failed, or the server does not answer). Not
-  /// evidence of a change, but not evidence of sameness either.
+  /// Probe failed or unanswered; neither confirms nor refutes sameness.
   | "unknown"
 
-/// An opaque stamp for "the run this was learned under". Compared, never
-/// interpreted; only [`runIdentityConfirmedAs`] gives it meaning.
+/// Opaque stamp for a server run; check validity with `runIdentityConfirmedAs`.
 export type RunStamp = number
 
-/// The run the tab is currently believed to be talking to. It moves only on a
-/// CONFIRMED change, because that is the only answer that proves the counters
-/// behind every stamped memory were reset.
+// Increments only on a confirmed run change (when server counters reset).
 let runStamp: RunStamp = 1
 
-/// Whether the current run is confirmed to be `runStamp`: true at load, false the
-/// moment a probe cannot answer, true again when one says the run is the same. That
-/// answer compares against the boot baseline, so it revalidates every stamp since.
+// True at load and after `"same"` (which compares against boot); false
+// after `"changed"` or `"unknown"`.
 let runConfirmed = true
 
-/// The stamp to record alongside a memory keyed to this run's counters.
 export function currentRunStamp(): RunStamp {
   return runStamp
 }
 
-/// Whether a memory stamped with `stamp` may be acted on now: the run must be
-/// the one it was learned under AND that must be CONFIRMED, not merely
-/// unrefuted.
+/// Whether a memory stamped with `stamp` may be used now: the run must
+/// match and be confirmed, not merely unrefuted.
 export function runIdentityConfirmedAs(stamp: RunStamp): boolean {
   return runConfirmed && stamp === runStamp
 }
@@ -43,7 +31,6 @@ export function runIdentityConfirmedAs(stamp: RunStamp): boolean {
 const changedListeners = new Set<() => void>()
 const unconfirmedListeners = new Set<() => void>()
 
-/// Subscribe to a CONFIRMED run change. Returns the unsubscribe.
 export function onServerRunChanged(cb: () => void): () => void {
   changedListeners.add(cb)
   return () => {
@@ -51,8 +38,7 @@ export function onServerRunChanged(cb: () => void): () => void {
   }
 }
 
-/// Subscribe to "this run is not confirmed to be the one we started with": a
-/// change, or a probe that could not answer. Returns the unsubscribe.
+/// Subscribe to `"changed"` or `"unknown"` probe results.
 export function onServerRunUnconfirmed(cb: () => void): () => void {
   unconfirmedListeners.add(cb)
   return () => {
@@ -60,9 +46,8 @@ export function onServerRunUnconfirmed(cb: () => void): () => void {
   }
 }
 
-/// Publish a probe result. Called by the store, from the one place that runs the
-/// probe. Snapshots each listener set so a callback that unsubscribes during
-/// dispatch cannot perturb the live iteration.
+/// Publishes a probe result from the store; snapshots listener sets so
+/// unsubscribing during dispatch does not perturb iteration.
 export function noteServerRunProbe(result: ServerRunProbe): void {
   if (result === "same") {
     runConfirmed = true
@@ -70,9 +55,6 @@ export function noteServerRunProbe(result: ServerRunProbe): void {
   }
   runConfirmed = false
   if (result === "changed") {
-    // A new run means new counters, so every stamp taken so far is stale for
-    // good. The page is reloading, but this must hold for whatever is read in
-    // the meantime.
     runStamp += 1
     for (const cb of [...changedListeners]) cb()
   }

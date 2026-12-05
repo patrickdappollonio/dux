@@ -13,7 +13,6 @@ import { chip, proseText, quotedChip } from "./prose"
 const recreateText = (...args: Parameters<typeof recreateConfirmProse>) =>
   proseText(recreateConfirmProse(...args))
 
-/** Running tabs as the server sorts them. */
 function running(over: Partial<RunningTabs>): RunningTabs {
   return { follows: [], restartable: [], left_running: [], ...over }
 }
@@ -49,7 +48,6 @@ describe("canRecreateWorkingCopy", () => {
   })
 })
 
-// The web draws the path and every branch as a chip.
 describe("the recreate body as names in prose", () => {
   it("marks the path and each branch", () => {
     const prose = recreateConfirmProse(

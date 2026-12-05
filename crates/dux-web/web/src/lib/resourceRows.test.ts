@@ -26,7 +26,6 @@ function terminal(over: Partial<TerminalView> & { id: string }): TerminalView {
   } as TerminalView
 }
 
-// A project-owned terminal, the same builder with the owner flipped.
 function projectTerminal(
   over: Partial<TerminalView> & { id: string; projectId: string },
 ): TerminalView {
@@ -298,7 +297,6 @@ describe("taskManagerRows", () => {
     const rows = taskManagerRows(sessions, [duxStat, totalStat], [], [])
     const keys = rows.map((r) => r.key)
     expect(keys).toEqual(["dux", "tab:s1", "tab:t2", "tab:t3", "total"])
-    // The session-slot tab is the group's lead row; extra tabs are nested.
     expect(rows.find((r) => r.key === "tab:s1")?.nested).toBe(false)
     expect(rows.find((r) => r.key === "tab:t2")?.nested).toBe(true)
   })
