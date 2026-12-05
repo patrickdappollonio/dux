@@ -2820,6 +2820,52 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
+    /// Each ordering route answers `?operation=1`, as the command line sends it,
+    /// with `202` and a finished record of its own kind.
+    #[tokio::test]
+    async fn every_ordering_route_answers_a_followed_change_with_its_record() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let routes = [
+            (
+                "/api/v1/sidebar/order?operation=1",
+                serde_json::json!({
+                    "expected_session_ids": ["s1"],
+                    "expected_terminal_ids": [],
+                    "expected_sort": "active",
+                    "session_ids": ["s1"],
+                    "terminal_ids": [],
+                    "placements": [],
+                    "sort": "manual",
+                }),
+                "sidebar.move",
+            ),
+            (
+                "/api/v1/projects/reorder?operation=1",
+                serde_json::json!({ "project_ids": [], "expected_project_ids": [] }),
+                "project.move",
+            ),
+            (
+                "/api/v1/sessions/s1/tabs/reorder?operation=1",
+                serde_json::json!({ "tab_ids": ["s1-slot"], "expected_tab_ids": ["s1-slot"] }),
+                "tab.move",
+            ),
+        ];
+        for (uri, body, kind) in routes {
+            let resp = send_json(&app, "POST", uri, Some(body)).await;
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record["kind"], kind, "{uri}");
+            assert_eq!(record["state"], "succeeded", "{uri}: {record}");
+        }
+    }
+
     /// Every pull-request change answers `?operation=1` with `202` and a
     /// record of its own kind, finished inside the call, and without it a
     /// plain `200`. A position outside the list is refused with the range, a

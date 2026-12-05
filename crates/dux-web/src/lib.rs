@@ -24,6 +24,8 @@ pub mod browse_routes;
 pub mod build_routes;
 pub mod changes;
 pub mod changes_routes;
+#[cfg(test)]
+mod command_line_ordering_tests;
 /// The asset extensions the embedded web UI carries Brotli-compressed.
 pub mod compressible_exts;
 pub mod config_routes;
