@@ -1,10 +1,5 @@
-// How an auth refusal reads, for the routes and the door that meet them. Pure:
-// no fetch, no state, so `authApi.ts`, `authActions.ts` and `apiFetch.ts` can
-// all share it without importing each other.
-//
-// Every contract error code becomes a sentence. A body that is JSON is never
-// shown as it came: a code nobody mapped reads as a generic refusal naming the
-// action and the status, so a new server code degrades to words, not braces.
+// Pure auth-error parsing shared by `authApi.ts`, `authActions.ts`, and `apiFetch.ts`.
+// Maps contract error codes to user-facing sentences; raw JSON bodies are never shown.
 
 export function record(raw: unknown): Record<string, unknown> {
   return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {}
@@ -18,8 +13,7 @@ export function count(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null
 }
 
-/// A refusal body as the contract shapes it, plus the raw text for anything
-/// that is not JSON (an older route, a proxy's page).
+/** Parsed JSON object (empty if non-JSON) alongside the raw response text. */
 export interface ErrorBody {
   json: Record<string, unknown>
   text: string
@@ -33,7 +27,7 @@ function parseRecord(text: string): Record<string, unknown> {
   }
 }
 
-/// Read a body without consuming the response the caller may still read.
+/** Read a body without consuming the response the caller may still read. */
 export async function readErrorBody(resp: Response): Promise<ErrorBody> {
   const source = typeof resp.clone === "function" ? resp.clone() : resp
   const text = await source.text().then(
@@ -43,15 +37,11 @@ export async function readErrorBody(resp: Response): Promise<ErrorBody> {
   return { json: parseRecord(text), text }
 }
 
-/// Whether a refusal is the contract's "this browser has no valid session".
-/// Only with its code: every dux route that answers 401 says why, so a bare
-/// 401 is something other than dux answering.
+/** True only for dux's coded 401 (`auth_required`); bare 401s come from proxies or other servers. */
 export function isAuthRequired(status: number, body: ErrorBody): boolean {
   return status === 401 && body.json.error === "auth_required"
 }
 
-/// Whether a refusal is the contract's "this address is blocked". The answer
-/// carries nothing else: the blocked page names the setting itself.
 export function isBlocked(status: number, body: ErrorBody): boolean {
   return status === 403 && body.json.error === "blocked"
 }
@@ -61,9 +51,7 @@ export function brokenDetail(status: number, body: ErrorBody): string | undefine
   return str(body.json.detail) ?? ""
 }
 
-/// The wait a 429 asks for, in whole seconds: the `Retry-After` header (delta
-/// seconds or an HTTP date), else a `retry_after`/`retry_after_seconds` body
-/// field, else null.
+/** Parses a 429 retry delay in whole seconds from `Retry-After` (delta or HTTP date) or the body. */
 export function retryAfterSeconds(
   header: string | null,
   body: Record<string, unknown> | null,
@@ -81,10 +69,6 @@ export function retryAfterSeconds(
   return v === null ? null : Math.max(0, Math.ceil(v))
 }
 
-/// What a password change that was stored but is not in force comes to: the
-/// file holds the new password, but problems in it stop dux from using it, so
-/// the old one (or none) still applies. Leads with that fact, then the server's
-/// sentence, which names the problems.
 export function storedNotInForceSentence(server: string | null): string {
   const lead = "The password was stored but is not in force."
   return server === null
@@ -92,24 +76,18 @@ export function storedNotInForceSentence(server: string | null): string {
     : `${lead} ${server}`
 }
 
-/// Why the first password cannot be set from this page, with the server's
-/// line about this device when it gave one. Setting names in backticks, for
-/// the chip renderer.
+/** Message explaining why the first password cannot be set here (backticks render as chips). */
 export function firstPasswordUnavailable(requiredReason: string | null): string {
   const base =
     "No password is set. The first one can only be set from this machine, from your tailnet, or by running `dux config set server.auth.password` where dux runs."
   return requiredReason === null ? base : `${base} ${requiredReason}`
 }
 
-/// Whose failures a 429 is waiting out, in the server's words ("from this
-/// address", "from the network"), or null when it named none. Never assumed:
-/// a shared limit is not this address's doing.
+/** Server-supplied rate-limit scope (e.g. "from this address" or "from the network"), or null. */
 export function limitedFrom(body: Record<string, unknown> | null): string | null {
   return str((body ?? {}).from)
 }
 
-/// The lead sentence of a rate limit, naming whose attempts it counts only
-/// when the server said.
 export function rateLimitLead(from: string | null): string {
   return from === null ? "Too many sign-in attempts." : `Too many sign-in attempts ${from}.`
 }
@@ -125,17 +103,13 @@ function looksLikeJson(text: string): boolean {
   return text.startsWith("{") || text.startsWith("[")
 }
 
-/// Whether a refusal's sentence is dux's own fixed wording, whose backticks are its markup
-/// for a command or a setting, so the place showing it may draw them as chips
-/// (`renderInlineCode`). Only `first_password_not_here`: its sentence is fixed words, and
-/// the reason it may append about the route is a fixed sentence too. The password-policy
-/// refusal is left out because it repeats the policy problems, which can echo text from
-/// the person's config.toml.
+/** True when the refusal message is fixed server wording safe to render with backtick chips;
+ *  password-policy refusals are excluded because they can echo user `config.toml` text. */
 export function isOwnWording(body: ErrorBody): boolean {
   return body.json.error === "first_password_not_here"
 }
 
-/// The sentence for a refusal of `action` ("sign out", "change the password").
+/** Formats an auth refusal for `action` (e.g. "sign out") as a user-facing sentence. */
 export function refusalSentence(
   status: number,
   body: ErrorBody,
