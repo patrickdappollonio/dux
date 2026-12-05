@@ -28,8 +28,6 @@ export function RemoveProjectDialog() {
     spine?.sessions.filter(
       (s) => workspaceProjectId(s.workspace) === removeProjectTarget,
     ).length ?? 0
-  // A ghost project has no record, only its group and its agents, so it is
-  // gone once none of the three is left.
   const present = project !== undefined || orphanName !== undefined || agentCount > 0
   const isOpen = removeProjectTarget !== null && present
   const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
