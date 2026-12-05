@@ -398,12 +398,21 @@ fn worktree_removal_final(
                 path.to_string_lossy().as_ref(),
                 branch.as_ref(),
             );
-            if report.warning {
-                dux_core::engine::Final::warning(report.message)
-            } else {
-                dux_core::engine::Final::info(report.message)
-            }
+            report_final(report.warning, report.message)
         }
+    }
+}
+
+/// The final a worktree report leaves: a warning, or an info, saying the
+/// report's message.
+pub(crate) fn report_final(
+    warning: bool,
+    message: dux_core::status_text::StatusText,
+) -> dux_core::engine::Final {
+    if warning {
+        dux_core::engine::Final::warning(message)
+    } else {
+        dux_core::engine::Final::info(message)
     }
 }
 
@@ -413,11 +422,7 @@ fn leftover_removal_final(
     outcome: &dux_core::leftover_folders::LeftoverRemovalOutcome,
 ) -> dux_core::engine::Final {
     let report = dux_core::leftover_folders::leftover_removal_report(display_path, outcome);
-    if report.warning {
-        dux_core::engine::Final::warning(report.message)
-    } else {
-        dux_core::engine::Final::info(report.message)
-    }
+    report_final(report.warning, report.message)
 }
 
 #[cfg(test)]
