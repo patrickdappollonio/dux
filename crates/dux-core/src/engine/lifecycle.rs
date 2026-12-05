@@ -1137,7 +1137,7 @@ impl Engine {
             .companion_terminals
             .iter_mut()
             .filter_map(|(id, terminal)| {
-                if terminal.client.is_exited() || terminal.client.try_wait().is_some() {
+                if pty_has_exited(&mut terminal.client) {
                     Some((id.clone(), terminal.label.clone()))
                 } else {
                     None
@@ -1549,7 +1549,7 @@ impl Engine {
         let mut forced_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut remaining = Vec::with_capacity(self.terminating_ptys.len());
         for mut entry in std::mem::take(&mut self.terminating_ptys) {
-            let exited = entry.client.is_exited() || entry.client.try_wait().is_some();
+            let exited = pty_has_exited(&mut entry.client);
             if exited {
                 crate::logger::debug(&format!(
                     "reaped terminating {:?} {} (\"{}\") after a clean exit",
