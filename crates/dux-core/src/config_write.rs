@@ -1,14 +1,6 @@
-//! Shared `config.toml` writer built on `toml_edit`.
-//!
-//! This module owns the surgical PATCH path: given an in-memory [`Config`], it
-//! updates only the keys it manages in an existing TOML document, preserving the
-//! user's comments, formatting, and any unknown keys. It deliberately does NOT
-//! render the fully-commented canonical template: that path needs the TUI's
-//! `RuntimeBindings` for two comment strings and stays in the binary.
-//!
-//! Both the TUI and the web surface share this patch path so a save from either
-//! preserves the same on-disk shape. The TUI keeps its own pretty
-//! first-creation renderer; the web uses [`save_config`] for a plain fallback.
+//! Shared `config.toml` writer built on `toml_edit`: it updates only the keys dux
+//! manages, preserving the user's comments, formatting, and unknown keys. Both surfaces
+//! share it; the fully-commented canonical template needs the TUI's bindings and stays in the binary.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,14 +14,8 @@ use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use toml_edit::{Array, Decor, DocumentMut, Formatted, InlineTable, Item, Key, Table, Value};
 
-/// Permission bits for `config.toml`: owner read/write only (`0600`). The file
-/// may hold secrets such as tokens under `[env]`, so it must not be group/world
-/// readable.
-///
-/// This is the ONE rule for every file dux keeps for itself, not a rule about
-/// the config file in particular. It lives in [`crate::file_modes`] alongside
-/// the directory mode and the tightening pass, so the database, its sidecars,
-/// and the log get the same answer rather than three separate decisions.
+/// Permission bits for `config.toml`: owner read/write only (`0600`), since the
+/// file may hold secrets such as tokens under `[env]`.
 use crate::file_modes::PRIVATE_FILE_MODE as CONFIG_FILE_MODE;
 
 /// Whether an atomic write fsyncs the file before the rename and its directory
@@ -44,19 +30,9 @@ pub enum Durability {
     NoFsync,
 }
 
-/// The cross-process lock every write of `config.toml` holds, so writers in
-/// different processes (a running dux, `dux config set`, a second thread of
-/// the same dux) take turns instead of interleaving.
-///
-/// What it protects is the READ-modify-write: a writer that re-reads the file
-/// and patches it under this lock can never land on top of an update another
-/// writer made between its read and its write. The rename itself was already
-/// atomic; that only ever ruled out a torn file, never a lost update.
-///
-/// It is an advisory `flock(2)` on a lock file beside the config, kept apart
-/// from `dux.lock` (which a running dux holds for its whole life). The kernel
-/// releases it when the holder exits, crash included. Not reentrant: a holder
-/// must not try to take it again on the same thread.
+/// The cross-process lock every write of `config.toml` holds, so a writer that
+/// re-reads and patches the file cannot land on top of another writer's update.
+/// An advisory `flock(2)` on a lock file beside the config; not reentrant.
 #[derive(Debug)]
 pub struct ConfigFileLock {
     file: fs::File,
@@ -142,16 +118,13 @@ impl Drop for ConfigFileLock {
     }
 }
 
-/// The lock file's name, in the config file's own directory. One name for
-/// the whole directory, so a backup written beside the config takes turns
-/// with it too and leaves no lock file of its own behind.
+/// The lock file's name, in the config file's own directory: one name for the
+/// whole directory, so a backup written beside the config takes turns with it too.
 const CONFIG_WRITE_LOCK_NAME: &str = ".config-write.lock";
 
-/// Atomically write `contents` to `path`: a temp file in the same directory
-/// (created `0600`), optionally fsync'd, then `rename`d into place. The temp file
-/// self-deletes on drop if the rename never happens, so a failed/panicking write
-/// leaves no orphan and never a partial real file. Holds the
-/// [`ConfigFileLock`] for the write.
+/// Atomically write `contents` to `path`: a `0600` temp file in the same
+/// directory, optionally fsync'd, then renamed into place; it self-deletes on drop
+/// if the rename never happens. Holds the [`ConfigFileLock`] for the write.
 pub(crate) fn write_config_atomic(
     path: &Path,
     contents: &str,
@@ -164,10 +137,8 @@ pub(crate) fn write_config_atomic(
     write_config_atomic_unlocked(path, contents, durability)
 }
 
-/// Each `[server.auth]` problem `raw` has (the section's own, and a password
-/// setting where dux does not read it), each known by what it is about
-/// rather than by a sentence: positions move when a write patches the file,
-/// and the same problem must read as the same problem before and after.
+/// Each `[server.auth]` problem `raw` has, known by what it is about rather
+/// than by a sentence: positions move when a write patches the file.
 fn auth_problem_identities(raw: &str) -> std::collections::BTreeSet<String> {
     crate::config::auth_problems_of(raw)
         .into_iter()
@@ -183,14 +154,9 @@ fn auth_problem_identities(raw: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Refuse a write (`act`) that would ADD a `[server.auth]` problem to the
-/// file, `before` being the file's text as the user left it (`None` for a
-/// file that does not exist yet): dux refuses to start with such a file, so
-/// no writer may make one. A problem the user's file already has is the
-/// user's to fix, not the write's: it never blocks the write (dux's own
-/// change, a preference toggled in a browser, would be lost), and it is
-/// logged once, worded from the user's own file so any line it names is a
-/// line of that file, never of dux's patched copy.
+/// Refuse a write (`act`) that would ADD a `[server.auth]` problem: dux refuses
+/// to start with such a file, so no writer may make one. A problem the user's file
+/// already has never blocks the write and is logged once.
 fn check_auth_added_by(path: &Path, before: Option<&str>, contents: &str, act: &str) -> Result<()> {
     let after = auth_problem_identities(contents);
     if after.is_empty() {
@@ -198,9 +164,8 @@ fn check_auth_added_by(path: &Path, before: Option<&str>, contents: &str, act: &
     }
     let had = before.map_or_default(auth_problem_identities);
     if after.iter().any(|problem| !had.contains(problem)) {
-        // Each problem the write would add, named by the setting it is about
-        // and never by a line: the result is dux's text, which was never
-        // written, so a line of it is no line of the user's file.
+        // Each problem the write would add, named by the setting it is about, never
+        // by a line: the result is dux's text, which was never written.
         let reason = crate::config::auth_problems_of(contents)
             .into_iter()
             .filter(|problem| {
@@ -253,9 +218,7 @@ fn log_existing_auth_problems_once(raw: &str) {
 }
 
 /// The refusal of a write (`act`) that would leave `contents`, whose
-/// `[server.auth]` cannot be read for `reason`. It names the shape that is
-/// actually wrong: a `server` or a `server.auth` that is not a table is not
-/// an invalid `[server.auth]` section, because there is no such section.
+/// `[server.auth]` cannot be read: it names the shape that is actually wrong.
 fn auth_refusal(path: &Path, contents: &str, reason: &str, act: &str) -> anyhow::Error {
     let file = toml::from_str::<toml::Table>(contents).ok();
     let server = file.as_ref().and_then(|file| file.get("server"));
@@ -322,11 +285,8 @@ fn write_config_atomic_unlocked(path: &Path, contents: &str, durability: Durabil
     Ok(())
 }
 
-/// Where a write of the config at `path` lands. A symbolic link is written
-/// through, to the file it points at (renaming over the link would replace
-/// it with a plain file). A link whose target does not exist is refused,
-/// naming both: nothing is created or replaced at either path, because the
-/// link says the user keeps their config somewhere dux cannot see now.
+/// Where a write of the config at `path` lands: through a symbolic link to its
+/// target, never over the link. A link whose target does not exist is refused.
 fn write_target(path: &Path) -> Result<PathBuf> {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return Ok(path.to_path_buf());
@@ -349,15 +309,6 @@ fn write_target(path: &Path) -> Result<PathBuf> {
 
 /// Atomic write at the default (Fsync) durability. Kept for existing callers.
 ///
-/// # Migration lock
-///
-/// This function is intentionally `#[deprecated]` so that any new unrouted caller
-/// fails `cargo clippy --all-targets --all-features -- -D warnings`. This is a
-/// regression guard: all runtime config writes must go through `ConfigWriteQueue`.
-/// Legitimate sync-direct callers (boot, first-creation, `config regenerate`,
-/// recover, bootstrap project-sync) silence the lint with `#[expect(deprecated)]`
-/// and a short comment explaining why direct write is correct there.
-///
 /// # Errors
 ///
 /// Fails when the temporary file cannot be written, synced or renamed into place.
@@ -371,8 +322,7 @@ pub fn write_config_secure(path: &Path, contents: &str) -> Result<()> {
 use crate::config::{Config, MacrosConfig, ProjectConfig, ProvidersConfig};
 
 /// Patch an EXISTING `config.toml` in place, preserving the user's comments,
-/// formatting, and any keys this writer doesn't manage. Reads the file, applies
-/// every section patch, and writes it back atomically at [`Durability::Fsync`].
+/// formatting, and any keys this writer doesn't manage.
 ///
 /// # Errors
 ///
@@ -398,14 +348,9 @@ pub fn patch_config_file_with(
     patch_config_file_three_way(config_path, None, config, durability).map(|_| ())
 }
 
-/// What a three-way save compares memory with.
-///
-/// `config` is the config the file last agreed with: the config as read
-/// (parsed from the text, as written, with no load corrections) or, after a
-/// save, the config that save wrote. `seen` is the file's text as dux has seen
-/// it since it last read it: the text it read, plus every key it has written
-/// since. It answers one question: was this setting ever in the file? A
-/// setting that was, and is gone now, was deleted by hand.
+/// What a three-way save compares memory with: `config` is the config the file
+/// last agreed with, and `seen` the text dux has seen since it last read it, which
+/// tells whether a setting was ever in the file (a vanished one was deleted by hand).
 #[derive(Clone, Copy, Debug)]
 pub struct SaveBase<'a> {
     /// The config the file last agreed with.
@@ -425,23 +370,9 @@ impl<'a> SaveBase<'a> {
     }
 }
 
-/// Patch the file from memory, three ways against `base`. Setting by setting
-/// (and field by field inside a project):
-///
-/// - memory differs from the base config: memory's value is written, even
-///   over a hand edit or a hand deletion of that same setting;
-/// - memory equals the base config: the file keeps whatever it has now, so a
-///   setting changed or deleted on disk stays that way across any number of
-///   saves;
-/// - a setting the file has never had (absent from what dux has seen of it,
-///   and from the file now) that memory has is new to this version of dux:
-///   it is filled in.
-///
-/// With no base every managed setting counts as changed (the full patch).
-/// Either way comments around a written value are kept. `[server.auth]` is
-/// never written from memory at all (see [`mutate_config_file`]). Reading and
-/// writing happen under one [`ConfigFileLock`], and the result's
-/// `[server.auth]` is checked first. Returns the text written.
+/// Patch the file from memory, three ways against `base`: a changed setting is
+/// written, an unchanged one keeps the file's value, and one the file never had is
+/// filled in. Runs under one [`ConfigFileLock`] and returns the text written.
 pub(crate) fn patch_config_file_three_way(
     config_path: &Path,
     base: Option<SaveBase<'_>>,
@@ -479,14 +410,13 @@ fn patch_text_three_way_unlocked(
     Ok(text)
 }
 
-/// [`save_config_with`] for a writer that knows its base: patch the file
-/// three ways when it exists, write the documented template when it does
-/// not. Returns the text written.
+/// [`save_config_with`] for a writer that knows its base: patch the file three
+/// ways when it exists, write the documented template when it does not.
 ///
 /// # Errors
 ///
-/// Fails when an existing file cannot be read or parsed as TOML, the result's `[server.auth]` would
-/// not load, or the write fails.
+/// Fails when an existing file cannot be read or parsed as TOML, the result's
+/// `[server.auth]` would not load, or the write fails.
 pub fn save_config_three_way(
     config_path: &Path,
     base: Option<SaveBase<'_>>,
@@ -497,8 +427,8 @@ pub fn save_config_three_way(
 }
 
 /// [`save_config_three_way`] for a save that renames providers: each
-/// `[providers.<old>]` section of the file, with its comments, its keys added
-/// by hand and its place, is given its new name first, in the same write.
+/// `[providers.<old>]` section is given its new name first, in the same write,
+/// keeping its comments and place.
 ///
 /// # Errors
 ///
@@ -535,12 +465,9 @@ pub(crate) fn save_config_three_way_renaming(
     }
 }
 
-/// The source of a config right after a sync wrote its projects as
-/// `written`, starting from `read` (the config's source before the sync).
-/// The base is what the file is known to hold: the config as it was read
-/// (as loaded, its corrections included, so a correction is never a change
-/// dux made), with the projects the sync wrote. What has been seen is the
-/// read text and the written one together.
+/// The source of a config right after a sync wrote its projects as `written`,
+/// starting from `read`: the base is the file as loaded, corrections included, plus
+/// those projects; what has been seen is the read text and the written one together.
 pub fn source_after_sync(
     read: &crate::config::SourceText,
     written: &str,
@@ -564,29 +491,9 @@ pub fn source_after_sync(
     )
 }
 
-/// What the writer has seen of the file after writing `written` on top of
-/// what it had seen (`seen`): every key and project entry of either. Keeps a
-/// setting it filled in, and later found deleted, deleted.
-///
-/// The result is rendered with every table in its natural place, so it
-/// always parses: tables taken from two documents keep the positions they
-/// had in their own, and rendering those together can put an array's
-/// nested header before its parent's. A `seen` that does not parse (which
-/// this never writes) is kept as it is, so every later save keeps treating
-/// every setting as seen rather than as new (see
-/// [`apply_patches_three_way`]).
-///
-/// A `[[projects]]` entry neither memory (`projects`) nor the written file
-/// has any more is forgotten: no decision needs it, and keeping it would let
-/// what has been seen grow with every project a session adds and removes.
-/// What dux has seen of a file it just read, `text`: every key the file
-/// sets, and every key a load migration writes from one of them (a
-/// deprecated `[server] bind` seen as `server.host` and `server.port`, for
-/// instance). A value carried over from a deprecated key came from the file,
-/// so its new key counts as one the file has expressed: when the deprecated
-/// key is later deleted by hand, the new keys count as deleted with it, and
-/// a save never fills them in. Only a key the file has never expressed in
-/// any form is filled with its default.
+/// What dux has seen of a file it just read: every key the file sets, and every
+/// key a load migration writes from one of them, so a deprecated key's replacement
+/// counts as expressed and is not filled back in after a hand deletion.
 pub(crate) fn seen_of_read(text: &str, projects: &[ProjectConfig]) -> String {
     let Ok(mut migrated) = text.parse::<DocumentMut>() else {
         return text.to_string();
@@ -703,14 +610,9 @@ fn union_tables(seen: &mut Table, written: &Table, level: Level) {
     }
 }
 
-/// Fold `written` into `seen` at one key, everywhere a key can live: inside
-/// a table in either form (a subtable, an inline table, one nested inline in
-/// another), and inside each entry of an array of tables matched to its
-/// written entry by the same assignment the merge uses, for `[[projects]]`
-/// ([`ArrayMerge::ByEntry`]). Any other array of tables is one value to the merge, so it
-/// is seen as the one written; nothing is ever appended to it, because an
-/// entry with nothing to identify it by would be appended on every save. A
-/// value is already seen; its text does not matter here.
+/// Fold `written` into `seen` at one key, in a table or inline table and inside
+/// each entry of an array merged entry by entry. Any other array is one value, and
+/// nothing is ever appended to it: an entry with nothing to identify it would pile up.
 fn union_items(seen: &mut Item, written: &Item, merge: ArrayMerge) {
     if let (Item::ArrayOfTables(seen_array), Item::ArrayOfTables(written_array)) =
         (&mut *seen, written)
@@ -761,9 +663,8 @@ fn union_arrays(seen: &mut toml_edit::ArrayOfTables, written: &toml_edit::ArrayO
     }
 }
 
-/// Move each `[providers.<old>]` section to `<new>`, all taken out before any
-/// is put back so two providers can swap names. A section whose new name the
-/// file already has is dropped, as a removal would drop it.
+/// Move each `[providers.<old>]` section to `<new>`, all removed before any is put
+/// back so two providers can swap names; one whose new name exists is dropped.
 fn rename_provider_sections(doc: &mut DocumentMut, renames: &[(String, String)]) {
     let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
         return;
@@ -780,11 +681,8 @@ fn rename_provider_sections(doc: &mut DocumentMut, renames: &[(String, String)])
 }
 
 fn apply_patches_three_way(disk: &mut DocumentMut, base: Option<SaveBase<'_>>, ours: &Config) {
-    // A save removes the retired keys (below). Removing one that still
-    // carries a value and writing that value under the key that replaced it
-    // is ONE rewrite, made on the file as it is now, before anything is
-    // merged: the replacement lands unless the file already sets it, and a
-    // key the user deleted by hand is not there to carry anything.
+    // Retired keys are carried over before anything is merged, as one rewrite on
+    // the file as it is now: the replacement lands unless the file already sets it.
     for (section, key) in RETIRED_KEYS {
         crate::config_migrate::carry_over_deprecated_key(disk, section, key);
     }
@@ -797,10 +695,8 @@ fn apply_patches_three_way(disk: &mut DocumentMut, base: Option<SaveBase<'_>>, o
             let mut with_base = original.clone();
             apply_patches(&mut with_base, base.config);
             restore_unrepaired_default_provider(&mut with_base, base.config);
-            // What dux has seen of the file. One that cannot be read back
-            // fails SAFE: every setting dux writes counts as seen, so a
-            // setting missing from the file stays out rather than being
-            // filled in over a deletion nobody can now tell from a new key.
+            // What dux has seen of the file. One that cannot be read back fails
+            // SAFE: every setting counts as seen, so a missing one stays out.
             let seen = match base.seen.map(str::parse::<DocumentMut>) {
                 Some(Ok(seen)) => Some(seen),
                 Some(Err(_)) => {
@@ -855,19 +751,15 @@ fn apply_patches_three_way(disk: &mut DocumentMut, base: Option<SaveBase<'_>>, o
             }
         }
     }
-    // Retired keys still go on every save, as they always have.
+    // Retired keys go on every save.
     for (section, key) in RETIRED_KEYS {
         remove_table_key(disk, section, key);
     }
 }
 
-/// Say so when memory reordered its macros and the file cannot read back in
-/// that order. A macro's written form is never changed, and TOML prints a
-/// table's inline entries before its `[macros.<name>]` sections, so the order
-/// set in dux is kept within each form (see [`merge_changed_at`]) and a
-/// section can never read back ahead of an inline macro. What the file reads
-/// back is taken from the file itself, parsed, never guessed from how it is
-/// stored.
+/// Say so when memory reordered its macros and the file cannot read back in that
+/// order: TOML prints a table's inline entries before its `[macros.<name>]`
+/// sections, so a section can never read back ahead of an inline macro.
 fn note_macro_order_limit(doc: &DocumentMut, base: &Config, ours: &Config) {
     let shared = |config: &Config, other: &Config| -> Vec<String> {
         config
@@ -921,9 +813,8 @@ const RETIRED_KEYS: &[(&str, &str)] = &[
     ("server", "max_websocket_connections"),
 ];
 
-/// The base side of a merge at one table: what dux has seen of the file
-/// there (`raw`, absent where it has seen none) and the file patched with
-/// the base config (`base`).
+/// The base side of a merge at one table: what dux has seen of the file there
+/// (`raw`), and the file patched with the base config (`base`).
 #[derive(Clone, Copy)]
 struct MergeBase<'a> {
     raw: Option<&'a Table>,
@@ -931,20 +822,14 @@ struct MergeBase<'a> {
 }
 
 /// Copy into `target` (the file) what memory changed relative to the base,
-/// recursing into tables (see [`patch_config_file_three_way`] for the
-/// rules). `disk` is the file before this save. With no base, everything
-/// in `ours` counts as changed.
+/// recursing into tables; with no base, everything in `ours` counts as changed.
 fn merge_changed(target: &mut Table, disk: &Table, base: Option<MergeBase<'_>>, ours: &Table) {
     merge_changed_at(target, disk, base, ours, Level::Nested);
 }
 
-/// Whether the array of tables at `key` is one dux merges entry by entry:
-/// `[[projects]]` at the top of the file, the one array dux writes and whose
-/// entries it can identify (by `id` and `path`). Every other array of
-/// tables (a hand-added `[[extra]]`, one nested in a section, one under a
-/// provider, a newer dux's) is one value: memory's when memory changed it,
-/// the file's otherwise, so an entry with nothing to identify it by is never
-/// written twice.
+/// Whether the array of tables at `key` is one dux merges entry by entry: only
+/// `[[projects]]` at the top, whose entries it can identify. Every other array is
+/// one value, so an entry with nothing to identify it by is never written twice.
 fn merges_entries(key: &str, level: Level) -> bool {
     level == Level::FileRoot && key == "projects"
 }
@@ -965,20 +850,18 @@ fn merge_changed_at(
         };
         let base_item = base_side.base.get(key);
         let raw_item = base_side.raw.and_then(|raw| raw.get(key));
-        // A whole table or array missing from the file is merged as an empty
-        // one, so each setting (or project) in it gets the same rule as a
-        // single deleted setting, and it reappears only if something in it is
-        // written.
+        // A whole table or array missing from the file is merged as an empty one, so
+        // each setting gets the same rule as a single deleted setting, and it
+        // reappears only if something in it is written.
         if disk.get(key).is_none()
             && merge_section_missing_from_file(target, key, ours_item, base_item, raw_item, level)
         {
             continue;
         }
         let Some(disk_item) = disk.get(key) else {
-            // Missing from the file. Memory's own change is written; an
-            // unchanged setting is filled in only when the file has never had
-            // it (new to this version), and otherwise stays deleted, because
-            // someone deleted it by hand.
+            // Missing from the file. Memory's own change is written; an unchanged
+            // setting is filled in only when the file has never had it, and otherwise
+            // stays deleted because someone deleted it by hand.
             let unchanged = base_item.is_some_and(|b| item_text(b) == item_text(ours_item));
             if !unchanged || raw_item.is_none() {
                 put_in_place(target, key, ours_item.clone());
@@ -1110,8 +993,7 @@ fn merge_section_missing_from_file(
 }
 
 /// [`merge_changed_at`] for `key`, which the file has: a table on both sides is
-/// merged key by key, a merged array of tables entry by entry, and anything else
-/// is memory's when memory changed it.
+/// merged key by key, a merged array entry by entry, and anything else is memory's when changed.
 fn merge_key_in_file(target: &mut Table, key: &str, sides: KeySides<'_>, level: Level) {
     let KeySides {
         ours: ours_item,
@@ -1125,9 +1007,8 @@ fn merge_key_in_file(target: &mut Table, key: &str, sides: KeySides<'_>, level: 
         (Item::Table(ours_table), Item::Table(disk_table), Some(Item::Table(t)))
             if base_item.is_some_and(Item::is_table) =>
         {
-            // What dux has seen there, in either form: a section the user
-            // rewrote from inline to a table was seen with every key it
-            // held, so one left out in the rewrite stays out.
+            // What dux has seen there, in either form: a section the user rewrote
+            // from inline to a table was seen with every key it held.
             let raw_table = raw_item.and_then(table_like);
             let child = base_item.and_then(Item::as_table).map(|base| MergeBase {
                 raw: raw_table.as_ref(),
@@ -1140,9 +1021,8 @@ fn merge_key_in_file(target: &mut Table, key: &str, sides: KeySides<'_>, level: 
             };
             merge_changed_at(t, disk_table, child, ours_table, child_level);
         }
-        // An array the base never had (memory and the file each started
-        // one) is merged against an empty one, so the file's own entries
-        // stay beside memory's.
+        // An array the base never had (memory and the file each started one) is
+        // merged against an empty one, so the file's own entries stay beside memory's.
         (
             Item::ArrayOfTables(ours_array),
             Item::ArrayOfTables(disk_array),
@@ -1161,13 +1041,9 @@ fn merge_key_in_file(target: &mut Table, key: &str, sides: KeySides<'_>, level: 
                 ours_array,
             );
         }
-        // A table written inline on either side (a project's `env`, as
-        // dux writes it, or as the user wrote it in either form) is
-        // merged entry by entry like any other table, and keeps the
-        // file's form: a `[projects.env]` subtable stays one, with its
-        // comments, and an inline table stays inline. A table the base
-        // never had (memory and the file each started one) is merged
-        // against an empty one, so the file's own entries stay.
+        // A table written inline on either side is merged entry by entry like any
+        // other and keeps the file's form and comments; a table the base never had
+        // is merged against an empty one, so the file's own entries stay.
         (ours_item, disk_item, Some(target_item))
             if table_like(ours_item).is_some()
                 && table_like(disk_item).is_some()
@@ -1205,10 +1081,8 @@ fn merge_key_in_file(target: &mut Table, key: &str, sides: KeySides<'_>, level: 
     }
 }
 
-/// Remove from `target` what memory removed (an env variable, a provider): in
-/// the base, gone from `ours`. Something the base never had stays: it was added
-/// on disk. With no base, whatever the patch left out goes, as in the full
-/// patch.
+/// Remove from `target` what memory removed: in the base, gone from `ours`.
+/// Something the base never had stays; with no base, whatever the patch left out goes.
 fn remove_gone_from_memory(
     target: &mut Table,
     disk: &Table,
@@ -1224,9 +1098,8 @@ fn remove_gone_from_memory(
         })
         .collect();
     for key in gone {
-        // A whole array of tables memory emptied (its last project removed)
-        // is merged entry by entry against an empty one, so an entry added on
-        // disk by someone else stays; only the base's entries go.
+        // A whole array of tables memory emptied is merged entry by entry against
+        // an empty one, so an entry added on disk stays; only the base's entries go.
         if let (Some(base_side), Some(Item::ArrayOfTables(disk_array))) = (base, disk.get(&key))
             && merges_entries(&key, level)
             && let Some(Item::ArrayOfTables(base_array)) = base_side.base.get(&key)
@@ -1252,9 +1125,9 @@ fn remove_gone_from_memory(
     }
 }
 
-/// Order is meaningful in some tables (`[macros]` above all), so a pure reorder
-/// in memory is a change: the keys `ours` shares with the file take ours' order
-/// in `target`, and anything added on disk keeps its place after them.
+/// Order is meaningful in some tables (`[macros]` above all), so a pure reorder in
+/// memory is a change: the keys `ours` shares take its order, and disk-added keys
+/// keep their place after them.
 fn take_ours_order(
     target: &mut Table,
     disk: &Table,
@@ -1275,10 +1148,8 @@ fn take_ours_order(
             .collect()
     };
     // In `[providers]` alone, a provider new to ours that the patch placed ahead
-    // of the end (added at the top, or renamed in place) is an order change
-    // too: unsorted, it would land after every provider the file already has.
-    // Elsewhere a new key goes at the end, so a hand-ordered table keeps its
-    // order and the comments on its keys.
+    // of the end is an order change too: unsorted, it would land after every
+    // provider the file already has. Elsewhere a new key goes at the end.
     let new_key_moved = level == Level::Providers && {
         let appended: Vec<String> = shared(&reference)
             .into_iter()
@@ -1299,10 +1170,8 @@ fn take_ours_order(
                 .unwrap_or(ours_order.len())
         };
         target.sort_values_by(|a, _, b, _| rank(a.get()).cmp(&rank(b.get())));
-        // Child sections (`[macros.<name>]`) print where their position puts
-        // them, not in the table's key order: they take ours' order by
-        // trading the positions they already hold, so they stay in the same
-        // slots of the file and keep their form and every comment.
+        // Child sections print where their position puts them, not in key order:
+        // they take ours' order by trading positions, keeping their slots and comments.
         let mut sections: Vec<(String, isize)> = target
             .iter()
             .filter_map(|(key, item)| match item {
@@ -1340,9 +1209,8 @@ fn table_like(item: &Item) -> Option<Table> {
     }
 }
 
-/// Write `item` at `key`, keeping the key itself (and so the comment above
-/// it) and the comment trailing the old value. `Table::insert` on an existing
-/// key would replace the key and drop its comment.
+/// Write `item` at `key`, keeping the key (and so the comment above it) and the
+/// trailing comment; `Table::insert` would replace the key and drop them.
 fn put_in_place(target: &mut Table, key: &str, mut item: Item) {
     match target.get_mut(key) {
         Some(existing) => {
@@ -1359,15 +1227,9 @@ fn put_in_place(target: &mut Table, key: &str, mut item: Item) {
     }
 }
 
-/// How strongly two entries are the same entry, strongest first: the same
-/// `id` AND the same `path`; the same `id`; the same `path`. The exact pair
-/// comes first so a copy-pasted entry with the original's id but its own
-/// path never takes the original's place. Falling back past a differing
-/// `id` is deliberate: a hand-written project has no id of its own, so each
-/// read mints a fresh one, and an id adopted from the session database
-/// replaces the file's for the same path. Never by `name`: two different
-/// projects can share one (two folders both called `api`), and matching them
-/// would drop one or give it the other's id.
+/// How strongly two entries are the same, strongest first: the same `id` AND the
+/// same `path`, then the same `id`, then the same `path`. Never by `name`: two
+/// projects can share one, and matching them would drop one or steal its id.
 const MATCH_TIERS: usize = 3;
 
 fn same_entry_at(tier: usize, a: &Table, b: &Table) -> bool {
@@ -1381,12 +1243,9 @@ fn same_entry_at(tier: usize, a: &Table, b: &Table) -> bool {
     }
 }
 
-/// Match each of `probes` (an entry, through any of the tables standing for
-/// it, in order of preference) to at most one entry of `list` not yet
-/// `used`, as ONE assignment: every match at a stronger tier is made, across
-/// all the entries, before any at a weaker one, so a weak match (the same
-/// path) never takes an entry a strong one (the same id) wants, whatever
-/// order the entries come in. Marks what it matched as used.
+/// Match each probe to at most one unused entry of `list` as one assignment:
+/// every stronger-tier match is made before any weaker one, so a path match never
+/// takes an entry an id match wants. Marks what it matched as used.
 fn assign_entries(
     probes: &[Vec<&Table>],
     list: &[&Table],
@@ -1394,9 +1253,8 @@ fn assign_entries(
 ) -> Vec<Option<usize>> {
     let mut matched = vec![None; probes.len()];
     for tier in 0..MATCH_TIERS {
-        // Within a tier, the closest candidates are paired first, so two
-        // entries that share a path (two id-less projects at one folder) are
-        // told apart by what else they hold before their position decides.
+        // Within a tier, the closest candidates are paired first, so two id-less
+        // projects at one folder are told apart by what else they hold.
         for closeness in (0..=CLOSEST).rev() {
             for (slot, tables) in probes.iter().enumerate() {
                 if matched[slot].is_some() {
@@ -1422,9 +1280,8 @@ fn assign_entries(
 /// The highest [`entry_closeness`].
 const CLOSEST: u8 = 2;
 
-/// How much more than their identity two entries share: everything but the
-/// `id` (each parse mints one for an id-less entry), then the same `name`,
-/// then nothing.
+/// How much more than their identity two entries share: everything but the `id`
+/// (each parse mints one for an id-less entry), then the same `name`, then nothing.
 fn entry_closeness(a: &Table, b: &Table) -> u8 {
     if entry_text(a, EntryId::Ignored) == entry_text(b, EntryId::Ignored) {
         return CLOSEST;
@@ -1460,9 +1317,8 @@ enum EntryId {
     Ignored,
 }
 
-/// An entry's text for comparing base and memory. When the file's own entry
-/// has no `id`, the id is left out: each parse mints one, so it says nothing
-/// about whether memory changed the entry.
+/// An entry's text for comparing base and memory. An entry with no `id` leaves it
+/// out: each parse mints one, so it says nothing about whether memory changed it.
 fn entry_text(entry: &Table, id: EntryId) -> String {
     let mut entry = entry.clone();
     if id == EntryId::Ignored {
@@ -1471,15 +1327,9 @@ fn entry_text(entry: &Table, id: EntryId) -> String {
     entry.to_string()
 }
 
-/// `[[projects]]` and any other array of tables, merged entry by entry with
-/// the same rules as single settings (see [`patch_config_file_three_way`]):
-/// entries are matched across memory, the base and the file with
-/// [`find_entry`], each used at most once. A matched entry is merged field
-/// by field against its own base entry; an entry memory added is written; one
-/// memory removed goes; one deleted by hand that memory did not change stays
-/// deleted; one added on disk is kept after memory's entries. When memory
-/// has an `id` the file's entry lacks, the id is written, so a hand-written
-/// project settles on one id.
+/// `[[projects]]` and any other array of tables, merged entry by entry with the
+/// same rules as single settings: entries are matched across memory, the base and
+/// the file, each used at most once, and a hand-written project gets memory's id.
 fn merge_array_of_tables(
     target: &mut toml_edit::ArrayOfTables,
     disk: &toml_edit::ArrayOfTables,
@@ -1491,11 +1341,8 @@ fn merge_array_of_tables(
         *target = ours.clone();
         return;
     };
-    // Memory and the base are compared on the keys dux manages only. The
-    // user's own keys in an entry (a note, a fork's setting) are carried into
-    // memory's rendering of the file by a guess that cannot tell two id-less
-    // entries at one path apart once one is renamed, so they have no say
-    // here: the file's own entry keeps them, whatever the guess was.
+    // Memory and the base are compared on the keys dux manages only: the user's
+    // own keys in an entry have no say here, and the file's own entry keeps them.
     let ours_full: Vec<&Table> = ours.iter().collect();
     let ours_managed: Vec<Table> = ours_full.iter().map(|entry| managed_keys(entry)).collect();
     let bases_managed: Vec<Table> = base.iter().map(managed_keys).collect();
@@ -1503,10 +1350,8 @@ fn merge_array_of_tables(
     let bases: Vec<&Table> = bases_managed.iter().collect();
     let raws: Vec<&Table> = raw.map_or_default(|raw| raw.iter().collect());
     let ours: Vec<&Table> = ours_managed.iter().collect();
-    // Every side is matched on the keys dux manages too, so how alike two
-    // entries are never depends on keys only the file has: two id-less
-    // projects at one path are told apart by their own settings, and the
-    // user's keys go with whichever file entry is matched.
+    // Every side is matched on the managed keys too, so how alike two entries are
+    // never depends on keys only the file has; the user's keys follow the match.
     let raws_managed: Vec<Table> = raws.iter().map(|entry| managed_keys(entry)).collect();
     let disks_managed: Vec<Table> = disks.iter().map(|entry| managed_keys(entry)).collect();
     let raws_matched: Vec<&Table> = raws_managed.iter().collect();
@@ -1514,11 +1359,9 @@ fn merge_array_of_tables(
     let mut disk_used = vec![false; disks.len()];
     let mut base_used = vec![false; bases.len()];
     let mut raw_used = vec![false; raws.len()];
-    // Memory's entries against the base, then against what dux has seen
-    // (through their base entry first), then against the file, through what
-    // dux has seen of the entry first: that is the file's own entry as it
-    // was, the user's keys included, so it finds it even when memory renamed
-    // the project to the name another entry at the same path has.
+    // Memory's entries against the base, then what dux has seen through their base
+    // entry, then the file through what it has seen of the entry: the file's own
+    // entry as it was, user keys included, so it is found even after a rename.
     let base_of = assign_entries(
         &ours.iter().map(|entry| vec![*entry]).collect::<Vec<_>>(),
         &bases,
@@ -1590,16 +1433,9 @@ fn merge_array_of_tables(
         }
         merged.push(out);
     }
-    // In the file but matched by nothing memory has: removed in memory when
-    // the base CONFIG had it (and memory no longer does), added on disk by
-    // someone else otherwise. Only the base config answers this: what dux
-    // has seen of the file says nothing about what memory removed, and
-    // asking it would drop an entry added by hand on the save after it was
-    // first written, or one dux removed and the user put back.
-    // Each base entry answers for one file entry at most, matched as one
-    // assignment: a file entry with the base entry's id takes it before
-    // another that only shares its path (moved by hand, then a new one
-    // added at the old path), in whichever order the file lists them.
+    // In the file but matched by nothing memory has: removed in memory when the
+    // base had it, added on disk otherwise. Only the base answers that; what dux has
+    // seen says nothing about what memory removed.
     let leftovers: Vec<usize> = (0..disks.len()).filter(|&d| !disk_used[d]).collect();
     let removed = assign_entries(
         &leftovers
@@ -1629,12 +1465,9 @@ fn item_text(item: &Item) -> String {
     }
 }
 
-/// Replace the whole file with what `render` makes of its current text
-/// (`None` when there is no file), reading that text only once the
-/// [`ConfigFileLock`] is held, so a writer that finishes while this one waits
-/// is part of what `render` sees. For the whole-file writers that depend on
-/// what the file holds now: recovering the last working config, restoring the
-/// documentation. The result's `[server.auth]` is checked before it lands.
+/// Replace the whole file with what `render` makes of its current text (`None`
+/// when there is no file), read only once the [`ConfigFileLock`] is held, so a
+/// writer that finishes while this one waits is part of what `render` sees.
 ///
 /// # Errors
 ///
@@ -1658,18 +1491,14 @@ pub fn replace_config_file<T>(
     Ok(outcome)
 }
 
-/// Read the config, decide, and write only when `decide` asks to, all under
-/// the [`ConfigFileLock`], so a writer that lands while this one waits is
-/// part of what `decide` reads and is never overwritten by a stale copy.
-/// `decide` gets the read's own result (a missing or unreadable file is its
-/// to judge) and returns the text to write, if any, with its outcome. A
-/// text to write is checked for a readable `[server.auth]` first. For a
-/// load-time migration, which rewrites keys of whatever the file holds.
+/// Read the config, decide, and write only when `decide` asks to, all under the
+/// [`ConfigFileLock`], so a writer that lands while this waits is read and never
+/// overwritten by a stale copy; `decide` returns the text to write, if any, with its outcome.
 ///
 /// # Errors
 ///
-/// Fails when the lock cannot be taken, `decide` fails, the result's `[server.auth]` would not
-/// load, or the write fails.
+/// Fails when the lock cannot be taken, `decide` fails, the result's `[server.auth]`
+/// would not load, or the write fails.
 pub fn migrate_config_file<T>(
     config_path: &Path,
     decide: impl FnOnce(std::io::Result<String>) -> Result<(Option<String>, T)>,
@@ -1686,9 +1515,9 @@ pub fn migrate_config_file<T>(
     Ok(outcome)
 }
 
-/// Write a private (0600) file beside the config while the caller holds the
-/// [`ConfigFileLock`] inside [`replace_config_file`]'s `render`: a backup of
-/// the file being replaced. Taking the lock again there would wait forever.
+/// Write a private (`0600`) backup file beside the config while the caller holds
+/// [`ConfigFileLock`] inside [`replace_config_file`]'s `render`; taking it there again
+/// would wait forever.
 ///
 /// # Errors
 ///
@@ -1697,24 +1526,14 @@ pub fn write_beside_config_locked(path: &Path, contents: &str) -> Result<()> {
     write_config_atomic_unlocked(path, contents, Durability::Fsync)
 }
 
-/// The ONE way to change specific keys of `config.toml` while anything else
-/// may be writing it: take the [`ConfigFileLock`], re-read the file as it is
-/// on disk NOW, let `change` edit only the keys it means to, check the result,
-/// and write it atomically (fsync'd) before releasing the lock. Comments,
-/// formatting and every other key stay exactly as the file had them.
-///
-/// `dux config set`, password changes and the login's ban appends all go
-/// through here, so concurrent writers never lose each other's updates.
-///
-/// A missing file starts from the documented default template. A file that is
-/// not TOML is refused (there is nothing safe to patch), and so is a result
-/// whose `[server.auth]` would not load, because that would stop dux from
-/// starting; in both cases nothing is written.
+/// The ONE way to change specific keys of `config.toml` while anything else may
+/// write it: take the lock, re-read, let `change` edit only its keys, then check and
+/// write atomically. A missing file starts from the default template; invalid TOML is refused.
 ///
 /// # Errors
 ///
-/// Fails when the lock cannot be taken, the file cannot be read or is not TOML, `change` fails, the
-/// result's `[server.auth]` would not load, or the write fails.
+/// Fails when the lock cannot be taken, the file cannot be read or is not TOML, `change`
+/// fails, the result's `[server.auth]` would not load, or the write fails.
 pub fn mutate_config_file<T>(
     config_path: &Path,
     change: impl FnOnce(&mut DocumentMut) -> Result<T>,
@@ -1726,9 +1545,8 @@ pub fn mutate_config_file<T>(
 pub enum MissingConfig<'a> {
     /// Start from the documented default template.
     CreateDocumented,
-    /// Run this check first, inside the config write lock, and start from the
-    /// template only when it passes. `dux config set` refuses here while a
-    /// dux is running: a fresh default file would drop its password.
+    /// Run this check first, inside the config write lock, and start from the template
+    /// only when it passes: `dux config set` refuses here while a dux is running.
     CheckFirst(Box<dyn Fn() -> Result<()> + 'a>),
 }
 
@@ -1751,13 +1569,9 @@ pub(crate) fn mutate_config_file_with<T>(
         .map(|(outcome, _)| outcome)
 }
 
-/// [`mutate_config_file_with`] for a change that may leave problems the file
-/// ALREADY has, so a file with several can be repaired one at a time. A
-/// problem is anything that stops dux starting with the file
-/// ([`crate::config::start_problems_of`]: `[server.auth]` key by key, then
-/// the start checks), so a change that adds one is refused with the start's
-/// own words, and nothing is written. Returns the problems left, each with
-/// the surfaces it stops.
+/// [`mutate_config_file_with`] for a change that may leave problems the file ALREADY
+/// has, so a file with several can be repaired one at a time. A change that adds one is
+/// refused with the start's own words, and nothing is written; returns the problems left.
 pub(crate) fn mutate_config_file_repairing<T>(
     config_path: &Path,
     missing: MissingConfig<'_>,
@@ -1781,10 +1595,9 @@ enum AuthRule {
     NothingAddedBy(Vec<String>),
 }
 
-/// The file identity of one locked write: the [`read_token`] of the text it
-/// replaced and of the text it wrote. A writer that also changes running
-/// state in memory keeps these, so a later reload can tell whether the text
-/// IT read came before the write (it carries `before`) or not.
+/// The file identity of one locked write: the [`read_token`] of the text it replaced
+/// and of the text it wrote, so a later reload can tell whether what it read came
+/// before the write (it carries `before`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileWrite {
     /// The read token of the text the write replaced.
@@ -1797,9 +1610,8 @@ thread_local! {
     static LAST_WRITE: std::cell::RefCell<Option<FileWrite>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The [`FileWrite`] of the last locked mutation this THREAD completed, taken
-/// (so a second call answers `None`). For a caller that ran a `config_keys`
-/// write on this thread and needs the file identity it produced.
+/// The [`FileWrite`] of the last locked mutation this THREAD completed, taken (so a
+/// second call answers `None`). For a caller that needs the file identity it produced.
 pub fn take_last_write() -> Option<FileWrite> {
     LAST_WRITE.with(|slot| slot.borrow_mut().take())
 }
@@ -1876,11 +1688,9 @@ fn mutate_config_file_ruled<T>(
     Ok((outcome, remaining))
 }
 
-/// Write the whole `[server.auth]` section from `auth`, for a render of a
-/// fresh file (first creation, recovery) and nothing else. A save from
-/// memory never calls this: these keys change from outside the running dux
-/// (`dux config set`, a ban, a password change), so only
-/// [`mutate_config_file`] changes them in an existing file.
+/// Write the whole `[server.auth]` section from `auth`, for a fresh file only (first
+/// creation, recovery). A save from memory never calls this: only
+/// [`mutate_config_file`] changes these keys in an existing file.
 fn render_auth_section(doc: &mut DocumentMut, auth: &crate::config::ServerAuthConfig) {
     let Some(server) = doc
         .entry("server")
@@ -1919,10 +1729,9 @@ fn render_auth_section(doc: &mut DocumentMut, auth: &crate::config::ServerAuthCo
     }
 }
 
-/// Save config: patch in place if the file exists, otherwise write the
-/// documented template from scratch (see [`render_config_documented`]). Used by surfaces that
-/// don't have the TUI's canonical commented renderer (e.g. the web). The TUI
-/// keeps its own `save_config` for the pretty first-creation path.
+/// Save config: patch in place if the file exists, otherwise write the documented
+/// template from scratch (see [`render_config_documented`]). Used by surfaces that
+/// don't have the TUI's canonical commented renderer (e.g. the web).
 ///
 /// # Errors
 ///
@@ -1941,21 +1750,15 @@ pub fn save_config(config_path: &Path, config: &Config) -> Result<()> {
 ///
 /// Fails when an existing file cannot be read or parsed as TOML, or the write fails.
 pub fn save_config_with(config_path: &Path, config: &Config, durability: Durability) -> Result<()> {
-    // FIRST CREATION (the file is missing) must emit the fully-commented
-    // template, not the plain one, because the config explains every setting
-    // in its own comments, and the patch path that runs on every later save
-    // preserves comments but never ADDS them, so a config born bare stays bare.
-    // See [`render_config_documented`].
+    // FIRST CREATION emits the fully-commented template, not the plain one: the
+    // patch path preserves comments but never adds them, so a config born bare stays
+    // bare. See [`render_config_documented`].
     save_config_three_way(config_path, None, config, durability).map(|_| ())
 }
 
-/// The canonical fully-commented renderer, installed by the TUI at startup.
-///
-/// It cannot live in this crate: it needs the TUI's `RuntimeBindings` to render
-/// the `[keys]` and `[macros]` comments, and `dux-core` does not depend on
-/// `dux-tui`. So the binary registers it here once and every surface that
-/// creates a config file (the TUI, and `dux server`'s bootstrap project-sync)
-/// gets the documented output from the same source.
+/// The canonical fully-commented renderer, installed by the TUI at startup. It
+/// needs the TUI's `RuntimeBindings`, so the binary registers it here once and every
+/// surface that creates a config file gets the documented output from the same source.
 static CANONICAL_RENDERER: std::sync::OnceLock<fn(&Config) -> String> = std::sync::OnceLock::new();
 
 /// Install the fully-commented renderer. Idempotent; the first caller wins.
@@ -1964,12 +1767,8 @@ pub fn set_canonical_renderer(renderer: fn(&Config) -> String) {
 }
 
 /// Render `config` with comments when a canonical renderer has been installed,
-/// falling back to the plain render otherwise.
-///
-/// The fallback is deliberate rather than a panic: a comment-free config is
-/// degraded, not broken, and `dux config restore-docs` can add the comments
-/// later. Refusing to write would lose the user's settings outright, which is a
-/// far worse failure than losing the prose.
+/// falling back to the plain render otherwise. The fallback is deliberate: a
+/// comment-free config is degraded, not broken, and refusing to write would lose settings.
 pub fn render_config_documented(config: &Config) -> String {
     match CANONICAL_RENDERER.get() {
         Some(render) => render(config),
@@ -1978,10 +1777,8 @@ pub fn render_config_documented(config: &Config) -> String {
 }
 
 /// Unconditionally write a fresh plain (uncommented) `toml_edit` serialization,
-/// overwriting whatever is on disk. Unlike [`save_config`], this never patches
-/// an existing file, so it succeeds even when the current `config.toml` is
-/// corrupt or unparseable. Used by the web's "recover config" path, which must
-/// overwrite a broken file from the in-memory config.
+/// overwriting whatever is on disk. Unlike [`save_config`], this never patches an
+/// existing file, so it succeeds even when the current file is corrupt or unparseable.
 ///
 /// # Errors
 ///
@@ -2004,19 +1801,14 @@ pub fn write_config_plain_with(
     config: &Config,
     durability: Durability,
 ) -> Result<()> {
-    // Render the same plain (comment-free) document `render_config_plain`
-    // produces, then write it atomically. Sharing the renderer keeps the on-disk
-    // shape and the `recover_render` string byte-identical.
+    // Render the same plain document `render_config_plain` produces, then write it
+    // atomically, so the on-disk shape and `recover_render` stay byte-identical.
     write_config_atomic(config_path, &render_config_plain(config), durability)
 }
 
-/// Render `config` to a fresh, plain (comment-free) `config.toml` text using the
-/// shared patch set against an empty document, with no comments (this is the plain
-/// fallback, not the TUI's pretty first-creation path). The same shape
-/// [`write_config_plain`] writes, but returned as a `String` instead of written.
-/// Used by a surface's `recover_render` (e.g. the web's plain recovery render) so
-/// the Engine can perform the atomic write through its own writer while holding
-/// the quiesce barrier.
+/// Render `config` to a fresh, plain (comment-free) `config.toml` text, using the
+/// shared patch set against an empty document. The same shape [`write_config_plain`]
+/// writes, returned as a `String`, for a surface's `recover_render`.
 pub fn render_config_plain(config: &Config) -> String {
     let mut doc = DocumentMut::new();
     apply_patches(&mut doc, config);
@@ -2024,21 +1816,16 @@ pub fn render_config_plain(config: &Config) -> String {
     doc.to_string()
 }
 
-/// Apply every section patch to `doc`. Mirrors the section sequence the TUI's
-/// existing-file branch ran, so both surfaces produce the same managed shape.
-///
-/// A user-edited file can hold any shape. A section written inline
-/// (`env = { A = "1" }` before any header, or a provider written inline) is
-/// patched as a table and written back inline, so it keeps the user's form.
+/// Apply every section patch to `doc`. A section the file holds inline is patched as
+/// a table and written back inline, so the user's form stays.
 fn apply_patches(doc: &mut DocumentMut, config: &Config) {
     let inline = inline_sections(doc);
     apply_section_patches(doc, config);
     restore_inline_sections(doc, &inline);
 }
 
-/// The paths of the sections the patches write that the file holds inline:
-/// every top-level inline table, and every inline table directly under
-/// `[providers]`.
+/// The paths of the sections the patches write that the file holds inline: every
+/// top-level inline table, and every inline table directly under `[providers]`.
 fn inline_sections(doc: &DocumentMut) -> Vec<Vec<String>> {
     let mut paths = Vec::new();
     for (key, item) in doc.iter() {
@@ -2100,10 +1887,9 @@ fn restore_inline_at(table: &mut Table, path: &[String]) {
 
 fn apply_section_patches(doc: &mut DocumentMut, config: &Config) {
     // --- top-level (no table) keys ---
-    // A dotless root key must render before any table header or TOML would parse
-    // it as belonging to the preceding table. `patch_root_u16` positions it at
-    // the front of the document, so this is order-safe whether the doc is empty
-    // (plain render) or an existing user file already full of tables (patch).
+    // A dotless root key must render before any table header or TOML would parse it
+    // into the preceding table; `patch_root_u16` positions it at the front, so this is
+    // order-safe whether the doc is empty (plain render) or an existing user file.
     patch_root_u16(
         doc,
         "shutdown_timeout_seconds",
@@ -2419,16 +2205,13 @@ fn patch_capabilities_editor_cli_and_git(doc: &mut DocumentMut, config: &Config)
 /// `[server]`'s listener, log viewer, background serving and control socket.
 fn patch_server_listener(doc: &mut DocumentMut, config: &Config) {
     // --- [server] ---
-    // The deprecated `bind` field is migrated away on load and is never
-    // re-emitted here, so a patch/recover/plain write produces the new
-    // host/port shape only.
+    // The deprecated `bind` field is migrated away on load and never re-emitted
+    // here, so every write produces the new host/port shape only.
     patch_table_str(doc, "server", "host", &config.server.host);
     patch_table_u16(doc, "server", "port", config.server.port);
     patch_table_str(doc, "server", "tailscale", &config.server.tailscale);
-    // The boolean `tailscale_enabled` became the tri-state `tailscale`. Load-time
-    // migration already rewrote it in memory; dropping it here is what takes it
-    // OUT of the file, so a save stops carrying a key dux no longer reads (the
-    // same one-line strip `max_websocket_connections` gets below).
+    // The boolean `tailscale_enabled` became the tri-state `tailscale`; dropping it
+    // here takes it out of the file on the next save.
     remove_table_key(doc, "server", "tailscale_enabled");
     patch_table_string_array(doc, "server", "allowed_hosts", &config.server.allowed_hosts);
     patch_table_str(doc, "server", "color", &config.server.color);
@@ -2460,11 +2243,9 @@ fn patch_server_listener(doc: &mut DocumentMut, config: &Config) {
 
 /// `[server]`'s connection caps, shutdown wait and search index cap.
 fn patch_server_connection_caps(doc: &mut DocumentMut, config: &Config) {
-    // The single WebSocket cap was split into three per-class caps; drop the
-    // obsolete key from any existing config block on every save so saves stop
-    // carrying it (mirrors the oneshot strip in `patch_providers`). Warn when
-    // the key is actually present so a TUI user (who never calls load_config on
-    // the server path) still sees the migration notice in dux.log and on stderr.
+    // The single WebSocket cap was split into three per-class caps; drop the obsolete
+    // key on every save and warn when it was present, so a TUI user still sees the
+    // migration notice in dux.log and on stderr.
     if remove_table_key_item(doc, "server", "max_websocket_connections").is_some() {
         let msg = "[server] max_websocket_connections has been removed and is being ignored. \
             It was split into max_websocket_events_connections, \
@@ -2677,18 +2458,14 @@ fn patch_terminals_keys_and_lists(doc: &mut DocumentMut, config: &Config) {
 // toml_edit patch helpers
 // ---------------------------------------------------------------------------
 
-/// Get or create a table named `section` at the document root.
-///
-/// Public because the TUI's deprecation migrations reuse it.
+/// Get or create a table named `section` at the document root. Public because the
+/// TUI's deprecation migrations reuse it.
 pub(crate) fn ensure_table<'a>(doc: &'a mut DocumentMut, section: &str) -> &'a mut Table {
     table_in(doc.as_table_mut(), section)
 }
 
-/// Get or create the table at `key` of `parent`, whatever the file holds
-/// there: a table written inline becomes a table with the same entries (see
-/// [`apply_patches`], which puts it back inline), and any other value, which
-/// no reader takes as that section anyway (a load reads it as the
-/// defaults), is replaced by an empty table. Never panics on a user's shape.
+/// Get or create the table at `key` of `parent`, whatever the file holds there: an
+/// inline table becomes a table with the same entries, any other value an empty one.
 fn table_in<'a>(parent: &'a mut Table, key: &str) -> &'a mut Table {
     let item = parent
         .entry(key)
@@ -2722,17 +2499,9 @@ fn patch_table_u16(doc: &mut DocumentMut, section: &str, key: &str, value: u16) 
     table[key] = toml_edit::value(i64::from(value));
 }
 
-/// Set a dotless key at the document root. With the pinned `toml_edit`, a
-/// table's own key/value pairs render before its child tables, so a root leaf
-/// key emits at the top of the document, ahead of every `[table]` header, valid
-/// TOML whether the document is empty (plain render) or an existing user file
-/// already full of tables (patch). That ordering is emergent encoder behavior,
-/// not a documented `toml_edit` API guarantee, so it is not assumed blindly: the
-/// `root_key_renders_before_tables_and_round_trips` and
-/// `patch_adds_root_key_to_existing_file_without_corruption` tests re-parse the
-/// rendered output and would fail loudly if a `toml_edit` upgrade ever moved the
-/// bare key after a table header (which would otherwise parse it into that
-/// table). If they break, this key needs an explicit position fix-up here.
+/// Set a dotless key at the document root. With the pinned `toml_edit`, a root leaf
+/// key renders before its child tables, so it emits ahead of every `[table]` header,
+/// valid TOML; the tests re-parse the output and fail if an upgrade moves it.
 fn patch_root_u16(doc: &mut DocumentMut, key: &str, value: u16) {
     doc[key] = toml_edit::value(i64::from(value));
 }
@@ -2765,9 +2534,8 @@ fn remove_table_key(doc: &mut DocumentMut, section: &str, key: &str) {
     let _ = remove_table_key_item(doc, section, key);
 }
 
-/// Remove `key` from the table named `section`, returning the removed item.
-///
-/// Public because the TUI's deprecation migrations reuse it.
+/// Remove `key` from the table named `section`, returning the removed item. Public
+/// because the TUI's deprecation migrations reuse it.
 pub(crate) fn remove_table_key_item(
     doc: &mut DocumentMut,
     section: &str,
@@ -2844,9 +2612,8 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
             }
         }
 
-        // Tri-state: write the bool only when the user pinned a value. An
-        // absent key means auto-detect (forward only to a fullscreen,
-        // mouse-aware child), so omit it when `None`.
+        // Tri-state: write the bool only when the user pinned a value. An absent
+        // key means auto-detect, so omit it when `None`.
         match config.forward_scroll {
             Some(value) => tbl["forward_scroll"] = toml_edit::value(value),
             None => {
@@ -2855,9 +2622,8 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
         }
 
         // The drag-and-drop paste form for the WEB UI. Every provider dux ships
-        // carries one (`ensure_defaults` fills it in), so in practice this writes;
-        // a provider the user added themselves has none and an absent key means
-        // `bare`, so omit it rather than inventing a value they did not choose.
+        // carries one; an absent key means `bare`, so omit it rather than invent a
+        // value the user did not choose.
         match &config.web_dragdrop_paste {
             Some(value) => tbl["web_dragdrop_paste"] = toml_edit::value(value.as_str()),
             None => {
@@ -2892,9 +2658,8 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
     }
 }
 
-/// Keep an unrepaired load-corrected default equal to the file's raw value
-/// during three-way diffing so unrelated saves leave disk untouched. A default
-/// no longer holding the stand-in was chosen since, and is written.
+/// Keep an unrepaired load-corrected default equal to the file's raw value while
+/// diffing, so unrelated saves leave disk untouched; one that no longer holds the stand-in is written.
 fn restore_unrepaired_default_provider(doc: &mut DocumentMut, config: &Config) {
     if let Some(raw_missing) = config.missing_default_provider.as_deref()
         && config.defaults.provider == crate::config::FALLBACK_PROVIDER
@@ -2918,15 +2683,9 @@ fn patch_macros(doc: &mut DocumentMut, macros: &MacrosConfig) {
         }
     }
 
-    // Add or update entries, IN `macros.entries` ORDER. Order is meaningful
-    // (the macro bar, the web quick-picker, and the editor list all render in
-    // declaration order, and the web editor reorders by drag-and-drop through
-    // this same wholesale save), and `table[name] = ...` on an existing key
-    // keeps its OLD toml_edit position, so an in-place write would round-trip a
-    // pure reorder while the file kept the old order, and a dux restart would
-    // silently undo the drag. Removing each key first and re-inserting
-    // with `insert_formatted` appends in iteration order while carrying the
-    // key's own decor (a comment the user wrote above a macro line) with it.
+    // Add or update entries IN `macros.entries` ORDER: `table[name] = ...` keeps an
+    // existing key's old position, so a reorder would be undone on restart; removing and
+    // re-inserting with `insert_formatted` appends in order and carries the key's decor.
     for (name, entry) in &macros.entries {
         let existing_key = table.remove_entry(name).map(|(key, _)| key);
         let item = macro_item(entry);
@@ -2979,10 +2738,8 @@ pub fn set_macro(doc: &mut DocumentMut, name: &str, entry: &crate::config::Macro
     }
 }
 
-/// The keys [`patch_projects`] writes itself. Everything else it finds in an
-/// existing `[[projects]]` entry belongs to the user (a hand-added note, a key
-/// from a newer dux, a fork's own setting) and is carried over verbatim, except
-/// for [`PROJECT_KEYS_DROPPED_ON_WRITE`].
+/// The keys [`patch_projects`] writes itself. Everything else in an existing entry
+/// is the user's and is carried over verbatim, except [`PROJECT_KEYS_DROPPED_ON_WRITE`].
 const PROJECT_MANAGED_KEYS: &[&str] = &[
     "id",
     "path",
@@ -2993,75 +2750,40 @@ const PROJECT_MANAGED_KEYS: &[&str] = &[
     "env",
 ];
 
-/// Project keys dux once wrote to config and now keeps in SQLite instead. These
-/// are DROPPED on every write rather than carried over: `leading_branch` is
-/// autodetected runtime state, and leaving it in portable config pins the
-/// detection. The loader still reads it to repair SQLite, which is why it stays
-/// a `ProjectConfig` field; only the writer refuses to emit it.
+/// Project keys dux once wrote to config and now keeps in SQLite; DROPPED on every
+/// write rather than carried over. `leading_branch` is runtime state, so leaving it in
+/// portable config pins the detection; the loader still reads it to repair SQLite.
 const PROJECT_KEYS_DROPPED_ON_WRITE: &[&str] = &["leading_branch"];
 
 /// One existing `[[projects]]` entry's user-owned material, captured before the
 /// rebuild replaces it.
 #[derive(Default)]
 struct CarriedProject {
-    /// The entry's `id`, when it wrote one. A hand-written entry may legally leave
-    /// it out: `ProjectConfig::id` carries `#[serde(default = "new_project_id")]`,
-    /// so the loader mints an identifier and the file works. The carry must
-    /// include such an entry: skipping it deletes both its unmanaged keys and its
-    /// comment on the next save (pinned by
-    /// `patch_keeps_the_keys_and_comment_of_an_entry_that_carries_no_id`).
+    /// The entry's `id`, when it wrote one. A hand-written entry may leave it out
+    /// (`serde` mints one), but its unmanaged keys and comment must still be carried.
     id: Option<String>,
-    /// The entry's `path` AS SPELLED IN THE FILE. It is the fallback identity for
-    /// an entry with no id, and the tie-breaker between two entries that share one.
-    ///
-    /// The raw spelling is deliberately not normalized: the loader env-expands the
-    /// path, so `$HOME/p` in the file is `/home/user/p` in memory and the two do
-    /// not compare equal. A miss is the correct outcome there. Guessing past it
-    /// would mean attaching one project's keys to another project's entry, which is
-    /// worse than dropping them.
+    /// The entry's `path` AS SPELLED IN THE FILE: the fallback identity for an entry
+    /// with no id. Deliberately not normalized, since the loader env-expands it; a miss
+    /// beats guessing, which would attach one project's keys to another's entry.
     path: Option<String>,
     /// The entry's `name`, which tells apart two id-less entries at the same
     /// path (two projects for one folder) before their position does.
     name: Option<String>,
     /// The comment block the user wrote ABOVE the entry, as comment lines with the
-    /// surrounding whitespace already dropped (see [`carried_comment_prefix`]).
-    /// `toml_edit` files it on the entry's own decor rather than on any of its keys,
-    /// so carrying the keys alone deleted it.
-    ///
-    /// Present for BOTH spellings. The array-of-tables spelling keeps it on the
-    /// table's decor; the multi-line `projects = [ ... ]` spelling can carry a
-    /// comment between its elements (legal TOML, and pure user data), and
-    /// `toml_edit` files that on the following element's value decor.
+    /// surrounding whitespace dropped. `toml_edit` files it on the entry's own decor;
+    /// both array spellings carry it.
     header_comment: Option<String>,
-    /// The comment block written between the `[[projects]]` header and the entry's
-    /// FIRST key. `toml_edit` files that as the first key's prefix, and the first
-    /// key is `id`, which this writer rebuilds from scratch, so it reached neither
-    /// the decor carry nor the key carry and was deleted.
+    /// The comment block between the `[[projects]]` header and the entry's FIRST key,
+    /// which `toml_edit` files as that key's prefix; the rebuilt `id` takes it back.
     first_key_comment: Option<String>,
-    /// The keys this writer does not manage, each with its own [`Key`] so a
-    /// comment attached to it travels along, exactly as in
-    /// [`merge_unmanaged_keys`].
+    /// The keys this writer does not manage, each with its own [`Key`] so an attached
+    /// comment travels along.
     keys: Vec<(Key, Item)>,
 }
 
-/// Every key and comment the user's own `[[projects]]` entries carry that this
-/// writer does not manage, in FILE ORDER. Each entry keeps its own identity
-/// (`id`, `path`) so it can be matched back to the right project even when
-/// projects were added, removed, or reordered between saves.
-///
-/// Captured BEFORE the rebuild below. `patch_projects` replaces the whole array
-/// (it has to: a project can be removed, and per-project keys are optional, so
-/// there is no in-place edit that covers every case), so anything not captured
-/// here is deleted by that replacement.
-///
-/// BOTH legal spellings of the array are read. `[[projects]]` (an array of tables)
-/// is what dux writes, but `projects = [ { ... } ]` (an array of inline tables)
-/// parses to the identical `Config`, so a user who hand-wrote that form has a
-/// working config and must not lose their keys on the next save.
-///
-/// Every entry is captured, including one with no unmanaged keys and one with no
-/// `id` at all, because the comments hang off the entry rather than off its keys.
-/// [`take_carried_project`] owns the matching rules.
+/// Every key and comment the user's own `[[projects]]` entries carry that this writer
+/// does not manage, in FILE ORDER, each with its identity so it can be matched back even
+/// when projects are added, removed, or reordered. Both legal array spellings are read.
 fn unmanaged_project_keys(doc: &DocumentMut) -> Vec<Option<CarriedProject>> {
     let mut carried: Vec<Option<CarriedProject>> = Vec::new();
     match doc.get("projects") {
@@ -3077,10 +2799,9 @@ fn unmanaged_project_keys(doc: &DocumentMut) -> Vec<Option<CarriedProject>> {
                             .map(|(key, item)| (key.clone(), item.clone()))
                     })
                     .collect();
-                // Only when the first key is one this writer REBUILDS. An
-                // unmanaged key written first keeps that comment on its own decor
-                // and is carried with it, so re-homing it onto `id` as well
-                // duplicated it further down the file on every save.
+                // Only when the first key is one this writer REBUILDS: an unmanaged key
+                // written first keeps that comment on its own decor, so re-homing it onto
+                // `id` would duplicate it further down the file on every save.
                 let first_key_comment = table
                     .iter()
                     .next()
@@ -3123,12 +2844,9 @@ fn unmanaged_project_keys(doc: &DocumentMut) -> Vec<Option<CarriedProject>> {
                         .get("name")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    // A comment written between two elements of a multi-line array
-                    // is filed as the prefix of the element that FOLLOWS it, which
-                    // is where an inline entry's comment lives. (A comment after the
-                    // LAST element is the array's own trailing trivia and is not an
-                    // entry's data, the same call the array-of-tables spelling makes
-                    // for a comment below the last key.)
+                    // A comment between two elements of a multi-line array is filed as
+                    // the prefix of the element that follows, where an inline entry's
+                    // comment lives.
                     header_comment: decor_comment(value.decor()),
                     // An inline table is one line, so there is no "between the
                     // header and the first key" position to capture.
@@ -3145,24 +2863,8 @@ fn unmanaged_project_keys(doc: &DocumentMut) -> Vec<Option<CarriedProject>> {
 }
 
 /// The captured entry that belongs to `project`, removed from `carried` so no two
-/// projects can claim the same one.
-///
-/// Identity is tried in three steps, most specific first:
-///
-/// 1. the PAIR of `id` and raw `path`. Matching on the id alone lets two entries
-///    sharing an id (a hand-edit the project sync rejects, but that a file can
-///    hold) swap their keys as soon as the projects are reordered in memory.
-/// 2. the `id` alone, because the raw path is not always comparable: the loader
-///    env-expands it, so a file that spells it `$HOME/p` holds `/home/ada/p` in
-///    memory and never matches on the pair.
-/// 3. the raw `path` alone, and only for an entry that carried NO id, whose id was
-///    minted by the loader and therefore cannot match anything in the file; one
-///    with the project's own `name` first, so two such entries at one path keep
-///    their own keys.
-///
-/// Step 3 accepts a miss (an id-less entry whose path is env-expanded loses its
-/// extras) rather than guessing, because the wrong guess attaches one project's
-/// keys and comments to a different project's worktree.
+/// projects claim it: match the pair of `id` and raw `path`, then `id` alone, then raw
+/// `path` for an id-less entry, its own `name` first. A miss beats guessing.
 fn take_carried_project(
     carried: &mut [Option<CarriedProject>],
     project: &ProjectConfig,
@@ -3196,11 +2898,8 @@ fn take_carried_project(
     carried[found].take()
 }
 
-/// A key carried out of an inline table, with the inline spacing dropped.
-///
-/// Inside `{ id = "a", note = 1 }` the key records a leading and trailing space of
-/// its own; pasted into a block table those become ` note = 1 `. The document still
-/// reparses, so this is cosmetic, but it accumulates over saves.
+/// A key carried out of an inline table, with the inline spacing dropped so the block
+/// table spaces it the way it spaces everything else.
 fn strip_inline_decor(key: &Key) -> Key {
     let mut key = key.clone();
     *key.leaf_decor_mut() = Decor::default();
@@ -3222,16 +2921,9 @@ fn is_unmanaged_project_key(name: &str) -> bool {
     !PROJECT_MANAGED_KEYS.contains(&name) && !PROJECT_KEYS_DROPPED_ON_WRITE.contains(&name)
 }
 
-/// The comment lines in a captured decor prefix, or `None` when it holds only the
-/// whitespace `toml_edit` records by default.
-///
-/// The whitespace is deliberately NOT kept. Pasting the recorded prefix verbatim
-/// re-used the source entry's own separation, and the file's FIRST entry has no
-/// leading blank line because nothing precedes it, so moving that project to
-/// second position ran the two entries together (measured in
-/// `a_commented_project_moved_later_keeps_a_blank_line_before_its_header`). Only
-/// the comment lines are the user's data; the spacing around them belongs to
-/// wherever the entry ends up.
+/// The comment lines in a captured decor prefix, or `None` when it holds only
+/// whitespace. The whitespace is deliberately dropped: only the comment lines are the
+/// user's data, and the spacing around them belongs to wherever the entry ends up.
 fn decor_comment(decor: &Decor) -> Option<String> {
     let prefix = decor.prefix().and_then(|prefix| prefix.as_str())?;
     let comments: Vec<&str> = prefix
@@ -3273,23 +2965,19 @@ fn patch_projects(doc: &mut DocumentMut, projects: &[ProjectConfig]) {
             }
             table["env"] = toml_edit::value(Value::InlineTable(inline));
         }
-        // Put the user's own keys and comments back. The source entry is matched
-        // by identity rather than by position (see `take_carried_project`) and is
-        // consumed, so no two rebuilt entries can claim the same one.
+        // Put the user's own keys and comments back; the source entry is matched by
+        // identity and consumed, so no two rebuilt entries claim the same one.
         if let Some(extras) = take_carried_project(&mut carried, project) {
             for (key, item) in extras.keys {
                 table.insert_formatted(&key, item);
             }
-            // The comment block the user wrote above this entry's header, which
-            // lives on the entry's decor rather than on any of its keys. The
-            // leading newline is what separates it from whatever now precedes it,
-            // whether or not anything did in the source file.
+            // The comment block above this entry's header lives on the entry's decor;
+            // the leading newline separates it from whatever now precedes it.
             if let Some(comment) = extras.header_comment {
                 table.decor_mut().set_prefix(format!("\n{comment}\n"));
             }
-            // ...and the comment block between the header and the first key, which
-            // `toml_edit` files as the prefix of that first key. The rebuilt first
-            // key is always `id`, written just above.
+            // ...and the comment between the header and the first key, which
+            // `toml_edit` files as that key's prefix; the rebuilt first key is `id`.
             if let Some(comment) = extras.first_key_comment
                 && let Some(mut key) = table.key_mut("id")
             {
@@ -3319,22 +3007,12 @@ fn patch_env_table(doc: &mut DocumentMut, section: &str, env: &BTreeMap<String, 
 // Documentation restore: merging a user's unmanaged keys into a fresh render
 // ---------------------------------------------------------------------------
 
-/// Sections dux once wrote but no longer reads. They survive in real user files
-/// only because the surgical patch path preserves unknown keys, so a config that
-/// predates their removal carries them forever.
-///
-/// Anything listed here is REMOVED by the documentation-restore merge (and the
-/// removal is reported to the user; a silent drop is data loss even when the
-/// data was inert). Everything NOT listed here is preserved verbatim: a user may
-/// hand-add keys, run a fork, or have keys from a newer dux.
-///
-/// Entries are dotted table paths. A path matches when it is equal to an entry
-/// or nested beneath one.
+/// Sections dux once wrote but no longer reads, removed by the documentation-restore
+/// merge and reported to the user. Entries are dotted table paths; a path matches when
+/// it is equal to an entry or nested beneath one.
 pub const ORPHANED_CONFIG_SECTIONS: &[&[&str]] = &[
-    // Removed with the HTTP-basic-auth experiment. Only this TOP-LEVEL `[auth]`
-    // table: the web login's live settings are `[server.auth]`, which a dotted
-    // path match never confuses with it (pinned by
-    // `the_orphan_cleanup_never_touches_server_auth`).
+    // Removed with the HTTP-basic-auth experiment. Only this TOP-LEVEL `[auth]`:
+    // the live settings are `[server.auth]`, which a dotted path match never confuses.
     &["auth"],
     // Removed with the built-in ACME/TLS listener. TLS is delegated to an
     // upstream proxy or to Tailscale.
@@ -3349,10 +3027,9 @@ enum PathSeg {
     Index(usize),
 }
 
-/// Render a path for display: `server.acme.production`, `projects[0].custom_key`.
-/// Every path, an index into an array of tables included, goes through the
-/// one formatter ([`crate::config::shown_parts`]) against the file's text
-/// `raw`, so a name that breaks its schema is placed by its line, never printed.
+/// Render a path for display, an array index included, through the one formatter
+/// against the file's text: a name that breaks its schema is placed by its line, never
+/// printed.
 fn path_display(raw: &str, path: &[PathSeg]) -> String {
     let parts: Vec<crate::config::PathPart<'_>> = path
         .iter()
@@ -3364,10 +3041,9 @@ fn path_display(raw: &str, path: &[PathSeg]) -> String {
     crate::config::shown_parts(raw, &parts)
 }
 
-/// The path's keys when it holds no array index, for drop-list matching
-/// segment by segment: `projects[0].auth` never collides with the top-level
-/// `[auth]`, and a top-level key named `"server.acme"` never with
-/// `[server.acme]`.
+/// The path's keys when it holds no array index, for drop-list matching segment by
+/// segment: `projects[0].auth` never collides with the top-level `[auth]`, and a
+/// top-level key named `"server.acme"` never with `[server.acme]`.
 fn key_segments(path: &[PathSeg]) -> Option<Vec<&str>> {
     path.iter()
         .map(|seg| match seg {
@@ -3407,13 +3083,9 @@ pub struct RestoreMergeReport {
     pub dropped: Vec<String>,
     /// Dotted paths of unknown keys that were carried over verbatim.
     pub preserved: Vec<String>,
-    /// Dotted paths of unknown keys the merge could NOT place anywhere in the
-    /// rendered document, and which are therefore absent from the result.
-    ///
-    /// Distinct from [`Self::dropped`], which names sections dux removes ON
-    /// PURPOSE. This list names a failure, and it exists so the failure can
-    /// never be silent. It is empty for every config the canonical renderer
-    /// can produce (see `insert_at_path`), so a non-empty one is a bug report.
+    /// Dotted paths of unknown keys the merge could NOT place, and which are absent
+    /// from the result. Distinct from [`Self::dropped`]: this names a failure, never
+    /// silent, and is empty for every config the canonical renderer produces.
     pub unplaceable: Vec<String>,
 }
 
@@ -3424,15 +3096,9 @@ impl RestoreMergeReport {
     }
 }
 
-/// Copy every key of `original` that the freshly-rendered `rendered` document
-/// does not already carry into `rendered`, EXCEPT keys under
-/// [`ORPHANED_CONFIG_SECTIONS`], which are dropped. Returns what happened.
-///
-/// This is the safety net under "restore the documentation": the canonical
-/// renderer only emits keys dux knows about, so re-rendering a user's config
-/// from its parsed [`Config`] would otherwise silently discard anything else in
-/// the file. Values are moved as `toml_edit` items, so a preserved key keeps its
-/// own formatting and its own trailing/leading comments.
+/// Copy every key of `original` that the freshly-rendered `rendered` document lacks
+/// into it, EXCEPT keys under [`ORPHANED_CONFIG_SECTIONS`], which are dropped. Values
+/// move as `toml_edit` items, so a preserved key keeps its formatting and comments.
 pub fn merge_unmanaged_keys(
     rendered: &mut DocumentMut,
     original: &DocumentMut,
@@ -3538,11 +3204,9 @@ fn collect_unmanaged(
     }
 }
 
-/// Insert `item` at `path` in `doc`, creating intermediate tables as needed.
-///
-/// Returns false when the path cannot be materialized: the only such case is an
-/// array-of-tables index the rendered document does not have (dux cannot invent
-/// a `[[projects]]` entry that the canonical renderer did not emit).
+/// Insert `item` at `path` in `doc`, creating intermediate tables as needed. Returns
+/// false when the path cannot be materialized: an array-of-tables index the rendered
+/// document does not have (dux cannot invent a `[[projects]]` entry it did not emit).
 fn insert_at_path(doc: &mut DocumentMut, path: &[PathSeg], key: &Key, item: Item) -> bool {
     let Some((PathSeg::Key(_), parents)) = path.split_last() else {
         return false;
@@ -3552,15 +3216,15 @@ fn insert_at_path(doc: &mut DocumentMut, path: &[PathSeg], key: &Key, item: Item
     let mut step = 0;
     while step < parents.len() {
         let PathSeg::Key(key) = &parents[step] else {
-            // An index never leads a path: it always follows the key naming the
-            // array it indexes into.
+            // An index never leads a path: it always follows the key naming the array
+            // it indexes into.
             return false;
         };
 
         if let Some(PathSeg::Index(index)) = parents.get(step + 1) {
-            // `key[index]`: descend into an existing array-of-tables entry. dux
-            // cannot invent an entry the canonical renderer did not emit, so a
-            // missing array or index means "cannot preserve here".
+            // `key[index]`: descend into an existing array-of-tables entry. dux cannot
+            // invent an entry the renderer did not emit, so a missing array or index
+            // means it cannot be preserved here.
             let Some(arrays) = table.get_mut(key).and_then(Item::as_array_of_tables_mut) else {
                 return false;
             };
@@ -3572,9 +3236,8 @@ fn insert_at_path(doc: &mut DocumentMut, path: &[PathSeg], key: &Key, item: Item
             continue;
         }
 
-        // Plain table step, creating an implicit table when absent. An implicit
-        // table emits no `[header]` line of its own, so a synthetic parent that
-        // exists only to hold a preserved leaf adds no stray empty section.
+        // Plain table step, creating an implicit table when absent: it emits no
+        // `[header]`, so a synthetic parent adds no stray empty section.
         let entry = table.entry(key).or_insert_with(|| {
             let mut fresh = Table::new();
             fresh.set_implicit(true);
@@ -3593,11 +3256,9 @@ fn insert_at_path(doc: &mut DocumentMut, path: &[PathSeg], key: &Key, item: Item
     true
 }
 
-/// Escape triple-quotes in a TOML multiline basic string.
-///
-/// Per the TOML spec, `"""` inside `"""..."""` can be included by escaping at
-/// least one quote: `""\"`. Public because the TUI's canonical renderer reuses
-/// it for the same multiline fields.
+/// Escape triple-quotes in a TOML multiline basic string: `"""` inside one can be
+/// included by escaping at least one quote. Public because the TUI's canonical
+/// renderer reuses it for the same multiline fields.
 pub fn escape_toml_multiline(value: &str) -> String {
     value.replace("\"\"\"", "\"\"\\\"")
 }
@@ -5901,8 +5562,6 @@ second_note = \"nowhere to go\"
         );
     }
 
-    /// The three-way save: a key changed on disk by someone else, and not in
-    /// memory, keeps the disk value; a key changed in memory is written.
     fn base_and_file(path: &Path, body: &str) -> Config {
         std::fs::write(path, body).expect("seed");
         crate::config::config_from_text_as_written(body).expect("parse")
@@ -5993,8 +5652,6 @@ second_note = \"nowhere to go\"
         assert_eq!(order, ["c", "a", "b"]);
     }
 
-    /// A project added to the file by hand survives a save that adds another
-    /// project from memory; projects are matched by id, not by position.
     fn project_ids(path: &Path) -> Vec<(String, String)> {
         let parsed: Config = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         parsed
@@ -6638,10 +6295,9 @@ second_note = \"nowhere to go\"
     }
 }
 
-/// The token a reader of `config.toml` hands back with a whole-file write, so
-/// the write can be refused when the file changed since the read: a digest of
-/// the text as read, or of "no file" when there was none. Compared under the
-/// [`ConfigFileLock`] by the writer (see the web's raw config editor).
+/// The token a reader of `config.toml` hands back with a whole-file write, so the
+/// write can be refused when the file changed since the read: a digest of the text as
+/// read, or of "no file" when there was none. Compared under the [`ConfigFileLock`].
 pub fn read_token(current: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
     let digest = match current {

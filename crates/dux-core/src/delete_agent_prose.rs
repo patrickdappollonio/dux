@@ -1,17 +1,12 @@
 //! What the delete-agent dialog says when git could not count the commits its
-//! branch box would destroy, built once as prose for both surfaces.
-//!
-//! The terminal UI renders it in its Confirm Delete Agent dialog, and the
-//! browser's `lib/deleteAgent.ts` builds the same segments for
-//! `DeleteSessionDialog`. The two are pinned against each other by
-//! `tests/fixtures/prose_cross_language.json`.
+//! branch box would destroy, built once as prose for both surfaces. The browser's
+//! `lib/deleteAgent.ts` builds the same segments, pinned by the shared fixture.
 
 use crate::branch_history::BranchOrigin;
 use crate::prose::Prose;
 
 /// The sentence saying the unpushed commits on `branches` could not be
-/// counted, with git's `reason`. Every branch is a name; the reason is relayed
-/// error text and stays plain. Two branches (a drifted agent) take the plural.
+/// counted, with git's `reason`. Two branches (a drifted agent) take the plural.
 pub fn unpushed_count_failure_prose(branches: &[&str], reason: &str) -> Prose {
     let mut prose = Prose::new().text("dux could not count the unpushed commits on ");
     for (index, branch) in branches.iter().enumerate() {
@@ -28,9 +23,8 @@ pub fn unpushed_count_failure_prose(branches: &[&str], reason: &str) -> Prose {
     })
 }
 
-/// What git answered about the commits a box would delete: a count and
-/// whether the repository has anything to have pushed them to, or why it
-/// could not count.
+/// What git answered about the commits a box would delete: a count and whether
+/// the repository has anything to have pushed them to, or why it could not count.
 pub type UnpushedAnswer = Result<crate::git::UnpushedCommits, String>;
 
 /// What git answered about the agent's worktree: how many files in it are not
@@ -47,11 +41,8 @@ pub fn worktree_files_checking_prose(agent: &str) -> Prose {
 }
 
 /// The warning under a ticked worktree box: how many files in `agent`'s
-/// worktree are not committed and go with it, or that git could not look.
-/// `None` when every file is committed (or the folder is already gone), since
-/// there is nothing to warn about, exactly as [`branch_loss_prose`] says
-/// nothing about a branch that loses no commit. The reason is relayed error
-/// text and stays plain.
+/// worktree are not committed and go with it, or that git could not look. `None`
+/// when every file is committed (or the folder is already gone).
 pub fn worktree_files_prose(agent: &str, answer: &UncommittedAnswer) -> Option<Prose> {
     let count = match answer {
         Ok(0) => return None,
@@ -108,8 +99,6 @@ pub fn other_branches_label_prose(branches: &[&str]) -> Prose {
     prose
 }
 
-/// The sentence about how much a box's tick destroys, `None` when git could
-/// not count (the failure sentence says that) or there was no answer yet.
 /// Whether a delete-dialog box shows ticked, which decides whether its warning
 /// says what unticking leaves and what a delete loses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,10 +109,9 @@ pub enum BoxState {
     Unticked,
 }
 
-/// What deleting `branches` (every box ticked right now) loses: their
-/// commits on no remote and no local branch that stays, as git counted them
-/// from the commits the dialog pinned, or why git could not count. `None`
-/// when git counted no such commit, since there is nothing to warn about.
+/// What deleting `branches` (every box ticked right now) loses: their commits on
+/// no remote and no local branch that stays, as git counted them, or why it could
+/// not count. `None` when git counted no such commit.
 pub fn branch_loss_prose(branches: &[&str], lost: &UnpushedAnswer) -> Option<Prose> {
     let answer = match lost {
         Ok(answer) => *answer,
@@ -246,12 +234,8 @@ pub fn branches_checking_prose() -> Prose {
 }
 
 /// Why git could not count what each box (`[first, second]`) would lose, or
-/// `None` for a box it counted or that is not offered (its answer `None`). A box is counted by its
-/// own count and, while the other box is offered too, by the count of both
-/// together, since ticking both needs that one. A box with a reason cannot be
-/// answered: both dialogs draw it disabled and unticked and send it as a failed
-/// check, so its branches are kept. Mirrored by the browser's
-/// `boxCountFailures`.
+/// `None` for a box it counted or that is not offered. A box with a reason is
+/// drawn disabled and unticked and sent as a failed check, so its branches are kept.
 pub fn box_count_failures<'a>(
     current_lost: Option<&'a UnpushedAnswer>,
     others_lost: Option<&'a UnpushedAnswer>,
@@ -275,24 +259,13 @@ pub struct BranchesChecked {
     pub loses_commits: bool,
 }
 
-/// What git answered about the branches the boxes offer (`current`, the
-/// first box's, when there is one, and `others`), said before anything is
-/// ticked: whether deleting them would lose work that exists nowhere else.
-/// The count is the one a tick of every offered box would lose, so it agrees
-/// with the loss warning.
-///
-/// The commits are said to be on the branches whose own box's count is not
-/// zero, or on every offered branch when only their union holds them. More
-/// than two such branches are counted rather than named, and the second box
-/// counts as a whole, since git counts it as one.
-///
-/// `None` when no box offers a branch (the agent is on the project's own), so
-/// there is nothing to say and the surface shows no answer at all.
+/// What git answered about the branches the boxes offer (`current` and
+/// `others`), said before anything is ticked: whether deleting them would lose
+/// work that exists nowhere else. `None` when no box offers a branch.
 ///
 /// # Errors
 ///
-/// The sentence saying git could not count the commits, naming the branches
-/// of every box [`box_count_failures`] says it could not count.
+/// The sentence saying git could not count the commits.
 pub fn branches_checked_prose(
     current: Option<&str>,
     current_lost: &UnpushedAnswer,
@@ -420,9 +393,9 @@ pub fn folder_box_label_prose(folder_label: &str) -> Prose {
         .name(folder_label)
 }
 
-/// The warning under a ticked folder box: how many files go with the folder
-/// dux created, or that dux could not count them. `None` for an empty or
-/// missing folder, which loses nothing.
+/// The warning under a ticked folder box: how many files go with the folder dux
+/// created, or that dux could not count them. `None` for an empty or missing folder,
+/// which loses nothing.
 pub fn folder_files_prose(files: &crate::agent_folders::FolderFiles) -> Option<Prose> {
     match files {
         crate::agent_folders::FolderFiles::Counted { count: 0 }

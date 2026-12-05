@@ -1,36 +1,16 @@
 //! Turning a recorded driver identity into a short label a surface can render.
-//!
-//! The PTY-ownership registry records whatever a claiming connection presented
-//! at its upgrade: a browser's raw `User-Agent`, or the terminal UI's fixed
-//! [`TUI_DEVICE_LABEL`]. Both end up as copy on a watcher's screen, where there
-//! is a name's worth of room and not a paragraph's.
-//!
-//! The terminal UI's twin of the web's `deviceLabel.ts`, kept in step with it:
-//! the same UA shapes must produce the same label on both surfaces, or one
-//! device is called two different things depending on which screen is looking at
-//! it. The tests below mirror the web's fixtures literally.
-//!
-//! The two deliberately differ on an unparseable string: `deviceLabel.ts`
-//! returns `null` because it renders into HTML, where echoing an
-//! attacker-supplied string is a bug class of its own, while this returns a
-//! control-stripped prefix bounded to [`SHORT_LABEL_MAX_CHARS`], which cannot
-//! corrupt a frame and is more use than "another device" to somebody working out
-//! which of their machines holds a terminal.
+//! The terminal UI's twin of the web's `deviceLabel.ts`; the tests below mirror the
+//! web's fixtures, so the same user agent must produce the same label on both.
 
 use crate::background_serve::TUI_DEVICE_LABEL;
 
 /// How long an UNRECOGNIZED label may be before it is cut, ellipsis included.
-///
-/// Sized for the place it is rendered: one line inside the center pane, sharing
-/// that line with the sentence that says how to take the terminal back. Names
-/// this parser DOES recognize ("Chrome on Android") already sit well inside it.
+/// Sized for one line inside the center pane, beside the sentence on taking the terminal back.
 pub(crate) const SHORT_LABEL_MAX_CHARS: usize = 24;
 
-/// The operating system a `User-Agent` names, or `None`.
-///
-/// Order matters, and it is the same order `deviceLabel.ts` uses: an Android UA
-/// also contains "Linux" and an iOS UA also contains "like Mac OS X", so the
-/// more specific token has to be tested first.
+/// The operating system a `User-Agent` names, or `None`. Order matters: an
+/// Android UA also contains "Linux" and an iOS UA "like Mac OS X", so the more
+/// specific token is tested first.
 fn detect_os(ua: &str) -> Option<&'static str> {
     if ua.contains("Android") {
         return Some("Android");
@@ -50,14 +30,9 @@ fn detect_os(ua: &str) -> Option<&'static str> {
     None
 }
 
-/// The browser a `User-Agent` names, or `None`.
-///
-/// Order matters, and it matches `deviceLabel.ts`: Edge and Chrome both carry a
-/// "Chrome/" token and Chrome and Safari both carry a "Safari/" token, so each
-/// check excludes the engines layered above it. Edge's token is platform
-/// specific ("Edg/", "`EdgA`/", "`EdgiOS`/") and the mobile spellings must be matched
-/// explicitly or they fall through to Chrome, into which the other
-/// Chromium-based browsers are deliberately folded.
+/// The browser a `User-Agent` names, or `None`. Order matters: Edge and Chrome
+/// both carry "Chrome/", and Chrome and Safari "Safari/", so each check excludes
+/// the engines above it; Edge's mobile spellings would otherwise fall through to Chrome.
 fn detect_browser(ua: &str) -> Option<&'static str> {
     if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
         return Some("Edge");
@@ -74,16 +49,9 @@ fn detect_browser(ua: &str) -> Option<&'static str> {
     None
 }
 
-/// Cut `text` to at most `max` characters, marking the cut.
-///
-/// A data cap on what dux-core stores and sends, not a display cut: it counts
-/// characters, not the columns a glyph is drawn in, so no surface should fit
-/// text to a row with it. The terminal UI cuts to columns with its own ellipsis
-/// helper; this bounds a device label and a tab verdict's excerpt before either
-/// reaches a surface.
-///
-/// Char based, never byte based: a `User-Agent` is attacker-supplied and can
-/// carry multi-byte UTF-8, and byte slicing inside a character panics.
+/// Cut `text` to at most `max` characters, marking the cut. A data cap on what
+/// dux-core stores and sends, counted in characters, not display columns.
+/// Char based, never byte based: a `User-Agent` can carry multi-byte UTF-8.
 pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -96,23 +64,11 @@ pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 /// The short label for a recorded driver identity, or `None` when there is
-/// nothing to name at all.
-///
-///   - Nothing, or only whitespace and control characters, gives `None`; the caller
-///     says "another device", which is the honest answer for a connection that
-///     presented no `User-Agent`.
-///   - The terminal UI's own fixed label passes through verbatim. It parses as
-///     no OS at all, so without this the one non-browser driver dux has would be
-///     truncated into nonsense.
-///   - A known OS with a known browser gives "Chrome on macOS".
-///   - A known OS alone gives the OS.
-///   - Anything else gives a control-stripped prefix, cut to
-///     [`SHORT_LABEL_MAX_CHARS`].
+/// nothing to name. The terminal UI's fixed label passes through verbatim; a known
+/// OS and browser give "Chrome on macOS"; anything else is cut to [`SHORT_LABEL_MAX_CHARS`].
 pub fn short_device_label(raw: &str) -> Option<String> {
-    // Control bytes first, before anything measures or matches: this is rendered
-    // into a frame, and an escape sequence smuggled through a `User-Agent` would
-    // move the cursor rather than print. Bidirectional controls go too, or the
-    // words around the label could be drawn in another order.
+    // Control bytes first, before anything measures or matches: this is rendered into
+    // a frame, so a smuggled escape sequence would move the cursor, not print.
     let cleaned: String = raw
         .chars()
         .filter(|c| !c.is_control() && !crate::bidi::is_bidi_control(*c))

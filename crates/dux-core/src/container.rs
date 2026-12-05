@@ -1,16 +1,10 @@
-//! Whether dux runs inside a container.
-//!
-//! The web server asks this for one reason: a Tailscale running OUTSIDE the
-//! container (on the host, or in a sidecar that does not share this
-//! container's network) is invisible from in here, so when dux sees no
-//! Tailscale it cannot tell whether something outside publishes its port, and
-//! it says so once at start.
+//! Whether dux runs inside a container, for the web server's warning when it
+//! sees no Tailscale from inside: a Tailscale outside the container is invisible here.
 
 use std::path::Path;
 
-/// Whether this process runs inside a container. Linux only (a macOS process
-/// is never in one dux can tell apart); read once from the real root and
-/// environment and remembered, since it cannot change while dux runs.
+/// Whether this process runs inside a container. Linux only, since a macOS
+/// process is never in one dux can tell apart; read once and cached.
 pub fn running_in_container() -> bool {
     static IN_CONTAINER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *IN_CONTAINER.get_or_init(|| {
@@ -30,29 +24,13 @@ pub fn running_in_container() -> bool {
 /// set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KubernetesEnv {
-    /// It is set.
     Set,
-    /// It is not.
     Unset,
 }
 
 /// [`running_in_container`] against a root directory, so the signals can be
-/// exercised with fake files. Each is cheap (a `stat` or one small read) and
-/// each is the runtime's own:
-///
-/// - `/.dockerenv`, which Docker writes into every container;
-/// - `/run/.containerenv`, which Podman writes;
-/// - `KUBERNETES_SERVICE_HOST`, which Kubernetes sets in every pod;
-/// - PID 1's cgroup path naming a runtime (`docker`, `kubepods`, `lxc`,
-///   `libpod`, `containerd`), which cgroup v1 shows; on a host PID 1 sits at the
-///   root or in `init.scope`;
-/// - the root filesystem being `overlay`, or a file bind-mounted from a
-///   runtime's container store (Docker's `/etc/hostname` from
-///   `/docker/containers/`, Podman's from `/containers/storage/`), which is what
-///   still shows on cgroup v2, where the cgroup path is only `/`.
-///
-/// A host whose own root is an overlay (a live image) reads as a container;
-/// that only adds a warning.
+/// exercised with fake files: a runtime's marker, Kubernetes' environment, a
+/// cgroup naming a runtime, or an overlay or bind-mounted root.
 pub(crate) fn container_signals_in(root: &Path, kubernetes: KubernetesEnv) -> bool {
     let read = |path: &str| std::fs::read_to_string(root.join(path)).ok();
     kubernetes == KubernetesEnv::Set

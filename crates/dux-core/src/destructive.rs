@@ -1,29 +1,13 @@
-//! The one gate in front of every destructive file operation dux performs on
-//! a folder: deleting an untracked folder or a nested repository from the
-//! changes pane, and deleting or moving an entry from the editor.
-//!
-//! The protocol has one order, and the types allow no other:
-//!
-//! 1. claim every target ([`crate::worktree_ops::WorktreeOps::claim_for_destructive`]),
-//!    so nothing new can start in it from then on;
-//! 2. ask the engine the one occupancy question (`Engine::destructive_check`);
-//! 3. right before the operation, [`DestructiveCheck::clear`] it, handing in the
-//!    claims: it asks the whole occupancy rule again (agents and projects as the
-//!    session database has them now, and what is running or standing there) and
-//!    gives a [`Cleared`] that borrows the claims, so it cannot outlive them;
-//! 4. the operation takes that [`Cleared`], which names the exact paths it was
-//!    granted for, and refuses any other.
-//!
-//! An operation that skipped the check, or a check that skipped the claim,
-//! cannot be written at all.
+//! The one gate in front of every destructive file operation dux performs on a
+//! folder. The types enforce the order: claim every target, ask the engine, then
+//! clear it against the whole occupancy rule for a [`Cleared`] that names its paths.
 
 use std::path::{Path, PathBuf};
 
 use crate::process_sessions::{AgentProcessRegistry, ProcessIdentity, ProcessSession};
 
-/// What stands in the way of deleting or moving one path and everything
-/// under it, as the engine saw it, plus what still has to be looked at off
-/// the engine thread.
+/// What stands in the way of deleting or moving one path and everything under
+/// it, as the engine saw it, plus what still has to be looked at off the engine thread.
 #[derive(Clone, Debug)]
 struct CheckedTarget {
     path: PathBuf,
@@ -81,10 +65,8 @@ impl DestructiveCheck {
         self
     }
 
-    /// The refusal the engine's own state already gives (an agent or project
-    /// living there, an operation holding a path there), with no blocking
-    /// read: a caller on the engine thread can refuse at once instead of
-    /// starting a worker that would only refuse later. `None` says only that
+    /// The refusal the engine's own state already gives, with no blocking read,
+    /// so a caller on the engine thread can refuse at once. `None` says only that
     /// [`Self::clear`] has more to look at.
     pub(crate) fn refused_now(&self, what: &str) -> Option<Refused> {
         self.targets.iter().find_map(|target| {
@@ -97,19 +79,13 @@ impl DestructiveCheck {
         })
     }
 
-    /// Clear the operation, or refuse it with the sentence that names what
-    /// is in the way: an agent or project living there, an operation holding
-    /// a path there, something dux started there still running, or a process
-    /// dux started standing in it as its current folder. `what` is the verb
-    /// ("delete", "move"). Every target must be held by one of `claims`; the
-    /// clearance borrows them. Blocking: reads the session database and the
-    /// process table, so call it off the engine thread, right before the
-    /// operation.
+    /// Clear the operation, or refuse it with the sentence naming what is in the
+    /// way. `what` is the verb ("delete", "move"). Blocking: call it off the engine
+    /// thread, and every target must be held by one of `claims`.
     ///
     /// # Errors
     ///
-    /// Fails with a [`Refused`] naming the path and why it may not go: a target not held by one of
-    /// `claims`, something of an agent's still there, or a process dux started standing in it.
+    /// A [`Refused`] naming the path and why it may not go.
     pub fn clear<'a>(
         &self,
         claims: &[&'a crate::worktree_ops::DestructiveClaim],
@@ -153,9 +129,8 @@ impl DestructiveCheck {
                 .occupant
                 .clone()
                 .or_else(|| {
-                    // The whole rule again, now: an agent created or a
-                    // project added since the engine was asked is in the
-                    // database before it is anywhere else.
+                    // The whole rule again: an agent or project created since the
+                    // engine was asked is already in the database.
                     match crate::engine::stored_occupant(
                         &self.db_path,
                         &self.ops,
@@ -209,8 +184,7 @@ impl DestructiveCheck {
 }
 
 /// Proof that the paths it names were cleared for a destructive operation a
-/// moment ago, while claimed. Only [`DestructiveCheck::clear`] makes one, and
-/// it cannot outlive the claims it was made under.
+/// moment ago, while claimed. Only [`DestructiveCheck::clear`] makes one.
 #[derive(Debug)]
 pub struct Cleared<'a> {
     keys: Vec<PathBuf>,
