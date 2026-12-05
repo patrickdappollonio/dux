@@ -382,7 +382,7 @@ dux agents [OPTIONS] <COMMAND>
 - [`dux agents start`](#dux-agents-start): Start an agent.
 - [`dux agents tabs`](#dux-agents-tabs): An agent's provider tabs.
 - [`dux agents prs`](#dux-agents-prs): An agent's pull requests: the ones dux found on the branches its worktree has been on, and the ones you attached from any repository.
-- [`dux agents move`](#dux-agents-move): Place an agent in the sidebar, among the agents and terminal rows a person sees. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away.
+- [`dux agents move`](#dux-agents-move): Place an agent in the sidebar, among the agents and terminal rows a person sees. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away. `top`, `bottom`, `up` and `down` go as far that way as the sidebar can show the agent, so a running agent stays above the ones that are not; a position it cannot show the agent at is refused, naming the ones it can.
 - [`dux agents sort`](#dux-agents-sort): Choose how the sidebar sorts the agents and terminal rows it shows.
 
 ### `dux agents ls`
@@ -834,7 +834,7 @@ dux agents prs branches [OPTIONS] <AGENT>
 
 ### `dux agents move`
 
-Place an agent in the sidebar, among the agents and terminal rows a person sees. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away.
+Place an agent in the sidebar, among the agents and terminal rows a person sees. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away. `top`, `bottom`, `up` and `down` go as far that way as the sidebar can show the agent, so a running agent stays above the ones that are not; a position it cannot show the agent at is refused, naming the ones it can.
 
 ```text
 dux agents move [OPTIONS] <AGENT> <TO>
@@ -881,7 +881,7 @@ dux terminals [OPTIONS] <COMMAND>
 - [`dux terminals ls`](#dux-terminals-ls): List terminals.
 - [`dux terminals add`](#dux-terminals-add): Open a terminal and print its id last: in an agent's worktree, at a project's root as a new row, as a new tab of a terminal row with `--row`, or a standalone one when none is named.
 - [`dux terminals rm`](#dux-terminals-rm): Close a terminal, or with `--row` the whole terminal row it is a tab of.
-- [`dux terminals move`](#dux-terminals-move): Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away.
+- [`dux terminals move`](#dux-terminals-move): Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away. `top`, `bottom`, `up` and `down` go as far that way as the sidebar can show the row; a position it cannot show the row at is refused, naming the ones it can.
 
 ### `dux terminals ls`
 
@@ -940,7 +940,7 @@ dux terminals rm [OPTIONS] <TERMINAL>
 
 ### `dux terminals move`
 
-Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away.
+Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows. It switches the sidebar's sort to your own manual order; a move that changes nothing says so and leaves the sort alone. Positions count every row the sidebar shows, and the agents that are not running count in their group at the bottom even when you have folded it away. `top`, `bottom`, `up` and `down` go as far that way as the sidebar can show the row; a position it cannot show the row at is refused, naming the ones it can.
 
 ```text
 dux terminals move [OPTIONS] <TERMINAL> <TO>

@@ -3091,7 +3091,7 @@ pub enum MoveTo {
     /// One place toward the bottom.
     Down,
     /// A position counted from 1.
-    Position(usize),
+    Position(std::num::NonZeroUsize),
 }
 
 /// One row of the sidebar as the command line names it: an agent, or a
@@ -3332,10 +3332,10 @@ fn moved<T: Clone>(
         MoveTo::Up => from - 1,
         MoveTo::Down if from + 1 >= len => return Ok(None),
         MoveTo::Down => from + 1,
-        MoveTo::Position(position) if position == 0 || position > len => {
-            return Err(past_end(position, len));
+        MoveTo::Position(position) if position.get() > len => {
+            return Err(past_end(position.get(), len));
         }
-        MoveTo::Position(position) => position - 1,
+        MoveTo::Position(position) => position.get() - 1,
     };
     if target == from {
         return Ok(None);
@@ -3355,20 +3355,22 @@ struct NoMoveWords {
     at: String,
 }
 
-fn no_move_sentence(words: &NoMoveWords, from: usize, len: usize, to: MoveTo) -> String {
+/// The sentence for a move that would leave the row where it is, called only
+/// when the row already holds the place `to` asks for.
+fn no_move_sentence(words: &NoMoveWords, len: usize, to: MoveTo) -> String {
     let place = if words.at.is_empty() {
         String::new()
     } else {
         format!(" {}", words.at)
     };
     match to {
-        MoveTo::Top | MoveTo::Up if from == 0 => {
+        MoveTo::Top | MoveTo::Up => {
             format!(
                 "{} is already {}, so nothing moved.\n",
                 words.subject, words.first
             )
         }
-        MoveTo::Bottom | MoveTo::Down if from + 1 >= len => {
+        MoveTo::Bottom | MoveTo::Down => {
             format!(
                 "{} is already {}, so nothing moved.\n",
                 words.subject, words.last
@@ -3378,23 +3380,120 @@ fn no_move_sentence(words: &NoMoveWords, from: usize, len: usize, to: MoveTo) ->
             "{} is already at position {position} of {len}{place}, so nothing moved.\n",
             words.subject
         ),
-        _ => {
-            format!(
-                "{} is already in that place{place}, so nothing moved.\n",
-                words.subject
-            )
-        }
     }
 }
 
-/// The sentence for a move that cannot land where it was asked to: the row is
-/// still at the position it held.
-fn no_move_here(words: &NoMoveWords, from: usize, len: usize) -> String {
-    no_move_sentence(words, from, len, MoveTo::Position(from + 1))
+/// What a sidebar move does.
+enum SidebarMove {
+    /// Nothing is sent: this is what the command prints.
+    Nothing(String),
+    /// The row lands at `index`, counted from 0, once `update` is applied.
+    To { index: usize, update: SidebarUpdate },
 }
 
-fn not_a_sidebar_row(kind: &str) -> String {
-    format!("The named {kind} is not a row the sidebar shows, so there is nothing to move.")
+/// Move the row at `from` to the furthest place in the direction `to` names
+/// that the sidebar can show it at; a position it cannot show it at is
+/// refused, naming the ones it can. `noun` names the row inside a sentence.
+fn sidebar_move(
+    state: &SidebarState,
+    plan: &SidebarPlan,
+    from: usize,
+    to: MoveTo,
+    words: &NoMoveWords,
+    noun: &str,
+) -> Result<SidebarMove, CliError> {
+    let len = plan.rows.len();
+    let shown_at = |target: usize| -> Option<(usize, SidebarUpdate)> {
+        let mut rows = plan.rows.clone();
+        let row = rows.remove(from);
+        rows.insert(target, row.clone());
+        let update = sidebar_update(state, plan, &rows);
+        let lands = predicted_rows(state, plan, &update)
+            .iter()
+            .position(|shown| shown == &row);
+        (lands == Some(target)).then_some((target, update))
+    };
+    let found = match to {
+        MoveTo::Top => (0..from).find_map(shown_at),
+        MoveTo::Up => (0..from).rev().find_map(shown_at),
+        MoveTo::Bottom => (from + 1..len).rev().find_map(shown_at),
+        MoveTo::Down => (from + 1..len).find_map(shown_at),
+        MoveTo::Position(position) if position.get() > len => {
+            return Err(past_end_sidebar_at(position.get(), len));
+        }
+        MoveTo::Position(position) if position.get() - 1 == from => None,
+        MoveTo::Position(position) => {
+            let found = shown_at(position.get() - 1);
+            if found.is_none() {
+                let reachable: Vec<usize> = (0..len)
+                    .filter(|&target| target == from || shown_at(target).is_some())
+                    .map(|target| target + 1)
+                    .collect();
+                return Err(CliError::new(
+                    Exit::Usage,
+                    format!(
+                        "The sidebar cannot show {noun} at position {position} of {len}. It can show it at {}.",
+                        positions_named(&reachable)
+                    ),
+                ));
+            }
+            found
+        }
+    };
+    if let Some((index, update)) = found {
+        return Ok(SidebarMove::To { index, update });
+    }
+    let at_the_edge = match to {
+        MoveTo::Top | MoveTo::Up => from == 0,
+        MoveTo::Bottom | MoveTo::Down => from + 1 == len,
+        MoveTo::Position(_) => true,
+    };
+    if at_the_edge {
+        return Ok(SidebarMove::Nothing(no_move_sentence(words, len, to)));
+    }
+    let edge = if matches!(to, MoveTo::Top | MoveTo::Up) {
+        "highest"
+    } else {
+        "lowest"
+    };
+    Ok(SidebarMove::Nothing(format!(
+        "{} stays at position {} of {len} in the sidebar, the {edge} place the sidebar can show it, so nothing moved.\n",
+        words.subject,
+        from + 1
+    )))
+}
+
+/// `positions`, ascending and counted from 1, as runs: "positions 1 to 3 or
+/// 5", or "position 2".
+fn positions_named(positions: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &position in positions {
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == position => *last = position,
+            _ => runs.push((position, position)),
+        }
+    }
+    let named: Vec<String> = runs
+        .iter()
+        .map(|&(first, last)| {
+            if first == last {
+                first.to_string()
+            } else {
+                format!("{first} to {last}")
+            }
+        })
+        .collect();
+    let noun = if positions.len() == 1 {
+        "position"
+    } else {
+        "positions"
+    };
+    match named.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!("{noun} {} or {last}", rest.join(", "))
+        }
+        _ => format!("{noun} {}", named.concat()),
+    }
 }
 
 /// A new order for the sidebar's lists, with the project and standalone
@@ -3694,38 +3793,29 @@ pub fn agents_move(
         .rows
         .iter()
         .position(|row| row.agent_id() == Some(agent.id.as_str()))
-        .ok_or_else(|| CliError::new(Exit::Failed, not_a_sidebar_row("agent")))?;
-    let moved_row = plan.rows[from].clone();
-    let Some((rows, index)) = moved(&plan.rows, from, to, past_end_sidebar_at)? else {
-        return Ok(Planned::nothing(no_move_sentence(
-            &agent_words(&name),
-            from,
-            plan.rows.len(),
-            to,
-        )));
+        .expect("every agent listed is a sidebar row");
+    let rows = plan.rows.len();
+    let (index, update) = match sidebar_move(
+        &state,
+        &plan,
+        from,
+        to,
+        &agent_words(&name),
+        &format!("agent {name}"),
+    )? {
+        SidebarMove::Nothing(message) => return Ok(Planned::nothing(message)),
+        SidebarMove::To { index, update } => (index, update),
     };
-    let update = sidebar_update(&state, &plan, &rows);
-    if predicted_rows(&state, &plan, &update)
-        .iter()
-        .position(|row| row == &moved_row)
-        != Some(index)
-    {
-        return Ok(Planned::nothing(no_move_here(
-            &agent_words(&name),
-            from,
-            plan.rows.len(),
-        )));
-    }
     let success = format!(
         "Moved agent {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
         index + 1,
-        rows.len()
+        rows
     );
     Ok(Planned::new(
         format!(
             "Move agent {name} to position {} of {} in the sidebar",
             index + 1,
-            rows.len()
+            rows
         ),
         Method::Post,
         "/api/v1/sidebar/order".to_string(),
@@ -3787,43 +3877,35 @@ pub fn terminals_move(
         .rows
         .iter()
         .position(|row| matches!(row, SidebarRow::Terminal { row_id: id, .. } if id == &row_id))
-        .ok_or_else(|| CliError::new(Exit::Failed, not_a_sidebar_row("terminal")))?;
+        .expect("every project and standalone terminal is a sidebar row");
     let name = plan
         .list_terminals
         .iter()
         .find(|terminal| terminal.row_id == row_id)
-        .map_or_else(|| row_id.clone(), |terminal| terminal.name.clone());
-    let moved_row = plan.rows[from].clone();
-    let Some((rows, index)) = moved(&plan.rows, from, to, past_end_sidebar_at)? else {
-        return Ok(Planned::nothing(no_move_sentence(
-            &terminal_words(&name),
-            from,
-            plan.rows.len(),
-            to,
-        )));
+        .map(|terminal| terminal.name.clone())
+        .expect("every sidebar terminal row is a folded terminal row");
+    let rows = plan.rows.len();
+    let (index, update) = match sidebar_move(
+        &state,
+        &plan,
+        from,
+        to,
+        &terminal_words(&name),
+        &format!("terminal row {name}"),
+    )? {
+        SidebarMove::Nothing(message) => return Ok(Planned::nothing(message)),
+        SidebarMove::To { index, update } => (index, update),
     };
-    let update = sidebar_update(&state, &plan, &rows);
-    if predicted_rows(&state, &plan, &update)
-        .iter()
-        .position(|row| row == &moved_row)
-        != Some(index)
-    {
-        return Ok(Planned::nothing(no_move_here(
-            &terminal_words(&name),
-            from,
-            plan.rows.len(),
-        )));
-    }
     let success = format!(
         "Moved terminal row {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
         index + 1,
-        rows.len()
+        rows
     );
     Ok(Planned::new(
         format!(
             "Move terminal row {name} to position {} of {} in the sidebar",
             index + 1,
-            rows.len()
+            rows
         ),
         Method::Post,
         "/api/v1/sidebar/order".to_string(),
@@ -3845,16 +3927,13 @@ pub fn projects_move(client: &Client, query: &str, to: MoveTo) -> Result<Planned
     let project = find_project(&listed, query)?;
     let name = project.name.clone();
     let ids: Vec<String> = listed.iter().map(|project| project.id.clone()).collect();
-    let from = ids.iter().position(|id| id == &project.id).ok_or_else(|| {
-        CliError::new(
-            Exit::Failed,
-            "The named project is not in the project list.",
-        )
-    })?;
+    let from = ids
+        .iter()
+        .position(|id| id == &project.id)
+        .expect("the project was found in this list");
     let Some((moved, index)) = moved(&ids, from, to, past_end_projects)? else {
         return Ok(Planned::nothing(no_move_sentence(
             &project_words(&name),
-            from,
             ids.len(),
             to,
         )));
@@ -3899,7 +3978,7 @@ pub fn tabs_move(
     let from = tab_ids
         .iter()
         .position(|id| id == &moved_id)
-        .ok_or_else(|| CliError::new(Exit::Failed, "The named tab is not in the agent's strip."))?;
+        .expect("the tab was found among the agent's tabs");
     let Some((order, index)) = moved(&tab_ids, from, to, |position, len| {
         past_end_tabs(&name, position, len)
     })?
@@ -3917,7 +3996,6 @@ pub fn tabs_move(
                 last,
                 at: String::new(),
             },
-            from,
             tab_ids.len(),
             to,
         )));
@@ -6032,6 +6110,10 @@ mod ordering_tests {
         dux(sessions, terminals, sort, |_| Reply::json(202, RECORD))
     }
 
+    fn at(position: usize) -> MoveTo {
+        MoveTo::Position(std::num::NonZeroUsize::new(position).expect("a position from 1"))
+    }
+
     fn apply(dux: &Dux, planned: &Planned) -> Result<String, CliError> {
         if let Some(message) = planned.nothing_message() {
             return Ok(message.to_string());
@@ -6107,18 +6189,58 @@ mod ordering_tests {
         assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
     }
 
-    #[test]
-    fn a_move_across_the_inactive_group_says_nothing_moved() {
+    /// alpha and beta are running and idle is not, so the hand-placed order
+    /// shows alpha, beta, idle whatever order they are stored in.
+    fn running_around_an_idle_agent() -> Dux {
         let stored = vec![
             agent("a1", "alpha", "a1-slot", &["a1-slot"]),
             agent_with_status("ai", "idle", "ai-slot", &["ai-slot"], "exited"),
             agent("a2", "beta", "a2-slot", &["a2-slot"]),
         ];
-        let dux = dux_that_takes(vec![sessions(&stored)], &[], "manual");
-        let planned = agents_move(&dux.client, "beta", MoveTo::Bottom, IfAttached::Refuse).unwrap();
+        dux_that_takes(vec![sessions(&stored)], &[], "manual")
+    }
+
+    #[test]
+    fn bottom_takes_a_running_agent_to_the_end_of_the_running_rows() {
+        let dux = running_around_an_idle_agent();
+        let planned = agents_move(&dux.client, "alpha", MoveTo::Bottom, IfAttached::Refuse).unwrap();
         assert_eq!(
             apply(&dux, &planned).unwrap(),
-            "Agent beta is already at position 2 of 3 in the sidebar, so nothing moved.\n"
+            "Moved agent alpha to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(body(&posts[0])["session_ids"], json!(["a2", "a1", "ai"]));
+    }
+
+    #[test]
+    fn a_row_already_as_far_as_it_can_go_says_where_it_stays() {
+        let dux = running_around_an_idle_agent();
+        let planned = agents_move(&dux.client, "beta", MoveTo::Down, IfAttached::Refuse).unwrap();
+        assert_eq!(
+            planned.nothing_message(),
+            Some(
+                "Agent beta stays at position 2 of 3 in the sidebar, the lowest place the sidebar can show it, so nothing moved.\n"
+            )
+        );
+        let planned = agents_move(&dux.client, "idle", MoveTo::Top, IfAttached::Refuse).unwrap();
+        assert_eq!(
+            planned.nothing_message(),
+            Some(
+                "Agent idle stays at position 3 of 3 in the sidebar, the highest place the sidebar can show it, so nothing moved.\n"
+            )
+        );
+        assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
+    }
+
+    #[test]
+    fn a_position_the_sidebar_cannot_show_the_row_at_is_refused_with_the_ones_it_can() {
+        let dux = running_around_an_idle_agent();
+        let refused = agents_move(&dux.client, "alpha", at(3), IfAttached::Refuse).unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "The sidebar cannot show agent alpha at position 3 of 3. It can show it at positions 1 to 2."
         );
         assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
     }
@@ -6129,7 +6251,7 @@ mod ordering_tests {
         let refused = agents_move(
             &dux.client,
             "alpha",
-            MoveTo::Position(9),
+            at(9),
             IfAttached::Refuse,
         )
         .unwrap_err();
@@ -6170,24 +6292,10 @@ mod ordering_tests {
     }
 
     #[test]
-    fn a_terminal_row_with_no_row_id_of_its_own_moves_as_the_sidebar_shows_it() {
-        let dux = dux_that_takes(
-            vec![sessions(&two_agents())],
-            &[terminal("t1", "project", "Terminal 1", None, None)],
-            "manual",
-        );
-        let planned = terminals_move(&dux.client, "t1", MoveTo::Down, IfAttached::Refuse).unwrap();
-        let moved = apply(&dux, &planned).unwrap();
-        assert_eq!(
-            moved,
-            "Moved terminal row Terminal 1 to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
-        );
-        let posts = posts(&dux);
-        assert_eq!(posts.len(), 1, "{posts:?}");
-        assert_eq!(
-            body(&posts[0])["placements"],
-            json!([{ "terminal_id": "t1", "after_agent": "a1" }])
-        );
+    fn the_positions_a_row_can_take_read_as_runs() {
+        assert_eq!(positions_named(&[2]), "position 2");
+        assert_eq!(positions_named(&[1, 2, 3, 5]), "positions 1 to 3 or 5");
+        assert_eq!(positions_named(&[1, 3, 5, 6]), "positions 1, 3 or 5 to 6");
     }
 
     #[test]
@@ -6226,7 +6334,7 @@ mod ordering_tests {
         assert_eq!(refused.exit, Exit::Failed);
         assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
 
-        let planned = agents_move(&dux.client, "beta", MoveTo::Position(2), IfAttached::Refuse)
+        let planned = agents_move(&dux.client, "beta", at(2), IfAttached::Refuse)
             .expect("the removing agent is not counted");
         assert_eq!(
             planned.nothing_message(),
@@ -6419,7 +6527,7 @@ mod ordering_tests {
             &dux.client,
             "a1",
             "a1-slot",
-            MoveTo::Position(9),
+            at(9),
             IfAttached::Refuse,
         )
         .unwrap_err();

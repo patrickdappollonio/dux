@@ -689,6 +689,9 @@ pub(crate) enum AgentsSub {
     /// move that changes nothing says so and leaves the sort alone. Positions
     /// count every row the sidebar shows, and the agents that are not running
     /// count in their group at the bottom even when you have folded it away.
+    /// `top`, `bottom`, `up` and `down` go as far that way as the sidebar can
+    /// show the agent, so a running agent stays above the ones that are not; a
+    /// position it cannot show the agent at is refused, naming the ones it can.
     Move {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,
@@ -893,10 +896,10 @@ fn parse_move_to(text: &str) -> Result<dux_core::client::workspace::MoveTo, Stri
         "bottom" => Ok(MoveTo::Bottom),
         "up" => Ok(MoveTo::Up),
         "down" => Ok(MoveTo::Down),
-        _ => match text.parse::<usize>() {
-            Ok(position) if position >= 1 => Ok(MoveTo::Position(position)),
-            _ => Err("use top, bottom, up, down, or a position counted from 1".to_string()),
-        },
+        _ => text
+            .parse::<std::num::NonZeroUsize>()
+            .map(MoveTo::Position)
+            .map_err(|_| "use top, bottom, up, down, or a position counted from 1".to_string()),
     }
 }
 
@@ -1004,7 +1007,9 @@ pub(crate) enum TerminalsSub {
     /// your own manual order; a move that changes nothing says so and leaves
     /// the sort alone. Positions count every row the sidebar shows, and the
     /// agents that are not running count in their group at the bottom even
-    /// when you have folded it away.
+    /// when you have folded it away. `top`, `bottom`, `up` and `down` go as far
+    /// that way as the sidebar can show the row; a position it cannot show the
+    /// row at is refused, naming the ones it can.
     Move {
         /// A terminal's id or the label the terminal list shows it under; a
         /// terminal row's id works too, for a row with several tabs.
