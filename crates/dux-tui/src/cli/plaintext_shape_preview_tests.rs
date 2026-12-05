@@ -2,8 +2,8 @@ use super::*;
 
 const S: &str = "PLAINSECRETzz9q";
 
-/// A plaintext password, by dux's own start check, is printed by the
-/// regenerate preview with --show.
+/// A password dux's own start check calls plaintext is never printed by the
+/// regenerate preview, even with `--show`.
 #[test]
 fn regenerate_preview_with_show_never_prints_a_plaintext_password() {
     crate::config::install_canonical_renderer();
@@ -27,8 +27,8 @@ fn regenerate_preview_with_show_never_prints_a_plaintext_password() {
     assert!(leaks.is_empty(), "{}", leaks.join("\n----\n"));
 }
 
-/// A file that is not TOML: a plaintext password line the fallback does
-/// not recognise is printed with --show.
+/// A file that is not TOML: even a password line the fallback cannot recognize
+/// is never printed by the regenerate preview with `--show`.
 #[test]
 fn regenerate_preview_of_a_broken_file_with_show_never_prints_a_password() {
     crate::config::install_canonical_renderer();
@@ -81,9 +81,8 @@ path = \"/tmp/x\"
     assert!(leaks.is_empty(), "{}", leaks.join("\n----\n"));
 }
 
-/// The password hash and the blocked addresses are held back by both
-/// previews without `--show`, as `dux config diff` holds them back, in every
-/// way the file can write them; `--show` shows them.
+/// Both previews hold back the password hash and the blocked addresses without
+/// `--show`, as `dux config diff` does; `--show` shows them.
 #[test]
 fn previews_hold_back_the_password_hash_and_blocked_addresses_without_show() {
     crate::config::install_canonical_renderer();
