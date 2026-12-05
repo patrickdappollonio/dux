@@ -1,20 +1,7 @@
 //! A value written as a `[keys]` binding is never printed.
 use super::*;
+use super::test_support::{NoSecrets};
 use std::fmt::Write as _;
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
 
 fn paths(dir: &std::path::Path) -> DuxPaths {
     DuxPaths {

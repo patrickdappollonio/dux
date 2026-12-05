@@ -1,30 +1,7 @@
 //! The restore report and an unknown setting never repeat a name or value
 //! the file or the command line holds where a setting name goes.
 use super::*;
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
+use super::test_support::{NoSecrets, paths_in};
 
 #[test]
 fn restore_docs_never_prints_a_token_pasted_as_a_key_under_an_array_of_tables() {

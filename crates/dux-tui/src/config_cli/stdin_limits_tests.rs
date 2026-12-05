@@ -1,17 +1,7 @@
 //! `--stdin` refuses what is too large in words that fit what was being read.
 use super::*;
+use super::test_support::paths_in;
 use crate::numeric::u64_to_usize;
-
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 /// A pipe holding more than the largest value `--stdin` reads.
 struct Oversized;

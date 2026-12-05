@@ -1,6 +1,7 @@
 //! A table names where each entry the file leaves out came from, and a path
 //! that holds anything a setting name cannot is never repeated.
 use super::*;
+use super::test_support::{NoSecrets};
 
 fn paths_with(body: &str) -> (tempfile::TempDir, DuxPaths) {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -58,19 +59,6 @@ fn a_path_holding_more_than_a_setting_name_is_never_repeated() {
         "server.auth.password hunter2",
         "server.auth.password:hunter2=x",
     ] {
-        struct NoSecrets;
-        impl SecretSource for NoSecrets {
-            fn read_stdin(&mut self) -> Result<Password> {
-                bail!("no stdin")
-            }
-            fn prompt_twice(
-                &mut self,
-                _: &str,
-                _: Option<Meter<'_>>,
-            ) -> Result<Option<(Password, Password)>> {
-                Ok(None)
-            }
-        }
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let error =
             run_get(&[path.to_string()], &paths, &mut out, &mut err).expect_err("not a setting");

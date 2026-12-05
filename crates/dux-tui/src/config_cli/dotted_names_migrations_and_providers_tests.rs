@@ -1,6 +1,7 @@
 //! Names with dots, key migrations in `get`, a `[server]` that is not a
 //! table, and providers already without a command.
 use super::*;
+use super::test_support::{NoSecrets};
 
 fn temp_paths(dir: &std::path::Path) -> DuxPaths {
     DuxPaths {
@@ -98,20 +99,6 @@ fn a_non_table_server_starts_as_it_did_at_7437238c() {
             server.is_ok(),
             "dux server started with {body:?} at 7437238c: {server:?}"
         );
-    }
-}
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
     }
 }
 
