@@ -70,19 +70,6 @@ import {
   workspaceProjectId,
 } from "@/lib/agentWorkspace"
 
-// Tapping a session focuses it, and the screen is derived from the URL that
-// selection writes, so there is no second navigation call to make.
-function selectAndOpen(sessionId: string): void {
-  selectSession(sessionId)
-}
-
-function selectTerminalAndOpen(
-  terminalId: string,
-  owner: TerminalOwnerRef,
-): void {
-  selectTerminal(terminalId, owner)
-}
-
 function HomeScreen() {
   const { bootstrap } = useDux()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -113,8 +100,8 @@ function HomeScreen() {
 
       <FlatAgentList
         handlers={{
-          onSelectSession: selectAndOpen,
-          onSelectTerminal: selectTerminalAndOpen,
+          onSelectSession: selectSession,
+          onSelectTerminal: selectTerminal,
         }}
       />
 
