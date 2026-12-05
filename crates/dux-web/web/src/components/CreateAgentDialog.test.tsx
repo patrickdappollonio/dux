@@ -87,7 +87,6 @@ describe("CreateAgentDialog", () => {
     ).toBeTruthy()
     expect(screen.getByText("Use randomized pet name")).toBeTruthy()
 
-    // The name field turns a space into a dash on its way into the store.
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "my agent" },
     })

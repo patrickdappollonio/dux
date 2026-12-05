@@ -21,15 +21,9 @@ import {
   useDux,
 } from "@/lib/store"
 
-// This dialog mounts closed in `GlobalOverlays`, so a static `CodeEditor` import
-// would drag the whole Monaco chunk into the eager index bundle. Lazy-loaded as
-// `EditorBody` is, sharing the self-host bootstrap so the chunk loads once.
+// Lazy-loaded so mounting this dialog closed does not pull Monaco into the initial bundle.
 const CodeEditor = lazy(() => import("@/components/CodeEditor"))
 
-// Mounted only once the raw config has loaded, so the editor starts from a
-// settled value. In-progress edits survive a failed save, whose parse error is
-// shown inline with the modal left open. The save chord inside Monaco saves the
-// current draft too.
 function ConfigEditorForm({
   text,
   setText,
@@ -44,9 +38,7 @@ function ConfigEditorForm({
   return (
     <>
       <div className="h-[60dvh] shrink-0 overflow-hidden rounded-md border border-border max-md:h-auto max-md:min-h-48 max-md:flex-1">
-        {/* ChunkBoundary wraps Suspense (not inside it) so a failed lazy
-            import after a redeploy surfaces its reload-needed error instead
-            of an eternal spinner (same idiom as EditorBody). */}
+        {/* Outside Suspense so a failed chunk load shows the reload UI instead of hanging. */}
         <ChunkBoundary area="dialog">
           <Suspense
             fallback={
@@ -65,19 +57,15 @@ function ConfigEditorForm({
         </ChunkBoundary>
       </div>
       {conflict ? (
-        // The file changed on disk since it was opened, and nothing was saved.
-        // A choice, not an error: reloading discards these edits, so "Keep
-        // editing" has focus and the reload is styled as the destructive one.
         <StaleSaveNotice
-          // dux's own fixed refusal: its backticks mark `dux config set`, drawn as a chip.
+          // Server refusal string uses backticks to mark command chips.
           message={renderInlineCode(conflict)}
           reloadLabel="Reload the file"
           onKeepEditing={dismissConfigEditorConflict}
           onReload={() => openConfigEditor()}
         />
       ) : null}
-      {/* The one refusal of dux's own wording that can land here is the password one, matched
-          whole; a parse error, which echoes the person's own lines, is shown as it came. */}
+      {/* Only format the fixed password refusal; parse errors echo user TOML verbatim. */}
       <ErrorLine shape="log">
         {error === PASSWORD_EDIT_REFUSAL ? renderInlineCode(error) : error}
       </ErrorLine>
@@ -93,13 +81,9 @@ function ConfigEditorForm({
   )
 }
 
-// The Monaco config.toml editor. The server validates the TOML before writing,
-// and saving persists the file without applying it: the running config is
-// unchanged until a reload. A callout in the form says so.
 export function ConfigEditorDialog() {
   const { configEditorOpen } = useDux()
   const life = useModalLifetime(configEditorOpen)
-  // Keyed by the open, so each one starts from the file as it is read then.
   return life.mounted ? (
     <ConfigEditor key={life.epoch} open={configEditorOpen} onClosed={life.onClosed} />
   ) : null
@@ -107,15 +91,12 @@ export function ConfigEditorDialog() {
 
 function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const state = useDux()
-  // Closing clears the store's copy. Held, a failed read stays a failed read
-  // while it fades, never an empty editor with a Save under the pointer.
+  // Hold store fields during close animation so a failed load does not flash an editable editor.
   const content = useHeldWhileClosed(open, state.configEditorContent)
   const loading = useHeldWhileClosed(open, state.configEditorLoading)
   const error = useHeldWhileClosed(open, state.configEditorError)
   const conflict = useHeldWhileClosed(open, state.configEditorConflict ?? null)
-  // The draft lives here rather than in the form, so loading, a failed read and
-  // the form are one popup: remounting it once the file arrives would move
-  // focus. Each read that lands seeds the draft afresh.
+  // Draft lives above the loading branch so one Modal stays mounted and keeps focus.
   const [text, setText] = useState(content)
   const [seenLoading, setSeenLoading] = useState(loading)
   if (seenLoading !== loading) {
@@ -123,8 +104,7 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
     if (!loading) setText(content)
   }
   const loadFailed = !loading && error !== null && !content
-  // What takes focus on open: the body, which no key acts on. A form with no
-  // field yet would otherwise open on its Cancel, and Enter would close it.
+  // Initial focus target while loading so focus does not fall back to Cancel.
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
   return (
@@ -161,9 +141,7 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         {loading ? (
           <ListLine muted>Loading config.toml…</ListLine>
         ) : loadFailed ? (
-          // Load failed (no content). Never render an editable, Save-enabled
-          // editor here: saving its blank content would overwrite the real
-          // config.toml. Show the error and a Retry instead.
+          // Rendering an empty editor on load failure would let Save overwrite config.toml.
           <ListLine>
             <ErrorLine>{error}</ErrorLine>
           </ListLine>

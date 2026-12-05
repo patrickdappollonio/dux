@@ -5,8 +5,7 @@ import { Button } from "@/components/ui/button"
 import { copyToClipboard } from "@/lib/clipboard"
 import { detailsOf, type Caught } from "@/lib/errorText"
 
-// The "Copy details" control of an error screen, with the line that says how
-// the copy went. A fragment: the caller's row holds the button and the line.
+// Renders a fragment (button + status span) so the caller's row lays out its children.
 export function CopyDetails({ caught }: { caught: Caught }) {
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle")
   return (

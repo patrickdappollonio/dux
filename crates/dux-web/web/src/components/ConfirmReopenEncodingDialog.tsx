@@ -11,17 +11,12 @@ export interface ReopenEncodingTarget {
 
 interface ConfirmReopenEncodingDialogProps {
   target: ReopenEncodingTarget | null
-  // Whether there is still something to lose: the tab is still open and still
-  // dirty. Recomputed live, so a save or a revert elsewhere closes the dialog.
+  // True while the tab is still open and dirty; false self-closes the dialog.
   present: boolean
   onClose: () => void
   onConfirm: () => void
 }
 
-// Reopening reads the file again in another encoding and replaces the buffer
-// with it, so with unsaved edits it is the same destructive act as the disk
-// banner's reload, and it follows the same template. A clean buffer reopens
-// without asking: there is nothing of the person's in it to lose.
 export function ConfirmReopenEncodingDialog({
   target,
   present,

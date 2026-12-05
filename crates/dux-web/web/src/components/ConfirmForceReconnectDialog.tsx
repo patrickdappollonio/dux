@@ -10,14 +10,9 @@ import {
 } from "@/lib/store"
 import { sessionLabel } from "@/lib/agentWorkspace"
 
-// Confirmation before force-recreating an agent. A forced reconnect relaunches
-// the provider without resume args, abandoning the current conversation for a
-// fresh session. Cancel takes focus, as in the other confirm dialogs.
 export function ConfirmForceReconnectDialog() {
   const { forceReconnectTarget, spine } = useDux()
 
-  // Resolve the session from the ViewModel so an agent deleted while the dialog
-  // is open closes it instead of confirming against a gone target.
   const session = forceReconnectTarget
     ? spine?.sessions.find((s) => s.id === forceReconnectTarget)
     : undefined
