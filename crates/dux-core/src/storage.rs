@@ -57,20 +57,16 @@ pub struct SessionStore {
     conn: Connection,
 }
 
-/// SQLite names its journal sidecars by APPENDING to the database's file name,
-/// so `sessions.sqlite3` gets `sessions.sqlite3-wal`. That is a suffix on the
-/// whole name, not a new extension, which is why this appends to the OS string
-/// rather than going through `set_extension`.
+/// SQLite appends its journal suffix to the whole file name (`sessions.sqlite3-wal`),
+/// so this appends to the OS string rather than treating it as an extension.
 fn sidecar_path(db: &std::path::Path, suffix: &str) -> std::path::PathBuf {
     let mut name = db.as_os_str().to_os_string();
     name.push(suffix);
     std::path::PathBuf::from(name)
 }
 
-/// A write transaction that takes the database's write lock when it begins.
-/// A deferred one starts as a read and is refused outright (SQLite's
-/// `SQLITE_BUSY_SNAPSHOT`, which no busy timeout waits out) when another
-/// connection, the process registry's writer among them, commits in between.
+/// A write transaction that takes the write lock when it begins: a deferred one
+/// starts as a read and is refused outright when another connection commits in between.
 fn immediate_tx(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
     rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
 }
@@ -103,10 +99,8 @@ fn decode_identities(text: &str) -> Vec<crate::process_sessions::ProcessIdentity
         .collect()
 }
 
-/// A left-over folder's kept branches as stored: one line per branch, its
-/// commit (`-` when none was recorded), its provenance (`-` when the worktree
-/// manager kept it) and its name. A refname holds neither a line break nor a
-/// space, and neither does a commit id or a provenance word.
+/// Kept branches as stored: one line per branch, its commit or `-`, its
+/// provenance or `-`, and its name; a refname, commit id and provenance hold no spaces.
 fn encode_kept_branches(branches: &[crate::git::KeptBranch]) -> String {
     branches
         .iter()
@@ -156,9 +150,8 @@ fn stored_u64(value: u64) -> i64 {
     i64::from_ne_bytes(value.to_ne_bytes())
 }
 
-/// A folder dux created for a standalone agent, to delete once that agent's
-/// processes are gone, kept in the database from the moment the agent's record
-/// is deleted until the folder removal has ended either way.
+/// A folder dux created for a standalone agent, to delete once its processes are
+/// gone: written when the agent's record is deleted, cleared when removal ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingFolderRemoval {
     /// The deleted agent.
@@ -171,9 +164,8 @@ pub struct PendingFolderRemoval {
     pub identity: crate::model::DirectoryIdentity,
 }
 
-/// A worktree removal the user asked for that dux has not finished yet, kept
-/// in the database so a quit or a crash in the middle of it does not leave a
-/// worktree and a branch behind that no agent owns.
+/// A worktree removal the user asked for that dux has not finished, kept so a
+/// quit or crash mid-removal does not leave a worktree and branch no agent owns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingWorktreeRemoval {
     pub session_id: String,
@@ -187,9 +179,8 @@ pub(crate) struct PendingWorktreeRemoval {
     /// The sessions the agent's processes ran in, so a later start can end
     /// whatever of them outlived dux.
     pub process_sessions: Vec<crate::process_sessions::ProcessSession>,
-    /// The registry slice of the folder, kept current while the removal waits:
-    /// every session registered in it with its owner's kind, and what was
-    /// recorded running in each. Rebuilt into a registry at the next start.
+    /// Every session registered in the folder with its owner's kind and what was
+    /// recorded running in each; rebuilt into a registry at the next start.
     pub process_registry: crate::process_sessions::RegistrySnapshot,
     /// What was running in them when the delete began, by identity: a later
     /// start acts on a leaderless session only through these.
@@ -217,26 +208,15 @@ impl SessionStore {
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let conn =
             Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-        // The engine keeps one connection open for the lifetime of the process
-        // while background workers open their own to the same file. WAL lets a
-        // writer and readers proceed without blocking each other, and a busy
-        // timeout turns the rare writer/writer overlap into a short wait-and-retry
-        // instead of an immediate `SQLITE_BUSY` failure (the default timeout is 0).
+        // WAL lets the engine's connection and the workers' own connections share the
+        // file; the busy timeout makes a writer/writer overlap a wait, not SQLITE_BUSY.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        // `journal_mode` returns the resulting mode as a row, so use a statement
-        // that tolerates it (a `:memory:` DB stays in "memory" mode, a harmless
-        // no-op). `execute_batch` ignores the returned row.
+        // `journal_mode` returns a row, so use execute_batch, which ignores it
+        // (`:memory:` stays in "memory" mode, a harmless no-op).
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-        // The database mirrors the same per-project `env` map that made
-        // `config.toml` 0600, so it gets the same mode. SQLite creates the file
-        // (and, after the WAL pragma, its `-wal`/`-shm` sidecars) itself at the
-        // umask default and offers no API to choose their mode, so the only
-        // thing dux can do here is tighten afterwards. The sidecars can also be
-        // recreated at any later point, which is why the owner-only CONFIG
-        // DIRECTORY, not this, is what actually closes the gap; see
-        // `crate::file_modes`. Tightening runs on every open so a database left
-        // 0644 by an older installation is corrected. A failure is not fatal:
-        // an unwritable mode must not stop dux from reading its own sessions.
+        // Mirrors config.toml's 0600. SQLite creates the file and its sidecars at the
+        // umask with no API to set their mode, so tighten them on every open; the
+        // owner-only config directory is what closes the sidecar gap for good.
         for path in [
             path.to_path_buf(),
             sidecar_path(path, "-wal"),
@@ -249,13 +229,8 @@ impl SessionStore {
         Ok(store)
     }
 
-    /// Open a second connection to a database this process has already
-    /// opened, for anything that reads or writes it after start-up (a worker,
-    /// a reload, the process-session writer). Unlike
-    /// [`Self::open`] it runs none of the start-up migrations or repairs:
-    /// those belong to the moment the database is first opened, and run again
-    /// against a live database they act on rows other code is in the middle of
-    /// using (a repair adopting a tab as an agent's first tab, say).
+    /// Opens a second connection for anything that reads or writes an already-open
+    /// database after start-up; unlike [`Self::open`], it runs no migrations or repairs.
     ///
     /// # Errors
     ///
@@ -275,10 +250,8 @@ impl SessionStore {
         self.migrate_housekeeping_tables()?;
         self.migrate_branch_history()?;
         self.migrate_session_pull_requests()?;
-        // The slot-tab passes run last: they write `agent_tabs` rows, so the
-        // table has to exist, and a failure in any of them aborts the open. A
-        // workspace whose first tabs are unaddressable is worse than a startup
-        // that says why it stopped.
+        // The slot-tab passes run last, after `agent_tabs` exists; a failure in one
+        // aborts the open rather than leaving the workspace unaddressable.
         self.sweep_orphan_agent_tabs()?;
         self.sweep_orphan_minted_branch_renames()?;
         self.sweep_orphan_branch_history()?;
@@ -354,72 +327,40 @@ impl SessionStore {
         Ok(())
     }
 
-    /// The agent columns that say what an agent is: its name, its birth branch, where
-    /// its branch came from and which kind of workspace it has, with the one-time
-    /// backfills they need.
+    /// The agent columns that say what an agent is, with the one-time backfills they need.
     fn migrate_session_identity_columns(&self) -> Result<()> {
         ensure_column(&self.conn, "agent_sessions", "title", "text")?;
-        // The immutable branch an agent was created on. Additive column with a
-        // '' default so old rows and inserts by an older binary still succeed.
-        //
-        // The ALTER runs in AUTOCOMMIT (on `&self.conn`), NOT inside the backfill
-        // transaction below, so the duplicate-column tolerance in `ensure_column`
-        // works: two connections opening at first-boot-after-upgrade can race the
-        // ALTER, and the loser sees SQLite's "duplicate column name" error (which
-        // `is_duplicate_column_error` swallows as `Ok(false)`). Wrapping the ALTER
-        // in a transaction instead would make the loser raise SQLITE_BUSY_SNAPSHOT,
-        // which that classifier does NOT match, hard-failing `open()`.
+        // Autocommit, not inside the backfill transaction: a second connection racing
+        // this ALTER must get the duplicate-column error `ensure_column` tolerates, not
+        // SQLITE_BUSY_SNAPSHOT, which its classifier does not match.
         let initial_branch_added = ensure_column(
             &self.conn,
             "agent_sessions",
             "initial_branch",
             "text not null default ''",
         )?;
-        // Where the agent's branch came from, deciding whether a delete may
-        // force-delete it. Additive column, same autocommit ALTER rationale as
-        // `initial_branch` above.
-        //
-        // The default is 'created' for existing rows on purpose: it preserves
-        // exactly today's behavior for every agent that predates the column.
-        // Defaulting to a kept variant instead would silently stop branch
-        // cleanup for every existing agent, resurrecting the "create foo,
-        // delete foo, recreate foo -> branch already exists" leak, and the true
-        // provenance of an old row is unknowable anyway. No backfill beyond the
-        // default is needed or possible.
+        // Defaults to 'created' for existing rows, preserving today's branch cleanup;
+        // their true provenance is unknowable, so no other backfill is possible.
         ensure_column(
             &self.conn,
             "agent_sessions",
             "branch_provenance",
             "text not null default 'created'",
         )?;
-        // WHICH SHAPE THIS ROW IS: a managed working copy dux owns, or a
-        // folder the user already had. Additive column, same autocommit ALTER
-        // rationale as `initial_branch` above.
-        //
-        // The default is 'managed' for existing rows because every row that
-        // predates this column IS one: there was no other kind of agent. No
-        // backfill beyond the default is needed or possible.
-        //
-        // This column is read FIRST, before any git column is believed,
-        // because a standalone row stores empty text under `project_id`,
-        // `branch_name`, `source_branch`, `initial_branch` and
-        // `worktree_path` (they are NOT NULL, or predate this feature). Read
-        // in the other order those empties become facts: a branch named "", a
-        // worktree path of "" that a delete path would try to remove.
+        // Read before any git column: a folder row stores empty text under `project_id`,
+        // the branch columns and `worktree_path`, and read the other way those become a
+        // branch named "" and a worktree path a delete would try to remove.
         ensure_column(
             &self.conn,
             "agent_sessions",
             "workspace_kind",
             "text not null default 'managed'",
         )?;
-        // The folder a standalone agent runs in. NULL for a managed row, which
-        // is the honest spelling: there is no folder, as opposed to an empty
-        // one.
+        // The folder a standalone agent runs in; NULL for a managed row, which has no
+        // folder as opposed to an empty one.
         ensure_column(&self.conn, "agent_sessions", "folder_path", "text")?;
-        // Who made a standalone agent's folder: 'chosen' (the user's own) or
-        // 'created' (dux created it), with the identity of the directory dux
-        // created. Every row that predates the column is 'chosen', the value
-        // under which dux never removes the folder.
+        // Who made a standalone agent's folder, 'chosen' or 'created'; every row that
+        // predates the column is 'chosen', the value under which dux never removes it.
         ensure_column(
             &self.conn,
             "agent_sessions",
@@ -428,16 +369,11 @@ impl SessionStore {
         )?;
         ensure_column(&self.conn, "agent_sessions", "folder_device", "integer")?;
         ensure_column(&self.conn, "agent_sessions", "folder_inode", "integer")?;
-        // The mark in the marker file dux writes into a folder it creates, as
-        // 32 hex digits. A 'created' row without one keeps its folder: dux
-        // deletes a folder only when its marker file holds this mark.
+        // The mark in the marker file dux writes into a folder it creates; a 'created'
+        // row without one keeps its folder.
         ensure_column(&self.conn, "agent_sessions", "folder_mark", "text")?;
-        // Only the backfill UPDATEs run in a transaction so a crash mid-backfill
-        // rolls them back and the step is retried cleanly on the next boot (the
-        // idempotent/ungated portion below self-heals a partially-applied run).
-        // Capture the one-time freeze count and log it ONLY after the commit
-        // succeeds, so the success line can never claim a migration that a commit
-        // failure actually rolled back.
+        // Only the backfill UPDATEs are transactional, so a crash rolls them back and
+        // the next boot retries; the freeze count is logged only after the commit.
         let frozen_titles = self.backfill_initial_branches(if initial_branch_added {
             InitialBranchColumn::JustAdded
         } else {
@@ -452,52 +388,25 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Freeze the birth branch of every managed row still lacking one and, the first
-    /// time `initial_branch` appears, the title of every legacy auto-named agent, in
-    /// one transaction. Answers how many titles were frozen, when that ran.
+    /// Freezes the birth branch of every managed row still lacking one and, when
+    /// `initial_branch` first appears, the title of every legacy auto-named agent.
     fn backfill_initial_branches(&self, column: InitialBranchColumn) -> Result<Option<usize>> {
         let tx = immediate_tx(&self.conn)?;
-        // IDEMPOTENT, UNGATED backfill: freeze the birth branch for any row
-        // that still lacks one. The WHERE clause is self-limiting, since new
-        // rows always record a genuine `initial_branch` at creation, so this
-        // is a no-op once healed and still repairs rows stranded by a crash
-        // mid-migration or a downgrade-then-upgrade window. The true original
-        // may already be lost to prior drift, so the current branch is frozen
-        // as the recorded initial.
-        //
-        // Gated on the KIND column: a standalone row has an empty
-        // `initial_branch` and an empty `branch_name` permanently by design,
-        // so the assignment would be a no-op today. The gate keeps it from
-        // ever starting to matter for folder rows, which have no branch
-        // identity to heal.
+        // Self-limiting: a managed row with an empty initial_branch is frozen to its
+        // branch name, so this heals rows stranded by a crash and is a no-op once healed.
+        // The kind gate keeps folder rows, which have no branch identity, untouched.
         tx.execute(
             "update agent_sessions set initial_branch = branch_name \
              where workspace_kind = 'managed' \
                and (initial_branch = '' or initial_branch is null)",
             [],
         )?;
-        // ONE-TIME backfill, gated on the FIRST appearance of the
-        // `initial_branch` column so it runs exactly once, mirroring the gated
-        // `sort_order` backfill below. `migrate()` runs on every `open()`,
-        // which happens on every startup and every background
-        // project-persistence or config-reload, and an unconditional `title`
-        // backfill would re-freeze the intentionally-NULL `title` of every
-        // auto-named agent on each open, pinning it so the display can no
-        // longer track the branch. `title IS NULL` is a legitimate ongoing
-        // state for auto-named agents, so this must never re-run.
-        //
-        // The asymmetry is deliberate: legacy pet-named agents present at the
-        // one-time upgrade get their current name frozen into `title` here, so
-        // their display never drifts with the branch again, while agents
-        // auto-named afterwards keep `title` NULL and track `branch_name`,
-        // with drift shown through `initial_branch`.
+        // One-time, gated on the first appearance of `initial_branch`: `migrate()` runs
+        // on every open, and re-freezing the intentionally NULL title of an auto-named
+        // agent would pin it so its display no longer tracks the branch.
         let frozen = if column == InitialBranchColumn::JustAdded {
-            //
-            // Gated on the kind column for the same reason as the backfill
-            // above: freezing a standalone row's empty branch name into its
-            // title would leave the row with no label at all. A standalone
-            // agent always has a title anyway (creation enforces one), so
-            // this arm has nothing to do for one.
+            // The kind gate matches the backfill above: freezing a standalone row's
+            // empty branch name into its title would leave the row with no label at all.
             Some(tx.execute(
                 "update agent_sessions set title = branch_name \
                  where workspace_kind = 'managed' and title is null",
@@ -532,20 +441,9 @@ impl SessionStore {
             "auto_reopen_enabled",
             "integer not null default 1",
         )?;
-        // Persisted display order for agent sessions. The ALTER runs in AUTOCOMMIT
-        // (same duplicate-column-tolerance rationale as `initial_branch` above);
-        // the backfill numbers positions GLOBALLY (agents are one flat list) from
-        // the legacy `updated_at DESC` order so the visible order is preserved
-        // exactly across the upgrade, and it runs inside its own transaction (see
-        // `backfill_session_sort_order`).
-        //
-        // Retryable: the backfill runs whenever two or more sessions share a
-        // position (`session_sort_order_needs_backfill`), which covers a column
-        // just added to a table of several sessions and one a prior crash
-        // stranded in the gap between the (autocommitted) ALTER and the
-        // backfill. Gating on `ensure_column` alone would pin a crash-stranded
-        // table at sort_order=0 forever, since the next boot sees the column
-        // present and skips the backfill.
+        // Autocommit for the same duplicate-column reason as `initial_branch`. The
+        // backfill numbers positions globally and runs whenever two sessions share one,
+        // so a crash between the ALTER and the backfill is retried on the next boot.
         ensure_column(
             &self.conn,
             "agent_sessions",
@@ -553,23 +451,12 @@ impl SessionStore {
             "integer not null default 0",
         )?;
         self.backfill_session_sort_order()?;
-        // Per-agent remembered focused tab (derived runtime/UI state, never config).
-        // Additive, NULL default = "no memory" = falls back to the session-slot tab.
-        // Deliberately OMITTED from `upsert_session`'s SET/INSERT lists (same rationale
-        // as `sort_order`): a dedicated setter owns it so status/config churn can't reset it.
+        // A dedicated setter owns this, and `upsert_session` never writes it, so
+        // status churn cannot reset the remembered tab.
         ensure_column(&self.conn, "agent_sessions", "last_focused_tab", "text")?;
-        // Which `agent_tabs` row currently occupies this agent's session slot.
-        // Every tab is a row, so this is a pointer rather than a synthesized
-        // identity, and moving it is what promotes a sibling into the slot.
-        //
-        // NULL means "predates the pointer, not migrated yet", and only while
-        // `migrate()` runs: `backfill_slot_tabs` closes that window on every
-        // open and `heal_slot_tab_pointers` closes the other one (a pointer
-        // naming a row that is gone). After `migrate()` returns, a session with
-        // no usable pointer is a bug, not a state the read path tolerates.
-        //
-        // Both passes run after `create table if not exists agent_tabs` further
-        // down, because they write rows into it.
+        // The `agent_tabs` row in the session slot: a pointer, so moving it promotes a
+        // sibling. NULL means "not migrated yet"; the backfill and repair passes below
+        // close that window on every open, so a session with no usable pointer is a bug.
         ensure_column(&self.conn, "agent_sessions", "slot_tab_id", "text")?;
         Ok(())
     }
@@ -608,14 +495,9 @@ impl SessionStore {
             "text not null default ''",
         )?;
         ensure_column(&self.conn, "session_prs", "url", "text not null default ''")?;
-        // A manually attached ("pinned") pull request, one row per session,
-        // mirroring `session_prs`'s columns. The FK is declared for parity with
-        // `session_prs`, but the connection never enables `PRAGMA foreign_keys`,
-        // so the cascade does not fire; `delete_session` and
-        // `remove_project_records` delete these rows explicitly. The cached
-        // state/title/url make a restart render the pin instantly, before the
-        // first sync cycle refreshes them. Derived runtime state, so it lives
-        // here and never in portable config.
+        // A manually attached ("pinned") pull request, one row per session. The FK never
+        // fires because `PRAGMA foreign_keys` is off, so deletes are explicit; the cached
+        // state/title/url render the pin before the first sync.
         self.conn.execute_batch(
             r"
             create table if not exists session_pr_overrides (
@@ -631,13 +513,7 @@ impl SessionStore {
             ",
         )?;
         // A session whose pull-request autodetection the user switched off by
-        // detaching. One row per session, presence is the whole meaning, so the
-        // table has a single column. Durable on purpose: a detach is a user
-        // decision and a restart must not quietly resume detection. Like
-        // `session_pr_overrides` the FK is declared for parity only (the
-        // connection never enables `PRAGMA foreign_keys`), so `delete_session`
-        // and `remove_project_records` delete these rows explicitly. Derived
-        // runtime state, so it lives here and never in portable config.
+        // detaching; one row per session, and presence is the whole meaning.
         self.conn.execute_batch(
             r"
             create table if not exists session_pr_suppressions (
@@ -646,11 +522,8 @@ impl SessionStore {
             );
             ",
         )?;
-        // The name the branch dux minted for an agent has now, recorded when an
-        // explicit rename moves it. An agent whose branch differs from the one it
-        // was born on has either renamed its own branch or drifted onto another
-        // one, and only this row tells the two apart after a restart. Deleted
-        // explicitly with the session, like the tables above.
+        // The name a dux-minted branch has now after an explicit rename, which tells a
+        // renamed branch from one the agent drifted onto after a restart.
         self.conn.execute_batch(
             r"
             create table if not exists session_minted_branch_renames (
@@ -665,11 +538,8 @@ impl SessionStore {
 
     /// The folder dux created for a standalone agent, deleted with it and not yet removed.
     fn migrate_pending_folder_removals_table(&self) -> Result<()> {
-        // A folder dux created for a standalone agent that was deleted with
-        // it, written in the same transaction that deletes the agent's record
-        // and cleared once the folder removal has ended either way, so a quit
-        // or a crash in between leaves something the next start finishes.
-        // Additive: existing databases start with zero rows.
+        // A folder dux created and deleted with its agent, written in the delete's
+        // transaction and cleared when removal ends; a crash leaves it for the next start.
         self.conn.execute_batch(
             r"
             create table if not exists pending_folder_removals (
@@ -688,11 +558,8 @@ impl SessionStore {
 
     /// The housekeeping tables: the changes revision, tabs, app state, pending removals and the process registry.
     fn migrate_housekeeping_tables(&self) -> Result<()> {
-        // Per-session monotonic changed-files revision counter (server mode).
-        // Separate from the session record so it is purely housekeeping: a single
-        // chokepoint that hands out a strictly-increasing `rev` per session,
-        // persisted so it survives restarts (never resets to a lower value). The
-        // row is removed when the session is deleted (see `delete_session`).
+        // One persisted, strictly-increasing changed-files revision per session, handed
+        // out through a single chokepoint; the row goes with the session.
         self.conn.execute_batch(
             r"
             create table if not exists changes_rev (
@@ -701,11 +568,8 @@ impl SessionStore {
             );
             ",
         )?;
-        // One row per provider tab, the agent's FIRST tab included: the
-        // session-slot tab is a row like any other, named by
-        // `agent_sessions.slot_tab_id`. Rows are removed when the owning session
-        // (or its project) is deleted (see
-        // `delete_session`/`remove_project_records`).
+        // One row per provider tab, the agent's first included, named by
+        // `agent_sessions.slot_tab_id`; rows go with the session or its project.
         self.conn.execute_batch(
             r"
             create table if not exists agent_tabs (
@@ -718,13 +582,9 @@ impl SessionStore {
             create index if not exists idx_agent_tabs_session on agent_tabs(session_id);
             ",
         )?;
-        // Small key/value bag for whole-app derived state that belongs to no
-        // session and no project, and that must be SHARED by the TUI and the
-        // web (see `last_seen_version`: dismissing the what's-new screen in one
-        // surface dismisses it in the other). Additive and backward compatible:
-        // existing databases start with zero rows. Keep it deliberately small:
-        // per-entity state belongs in its own purpose-built table, exactly like
-        // `changes_rev`.
+        // A small key/value bag for whole-app derived state shared by both surfaces, so
+        // dismissing the what's-new screen in one dismisses it in the other. Per-entity
+        // state belongs in its own table.
         self.conn.execute_batch(
             r"
             create table if not exists app_state (
@@ -733,12 +593,8 @@ impl SessionStore {
             );
             ",
         )?;
-        // A worktree removal the user asked for and dux has not finished: the
-        // agent's record is already gone when the removal starts (it waits for
-        // the agent's processes), so a quit or a crash in between would
-        // otherwise leave a worktree and a branch that no agent owns and
-        // nothing remembers to remove. The next start finishes what is here.
-        // Additive: existing databases start with zero rows.
+        // A worktree removal the user asked for and dux has not finished; the next start
+        // finishes what is here, so a crash leaves no worktree or branch unowned.
         self.conn.execute_batch(
             r"
             create table if not exists pending_worktree_removals (
@@ -760,9 +616,8 @@ impl SessionStore {
             ",
         )?;
         self.migrate_pending_folder_removals_table()?;
-        // What was running in those sessions when the delete began, by
-        // identity: the only evidence a later start may act on for a session
-        // whose leader is gone.
+        // What was running in those sessions when the delete began, by identity: the only
+        // evidence a later start may act on for a session whose leader is gone.
         ensure_column(
             &self.conn,
             "pending_worktree_removals",
@@ -777,20 +632,16 @@ impl SessionStore {
             "process_registry",
             "text not null default ''",
         )?;
-        // What the removal does with the agent's branches, decided when the
-        // delete was admitted (see `crate::branch_history::BranchPlan`). Empty
-        // on a row an older dux wrote, which keeps its `delete_branch` answer.
+        // What the removal does with the agent's branches (see
+        // `crate::branch_history::BranchPlan`); empty on a row an older dux wrote.
         ensure_column(
             &self.conn,
             "pending_worktree_removals",
             "branch_plan",
             "text not null default ''",
         )?;
-        // A worktree folder a delete could not finish (git let go of the
-        // worktree, something kept writing into the folder), with the branches
-        // kept because of it and the folder's identity, so the worktree
-        // manager can list it and offer a confirmed delete. Derived runtime
-        // state; additive: existing databases start with zero rows.
+        // A worktree folder a delete could not finish, with the branches kept because of
+        // it and its identity, so the worktree manager can offer a confirmed delete.
         self.conn.execute_batch(
             r"
             create table if not exists leftover_worktree_folders (
@@ -813,9 +664,8 @@ impl SessionStore {
             "birth_ns",
             "integer",
         )?;
-        // The process sessions dux started, kept across restarts (see
-        // `crate::process_sessions::AgentProcessRegistry::attach_store`): one
-        // row holding the whole registry, replaced atomically on every change.
+        // The process sessions dux started, kept across restarts as one row of the whole
+        // registry, replaced atomically on every change.
         self.conn.execute_batch(
             r"
             create table if not exists process_registry (
@@ -827,12 +677,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Drop any `agent_tabs` row whose owning session is gone.
-    ///
-    /// Belt-and-suspenders for rows an older binary (which predates the cascade,
-    /// and the table) could have left behind when deleting a session. It runs
-    /// here rather than in a reader so it happens exactly once per open, ahead of
-    /// the two repair passes below, which both reason about "the session's tabs".
+    /// Drops `agent_tabs` rows whose session is gone, left by an older binary that
+    /// deleted sessions without the table; it runs once per open, before the repairs.
     fn sweep_orphan_agent_tabs(&self) -> Result<()> {
         self.conn
             .execute(
@@ -843,11 +689,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Drop any minted-branch rename row whose session is gone.
-    ///
-    /// A binary older than the table deletes sessions without knowing it is
-    /// there, so a row it leaves behind would hand a later session reusing the
-    /// id an age guard that was never its own. Swept once per open.
+    /// Drops rename rows whose session is gone: an older binary deletes sessions
+    /// without knowing the table, and an id reused later would inherit the guard.
     fn sweep_orphan_minted_branch_renames(&self) -> Result<()> {
         self.conn
             .execute(
@@ -872,9 +715,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Drop the pull-request rows, preferences and former branch names whose
-    /// session is gone, for the same reason as
-    /// [`Self::sweep_orphan_minted_branch_renames`].
+    /// Drops the pull-request rows, preferences and former branch names whose
+    /// session is gone, for the same reason as the rename sweep.
     fn sweep_orphan_pull_request_rows(&self) -> Result<()> {
         for table in [
             "session_pull_requests",
@@ -896,20 +738,9 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Every pull request each agent has (`session_pull_requests`), each
-    /// agent's sort preference (`session_pr_prefs`) and the names a rename
-    /// moved a branch away from (`session_branch_former_names`): derived
-    /// runtime state, never config.
-    ///
-    /// The tables are detected, created and filled in ONE transaction, and
-    /// only the open that creates the rows table fills them, so the
-    /// one-pull-request tables they replace are imported once. Those are
-    /// left exactly as they were: a downgrade reads them as it left them, and
-    /// nothing it writes there is imported again, since that would bring back
-    /// pull requests the user detached here.
-    ///
-    /// Host and repository compare without regard to case, as GitHub does,
-    /// while keeping the case GitHub reported for display.
+    /// Every agent's pull requests, sort preference and the names a rename moved a
+    /// branch away from, all derived runtime state imported once by the open that
+    /// creates the rows table. The tables they replace are left as they were.
     fn migrate_session_pull_requests(&self) -> Result<()> {
         let tx = immediate_tx(&self.conn).context("failed to start the pull request migration")?;
         let exists: bool = tx.query_row(
@@ -918,8 +749,8 @@ impl SessionStore {
             [],
             |row| row.get(0),
         )?;
-        // Created on every open, so a database that has the rows table without
-        // these still gets them; only the import is tied to the rows table.
+        // Created on every open, so a database that has the rows table without these
+        // still gets them; only the import is tied to the rows table.
         tx.execute_batch(
             r"
             create table if not exists session_pr_prefs (
@@ -964,10 +795,8 @@ impl SessionStore {
                 ",
             )?;
             let now = Utc::now().to_rfc3339();
-            // Every pull request dux ever associated, including ones on a
-            // branch whose remote ref is gone, which discovery could no longer
-            // find. Its first refresh fills in the branch, the draft flag and
-            // the times.
+            // Every pull request dux ever associated, including ones whose remote ref is
+            // gone; the first refresh fills in the branch, draft flag and times.
             tx.execute(
                 "insert or ignore into session_pull_requests \
                  (session_id, host, owner_repo, pr_number, state, title, url, found, \
@@ -1006,21 +835,9 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Every branch each agent's worktree has been on (see
-    /// [`crate::branch_history`]): derived runtime state, never config.
-    ///
-    /// The table is detected, created and seeded in ONE transaction, so two
-    /// processes opening the file together cannot both seed it. The seed runs
-    /// only in the open that creates it: `initial_branch` never changes, so
-    /// seeding again would bring back a name a dux rename already replaced.
-    ///
-    /// A seeded birth row carries no identity (a legacy row): the database
-    /// cannot tell a genuine `initial_branch` from one an older backfill
-    /// froze from whatever branch the agent was on, so a legacy birth row
-    /// counts as dux's only while the agent's worktree is still on it. An
-    /// agent dux renamed and that then switched branches before this table
-    /// existed has lost the rename record, so its renamed birth branch cannot
-    /// be recovered as dux's, and is kept.
+    /// Every branch each agent's worktree has been on, derived runtime state. The
+    /// table and its seed are one transaction, seeded only by the open that creates
+    /// it: `initial_branch` never changes, so seeding again would revive a renamed name.
     fn migrate_branch_history(&self) -> Result<()> {
         let tx =
             immediate_tx(&self.conn).context("failed to start the branch history migration")?;
@@ -1071,9 +888,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Where each seeded row's branch points now, read from git once while the
-    /// table is created, so a later check can tell whether the branch under
-    /// the name has moved off it. A row git cannot answer for keeps no tip.
+    /// Where each seeded row's branch points now, read from git once while the table
+    /// is created; a row git cannot answer for keeps no tip.
     fn seed_branch_tips(conn: &Connection) -> Result<()> {
         let rows: Vec<(String, String, String, String)> = {
             let mut stmt = conn.prepare(
@@ -1128,12 +944,8 @@ impl SessionStore {
                   first_seen_at) values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
                 params![session_id, seen.name, unix, oid, seen.tip, now],
             )?;
-            // Where it points now, but only while it is the branch recorded
-            // under the name: a different branch never moves the recorded tip.
-            // A row with no identity is moved only by a sighting with none
-            // either (one carrying a creation entry is the name made again)
-            // whose tip the caller checked descends from the one recorded (it
-            // sends none otherwise).
+            // Moves the tip only while the name still points at the recorded branch: a
+            // row with no identity moves only on an identity-less sighting.
             tx.execute(
                 "update session_branch_history set tip_oid = ?5 \
                  where session_id = ?1 and branch_name = ?2 and ?5 is not null \
@@ -1146,9 +958,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Record `name` as the agent's birth branch, with the identity of the ref
-    /// dux made (`None` when it could not be read), replacing any earlier
-    /// birth row.
+    /// Records `name` as the agent's birth branch with the identity of the ref dux
+    /// made (`None` when unreadable), replacing any earlier birth row.
     fn set_birth_branch_in(
         conn: &Connection,
         session_id: &str,
@@ -1182,9 +993,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Record the identity of a legacy birth row (one recorded with none),
-    /// read while the agent's worktree is on that branch. A row that already
-    /// has one keeps it.
+    /// Records the identity of a legacy birth row, read while the worktree is on that
+    /// branch; a row that already has one keeps it.
     pub(crate) fn fill_birth_identity(
         &self,
         session_id: &str,
@@ -1249,9 +1059,8 @@ impl SessionStore {
                 params![session_id, new, Utc::now().to_rfc3339()],
             )?;
         }
-        // The branch keeps every name it has had, because GitHub keeps the
-        // remote branch under the name it was pushed with. Written in this
-        // transaction so a crash cannot leave the renamed branch blind to it.
+        // The branch keeps every name it has had, because GitHub keeps the remote
+        // branch under the name it was pushed with; written in this transaction.
         tx.execute(
             "update or ignore session_branch_former_names set branch_name = ?3 \
              where session_id = ?1 and branch_name = ?2",
@@ -1365,22 +1174,12 @@ impl SessionStore {
         Ok(histories)
     }
 
-    /// Give every session that predates the slot pointer a real first-tab row,
-    /// in one transaction.
-    ///
-    /// A pre-pointer session's first tab has no row of its own, so one is MINTED
-    /// rather than adopted from the session's existing tabs: adopting one would
-    /// silently turn tab 2 into tab 1 and lose a tab.
-    ///
-    /// The minted row sits one below the session's current minimum `sort_order`,
-    /// so the first tab leads the strip it joins; [`Self::renumber_tab_positions`]
-    /// then turns every session's positions into `0..n`.
-    ///
-    /// Idempotent: a session with a pointer is not touched.
+    /// Gives every session that predates the slot pointer a MINTED first-tab row
+    /// (adopting an existing tab would turn tab 2 into tab 1), one below the current
+    /// minimum; idempotent, and renumbering then makes each strip `0..n`.
     fn backfill_slot_tabs(&self) -> Result<()> {
-        // The work list is read inside the write transaction: another
-        // connection opening the same file may be migrating it right now, and
-        // a list read before its commit would mint a second first tab.
+        // Read inside the write transaction: another connection may be migrating the same
+        // file, and a list read before its commit would mint a second first tab.
         let tx = immediate_tx(&self.conn).context("failed to start the slot tab migration")?;
         let pending: Vec<(String, String, String)> = {
             let mut stmt = tx.prepare(
@@ -1402,9 +1201,8 @@ impl SessionStore {
         let count = pending.len();
         for (session_id, provider, created_at) in pending {
             let tab_id = uuid::Uuid::new_v4().to_string();
-            // One below whatever the session's existing tabs start at, so the
-            // minted first tab leads the strip and every extra tab keeps the
-            // position it had.
+            // One below the session's existing minimum, so the minted tab leads the strip
+            // and every extra tab keeps its position.
             let sort_order: i64 = tx.query_row(
                 "select coalesce(min(sort_order), 1) - 1 from agent_tabs where session_id = ?1",
                 params![session_id],
@@ -1431,19 +1229,12 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Turn every session's tab `sort_order` values into the positions
-    /// `0..n`, in the order the strip showed before positions existed (the slot
-    /// tab first, then the rest by [`crate::model::tab_display_order`]), so every
-    /// agent's strip looks the same after the upgrade and no two tabs share one.
-    ///
-    /// Runs once per database, recorded in `app_state`: a strip the user has
-    /// reordered can have its slot tab anywhere, and a pass that put the slot
-    /// first again on every open would undo that. Closing a tab leaves a gap in
-    /// the positions, which order the same as a gap-free run, so nothing needs to
-    /// compact them.
+    /// Turns every session's tab positions into `0..n` in the order the strip showed
+    /// before positions existed: the slot tab first, then the rest by display order.
+    /// Runs once per database, recorded in `app_state`.
     fn renumber_tab_positions(&self) -> Result<()> {
-        // Read inside the write transaction, like the other passes, because
-        // another connection may be migrating the same file right now.
+        // Read inside the write transaction, like the other passes, because another
+        // connection may be migrating the same file right now.
         let tx = immediate_tx(&self.conn).context("failed to start the tab position migration")?;
         let done: Option<String> = tx
             .query_row(
@@ -1510,12 +1301,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Rewrite one session's tab positions to `0..n` in the order of
-    /// `ordered_tab_ids`, in ONE transaction: a reorder that lands half-way would
-    /// leave two tabs sharing a position.
-    ///
-    /// Every id must be a tab of `session_id`; one that is not rolls the whole
-    /// write back.
+    /// Rewrites one session's tab positions to `0..n` in `ordered_tab_ids` order, in
+    /// one transaction; an id that is not a tab of `session_id` rolls it all back.
     pub(crate) fn set_tab_positions(
         &self,
         session_id: &str,
@@ -1542,9 +1329,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Each session's slot tab position, by session id. The engine keeps the
-    /// extras' positions on their rows in memory and the slot tab's beside them,
-    /// because the slot tab has no entry in that map.
+    /// Each session's slot tab position by session id; the slot tab has no entry in
+    /// the engine's extras map, which holds the other tabs' positions.
     ///
     /// # Errors
     ///
@@ -1564,9 +1350,8 @@ impl SessionStore {
         Ok(positions)
     }
 
-    /// When each session's slot tab was created, in milliseconds since the epoch,
-    /// by session id. Duplicate provider labels are numbered by creation, and the
-    /// slot tab's row is not in the engine's extras map.
+    /// When each session's slot tab was created, in milliseconds since the epoch, by
+    /// session id; duplicate provider labels are numbered by creation.
     ///
     /// # Errors
     ///
@@ -1588,17 +1373,9 @@ impl SessionStore {
         Ok(created)
     }
 
-    /// Repair a slot pointer that names no tab of its own session, out loud.
-    ///
-    /// "No tab of its own session" covers a row that is gone AND a row belonging
-    /// to another agent: a cross-session pointer would otherwise resolve, and one
-    /// agent's slot would be a tab living in another's strip.
-    ///
-    /// Distinct from [`Self::backfill_slot_tabs`] on purpose. An EMPTY pointer
-    /// (NULL or blank, spelled the same way in both passes) means "not migrated
-    /// yet" and mints a first tab; a DANGLING one means the row it named is gone,
-    /// and the honest repair is the session's oldest surviving tab, which the
-    /// user is already looking at. Only a session with no tabs left mints.
+    /// Repairs a slot pointer that names no tab of its own session, out loud. An
+    /// empty pointer mints a first tab; a dangling one adopts the session's oldest
+    /// surviving tab, and only a session with no tabs left mints.
     fn heal_slot_tab_pointers(&self) -> Result<()> {
         // Read inside the write transaction, as the backfill's list is.
         let tx = immediate_tx(&self.conn).context("failed to start the slot tab repair")?;
@@ -1631,10 +1408,9 @@ impl SessionStore {
                 )
                 .optional()?;
             let (tab_id, how) = if let Some((id, adopted_provider)) = oldest {
-                // `agent_sessions.provider` mirrors the SLOT tab's provider
-                // and is what a launch reads, so the mirror has to move with
-                // the slot. Leaving it behind would relaunch the vanished
-                // tab's provider in the adopted tab's PTY.
+                // `agent_sessions.provider` mirrors the slot tab and is what a launch
+                // reads, so move it with the pointer or the adopted PTY would relaunch
+                // the vanished provider.
                 tx.execute(
                     "update agent_sessions set provider = ?2 where id = ?1",
                     params![session_id, adopted_provider],
@@ -1699,11 +1475,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// The dux version whose first-load screen the user last saw, or `None` when
-    /// dux has never shown one (the very first launch).
-    ///
-    /// Derived UI state, so it lives here and never in portable config. Shared
-    /// by both surfaces on purpose: see [`crate::first_load`].
+    /// The dux version whose first-load screen the user last saw, or `None` when dux
+    /// has never shown one. Shared by both surfaces; see [`crate::first_load`].
     ///
     /// # Errors
     ///
@@ -1721,13 +1494,8 @@ impl SessionStore {
         self.set_app_state(LAST_SEEN_VERSION_KEY, version)
     }
 
-    /// This dux's instance id: random, minted the first time it is asked for
-    /// and kept for as long as this database is. A client that remembers it
-    /// can tell a restart of the same dux from a different dux answering at
-    /// the same address.
-    ///
-    /// A consistency check only: it is public and anyone can repeat it, so no
-    /// auth, trust, ownership or ban decision may ever read it.
+    /// This dux's instance id: random, minted on first use and kept as long as this
+    /// database. A consistency check only: no auth, trust, ownership or ban decision may read it.
     ///
     /// # Errors
     ///
@@ -1793,9 +1561,8 @@ impl SessionStore {
                     managed.branch_name,
                     managed.initial_branch,
                     managed.branch_provenance.as_str(),
-                    // What a dux that predates plans reads if it finishes this
-                    // removal: its own answer, never NULL (which it would
-                    // read as "decide by provenance").
+                    // What a dux that predates plans reads if it finishes this removal:
+                    // its own answer, never NULL, which it would read as "decide by provenance".
                     Some(row.branches.old_rule_answer(managed)),
                     sessions,
                     encode_identities(&row.process_snapshot),
@@ -1816,9 +1583,8 @@ impl SessionStore {
         session_id: &str,
         snapshot: &[crate::process_sessions::ProcessIdentity],
     ) -> Result<()> {
-        // One read-modify-write, in one transaction: the snapshot thread and
-        // a leader-exit hook can update the same row from their own
-        // connections at the same moment.
+        // One read-modify-write in one transaction: the snapshot thread and a leader-exit
+        // hook can update the same row from their own connections at the same moment.
         self.immediate(|_| {
             // A union with what is already recorded: survivors written into the
             // row before this snapshot landed must not be lost.
@@ -1900,11 +1666,8 @@ impl SessionStore {
         }
     }
 
-    /// Run `f` inside one `BEGIN IMMEDIATE` transaction: a read-modify-write
-    /// of a pending row that another connection (the snapshot thread, a
-    /// leader-exit hook) may be updating at the same moment.
-    /// The transaction rolls back when it is dropped uncommitted, so an
-    /// error, a panic in `f` or a failed COMMIT leaves no transaction open.
+    /// Runs `f` inside one `BEGIN IMMEDIATE` transaction, required for a read-modify-write
+    /// another connection may share; a dropped uncommitted transaction rolls back.
     fn immediate<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = immediate_tx(&self.conn)?;
         let value = f(self)?;
@@ -1918,9 +1681,8 @@ impl SessionStore {
         session_id: &str,
         snapshot: &crate::process_sessions::RegistrySnapshot,
     ) -> Result<()> {
-        // One read-modify-write, in one transaction: the snapshot thread and
-        // a leader-exit hook can update the same row from their own
-        // connections at the same moment.
+        // One read-modify-write in one transaction: the snapshot thread and a leader-exit
+        // hook can update the same row from their own connections at the same moment.
         self.immediate(|_| {
             for row in self.load_pending_worktree_removals()? {
                 if row.session_id != session_id {
@@ -2000,9 +1762,8 @@ impl SessionStore {
         old: &str,
         new: &str,
     ) -> Result<()> {
-        // One read-modify-write, in one transaction: the snapshot thread and
-        // a leader-exit hook can update the same row from their own
-        // connections at the same moment.
+        // One read-modify-write in one transaction: the snapshot thread and a leader-exit
+        // hook can update the same row from their own connections at the same moment.
         self.immediate(|_| {
             self.conn
                 .execute(
@@ -2040,10 +1801,8 @@ impl SessionStore {
         })
     }
 
-    /// Remember a worktree folder a delete left behind, replacing an earlier
-    /// row for the same path. Written only while its project exists, in the
-    /// same statement, so a removal that finishes after its project was
-    /// removed records nothing. `false` when nothing was written.
+    /// Remembers a worktree folder a delete left behind, replacing an earlier row for
+    /// the same path. Written only while its project exists; `false` when nothing was written.
     ///
     /// # Errors
     ///
@@ -2145,9 +1904,8 @@ impl SessionStore {
         .context("failed to read left-over worktree folders")
     }
 
-    /// Keep only `branches` on the left-over record at `path`, while the row
-    /// is the one for the folder with this identity: what is left to do once
-    /// a delete has acted on the rest.
+    /// Keeps only `branches` on the left-over record at `path`, while the row is the
+    /// one for the folder with this identity.
     ///
     /// # Errors
     ///
@@ -2174,9 +1932,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Forget the left-over folder at `path`, only while the row is the one
-    /// for the folder with this identity: a listing that saw an older record
-    /// cannot delete a newer one for the same path.
+    /// Forgets the left-over folder at `path`, while the row is the one for the folder
+    /// with this identity, so a stale listing cannot delete a newer record.
     ///
     /// # Errors
     ///
@@ -2279,8 +2036,8 @@ impl SessionStore {
                 ),
             };
             let stored_plan: String = row.get(13)?;
-            // A row an older dux wrote has no plan, only its one answer. A
-            // plan that cannot be read deletes nothing rather than guess.
+            // A row an older dux wrote has no plan, only its one answer; a plan that
+            // cannot be read deletes nothing rather than guess.
             let branches = if stored_plan.is_empty() {
                 crate::branch_history::BranchPlan::legacy(&managed, None, row.get(9)?)
             } else {
@@ -2309,9 +2066,8 @@ impl SessionStore {
                     })
                     .collect(),
                 process_snapshot: decode_identities(&row.get::<_, String>(11)?),
-                // An unreadable or empty slice is an empty one: what it would
-                // have protected or ended is then only what the other two
-                // columns say, which never includes a standalone agent's.
+                // An unreadable or empty slice is empty: what it would have protected is
+                // then only what the other two columns say, which never includes a standalone agent's.
                 process_registry: serde_json::from_str(&row.get::<_, String>(12)?)
                     .unwrap_or_default(),
             })
@@ -2334,9 +2090,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Load every tab, the slot tab included, ordered so a session's tabs come
-    /// out in a stable creation order. A plain reader: orphan rows are swept once
-    /// per open by [`Self::sweep_orphan_agent_tabs`], not on every read.
+    /// Every tab, the slot tab included, in stable creation order. A plain reader:
+    /// orphan rows are swept once per open, not on every read.
     ///
     /// # Errors
     ///
@@ -2354,13 +2109,8 @@ impl SessionStore {
         Ok(tabs)
     }
 
-    /// Every tab EXCEPT the one currently occupying its session's slot.
-    ///
-    /// The engine's in-memory `agent_tabs` map holds the extras; the slot tab is
-    /// reached through the session record's pointer, which is also the mirror of
-    /// its provider (see [`Self::set_slot_provider`]). Sessions and tabs are
-    /// joined, so an orphan row cannot come back out even if
-    /// [`Self::sweep_orphan_agent_tabs`] has not run.
+    /// Every tab except the one in its session's slot, which is reached through the
+    /// session's pointer. Sessions and tabs are joined, so an orphan cannot come out.
     ///
     /// # Errors
     ///
@@ -2380,15 +2130,8 @@ impl SessionStore {
         Ok(tabs)
     }
 
-    /// Retarget the provider of the tab occupying a session's slot, and the
-    /// session's own `provider` column with it.
-    ///
-    /// `agent_sessions.provider` is a MIRROR of the slot tab's provider, kept
-    /// because every read path in both surfaces asks the session for it. This is
-    /// the one place a RETARGET writes either value, so a retarget cannot leave
-    /// them disagreeing. It is not the only writer of the mirror: `upsert_session`
-    /// stores whatever the in-memory session carries, and the migration's adopt
-    /// repair moves the mirror when the slot moves.
+    /// Retargets the provider of the tab in a session's slot, and the session's
+    /// `provider` mirror with it, so a retarget cannot leave the two disagreeing.
     pub(crate) fn set_slot_provider(
         &self,
         session_id: &str,
@@ -2522,26 +2265,9 @@ impl SessionStore {
         Ok(tx)
     }
 
-    /// Move a session's slot to one of its other tabs and delete the tab that
-    /// was in the slot, in ONE transaction.
-    ///
-    /// The pointer names the successor, the session's `provider` mirror follows
-    /// the promoted tab (the mirror's rule is "whatever the slot tab runs"), and
-    /// the departing row goes away. All three or none: a pointer that moves
-    /// alone leaves a tab in the strip whose PTY is being torn down, and a
-    /// deletion alone leaves the agent naming a row that no longer exists.
-    ///
-    /// The promoted row keeps its `sort_order`: it changes role, not place, so the
-    /// survivors do not move.
-    ///
-    /// Refuses when `new_slot_tab_id` is not a tab of `session_id` (absent rows
-    /// included), because a pointer at a foreign or absent row is the one state
-    /// no later read can recover from.
-    ///
-    /// The focus memory is normalized in the same statement, because the slot
-    /// tab is represented there as ABSENCE (see
-    /// [`crate::model::AgentSession::last_focused_tab`]): a memory naming either
-    /// tab becomes NULL, so a restart cannot read one this promotion invalidated.
+    /// Moves a session's slot to one of its other tabs and deletes the old slot row in
+    /// one transaction: pointer and provider mirror move together, the promoted row
+    /// keeps its place, and a focus memory naming either tab becomes NULL.
     pub(crate) fn promote_tab_to_slot(
         &self,
         session_id: &str,
@@ -2609,14 +2335,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Point a session's slot at another of its tabs, keeping the tab that was
-    /// in it as an extra one, in ONE transaction, and answer that tab's row.
-    ///
-    /// The pointer names `new_slot_tab_id`, the session's `provider` mirror
-    /// follows it, the focus memory becomes `last_focused_tab`, and no row is
-    /// added, removed or moved.
-    ///
-    /// Refuses when either tab is not a row of `session_id`.
+    /// Points a session's slot at another of its tabs, keeping the old one as an extra
+    /// and answering its row, in one transaction; either tab must belong to `session_id`.
     pub(crate) fn move_slot_to_tab(
         &self,
         session_id: &str,
@@ -2720,13 +2440,8 @@ impl SessionStore {
         Ok(count)
     }
 
-    /// Atomically bump and return the next changed-files revision for `session_id`.
-    ///
-    /// First call for a session returns `1`; each subsequent call returns the
-    /// previous value plus one. Implemented as a single upsert with `RETURNING`
-    /// (supported by the bundled SQLite in `rusqlite`) so it is the one chokepoint
-    /// that guarantees a strictly-increasing, persisted `rev` per session, the
-    /// ordering/dedup token web clients apply to changed-files GETs and events.
+    /// Bumps and returns the next changed-files revision for `session_id`, starting at
+    /// 1 and strictly increasing; the ordering token web clients apply to GETs and events.
     ///
     /// # Errors
     ///
@@ -2741,9 +2456,8 @@ impl SessionStore {
         Ok(rev.cast_unsigned())
     }
 
-    /// Insert or update a project. If a project with the same path already
-    /// exists under a different id, keep the existing id so sessions remain
-    /// attached and refresh the editable metadata.
+    /// Inserts or updates a project; a different id at a stored path keeps the stored
+    /// id, so sessions stay attached, and refreshes the editable metadata.
     ///
     /// # Errors
     ///
@@ -2753,8 +2467,8 @@ impl SessionStore {
         self.upsert_project_at(project, sort_order)
     }
 
-    /// Inserts or updates a project at `sort_order`, keeping the id of a project already stored at
-    /// the same path.
+    /// Inserts or updates a project at `sort_order`, keeping the id of a project
+    /// already stored at the same path.
     ///
     /// # Errors
     ///
@@ -2867,10 +2581,8 @@ impl SessionStore {
         Ok(projects)
     }
 
-    /// Map of project id -> `created_at` timestamp from the `projects` table.
-    /// Kept separate from [`SessionStore::load_projects`] because `created_at` is
-    /// persisted/runtime state, not portable `ProjectConfig`: surfacing it does
-    /// not pollute the config representation that gets written back to disk.
+    /// Project id to `created_at`, kept out of [`SessionStore::load_projects`] because
+    /// it is runtime state that must not reach the config written back to disk.
     ///
     /// # Errors
     ///
@@ -2917,8 +2629,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Record the branch a project's new worktrees start from. SQLite only: the
-    /// base is derived state and config never carries it.
+    /// Records the branch a project's new worktrees start from; SQLite only, as the
+    /// base is derived state config never carries.
     ///
     /// # Errors
     ///
@@ -3002,19 +2714,9 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Remove a project and every record that belongs to it (each session's PR
-    /// rows, the session rows, and the `projects` row) in a single transaction,
-    /// returning the deleted session ids. Atomic: a failure leaves all rows
-    /// intact, so a removal can never half-delete a project (e.g. agents gone but
-    /// the project row surviving to reappear on restart). Deleting a project row
-    /// that does not exist (a ghost id) is a harmless no-op within the same
-    /// transaction.
-    /// EVERY statement below scopes on `workspace_kind = 'managed'` as well as
-    /// the project id, and that is not belt and braces. A standalone agent
-    /// stores EMPTY TEXT under `project_id` (the column is NOT NULL), so a
-    /// project whose id is the empty string would otherwise sweep up every
-    /// standalone agent the user has. The kind column, not the project id, is
-    /// what says who owns a row.
+    /// Removes a project and every record belonging to it in one transaction,
+    /// returning the deleted session ids. Every statement also scopes on
+    /// `workspace_kind = 'managed'`, because a standalone row stores an empty project id.
     pub(crate) fn remove_project_records(&self, project_id: &str) -> Result<Vec<String>> {
         let tx = immediate_tx(&self.conn)?;
         let ids: Vec<String> = {
@@ -3057,17 +2759,15 @@ impl SessionStore {
                 params![project_id],
             )?;
         }
-        // Drop the per-session changed-files rev counters BEFORE the sessions
-        // themselves (the subquery resolves the ids while the rows still exist),
-        // so a project removal cannot leave orphaned `changes_rev` rows behind.
+        // Drop the per-session rev counters before the sessions: the subquery resolves
+        // their ids while the rows still exist.
         tx.execute(
             "delete from changes_rev where session_id in \
              (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
             params![project_id],
         )?;
-        // Drop the sessions' extra tabs BEFORE the sessions themselves (the
-        // subquery resolves the ids while the parent rows still exist), so a
-        // project removal cannot leave orphaned `agent_tabs` rows behind.
+        // Drop the sessions' tab rows before the sessions: the subquery resolves their
+        // ids while the parent rows still exist.
         tx.execute(
             "delete from agent_tabs where session_id in \
              (select id from agent_sessions where project_id = ?1 and workspace_kind = 'managed')",
@@ -3242,12 +2942,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Insert one of an agent's pull requests, or refresh what GitHub says
-    /// about the row already there. A stored row keeps its first-recorded
-    /// time, whether it is attached or hidden and its manual slot, and stays
-    /// found once found: the caller may have built `pr` without having read
-    /// the stored row, and those are the user's to change, through
-    /// [`Self::replace_agent_prs`].
+    /// Inserts one of an agent's pull requests, or refreshes what GitHub says about the
+    /// stored row while keeping the user's flags, manual slot and first-recorded time.
     ///
     /// # Errors
     ///
@@ -3256,9 +2952,8 @@ impl SessionStore {
         Self::write_agent_pr(&self.conn, session_id, pr, PrRowWrite::Refresh)
     }
 
-    /// Make an agent's pull requests exactly `rows` and its preferences
-    /// `prefs`, in one transaction, so a failure leaves neither change behind.
-    /// Rows in a state this build cannot read are left as they are.
+    /// Makes an agent's pull requests exactly `rows` and its preferences `prefs`, in one
+    /// transaction; rows in a state this build cannot read are left alone.
     ///
     /// # Errors
     ///
@@ -3270,9 +2965,8 @@ impl SessionStore {
         prefs: &crate::model::PrPrefs,
     ) -> Result<()> {
         let tx = immediate_tx(&self.conn)?;
-        // Only the states `load_agent_prs` reads: a row a newer dux wrote in a
-        // state this build skips was never in `rows`, so it is not this
-        // build's to remove.
+        // Only the states `load_agent_prs` reads: a row a newer dux wrote in a state
+        // this build skips was never in `rows`, so it is not this build's to remove.
         tx.execute(
             "delete from session_pull_requests \
              where session_id = ?1 and state in ('OPEN', 'MERGED', 'CLOSED')",
@@ -3376,17 +3070,8 @@ impl SessionStore {
         Ok(result)
     }
 
-    /// Persist a brand-new agent: its session row, its first tab's
-    /// `agent_tabs` row, and the pointer between them, in ONE transaction.
-    ///
-    /// Every tab is a row, so a session and its first tab are created together
-    /// or not at all: a session row with no slot tab names a PTY address nothing
-    /// resolves, and a tab row with no session is an orphan the next load sweeps
-    /// away. The slot row sits at position 0, and every extra tab is appended
-    /// after the highest position, so the first tab leads a new strip.
-    ///
-    /// Existing sessions keep going through [`Self::upsert_session`], which is
-    /// the hot path status churn takes and which never touches `agent_tabs`.
+    /// Persists a brand-new agent: its session row, its first tab's row and the pointer
+    /// between them, in one transaction. Existing sessions go through [`Self::upsert_session`].
     ///
     /// # Errors
     ///
@@ -3396,11 +3081,8 @@ impl SessionStore {
         self.create_session_with_birth(session, None)
     }
 
-    /// [`Self::create_session`], recording the identity of the branch dux
-    /// made for a managed agent (see [`crate::branch_history::BranchIdentity`])
-    /// in the same transaction as the agent's birth-branch row. `None` records
-    /// the birth row without one, which then counts as dux's only while the
-    /// agent's worktree is on it.
+    /// [`Self::create_session`], recording the identity of the branch dux made for a
+    /// managed agent in the same transaction; `None` records the birth row without one.
     ///
     /// # Errors
     ///
@@ -3443,20 +3125,9 @@ impl SessionStore {
         Self::upsert_session_in(&self.conn, session)
     }
 
-    /// Record that dux minted this agent's branch itself, after recreating a
-    /// working copy whose branch was gone from the repository too.
-    ///
-    /// The ONE exception to `branch_provenance` being insert-only, and named
-    /// for exactly that case so no other caller can reach for it. The rule
-    /// exists so a re-upsert cannot turn a user's pre-existing `develop` into a
-    /// branch dux believes it owns; here dux really did create the branch, from
-    /// the project's source branch, seconds ago, and the lineage the old
-    /// provenance described no longer exists anywhere. Leaving the row alone
-    /// would have a later delete treat a branch dux minted as the user's and
-    /// leave it behind.
-    ///
-    /// `initial_branch` moves with it for the same reason: the agent was born
-    /// again on this branch, so the drift the old value described is gone.
+    /// Records that dux minted this agent's branch itself, after recreating a working
+    /// copy whose branch was gone. The one exception to provenance being insert-only,
+    /// named for that case so no other caller reaches for it.
     pub(crate) fn record_branch_minted_by_recreate(
         &self,
         session_id: &str,
@@ -3488,11 +3159,8 @@ impl SessionStore {
     /// The body of [`Self::upsert_session`], parameterized over the connection so
     /// [`Self::create_session`] can run it inside its transaction.
     fn upsert_session_in(conn: &Connection, session: &AgentSession) -> Result<()> {
-        // Flatten the workspace into the row's columns ONCE, here, so no SQL
-        // below reaches into the enum. A folder row writes empty text into the
-        // git columns (`project_id` is NOT NULL, and the rest predate the
-        // workspace split); `workspace_kind` is what tells the read path not to
-        // believe them. See the column's migration comment.
+        // Flatten the workspace into the row's columns here, so no SQL below reaches into
+        // the enum; a folder row writes empty text into the git columns.
         let managed = session.workspace.as_managed();
         let workspace_kind = session.workspace.kind().as_str();
         let folder_path = session.workspace.folder_path();
@@ -3509,27 +3177,9 @@ impl SessionStore {
             inode: folder_inode,
             mark: folder_mark,
         } = FolderColumns::of(&session.workspace);
-        // UPDATE first: existing sessions are re-upserted constantly (status
-        // changes, provider starts), and that hot path must not pay the
-        // min(sort_order) placement query below. Three columns are therefore
-        // INSERT-but-not-SET:
-        //
-        // - `sort_order`, so a re-upsert never disturbs the user's chosen order.
-        // - `branch_provenance`, decided once at creation: an UPDATE that could
-        //   rewrite it could turn a user's pre-existing `develop` into a branch
-        //   dux believes it owns and force-deletes.
-        // - `folder_origin` and the folder's identity, for the same reason: an
-        //   UPDATE that could rewrite them could turn a folder the user chose
-        //   into one dux believes it created and deletes.
-        // - `slot_tab_id`, which is identity: written by `create_session` and
-        //   afterwards only by the migration's repair passes, the only code that
-        //   knows whether a session still needs its first tab MINTED or has a live
-        //   tab to ADOPT. The read path hands a pre-pointer row the session's own
-        //   id as a stand-in, so a re-upsert would store that stand-in as a real
-        //   pointer and the next open would adopt tab 2 instead of minting tab 1.
-        //
-        // `initial_branch` IS in the SET list; its immutability is engine
-        // discipline rather than a schema guarantee, so do not follow it here.
+        // UPDATE first: status churn re-upserts constantly and must not pay the placement
+        // query. Order, branch provenance, folder origin and the slot pointer are INSERT-only:
+        // the pointer is identity the read path may hand back as a stand-in, never a real one.
         let updated = conn.execute(
             r"
             update agent_sessions set
@@ -3570,14 +3220,8 @@ impl SessionStore {
         if updated > 0 {
             return Ok(());
         }
-        // A brand-new session lands at the TOP of the one global order (agents
-        // are a single flat list, whatever project each belongs to): one
-        // position above the current minimum over EVERY row. Negative values
-        // are fine; positions are relative, only their ordering matters. The
-        // minimum over the session's own project would share a position with
-        // another project's agent and land mid-list. The engine is
-        // single-threaded over this connection, so the UPDATE-miss → INSERT
-        // sequence cannot race.
+        // A new session lands one above the overall minimum (agents are one global list;
+        // a per-project minimum would collide with another project's row).
         let new_sort_order = min_session_sort_order_overall_in(conn)?.unwrap_or(1) - 1;
         conn.execute(
             r"
@@ -3626,13 +3270,8 @@ impl SessionStore {
         min_session_sort_order_overall_in(&self.conn)
     }
 
-    /// Assign a GLOBAL `sort_order` of `0..n` to `ordered_ids`, in that order,
-    /// across every session regardless of project. This is the flat-model ordering:
-    /// agents are one independent list, so a drag persists a single global
-    /// permutation (not a per-project one). Not project-scoped, so it can move an
-    /// agent anywhere in the list. It is "dumb": strict
-    /// validation that `ordered_ids` is the complete session set lives in the
-    /// engine. `updated_at` is deliberately untouched (preserves recency sorting).
+    /// Assigns a GLOBAL `0..n` order over every session in `ordered_ids` order; the
+    /// engine validates that the list is complete, and `updated_at` is left alone.
     pub(crate) fn set_global_session_order(&self, ordered_ids: &[String]) -> Result<()> {
         let tx = immediate_tx(&self.conn)?;
         {
@@ -3645,10 +3284,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Assign positions `0..n` to exactly `ordered_ids`, in that order, over the
-    /// `projects.sort_order` column. Single transaction. Like
-    /// [`Self::set_global_session_order`], validation that `ordered_ids` is the complete set
-    /// of known projects lives in `Engine::apply`, not here.
+    /// Assigns positions `0..n` to exactly `ordered_ids` over `projects.sort_order`, in
+    /// one transaction; the engine validates that the list is the complete project set.
     ///
     /// # Errors
     ///
@@ -3665,14 +3302,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// True when two or more sessions share a `sort_order`, which the flat
-    /// model's one global order never produces in steady state: an insert
-    /// lands one below the overall minimum and a reorder assigns distinct
-    /// `0..n` over every session. A shared value is therefore the fingerprint
-    /// of a fresh (all-zero) column whose backfill a crash stranded between the
-    /// autocommitted ALTER and the backfill, or of a legacy per-project
-    /// numbering that must be globalized. It makes the one-time backfill
-    /// retryable; once positions are globally distinct it never re-runs.
+    /// True when two sessions share a `sort_order`, which the global order never
+    /// produces: the fingerprint of a stranded backfill or a legacy per-project numbering.
     fn session_sort_order_needs_backfill(conn: &Connection) -> Result<bool> {
         let has_duplicates: bool = conn.query_row(
             "select exists( \
@@ -3686,27 +3317,16 @@ impl SessionStore {
         Ok(has_duplicates)
     }
 
-    /// One-time backfill run when sessions share a `sort_order` (the column
-    /// first added to an existing `agent_sessions` table, or a stranded
-    /// half-migration); a no-op otherwise. Numbers ALL sessions `0,1,2,…` in
-    /// one global sequence (agents are a single flat list) following the legacy
-    /// `updated_at DESC` order, so the visible order is preserved exactly after
-    /// the upgrade.
-    ///
-    /// The check and the read happen inside the write transaction: another
-    /// connection opening the same file may reorder or backfill meanwhile, and
-    /// an order read before its commit would overwrite what it wrote.
+    /// One-time backfill when sessions share a position, numbering all of them `0..n`
+    /// by the legacy `updated_at DESC` order; a no-op otherwise. The check and read
+    /// happen inside the write transaction, so another connection's commit is seen.
     fn backfill_session_sort_order(&self) -> Result<()> {
         let tx = immediate_tx(&self.conn)?;
         if !Self::session_sort_order_needs_backfill(&tx)? {
             return Ok(());
         }
-        // Assign a GLOBAL 0..n order (flat model: agents are one independent list).
-        // Order by the CURRENT effective order (`sort_order asc, updated_at desc`,
-        // the same order `load_sessions` uses) so this is non-destructive: a legacy
-        // per-project arrangement is frozen into a sensible global sequence rather
-        // than reshuffled, and a fresh (all-zero) table falls back to most-recent
-        // first. Runs once; afterwards the values are globally distinct.
+        // Global order by the current effective order, so a legacy arrangement is frozen
+        // rather than reshuffled and an all-zero table falls back to most recent first.
         let ids: Vec<String> = tx
             .prepare("select id from agent_sessions order by sort_order asc, updated_at desc")?
             .query_map([], |row| row.get::<_, String>(0))?
@@ -3739,25 +3359,15 @@ impl SessionStore {
             let started_providers: String = row.get(8)?;
             let created_at: String = row.get(12)?;
             let updated_at: String = row.get(13)?;
-            // THE KIND COLUMN IS READ FIRST, before any git column is
-            // believed. A folder row stores empty text in all of them, and
-            // reading them in the other order would turn those empties into
-            // facts about a branch, a project and a worktree that do not exist.
+            // The kind column is read FIRST, before any git column: a folder row's empties
+            // would otherwise become a branch, a project and a worktree that do not exist.
             let kind = crate::model::AgentWorkspaceKind::from_str(
                 row.get::<_, String>(17).unwrap_or_default().as_str(),
             );
             let workspace = match kind {
                 crate::model::AgentWorkspaceKind::Managed => {
-                    // A managed row's working copy is where its provider is
-                    // spawned, where git runs and what deletion may remove, so
-                    // an empty one is not an agent dux can load either. The
-                    // strictness mirrors the folder arm below, and the
-                    // population is the same one: `from_str` reads an unknown
-                    // workspace kind as MANAGED, so a row written by a newer dux
-                    // (or edited by hand) whose real shape has no worktree lands
-                    // here with every git column empty. Admitted, it would
-                    // enrol in branch sync with an empty branch and render as a
-                    // nameless row. Skipped, loudly, instead.
+                    // An empty worktree path is not an agent dux can load: it is where the
+                    // provider is spawned, git runs and deletion removes. Skipped loudly.
                     let worktree_path: String = row.get(5)?;
                     if worktree_path.trim().is_empty() {
                         let id: String = row.get(0)?;
@@ -3781,15 +3391,8 @@ impl SessionStore {
                     })
                 }
                 crate::model::AgentWorkspaceKind::Folder => {
-                    // A folder row's whole identity is its path, so a NULL or
-                    // empty one is not an agent dux can load. It is UNREACHABLE
-                    // from anything dux writes; the population it exists for is
-                    // the same one the kind column itself exists for, a row from
-                    // a newer dux or a hand-edited database. The row is skipped,
-                    // loudly, rather than admitted as an agent whose directory
-                    // is "": that empty string is what a PTY would be spawned
-                    // in, and what `Path::new("").exists()` would be asked
-                    // about.
+                    // A folder row's whole identity is its path, so an empty one is skipped
+                    // loudly rather than spawned in as an agent whose directory is "".
                     let folder_path = row
                         .get::<_, Option<String>>(18)?
                         .filter(|path| !path.trim().is_empty());
@@ -3810,10 +3413,8 @@ impl SessionStore {
             };
             Ok(Some(AgentSession {
                 id: row.get(0)?,
-                // `migrate()` has already run by the time anything reads, so a
-                // usable pointer is guaranteed. The fallback is defence for a
-                // row written by a build that is not this one; it restores the
-                // pre-pivot identity rather than inventing an unaddressable id.
+                // `migrate()` guarantees a usable pointer before any read; the fallback is
+                // for a row from another build and restores the pre-pivot identity.
                 slot_tab_id: row
                     .get::<_, Option<String>>(19)?
                     .filter(|id| !id.trim().is_empty())
@@ -3842,9 +3443,8 @@ impl SessionStore {
         Ok(sessions)
     }
 
-    /// Test builds only: run `sql` on this connection, to put the database in
-    /// a state no public method produces (a value a read cannot take, a
-    /// trigger that refuses a write).
+    /// Test builds only: runs `sql` on this connection, to reach a state no public
+    /// method produces (a value a read cannot take, a trigger that refuses a write).
     ///
     /// # Panics
     ///
@@ -3880,9 +3480,8 @@ impl SessionStore {
         self.delete_session_with_folder_removal(id, None)
     }
 
-    /// [`Self::delete_session`], recording `folder` as a pending folder
-    /// removal in the same transaction: the agent's record goes exactly when
-    /// the intent to delete its folder is written, or neither happens.
+    /// [`Self::delete_session`], recording `folder` as a pending removal in the same
+    /// transaction: the agent's record goes exactly when the intent to delete its folder is written.
     ///
     /// # Errors
     ///
@@ -3893,12 +3492,8 @@ impl SessionStore {
         id: &str,
         folder: Option<&PendingFolderRemoval>,
     ) -> Result<()> {
-        // Delete the session and all of its dependent rows atomically. These
-        // tables declare ON DELETE CASCADE FKs to `agent_sessions`, but the
-        // connection never enables `PRAGMA foreign_keys`, so those cascades do
-        // not fire. Delete the rows explicitly. Wrapped in a transaction so a
-        // mid-sequence failure leaves either all of the session's rows or none,
-        // never a half-deleted session (e.g. tabs gone but the session surviving).
+        // Delete the session's rows explicitly: the declared cascades do not fire because
+        // `PRAGMA foreign_keys` is off. One transaction leaves all rows or none.
         let tx = immediate_tx(&self.conn)?;
         if let Some(folder) = folder {
             insert_pending_folder_removal(&tx, folder)?;
@@ -3954,13 +3549,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Persist the remembered last-focused tab for a session. `None` clears the
-    /// memory (resolves to the session-slot tab). Deliberately its own tiny
-    /// setter, mirroring [`Self::set_auto_reopen_enabled`], rather than folded
-    /// into `upsert_session`. See the field doc comment on
-    /// [`crate::model::AgentSession::last_focused_tab`] for why. `updated_at` is
-    /// intentionally NOT touched: a focus change is not a content change, and
-    /// touching it would perturb "sort by most recently updated" ordering.
+    /// Persists the remembered last-focused tab; `None` clears it. `updated_at` is left
+    /// alone, because a focus change is not a content change and must not reorder the list.
     ///
     /// # Errors
     ///
@@ -3973,10 +3563,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// [`Self::set_last_focused_tab`] for a write that may land after the
-    /// tabs changed: `tab_id` is remembered only while it is still one of the
-    /// session's extra tabs, so a promotion that made it the slot tab (and so
-    /// forgot the memory) is not undone. `None` always clears.
+    /// [`Self::set_last_focused_tab`], but remembers `tab_id` only while it is still one
+    /// of the session's extra tabs; `None` always clears.
     ///
     /// # Errors
     ///
@@ -4005,9 +3593,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Test-only fault injection: drops the `agent_sessions` table so the
-    /// next session-write call (upsert/delete/set_*) returns an error.
-    /// Used to verify DB-first failure semantics in the engine.
+    /// Test-only fault injection: drops `agent_sessions` so the next session write
+    /// returns an error, verifying DB-first failure semantics.
     #[cfg(test)]
     pub(crate) fn break_sessions_table_for_test(&self) -> Result<()> {
         self.conn
@@ -4350,10 +3937,8 @@ fn insert_pending_folder_removal(
     Ok(())
 }
 
-/// A folder row's origin, from columns 20 to 23 of the session read. Only
-/// `created` with both numbers present reads as created by dux; anything else
-/// reads as the user's folder, under which dux never removes it. A `created`
-/// row without a readable mark keeps its mark empty, and dux keeps its folder.
+/// A folder row's origin: only `created` with both numbers present is dux's; an
+/// unreadable mark or anything else reads as the user's folder, which dux keeps.
 fn folder_origin_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::model::FolderOrigin> {
     let origin: Option<String> = row.get(20)?;
     let device: Option<i64> = row.get(21)?;
@@ -5344,7 +4929,6 @@ mod tests {
 
         store.delete_session("s1").unwrap();
         assert_eq!(store.count_agent_tabs("s1").unwrap(), 0);
-        // A sibling session's tabs are untouched.
         assert_eq!(store.count_agent_tabs("s2").unwrap(), 1);
     }
 
@@ -6217,7 +5801,6 @@ mod tests {
         store.set_app_state("other", "w").unwrap();
         assert_eq!(store.app_state("k").unwrap(), Some("v".to_string()));
         assert_eq!(store.app_state("other").unwrap(), Some("w".to_string()));
-        // Keys are independent and values are replaced in place.
         store.set_app_state("k", "v2").unwrap();
         assert_eq!(store.app_state("k").unwrap(), Some("v2".to_string()));
         assert_eq!(store.app_state("other").unwrap(), Some("w".to_string()));
@@ -6355,7 +5938,6 @@ mod tests {
             assert_eq!(store.next_changes_rev("s1").unwrap(), 1);
             assert_eq!(store.next_changes_rev("s1").unwrap(), 2);
             assert_eq!(store.next_changes_rev("s1").unwrap(), 3);
-            // A different session has its own independent counter.
             assert_eq!(store.next_changes_rev("s2").unwrap(), 1);
         }
 
@@ -6475,7 +6057,6 @@ mod tests {
         assert_eq!(removed.len(), 2);
         assert!(removed.contains(&"a".to_string()));
         assert!(removed.contains(&"b".to_string()));
-        // Only p2's session survives; p1's sessions AND their PR rows are gone.
         let remaining: Vec<String> = store
             .load_sessions()
             .unwrap()
@@ -6528,7 +6109,6 @@ mod tests {
         let loaded = store.load_sessions().unwrap();
         let ids: Vec<&str> = loaded.iter().map(|s| s.id.as_str()).collect();
 
-        // Most recently inserted (c) is at the top, then b, then a.
         assert_eq!(ids, vec!["c", "b", "a"]);
     }
 
@@ -7026,7 +6606,6 @@ mod tests {
             !ensure_column(&conn, "t", "extra", "text").unwrap(),
             "an existing column must report Ok(false)"
         );
-        // And adding a genuinely new column reports Ok(true).
         assert!(ensure_column(&conn, "t", "brand_new", "text").unwrap());
     }
 
@@ -7129,7 +6708,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!((so_new, so_old), (0, 1), "updated_at DESC → new=0, old=1");
-        // And once healed, the fingerprint no longer trips (no destructive re-run).
         assert!(!SessionStore::session_sort_order_needs_backfill(&store.conn).unwrap());
     }
 
@@ -7762,9 +7340,8 @@ fn min_session_sort_order_overall_in(conn: &Connection) -> Result<Option<i64>> {
     .context("failed to compute the overall min session sort order")
 }
 
-/// Adds `column` to `table` if it is missing. Returns `true` when the column
-/// was just added by this call, `false` when it already existed. Callers that
-/// need a one-time backfill of a newly-added column branch on the return value.
+/// Adds `column` to `table` if missing, answering `true` when this call added it;
+/// a caller needing a one-time backfill branches on that.
 fn ensure_column(conn: &Connection, table: &str, column: &str, sql_type: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("pragma table_info({table})"))?;
     let existing = stmt
@@ -7778,19 +7355,15 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, sql_type: &str) -
         [],
     ) {
         Ok(_) => Ok(true),
-        // Tolerate a concurrent add: two connections opening at first-boot-after
-        // -upgrade can both pass the pragma check above and race on the ALTER.
-        // The loser sees SQLite's "duplicate column name" error: the column is
-        // present, so treat it as already-existing (Ok(false)) instead of
-        // hard-failing open().
+        // Tolerate a concurrent add: two connections can both pass the pragma check and
+        // race the ALTER, so the loser's "duplicate column" means the column is present.
         Err(e) if is_duplicate_column_error(&e) => Ok(false),
         Err(e) => Err(e.into()),
     }
 }
 
-/// True when `err` is SQLite's "duplicate column name" error, raised when an
-/// `alter table ... add column` targets a column that already exists (e.g. a
-/// concurrent connection added it first).
+/// True when `err` is SQLite's "duplicate column name", raised by an ALTER whose column
+/// already exists (a concurrent connection added it first).
 fn is_duplicate_column_error(err: &rusqlite::Error) -> bool {
     err.to_string().to_lowercase().contains("duplicate column")
 }
