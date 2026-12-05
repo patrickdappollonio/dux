@@ -342,6 +342,7 @@ The config file at `~/.config/dux/config.toml` (Linux, or `$XDG_CONFIG_HOME/dux/
 dux config path          # Print the config file path
 dux config get ui.theme  # Print one setting
 dux config set ui.theme catppuccin_mocha   # Change one setting; a running dux reloads
+dux reload               # After editing the file by hand: the running dux reads it again
 dux config diff          # Show what you've changed from defaults
 dux config diff --raw    # Unified diff against the default config (prints [env])
 dux config reset         # Remove config, the logs (server log included) and saved remotes (keeps agents)
@@ -374,12 +375,16 @@ terminal is refused, naming them, unless you add `--dangerously-ignore-connected
 ```bash
 dux projects ls                     # Also: show <p>, add <path> [--name] [--checkout-default] [--init], rm <p> [--delete-worktrees]
 dux projects set <p> --provider codex --auto-reopen   # Also: --inherit-provider, --no-auto-reopen, --startup-command <cmd>, --no-startup-command
+dux projects set-base <p> <branch>  # Switch the project's folder to a branch new agents start from; prints how the checkout ended
+dux projects startup logs <p>       # The newest startup command log; also: --list, --name <log>
 dux projects worktrees ls <p>       # The project's worktrees, and which agent holds each
 dux agents ls                       # Also: --project <p>, --worktrees
 dux agents show <a>                 # Also: rename <a> <name> [--rename-branch], set <a> [--provider] [--auto-reopen|--no-auto-reopen]
 dux agents add --project <p> --name feat   # Also: --existing-branch, --copy-uncommitted, --from-pr <pr> [--review-copy], --from-worktree <path>, --fork <a>, --standalone <folder> [--provider], --new-folder [--provider]
 dux agents add --from-pr <url>        # No project needed: clones the repository (or adds a checkout of it) when none has it; also: --path <folder>, --review-copy
-dux agents stop <a>                 # Also: start <a>
+dux agents stop <a>                 # Also: start <a>; --force stops at once, or starts fresh without the conversation
+dux agents recreate <a>             # Check the branch out again where a missing working copy was; also: --restart-tabs
+dux agents startup rerun <a>        # Run the startup command again and print how it ended; also: startup logs <a> [--list|--name <log>]
 dux agents rm <a> --delete-worktree --keep-branch   # Also: --delete-branch, --delete-other-branches, --keep-other-branches, --delete-folder, --keep-folder (a standalone agent's folder); with no branch flag only the branch dux created goes
 dux agents tabs ls <a>              # Also: add <a> [--provider], set <a> <tab> --provider <name>, rm|start|stop <a> <tab>, make-first <a> <tab>
 dux agents prs ls <a>               # Also: attach <a> <ref>, detach|hide|unhide <a> <ref>, sort <a> auto|manual, move <a> <ref> <to>, branches <a>
