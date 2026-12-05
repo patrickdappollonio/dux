@@ -78,18 +78,22 @@ fn install_panic_hook() {
     });
 }
 
+/// Logs `message` at warn level.
 pub fn warn(message: &str) {
     log(LogLevel::Warn, message);
 }
 
+/// Logs `message` at info level.
 pub fn info(message: &str) {
     log(LogLevel::Info, message);
 }
 
+/// Logs `message` at debug level.
 pub fn debug(message: &str) {
     log(LogLevel::Debug, message);
 }
 
+/// Logs `message` at error level.
 pub fn error(message: &str) {
     log(LogLevel::Error, message);
 }

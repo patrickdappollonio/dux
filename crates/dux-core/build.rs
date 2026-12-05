@@ -1,3 +1,6 @@
+//! Stamps the version dux displays: `v<version>` in a release build,
+//! `development` otherwise.
+
 use std::env;
 fn main() {
     println!("cargo:rerun-if-env-changed=DUX_RELEASE_BUILD");

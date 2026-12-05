@@ -58,6 +58,7 @@ impl QuietSurfaces {
         tui: true,
     };
 
+    /// Whether this status is shown everywhere.
     pub fn is_loud(&self) -> bool {
         !self.web && !self.tui
     }
@@ -527,6 +528,7 @@ impl KeyedStatusController {
         self.anon.as_ref()
     }
 
+    /// Sets the base window statuses clear after.
     pub fn set_clear_after(&mut self, clear_after: Duration) {
         self.clear_after = clear_after;
     }

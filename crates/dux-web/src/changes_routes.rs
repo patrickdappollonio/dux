@@ -42,6 +42,7 @@ struct ChangesResponseBody {
     unstaged: Vec<ChangedFileView>,
 }
 
+/// The changed-files read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/changes", get(get_changes))

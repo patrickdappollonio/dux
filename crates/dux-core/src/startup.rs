@@ -18,7 +18,9 @@ pub(crate) const LOG_ROOT: &str = "startup-command-logs";
 /// One startup command to run in a new agent's worktree, with what it runs under.
 #[derive(Clone, Debug)]
 pub struct StartupCommandRun {
+    /// The project the command belongs to.
     pub project: Project,
+    /// The agent whose worktree it runs in.
     pub session: AgentSession,
     /// The agent's managed working copy. A startup command provisions a
     /// worktree, so requiring this payload makes it impossible to build a run
@@ -28,14 +30,18 @@ pub struct StartupCommandRun {
     pub command: String,
     /// The shell the command is handed to.
     pub terminal: StartupCommandTerminalConfig,
+    /// The environment the command runs with.
     pub env: Vec<(String, String)>,
 }
 
 /// How one startup command run ended.
 #[derive(Clone, Debug)]
 pub struct StartupCommandResult {
+    /// The agent it ran for.
     pub session_id: String,
+    /// The project's display name.
     pub project_name: String,
+    /// The log file the run wrote.
     pub log_path: PathBuf,
     /// `Ok` when the command succeeded, else the sentence saying how it failed.
     pub status: Result<(), String>,
@@ -44,6 +50,7 @@ pub struct StartupCommandResult {
 /// One recorded startup command run.
 #[derive(Clone, Debug)]
 pub struct StartupCommandLogEntry {
+    /// The run's log file.
     pub path: PathBuf,
     /// The log file's name, for a picker.
     pub display_name: String,
@@ -56,11 +63,16 @@ pub struct StartupCommandLogEntry {
 pub enum StartupCommandLogScope {
     /// One agent's runs.
     Agent {
+        /// The project the agent belongs to.
         project_id: String,
+        /// The agent.
         session_id: String,
     },
     /// Every run under one project, across its agents.
-    Project { project_id: String },
+    Project {
+        /// The project.
+        project_id: String,
+    },
 }
 
 /// Every run recorded for one scope, newest first, plus the newest run's

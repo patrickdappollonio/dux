@@ -206,6 +206,7 @@ fn secret_command(path: &str, secret: &str) -> String {
 /// What a command run inside the container did.
 #[derive(Debug, Clone)]
 pub struct Exec {
+    /// The exit code.
     pub code: i64,
     /// Everything it printed on stdout, decoded lossily.
     pub stdout: String,
@@ -770,6 +771,7 @@ impl Inside<'_> {
         self.request("POST", path, None).await
     }
 
+    /// `POST /api/v1/auth/login` with `password`.
     pub async fn login(&self, password: &str) -> Response {
         self.post_json(
             "/api/v1/auth/login",

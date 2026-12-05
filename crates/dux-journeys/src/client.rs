@@ -12,6 +12,7 @@ use reqwest::{Certificate, Method, Url};
 /// One HTTP response, read in full.
 #[derive(Debug, Clone)]
 pub struct Response {
+    /// The HTTP status code.
     pub status: u16,
     /// Every header, names lowercased, in the order they arrived.
     pub headers: Vec<(String, String)>,
@@ -376,6 +377,7 @@ impl Client {
         }
     }
 
+    /// `POST /api/v1/auth/login` with `password`.
     pub async fn login(&self, password: &str) -> Response {
         self.post_json(
             "/api/v1/auth/login",
@@ -430,6 +432,7 @@ impl Client {
         response
     }
 
+    /// `POST /api/v1/auth/logout`.
     pub async fn logout(&self) -> Response {
         self.post_empty("/api/v1/auth/logout").await
     }

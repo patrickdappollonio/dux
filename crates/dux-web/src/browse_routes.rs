@@ -31,6 +31,7 @@ use crate::server::AppState;
 /// `PATH_MAX`, so it rejects only an abusive string, never a legitimate path.
 const MAX_PATH_LEN: usize = 4096;
 
+/// The utility read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/browse", get(browse))

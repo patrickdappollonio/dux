@@ -52,6 +52,7 @@ pub fn build_identity() -> &'static BuildIdentity {
     &IDENTITY
 }
 
+/// The build-identity read route.
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/build", get(get_build))
 }

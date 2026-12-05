@@ -12513,6 +12513,7 @@ impl App {
             Span::raw("  "),
         ]);
         Paragraph::new(legend)
+            // chip-free: a fixed legend of constant words, never a name.
             .wrap(Wrap { trim: false })
             .render(area, frame.buffer_mut());
     }

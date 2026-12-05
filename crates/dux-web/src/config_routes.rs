@@ -41,6 +41,7 @@ use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEnt
 use crate::rest_common::{OperationQuery, operation_accepted, refusal, scope_from_headers};
 use crate::server::AppState;
 
+/// The config-mutation routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/macros", put(update_macros))

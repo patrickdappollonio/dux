@@ -508,9 +508,9 @@ pub enum AgentWorkspaceView {
         /// The same folder shortened against the server's home directory, for
         /// display, because the browser may not be on the server's machine.
         folder_label: String,
-        /// The live repository verdict for the folder: "working_repo",
-        /// "inside_repo_rooted_elsewhere", "no_repo", "indeterminate" or "unprobed",
-        /// decided on the server so both surfaces show the same answer.
+        /// The live repository verdict for the folder: "`working_repo`",
+        /// "`inside_repo_rooted_elsewhere`", "`no_repo`", "indeterminate" or
+        /// "unprobed", decided on the server so both surfaces show the same answer.
         repo_status: String,
         /// The sentence explaining why the changes region is quiet, carried so both
         /// surfaces say the same thing.

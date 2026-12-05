@@ -486,7 +486,7 @@ pub(crate) fn modal_key_step(
     }
 }
 
-/// Whether a focus-movement key means backwards: Shift-Tab, BackTab and the
+/// Whether a focus-movement key means backwards: Shift-Tab, `BackTab` and the
 /// conventional left keys go backwards, and anything else forwards.
 fn focus_move_is_reverse(key: KeyEvent) -> bool {
     use ratatui::crossterm::event::KeyModifiers;

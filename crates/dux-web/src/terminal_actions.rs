@@ -35,6 +35,8 @@ use crate::rest_common::{
 use crate::server::AppState;
 use std::sync::{Arc, OnceLock};
 
+/// The companion-terminal routes. Session terminals nest under `/sessions/:id`
+/// and project terminals under `/projects/:id`, so the owner comes from the path.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/terminals", post(create_terminal))

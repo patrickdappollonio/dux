@@ -26,6 +26,7 @@ use dux_core::startup::StartupCommandLogScope;
 use crate::rest_common::{id_within_bound, unknown_session};
 use crate::server::AppState;
 
+/// The startup-command-log read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/startup-logs", get(list_startup_logs))

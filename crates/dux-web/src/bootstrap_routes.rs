@@ -11,6 +11,7 @@ use axum::{
 
 use crate::server::AppState;
 
+/// The bootstrap read route.
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/bootstrap", get(get_bootstrap))
 }

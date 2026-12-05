@@ -99,6 +99,8 @@ struct CommitOp {
 /// `ARG_MAX`, but 64 KiB is generous and guards against a runaway client.
 const MAX_COMMIT_MSG_LEN: usize = 65_536;
 
+/// The git-mutation routes, path-keyed on the session id, which `id_within_bound`
+/// validates and each handler resolves to a worktree at its top.
 pub fn routes() -> Router<AppState> {
     let prefix = "/api/v1/sessions/{id}/git";
     Router::new()

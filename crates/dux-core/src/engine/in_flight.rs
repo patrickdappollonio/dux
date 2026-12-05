@@ -99,6 +99,7 @@ impl ProjectFolderAction {
     }
 }
 
+/// Convenience alias so call sites can spell the storage shape once.
 pub type InFlightSet = HashSet<InFlightKey>;
 
 /// The expected branch names for an in-flight intentional rename, so

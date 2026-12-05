@@ -549,8 +549,8 @@ pub enum AgentLaunchReadyView {
 }
 
 /// View-only follow-up for `WorkerEvent::AgentLaunchFailed`; the Engine has
-/// cleared the launch locks, logged the fallback cases, and marked ResumeFallback
-/// sessions Detached. The App only formats the status message.
+/// cleared the launch locks, logged the fallback cases, and marked
+/// `ResumeFallback` sessions Detached. The App only formats the status message.
 #[derive(Debug)]
 pub enum AgentLaunchFailedOutcome {
     /// A create's first launch failed.

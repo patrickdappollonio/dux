@@ -29,6 +29,7 @@ pub enum ShortcutState {
 }
 
 impl ShortcutState {
+    /// Whether the row can be picked: exactly when it has no reason not to be.
     pub fn is_pickable(self) -> bool {
         self.reason().is_none()
     }
@@ -66,6 +67,8 @@ pub enum ShortcutCheck {
 }
 
 impl ShortcutCheck {
+    /// Whether the row can be picked now: only once it is checked and found
+    /// available.
     pub fn is_pickable(self) -> bool {
         match self {
             Self::Pending | Self::Failed => false,
@@ -95,7 +98,9 @@ impl ShortcutCheck {
 /// One project as a shortcut row before its folder has been checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncheckedShortcut {
+    /// The project's id.
     pub project_id: String,
+    /// The project's name.
     pub name: String,
     /// The folder as shown: the path with the home directory collapsed.
     pub folder_label: String,
@@ -103,6 +108,7 @@ pub struct UncheckedShortcut {
     pub path: String,
 }
 
+/// The rows before their folders are checked, and the caption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncheckedShortcutList {
     /// The sentence under the list.
@@ -114,7 +120,9 @@ pub struct UncheckedShortcutList {
 /// One project offered as a folder shortcut.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectShortcut {
+    /// The project's id.
     pub project_id: String,
+    /// The project's name.
     pub name: String,
     /// The folder as shown: the path with the home directory collapsed.
     pub folder_label: String,
@@ -131,6 +139,7 @@ pub struct ProjectShortcut {
 /// What the picker shows above its folder explorer: the rows and the caption.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectShortcutList {
+    /// The sentence under the list.
     pub caption: &'static str,
     /// One row per project, in the engine's project order. Empty when there
     /// are no projects, in which case the surface draws no list at all.
@@ -140,8 +149,11 @@ pub struct ProjectShortcutList {
 /// One project as the worker needs it.
 #[derive(Clone, Debug)]
 pub struct ShortcutProject {
+    /// The project's id.
     pub id: String,
+    /// The project's name.
     pub name: String,
+    /// The project's folder.
     pub path: String,
 }
 
@@ -155,6 +167,7 @@ pub enum OccupantKind {
 }
 
 impl OccupantKind {
+    /// The kind of agent a workspace belongs to.
     pub fn of(workspace: &AgentWorkspace) -> Self {
         match workspace {
             AgentWorkspace::Managed(_) => Self::Managed,
@@ -168,6 +181,7 @@ impl OccupantKind {
 pub struct AgentDirectory {
     /// The directory, as the agent records it.
     pub path: String,
+    /// The kind of agent working there.
     pub kind: OccupantKind,
 }
 
@@ -183,6 +197,7 @@ pub struct ShortcutInputs {
 }
 
 impl ShortcutInputs {
+    /// Snapshot the projects and the agents' directories.
     pub fn snapshot(projects: &[Project], sessions: &[AgentSession]) -> Self {
         Self {
             projects: projects

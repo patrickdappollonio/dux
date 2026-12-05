@@ -64,6 +64,7 @@ pub struct EventBus {
 }
 
 impl EventBus {
+    /// A bus with no subscriber and no interest counted.
     pub fn new() -> Self {
         let (tx, _rx) = broadcast::channel(EVENT_BUS_CAPACITY);
         Self {

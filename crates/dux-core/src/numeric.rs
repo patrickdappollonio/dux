@@ -68,7 +68,6 @@ pub(crate) fn u64_to_f32(n: u64) -> f32 {
 
 /// A grid row, column or line count as the terminal engine's `i32` line index,
 /// wrapping exactly as the engine's own `as i32` casts do; a grid stays below `i32::MAX`.
-
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,

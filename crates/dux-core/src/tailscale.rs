@@ -1,5 +1,5 @@
 //! Tailscale address detection for local mode: bounded reads of the `tailscale` CLI
-//! for the machine's address, MagicDNS name and serve routes, which dux never changes.
+//! for the machine's address, `MagicDNS` name and serve routes, which dux never changes.
 
 use std::net::IpAddr;
 

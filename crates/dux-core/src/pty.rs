@@ -1745,8 +1745,8 @@ impl PtyClient {
     /// How long this child ran, from spawn to the FIRST end-of-run fact, or `None`
     /// while it still runs. The earlier of EOF and the reap is the honest answer:
     /// they arrive in either order and neither implies the other (see
-    /// [`crate::engine::REAPED_DRAIN_GRACE`]), so a run that EOFed without ever being
-    /// reaped still has a duration.
+    /// [`crate::engine::REAPED_DRAIN_GRACE`]), so a run that `EOFed` without ever
+    /// being reaped still has a duration.
     pub(crate) fn run_duration(&self) -> Option<std::time::Duration> {
         [self.exited_at(), self.reaped_at()]
             .into_iter()

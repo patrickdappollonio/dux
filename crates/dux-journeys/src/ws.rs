@@ -19,6 +19,7 @@ type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// Why an upgrade did not become a socket: the HTTP answer dux gave instead.
 #[derive(Debug)]
 pub struct Refused {
+    /// The HTTP status code.
     pub status: u16,
     /// The body as text, decoded lossily.
     pub body: String,
@@ -203,6 +204,7 @@ impl Socket {
         String::from_utf8_lossy(&self.output).contains(needle)
     }
 
+    /// The terminal output read so far, as text.
     pub fn output_text(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }

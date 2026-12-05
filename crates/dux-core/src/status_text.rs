@@ -94,6 +94,7 @@ pub enum ReviewCopyOutlook {
 }
 
 impl StatusText {
+    /// An empty structured sentence.
     pub fn new() -> Self {
         Self::from(Prose::new())
     }
@@ -137,6 +138,7 @@ impl StatusText {
         self
     }
 
+    /// The question this sentence puts, if it is one.
     pub fn ask(&self) -> Option<&StatusAsk> {
         self.ask.as_ref()
     }
@@ -151,14 +153,17 @@ impl StatusText {
         self.prose.as_ref()
     }
 
+    /// The parts, or `None` when the sentence carries no structure.
     pub fn segments(&self) -> Option<&[ProseSegment]> {
         self.prose.as_ref().map(Prose::segments)
     }
 
+    /// Split into the plain spelling and the parts.
     pub fn into_parts(self) -> (String, Option<Vec<ProseSegment>>) {
         (self.message, self.prose.map(Prose::into_segments))
     }
 
+    /// Whether the message is empty.
     pub fn is_empty(&self) -> bool {
         self.message.is_empty()
     }

@@ -41,6 +41,8 @@ pub struct TerminalRowFacts {
     pub typing: bool,
 }
 
+/// The agent-row state ladder: needs-attention wins; then an active agent that is
+/// typing outranks working outranks idle; then the non-active statuses.
 pub fn agent_row_state(status: SessionStatus, facts: AgentRowFacts) -> RowState {
     let AgentRowFacts {
         working,
@@ -59,6 +61,8 @@ pub fn agent_row_state(status: SessionStatus, facts: AgentRowFacts) -> RowState 
     }
 }
 
+/// The terminal-row state ladder: typing outranks busy (running) outranks idle.
+/// A terminal has no needs-attention/detached/exited states.
 pub fn terminal_row_state(facts: TerminalRowFacts) -> RowState {
     let TerminalRowFacts { working, typing } = facts;
     if typing {
