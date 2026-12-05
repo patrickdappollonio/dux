@@ -8864,10 +8864,8 @@ fn sync_entry(source: &Path, destination: &Path) -> Result<()> {
     {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            // Destination is a regular file that survived the cleanup pass
-            // above. Truncate it in place and realign permissions, through
-            // the handle, so a symlink swapped in since is refused rather
-            // than followed.
+            // Truncate a surviving file through a handle opened O_NOFOLLOW, so
+            // a symlink swapped in since the cleanup is refused.
             let file = OpenOptions::new()
                 .write(true)
                 .truncate(true)
@@ -8999,8 +8997,6 @@ mod tests {
 
     // ── Helpers for git-backed tests ─────────────────────────────
 
-    /// Create a temporary bare-ish git repo with an initial commit so
-    /// worktrees and branches can be created from it.
     /// A repository whose `.gitmodules` says `ignore = all` for `sub`, whose
     /// config sets `diff.ignoreSubmodules = all` and
     /// `status.showUntrackedFiles = no`, and whose checked-out submodule has an
@@ -9213,7 +9209,6 @@ mod tests {
         dir
     }
 
-    /// Run one git command inside a test worktree, asserting it succeeded.
     fn worktree_git(wt: &Path) -> impl Fn(&[&str]) + '_ {
         move |args: &[&str]| {
             let out = test_support::git_command()
@@ -9230,7 +9225,6 @@ mod tests {
         }
     }
 
-    /// Create a worktree + branch from the test repo. Returns the worktree path.
     fn add_worktree(repo: &Path, branch: &str) -> PathBuf {
         let wt = repo.join(format!("wt-{branch}"));
         let out = test_support::git_command()
@@ -9294,14 +9288,12 @@ mod tests {
             files.contains(&"src/debug.log".to_string()),
             "ignored file in a partially-tracked dir should be listed: {files:?}"
         );
-        // With the walkdir-based implementation, fully-ignored dir contents ARE
-        // listed (node_modules/dep.js appears). That is intentional: the new
-        // walk surfaces everything. The old ls-files collapse is gone.
+        // Fully-ignored directory contents are listed: the walk reads the
+        // filesystem, not `git ls-files`.
         assert!(
             files.iter().any(|f| f.starts_with("node_modules")),
             "walkdir lists ignored directory contents: {files:?}"
         );
-        // .git/ contents are listed (except objects/ and logs/).
         assert!(
             files.iter().any(|f| f.starts_with(".git/")),
             "walkdir lists git internals: {files:?}"
@@ -9330,25 +9322,22 @@ mod tests {
 
         let result = worktree_files(p, crate::config::DEFAULT_SEARCH_INDEX_MAX_FILES).unwrap();
 
-        // Tracked file is included.
         assert!(
             result.files.contains(&"src.rs".to_string()),
             "files: {:?}",
             result.files
         );
-        // node_modules contents are included (full walk, not ls-files).
+        // The walk reads the filesystem, so ignored directory contents appear.
         assert!(
             result.files.contains(&"node_modules/dep.js".to_string()),
             "ignored dir contents must appear: {:?}",
             result.files
         );
-        // .git/config is readable in the listing.
         assert!(
             result.files.iter().any(|f| f.starts_with(".git/config")),
             ".git/config must be listed: {:?}",
             result.files
         );
-        // .git/objects and .git/logs are excluded for performance.
         assert!(
             !result.files.iter().any(|f| f.starts_with(".git/objects")),
             ".git/objects must be excluded: {:?}",
@@ -9551,7 +9540,6 @@ mod tests {
             !e.expandable,
             "an escaping symlinked dir must not be expandable"
         );
-        // And listing THROUGH it must be refused.
         assert!(list_dir(dir.path(), "escape").is_err());
     }
 
@@ -9567,7 +9555,6 @@ mod tests {
             .find(|e| e.name == "link")
             .unwrap();
         assert!(e.is_symlink && e.is_dir && e.expandable);
-        // Listing through the in-tree symlink works.
         let names: Vec<String> = list_dir(dir.path(), "link")
             .unwrap()
             .into_iter()
@@ -9637,7 +9624,6 @@ mod tests {
     fn worktree_files_walk_sets_truncated_when_cap_exceeded() {
         let repo = init_test_repo();
         let p = repo.path();
-        // Create enough files to exceed a small explicit cap.
         std::fs::create_dir(p.join("bulk")).unwrap();
         for i in 0..25 {
             std::fs::write(p.join(format!("bulk/f{i}.txt")), "x").unwrap();
@@ -10355,14 +10341,12 @@ mod tests {
             "a whitespace-only message must be refused as empty",
         );
 
-        // A valid message but nothing staged: live git status has no staged entry.
         assert_eq!(
             commit_preflight(wt, "real message"),
             CommitPreflight::NothingStaged,
             "a clean worktree has nothing to commit",
         );
 
-        // Stage a change and the preflight clears.
         fs::write(wt.join("a.txt"), "hello\n").unwrap();
         run_git(wt, &["add", "a.txt"]);
         assert_eq!(
@@ -10381,14 +10365,12 @@ mod tests {
         let repo = init_test_repo();
         let wt = repo.path();
 
-        // Untracked file: classified as untracked (the delete branch).
         fs::write(wt.join("ghost.txt"), "ghost\n").unwrap();
         assert!(
             discard_classify(wt, "ghost.txt").unwrap(),
             "a brand-new untracked file must classify as untracked",
         );
 
-        // Once staged, discard is refused (unstage first) rather than classified.
         run_git(wt, &["add", "ghost.txt"]);
         let staged_err = discard_classify(wt, "ghost.txt").unwrap_err().to_string();
         assert!(
@@ -10396,8 +10378,6 @@ mod tests {
             "a staged file must be refused, got: {staged_err}",
         );
 
-        // A tracked file with an unstaged modification classifies as tracked (the
-        // restore-from-HEAD branch), NOT untracked.
         fs::write(wt.join("tracked.txt"), "one\n").unwrap();
         commit_all(wt, "add tracked");
         fs::write(wt.join("tracked.txt"), "two\n").unwrap();
@@ -10406,7 +10386,6 @@ mod tests {
             "a modified tracked file must classify as tracked, not untracked",
         );
 
-        // A clean/committed path has nothing to discard.
         commit_all(wt, "commit tracked change");
         let clean_err = discard_classify(wt, "tracked.txt").unwrap_err().to_string();
         assert!(
@@ -10877,7 +10856,6 @@ mod tests {
                 .join("file.txt")
                 .exists()
         );
-        // `sub` became empty and is pruned; `dir` still holds keeper.txt.
         assert!(!destination.join("dir").join("sub").exists());
         assert_eq!(
             fs::read_to_string(destination.join("dir").join("keeper.txt")).unwrap(),
@@ -10886,7 +10864,6 @@ mod tests {
         assert_eq!(summary.deleted, 1);
     }
 
-    /// Mode and symlink coverage for the copy.
     #[test]
     fn copy_preserves_file_modes_and_symlinks() {
         let repo = init_test_repo();
@@ -10934,7 +10911,6 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         commit_all(repo.path(), "add submodule");
-        // Dirty the submodule with an untracked file.
         fs::write(repo.path().join("smdir").join("dirt.txt"), "dirt\n").unwrap();
 
         let destination = tempfile::tempdir().unwrap();
@@ -10984,7 +10960,6 @@ mod tests {
         let summary = copy_uncommitted_changes(&source, &destination).unwrap();
 
         assert!(summary.skipped_paths.iter().any(|p| p == "f"));
-        // The destination is untouched: it keeps the tracked contents.
         assert_eq!(
             fs::read_to_string(destination.join("f")).unwrap(),
             "regular\n"
@@ -11178,12 +11153,9 @@ mod tests {
     #[test]
     fn rename_branch_fails_on_conflict() {
         let repo = init_test_repo();
-        // Create two worktrees with different branches.
         let wt1 = add_worktree(repo.path(), "branch-a");
         let _wt2 = add_worktree(repo.path(), "branch-b");
 
-        // Trying to rename branch-a to branch-b should fail because
-        // branch-b already exists.
         let result = rename_branch(&wt1, "branch-a", "branch-b");
         assert!(result.is_err());
         assert!(
@@ -11191,7 +11163,6 @@ mod tests {
             "error should mention rename failure"
         );
 
-        // The original branch should be unchanged.
         let branch = current_branch(&wt1).unwrap();
         assert_eq!(branch, "branch-a");
     }
@@ -11205,7 +11176,6 @@ mod tests {
         let result = rename_branch(&wt, "valid-name", "has spaces");
         assert!(result.is_err());
 
-        // Original branch should still be intact.
         let branch = current_branch(&wt).unwrap();
         assert_eq!(branch, "valid-name");
     }
@@ -11215,11 +11185,9 @@ mod tests {
         let repo = init_test_repo();
         let wt = add_worktree(repo.path(), "real-branch");
 
-        // Renaming a nonexistent branch should fail.
         let result = rename_branch(&wt, "nonexistent", "new-name");
         assert!(result.is_err());
 
-        // The real branch should be unaffected.
         let branch = current_branch(&wt).unwrap();
         assert_eq!(branch, "real-branch");
     }
@@ -11229,7 +11197,6 @@ mod tests {
         let repo = init_test_repo();
         let wt = add_worktree(repo.path(), "same-name");
 
-        // Renaming to the same name should succeed (git allows this).
         rename_branch(&wt, "same-name", "same-name").unwrap();
 
         let branch = current_branch(&wt).unwrap();
@@ -11253,7 +11220,6 @@ mod tests {
             err.to_string().contains("timed out"),
             "error should report the timeout, got: {err}"
         );
-        // The child was killed and reaped: a follow-up try_wait sees it gone.
         assert!(
             child.try_wait().unwrap().is_some(),
             "the timed-out child must have been reaped, not left a zombie"
@@ -11280,7 +11246,6 @@ mod tests {
     fn branch_exists_returns_local_for_existing_branch() {
         let repo = init_test_repo();
         let _wt = add_worktree(repo.path(), "feature-x");
-        // "feature-x" now exists as a local branch.
         assert_eq!(
             branch_exists(repo.path(), "feature-x"),
             Some(BranchLocation::Local)
@@ -11317,7 +11282,6 @@ mod tests {
     #[test]
     fn create_worktree_existing_branch_succeeds_for_local_branch() {
         let repo = init_test_repo();
-        // Create a branch without a worktree that points to it.
         run_git(repo.path(), &["branch", "reuse-me"]);
         let worktrees_root = repo.path().join("wt-root");
         let (name, path) =
@@ -13319,11 +13283,9 @@ mod tests {
         assert_eq!(rev_parse(repo.path(), "refs/heads/behind"), ahead);
         assert!(worktree_head_contains(&wt, &ahead).unwrap());
 
-        // Not a fast-forward: refused, and the branch stays.
         assert!(fast_forward_worktree(&wt, &elsewhere).is_err());
         assert_eq!(rev_parse(repo.path(), "refs/heads/behind"), ahead);
 
-        // Rewinding is refused once the worktree is not where it was put.
         assert!(rewind_worktree(&wt, &base, &base).is_err());
         rewind_worktree(&wt, &ahead, &base).unwrap();
         assert_eq!(rev_parse(repo.path(), "refs/heads/behind"), base);
@@ -16234,8 +16196,6 @@ mod tests {
 
     #[test]
     fn repo_has_commits_is_false_for_non_repo() {
-        // A plain directory that is not a git repo must not report commits
-        // (and must not panic).
         let tmp = tempfile::tempdir().unwrap();
         assert!(!repo_has_commits(tmp.path()));
     }
@@ -16889,7 +16849,6 @@ mod tests {
             assert_eq!(name, expected, "for {folder:?}");
             assert!(is_valid_agent_name(&name), "{name:?} for {folder:?}");
         }
-        // A typed name wins, trimmed.
         assert_eq!(
             standalone_agent_title("  sort-downloads  ", Path::new("/home/ada/notes")),
             "sort-downloads"
@@ -17120,7 +17079,6 @@ mod tests {
         };
         run(bare, &["init", "--bare", "-b", "main"]);
 
-        // Create a temporary non-bare repo, add a commit, push to the bare.
         let staging_dir = tempfile::tempdir().unwrap();
         let staging = staging_dir.path();
         run(staging, &["clone", bare.to_str().unwrap(), "."]);
@@ -17194,7 +17152,6 @@ mod tests {
     #[test]
     fn switch_branch_errors_when_unstaged_changes_would_be_overwritten() {
         let repo = init_test_repo();
-        // Create a tracked file on main.
         fs::write(repo.path().join("a.txt"), "main-v1\n").unwrap();
         commit_all(repo.path(), "add a.txt on main");
 
@@ -17205,11 +17162,9 @@ mod tests {
         fs::write(repo.path().join("a.txt"), "feat-v1\n").unwrap();
         commit_all(repo.path(), "modify a.txt on feat");
 
-        // Back on main, introduce unstaged changes to a.txt.
         run_git(repo.path(), &["switch", "main"]);
         fs::write(repo.path().join("a.txt"), "dirty\n").unwrap();
 
-        // Switching to feat should refuse because it would overwrite.
         let err = switch_branch(
             repo.path(),
             "feat",
@@ -17296,7 +17251,6 @@ mod tests {
         let tmp = init_test_repo();
         let p = tmp.path().to_path_buf();
         run_git(&p, &["checkout", "--detach", "HEAD"]);
-        // Must not error on detached HEAD; must end up on main.
         switch_branch_if_needed(
             &p,
             "main",
