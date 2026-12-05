@@ -1,4 +1,4 @@
-import { Spinner } from "@/components/Spinner"
+import { LoadingPane } from "@/components/LoadingPane"
 import { RouteNotFoundScreen } from "@/components/RouteNotFoundScreen"
 import { EditorBody } from "@/components/EditorBody"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -44,9 +44,7 @@ export function StandaloneEditorShell() {
         <RouteNotFoundScreen missing={routeNotFound} />
       ) : editorTarget === null ? (
         // Booting: the spine has not resolved the deep link yet.
-        <div className="flex h-full items-center justify-center text-muted-foreground">
-          <Spinner kind="ring" size="lg" />
-        </div>
+        <LoadingPane />
       ) : (
         <EditorBody
           key={rootKey(editorTarget.root)}
