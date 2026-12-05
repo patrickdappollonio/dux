@@ -379,6 +379,7 @@ dux agents ls                       # Also: --project <p>, --worktrees
 dux agents show <a>                 # Also: rename <a> <name> [--rename-branch], set <a> [--provider] [--auto-reopen|--no-auto-reopen]
 dux agents add --project <p> --name feat   # Also: --existing-branch, --copy-uncommitted, --from-pr <pr> [--review-copy], --from-worktree <path>, --fork <a>, --standalone <folder> [--provider], --new-folder [--provider]
 dux agents add --from-pr <url>        # No project needed: clones the repository (or adds a checkout of it) when none has it; also: --path <folder>, --review-copy
+dux agents stop <a>                 # Also: start <a>
 dux agents rm <a> --delete-worktree --keep-branch   # Also: --delete-branch, --delete-other-branches, --keep-other-branches, --delete-folder, --keep-folder (a standalone agent's folder); with no branch flag only the branch dux created goes
 dux agents tabs ls <a>              # Also: add <a> [--provider], set <a> <tab> --provider <name>, rm|start|stop <a> <tab>, make-first <a> <tab>
 dux agents prs ls <a>               # Also: attach <a> <ref>, detach|hide|unhide <a> <ref>, sort <a> auto|manual, move <a> <ref> <to>, branches <a>

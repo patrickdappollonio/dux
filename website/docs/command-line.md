@@ -6,10 +6,10 @@ order: 55
 ---
 
 dux is a terminal UI, a web UI, and a command line. Everything you can see in the sidebar
-you can list from a shell, and the command line covers creating, renaming and removing
-projects, agents and tabs, and changing their settings; starting and stopping agents and
-tabs; an agent's pull requests; and the resources kept in `config.toml` — macros,
-providers, keys, themes and the environment, each with its own commands:
+you can list from a shell, and the command line covers creating and removing projects,
+agents and tabs, renaming agents, and changing their settings; starting and stopping
+agents and tabs; an agent's pull requests; and the resources kept in `config.toml` —
+macros, providers, keys, themes and the environment, each with its own commands:
 
 ```bash
 dux projects ls

@@ -85,13 +85,14 @@ generated name filled in:
 ### Renaming an agent
 
 Rename an agent from its `⋯` menu in the browser, with `rename-agent` in the terminal UI,
-or with `dux agents rename <agent> <name>` from a shell. All three follow the same rules.
+or with `dux agents rename <agent> <name>` from a shell. The two UIs follow the same rules;
+the command line refuses an empty name, because it cannot use one to go back to the default.
 
 - **The name is what the agent shows.** The field holds the custom name you gave it, empty
   when there is none, with the name it falls back to shown faintly behind it. It follows
   the same rules as a branch name, a standalone agent's included.
-- **Leave it empty to go back.** An agent with a branch shows its branch name again; a
-  standalone agent shows its folder's name.
+- **Leave it empty to go back.** In the two UIs, an agent with a branch shows its branch
+  name again; a standalone agent shows its folder's name.
 - **Also rename the git branch** is a checkbox under the field, unticked by default, for
   agents that have a branch. Tick it and dux renames the branch to the new name as well.
 
