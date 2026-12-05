@@ -8850,9 +8850,8 @@ impl App {
                 column,
             );
             prompt.searching = true;
-            // Search is a mode over the list, not a stop of its own, so a
-            // click into the filter leaves focus where the mode belongs. Same
-            // as `set_kill_running_search_cursor_from_mouse`.
+            // Search is a mode over the list, not a stop of its own, so a click
+            // into the filter leaves focus on the list.
             prompt.focus = StartupCommandLogFocus::List;
         }
     }
@@ -9062,9 +9061,8 @@ impl App {
         }
     }
 
-    /// A key while the standalone picker's project chooser has focus: the
-    /// project chooser's own keys, resolved through its scope and then the
-    /// shared picker vocabulary, exactly as the project chooser resolves them.
+    /// A key while the standalone picker's project chooser has focus, resolved
+    /// through the same scopes as the project chooser's own keys.
     fn handle_standalone_chooser_key(&mut self, key: KeyEvent) {
         let PromptState::BrowseProjects {
             project_chooser, ..
@@ -9124,10 +9122,8 @@ impl App {
             }
         }
         if explorer_key {
-            // A key the folder browser answers, pressed while it does not
-            // have the keys: say where they are rather than swallow it. A
-            // warning, so it is read now rather than after whatever the status
-            // line is still showing.
+            // A browser key pressed while it lacks the keys says where they
+            // are; a warning, so it is read before the status line's text.
             let switch = self.bindings.label_for(Action::FocusNext);
             self.set_warning(format!(
                 "The project list has the keys, so that key did nothing. Press {switch} to \
@@ -9139,10 +9135,8 @@ impl App {
         }
     }
 
-    /// Pick the highlighted project shortcut: the explorer moves to that
-    /// project's folder, as if the user had browsed there, and takes the keys.
-    /// A row that cannot be picked (greyed out, or its folder not checked
-    /// yet) is not picked; the status line says why, in core's words.
+    /// Pick the highlighted project shortcut: the explorer moves to its folder
+    /// and takes the keys; an unpickable row says why in core's words.
     fn pick_standalone_chooser_entry(&mut self) {
         let PromptState::BrowseProjects {
             project_chooser, ..
@@ -9240,13 +9234,7 @@ impl App {
     }
 
     /// The wheel over a project chooser's rows or the folder explorer's moves
-    /// that list's cursor, which is what scrolls a picker list. `None` when
-    /// the event is not a wheel notch over one of those lists.
-    ///
-    /// In the standalone picker a notch over the half without the keys hands
-    /// it the keys first, as a click there does, so the move always shows.
-    /// While the path editor is up the explorer's rows are not on screen (its
-    /// completions are), so the wheel leaves the explorer's cursor alone.
+    /// that list's cursor; `None` when the notch is over neither list.
     fn handle_project_lists_wheel(&mut self, mouse: MouseEvent) -> Option<bool> {
         let direction = match mouse.kind {
             MouseEventKind::ScrollDown => ScrollDirection::Down,
@@ -9364,10 +9352,8 @@ impl App {
         self.ask_for_path_completions(CompletionAnswer::List);
     }
 
-    /// Look up the completions for the typed path on a worker: reading a
-    /// directory can stall on a slow mount, and this runs on every keystroke.
-    /// `apply_first` is a Tab that arrived before the candidates did; an ask
-    /// already out for the same path takes it on rather than asking twice.
+    /// Look up the completions for the typed path on a worker, since this runs
+    /// on every keystroke; an ask already out for the same path takes on a Tab.
     fn ask_for_path_completions(&mut self, on_answer: CompletionAnswer) {
         let input = match &self.prompt {
             PromptState::BrowseProjects {
@@ -9434,9 +9420,8 @@ impl App {
         }
     }
 
-    /// Add the folder the browser chose. What it is (a repository root, a
-    /// plain folder `git init` could adopt, or neither) is read on a worker,
-    /// and the browser stays open until the answer lands.
+    /// Add the folder the browser chose; what it is comes from a worker, and
+    /// the browser stays open until the answer lands.
     fn add_project_from_browser_path(&mut self, path: &str) {
         let shown = path.trim().to_string();
         // One check at a time per browser: a second confirm while one is out
@@ -9453,9 +9438,8 @@ impl App {
         self.browser_add.next += 1;
         self.browser_add.checking = Some(id);
         self.spawn_add_path_probe(path, move |app: &mut App, probe| {
-            // The answer belongs to the browser that asked, still open for
-            // adding a project. One the user has closed (Esc abandons) or
-            // replaced since gets nothing.
+            // The answer belongs to the browser that asked and is still open;
+            // one the user has closed or replaced since gets nothing.
             let asked = app.browser_add.checking == Some(id);
             if asked {
                 app.browser_add.checking = None;
@@ -9478,10 +9462,8 @@ impl App {
 
     fn continue_browser_add(&mut self, probe: AddPathProbe, return_prompt: PromptState) {
         match probe {
-            // Not addable as-is. A plain folder gets the adopt-a-folder prompt
-            // (git init + seed + initial commit); anything else (a subfolder,
-            // a .git dir, an already-registered path) keeps the failure modal
-            // with the ORIGINAL add error, which now names the enclosing root.
+            // A plain folder gets the adopt-a-folder prompt; anything else
+            // keeps the failure modal with the original add error.
             AddPathProbe::Initable {
                 path,
                 gitignore_candidates,
@@ -9516,15 +9498,10 @@ impl App {
     }
 
     /// Apply `key` to the open error dialog's message scroll, reporting whether
-    /// it was a scroll key (and so must not fall through to the dialog's buttons).
-    ///
-    /// Shared by the error dialogs, whose messages can outgrow the screen and are
-    /// how a user learns something is broken, so every line has to be reachable.
-    /// The vocabulary is the Help scope's, so it stays rebindable.
+    /// it was a scroll key; the vocabulary is the Help scope's.
     pub(crate) fn scroll_error_dialog_for(&mut self, key: &KeyEvent) -> bool {
-        // The dialog's own keys win, exactly as in a scrolling Confirm body: a
-        // key bound to one of its actions keeps that meaning, and the startup
-        // conflict check reports a key bound both ways.
+        // The dialog's own keys win: a key bound to one of its actions keeps
+        // that meaning, and the conflict check reports one bound both ways.
         if self.bindings.lookup(key, BindingScope::Dialog).is_some() {
             return false;
         }
@@ -9606,8 +9583,7 @@ impl App {
         };
         self.prompt = PromptState::None;
         // The picker's instruction goes with the picker, so whatever the open
-        // says below takes the line rather than queueing behind a sentence about
-        // a modal the user has just confirmed.
+        // says takes the line rather than queueing behind it.
         self.clear_prompt_hint();
         if let Some(editor) = editor
             && let Err(e) = self.open_worktree_in_editor(&worktree, &label, &editor)
@@ -9616,13 +9592,8 @@ impl App {
         }
     }
 
-    /// Land the manager's cursor on a clicked row, ignoring headers, empty
-    /// rows, and rows an agent holds (the cursor never rests on one).
-    ///
-    /// Returns whether the click actually landed on a selectable row, because
-    /// the double-click path needs to know: a second click on a row this
-    /// refuses must do nothing at all, not confirm whatever was selected
-    /// before it.
+    /// Land the manager's cursor on a clicked selectable row, ignoring headers,
+    /// empty rows and rows an agent holds; returns whether it landed.
     fn set_manage_worktree_selection_from_visual_row(&mut self, visual_index: usize) -> bool {
         let selection = match &self.prompt {
             PromptState::ManageWorktrees(prompt) => {
@@ -9812,9 +9783,8 @@ impl App {
         };
         let asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Confirm {
-            // Dispatches git work to a worker when needed, so the UI stays
-            // responsive. Errors arrive asynchronously via
-            // `WorkerEvent::WorktreeRemoveCompleted`.
+            // Git work runs on a worker so the UI stays responsive; errors
+            // arrive as `WorkerEvent::WorktreeRemoveCompleted`.
             let refused = self.guarded_by(&asked, |app| {
                 app.begin_delete_session_with_folder(
                     &session_id,
@@ -9855,10 +9825,8 @@ impl App {
         false
     }
 
-    /// Answer the detach confirmation. On confirm the shared engine teardown
-    /// asks every live tab to shut down and the row goes Detached at once; the
-    /// spinner raised here is retired by the reaper's own outcome, once the last
-    /// child is actually gone or the grace has run out.
+    /// Answer the detach confirmation: the engine asks every live tab to shut
+    /// down and the row goes Detached at once, retired by the reaper's outcome.
     pub(super) fn resolve_confirm_detach_agent(&mut self, answer: ConfirmAnswer) -> bool {
         let session_id = match &self.prompt {
             PromptState::ConfirmDetachAgent { session_id, .. } => session_id.clone(),
@@ -9913,15 +9881,8 @@ impl App {
         false
     }
 
-    /// Put the agent's working copy back where it was.
-    ///
-    /// The refusals are the engine's, in its own sentences, because the same
-    /// act is an HTTP route and both surfaces have to say the same thing about
-    /// an agent whose state moved while the dialog was up.
-    ///
-    /// A ticked restart stops tabs, so it reserves them through the attachment
-    /// guard like any stop, and reopens naming whoever is attached rather than
-    /// stopping a tab somebody else is using.
+    /// Put the agent's working copy back where it was; a ticked restart reserves
+    /// its tabs through the attachment guard like any stop.
     pub(super) fn resolve_confirm_recreate_working_copy(&mut self, answer: ConfirmAnswer) -> bool {
         let (session_id, restart_tabs) = match &self.prompt {
             PromptState::ConfirmRecreateWorkingCopy {
@@ -9978,11 +9939,8 @@ impl App {
         false
     }
 
-    /// Answer the "check out the default branch?" confirmation. Confirming
-    /// starts the checkout against the project as it is NOW (it may have been
-    /// removed while the dialog was up); cancelling runs nothing and says so,
-    /// because a silent close is indistinguishable from a checkout that quietly
-    /// did nothing.
+    /// Answer the checkout confirmation against the project as it is now;
+    /// cancelling says so, since a silent close reads as a checkout that did nothing.
     pub(super) fn resolve_confirm_checkout_default_branch(
         &mut self,
         answer: ConfirmAnswer,
@@ -9997,8 +9955,6 @@ impl App {
             _ => return false,
         };
         self.prompt = PromptState::None;
-        // Both answers ask the project as it is now: the base the dialog was
-        // opened with may have moved, or the project may be gone.
         let project = self
             .engine
             .projects
@@ -10032,11 +9988,8 @@ impl App {
         false
     }
 
-    /// Answer the "delete project?" confirmation. Confirming runs the core
-    /// cascade against the project as it is NOW (it may have been removed
-    /// while the dialog was up, which is said out loud); cancelling deletes
-    /// nothing and says so, because a silent close is indistinguishable from a
-    /// delete that quietly did nothing.
+    /// Answer the delete-project confirmation against the project as it is now;
+    /// cancelling deletes nothing and says so.
     pub(crate) fn resolve_confirm_delete_project(&mut self, answer: ConfirmAnswer) -> bool {
         let (project_id, project_name, painted, return_to) = match &self.prompt {
             PromptState::ConfirmDeleteProject {
@@ -10090,11 +10043,8 @@ impl App {
         false
     }
 
-    /// The project-confirm guard: when the project now holds more agents than
-    /// the dialog last painted, the confirm was consent to a smaller cascade.
-    /// Keep the dialog open (the next paint shows the true count), hand focus
-    /// back to Cancel, and say why on the status line. Returns whether it asked
-    /// again, in which case nothing may run.
+    /// Ask again when the project now holds more agents than the dialog painted,
+    /// since the confirm was consent to a smaller cascade; returns whether it did.
     fn ask_again_if_project_grew(
         &mut self,
         project_id: &str,
@@ -10119,10 +10069,8 @@ impl App {
         true
     }
 
-    /// Answer the "remove project?" confirmation. Confirming re-reads the
-    /// target: a real project must still exist and still hold no agents, and
-    /// an orphaned group must still have agents to clear. Cancelling removes
-    /// nothing and says so.
+    /// Answer the remove-project confirmation after re-reading the target;
+    /// cancelling removes nothing and says so.
     pub(crate) fn resolve_confirm_remove_project(&mut self, answer: ConfirmAnswer) -> bool {
         let (project_id, project_name, orphaned, painted, return_to) = match &self.prompt {
             PromptState::ConfirmRemoveProject {
@@ -10255,11 +10203,8 @@ impl App {
                 return false;
             }
         };
-        // Read both names off the PRE-close strip, which is the strip the
-        // confirmation named its successor from: after the close the labels can
-        // renumber (two tabs on one provider lose their " 2"), and the closed
-        // tab's own row is gone. Built the same way the web's status is, so the
-        // two surfaces say the same sentence about the same close.
+        // Read both names off the pre-close strip, since labels can renumber
+        // after the close; built the same way the web's status is.
         let closed_label = self
             .engine
             .tab_prose_label(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id));
@@ -10280,12 +10225,8 @@ impl App {
         };
         match closed {
             Ok(outcome) => {
-                // The neighbour decides where the user lands when the tab on
-                // screen closed. Otherwise a promotion decides: the tab that took
-                // the session slot, running or not. Failing that, prefer a live
-                // sibling, falling back to whichever tab holds the slot. Either
-                // way the snapshot resets so the target tab's PTY renders
-                // immediately.
+                // The neighbour decides where the user lands when the tab on screen
+                // closed; otherwise a promotion, then a live sibling, then the slot tab.
                 let strip_now = self.session_tab_ids(&session_id);
                 let neighbour = closing_the_tab_on_screen
                     .then(|| dux_core::agent_tabs::tab_after_close(&strip_before, &tab_id))
@@ -10304,13 +10245,8 @@ impl App {
                 };
                 self.set_focused_tab(&session_id, &target);
                 self.rebuild_left_items();
-                // `CloseTabOutcome.detached` is authoritative about whether that
-                // close took the agent's last live tab with it. When it did, the
-                // close changed more than the tab the user acted on, so the line
-                // has to say what happened to the agent and how to get it back.
-                // A promotion is the same kind of fact: the strip the user is
-                // looking at has a different first pill now, so the line names
-                // the tab that took the slot.
+                // A close that took the agent's last live tab, or promoted a new
+                // first tab, changed more than the tab acted on, so the line says so.
                 let detached_tail = if outcome.detached {
                     " That was the agent's last live tab, so the agent detached. It stays in Projects and can be reopened at any time."
                 } else {
@@ -10429,22 +10365,13 @@ impl App {
             self.start_folder_op(FolderOp::Delete, &folder);
             return false;
         }
-        // Discard is the most destructive of the changes actions, so the
-        // folder-driven gate applies here too: it refuses in a folder with no
-        // repository rather than handing git a directory it cannot answer for.
+        // Discard is the most destructive changes action, so the folder-driven
+        // gate applies here too instead of handing git a folder it cannot answer for.
         if answer == ConfirmAnswer::Confirm
             && let Some(worktree) = self.changes_worktree_for_selection()
         {
-            // Classified against LIVE git status on the discard's worker, right
-            // before it acts, so the delete-vs-restore decision and the
-            // destructive action agree with the worktree as it is THEN (not as
-            // it was when the prompt opened): a file that was untracked at
-            // prompt-open but became tracked before confirm is restored, never
-            // deleted. A refusal there (now staged, nothing left to discard)
-            // is the discard's final. The prompt was a file's, and a file is
-            // what the discard may touch: a folder that has since taken the
-            // name is refused.
-            // The listing is read again when the discard's worker finishes.
+            // Classified against live git status on the discard's worker just before
+            // it acts, so delete-versus-restore agrees with the worktree as it is then.
             let Some(session_id) = self.selected_session().map(|session| session.id.clone()) else {
                 return false;
             };
@@ -10457,10 +10384,8 @@ impl App {
         false
     }
 
-    /// Resolve the "create initial commit" prompt shown when adding a repo with
-    /// no commits. On confirm: dispatch the commit to a background worker (which
-    /// registers the project on completion). On cancel: leave the repo and
-    /// workspace untouched. Always returns `false` (never quits).
+    /// Resolve the create-initial-commit prompt: confirm dispatches the commit to
+    /// a worker that registers the project, cancel leaves the repo untouched.
     pub(crate) fn resolve_confirm_create_initial_commit(&mut self, answer: ConfirmAnswer) -> bool {
         let (path, name) = match &self.prompt {
             PromptState::ConfirmCreateInitialCommit { path, name, .. } => {
@@ -10475,18 +10400,14 @@ impl App {
             );
             return false;
         }
-        // The commit runs on a worker (it can invoke slow filesystem/lock work);
-        // completion posts `InitialCommitCreated`, whose reaction registers the
-        // project. Keeps the UI thread free.
+        // The commit runs on a worker; completion posts `InitialCommitCreated`,
+        // whose reaction registers the project.
         self.dispatch_create_initial_commit(&path, name);
         false
     }
 
-    /// Resolve the adopt-a-folder prompt shown when adding a plain folder that
-    /// is not a git repository. On confirm: dispatch git init + seed + initial
-    /// commit to a background worker (which registers the project on
-    /// completion). On cancel: leave the folder untouched and restore the
-    /// project browser. Always returns `false` (never quits).
+    /// Resolve the adopt-a-folder prompt: confirm dispatches git init, seed and
+    /// initial commit to a worker; cancel restores the browser.
     pub(crate) fn resolve_confirm_init_repo(&mut self, answer: ConfirmAnswer) -> bool {
         let (path, name, return_prompt) =
             match std::mem::replace(&mut self.prompt, PromptState::None) {
@@ -10502,9 +10423,8 @@ impl App {
                 }
             };
         if answer == ConfirmAnswer::Cancel {
-            // Restore the browser exactly as the user left it (location,
-            // typed path), the AddProjectFailed pattern; never rebuild it at
-            // the start directory.
+            // Restore the browser exactly as the user left it rather than
+            // rebuilding it at the start directory.
             self.prompt = *return_prompt;
             return false;
         }
@@ -10600,9 +10520,8 @@ impl App {
                     project.name
                 )
             }
-            // None of these can reach the existing-branch confirmation: it
-            // is raised only by the two arms above, and a standalone create
-            // makes no branch at all.
+            // Unreachable: only the two arms above raise the existing-branch
+            // confirmation, and a standalone create makes no branch.
             CreateAgentRequest::ForkSession { .. }
             | CreateAgentRequest::ExistingManagedWorktree { .. }
             | CreateAgentRequest::ForkExternalWorktree { .. }
@@ -10736,9 +10655,8 @@ impl App {
         }
     }
 
-    /// Move focus one step in `direction` between the rename modal's controls:
-    /// the name field and, when the agent has a branch the rename can follow,
-    /// the rename-branch checkbox.
+    /// Move focus between the rename modal's name field and its conditional
+    /// rename-branch checkbox.
     fn focus_next_rename_session_control(&mut self, direction: FocusStep) {
         if let PromptState::RenameSession {
             focus,
@@ -10746,10 +10664,8 @@ impl App {
             ..
         } = &mut self.prompt
         {
-            // Two stops normally, so both directions land in the same place.
-            // The checkbox stop is conditional because a standalone agent's
-            // rename does not render one: focus would otherwise move to a
-            // control that is not on screen.
+            // The checkbox stop is conditional: a standalone agent's rename does
+            // not render one, and focus must not move off screen.
             let branch_named = *branch_named;
             *focus = next_focus(
                 &[
@@ -10762,9 +10678,8 @@ impl App {
         }
     }
 
-    /// Confirm on the reference field. With a project already chosen this is the
-    /// project-first lookup, exactly as before. With none, dux resolves the
-    /// project from the reference.
+    /// Confirm on the reference field: with a project chosen this is the
+    /// project-first lookup, otherwise dux resolves the project from the reference.
     pub(crate) fn confirm_pull_request_input(&mut self) {
         let (project, raw_input) = match &self.prompt {
             PromptState::PullRequestInput { project, input, .. } => {
@@ -10782,12 +10697,8 @@ impl App {
         }
     }
 
-    /// Confirm on the attach modal's reference field. An empty reference is
-    /// refused in place (the modal stays open, matching the create-from-PR
-    /// modal's inline refusals); a non-empty one closes the modal and hands the
-    /// text to the engine's one keyed resolve→attach op, whose pending busy is
-    /// applied here as a reaction. The final (info/error) arrives through the
-    /// normal `drain_events` path, so no per-op bookkeeping lives in the TUI.
+    /// Confirm on the attach modal's reference field: an empty one is refused in
+    /// place; otherwise the engine's resolve→attach op reports through `drain_events`.
     pub(crate) fn confirm_attach_pull_request_input(&mut self) {
         let (session_id, raw_input) = match &self.prompt {
             PromptState::AttachPullRequestInput {
@@ -10811,9 +10722,8 @@ impl App {
         }
     }
 
-    /// The modal's secondary action: hand over to the existing project selector
-    /// and come back in project-first mode. Whatever has been typed travels
-    /// with it, so stepping out to choose a project never costs the reference.
+    /// The modal's secondary action: hand over to the project selector and come
+    /// back in project-first mode, keeping whatever has been typed.
     pub(crate) fn open_pull_request_project_picker(&mut self) {
         let typed = match &self.prompt {
             PromptState::PullRequestInput { input, .. } => input.text.trim().to_string(),
@@ -10827,9 +10737,8 @@ impl App {
         }
     }
 
-    /// Focus order for the Create-Agent-From-PR modal. The secondary action is
-    /// a CONDITIONAL stop: with a project already chosen it is not offered, so
-    /// the ring has one enabled entry and focus cannot leave the field.
+    /// Focus order for the Create-Agent-From-PR modal; the project action is a
+    /// conditional stop, so with a project chosen focus stays in the field.
     fn focus_next_pull_request_control(&mut self, direction: FocusStep) {
         let has_project = matches!(
             self.prompt,
@@ -10870,9 +10779,8 @@ impl App {
             ..
         } = &mut self.prompt
         {
-            // The stops in Tab order. Only fresh project agents expose the
-            // copy checkbox (forks always copy, and the other flows never do),
-            // and the review-copy box exists only while it is being asked.
+            // The stops in Tab order: only fresh project agents expose the copy
+            // box, and the review-copy box exists only while it is being asked.
             let mut ring = vec![
                 NameNewAgentFocus::Input,
                 NameNewAgentFocus::RandomizedNameCheckbox,
@@ -11758,22 +11666,15 @@ impl App {
         false
     }
 
-    /// Fire the action for a button that was both pressed and released
-    /// over its own bounds. Mirrors the previous on-Down dispatch
-    /// arms one-for-one; only the trigger event differs.
+    /// Fire the action for a button pressed and released over its own bounds.
     #[expect(
         clippy::too_many_lines,
         reason = "one short arm per button, each handing it to the method that acts on it"
     )]
     fn activate_button(&mut self, button: ButtonPressedTarget) -> bool {
         match button {
-            // The take-over card is not a modal and never rides
-            // `App::pressed_button`, so this dispatch cannot be reached for it;
-            // its own press field and handler own that gesture end to end.
-            // Neither of these is a modal, so neither ever rides
-            // `App::pressed_button` and this dispatch cannot be reached for
-            // them; each has its own press field and handler owning the gesture
-            // end to end.
+            // Neither card is a modal, so neither rides `App::pressed_button`;
+            // each has its own press field and handler owning the gesture.
             ButtonPressedTarget::TakeOverCard | ButtonPressedTarget::DormantTabCard => false,
             ButtonPressedTarget::PullRequestChooseProject => {
                 self.open_pull_request_project_picker();
@@ -12003,9 +11904,8 @@ impl App {
         }
         self.prompt = PromptState::None;
         if answer == ConfirmAnswer::Confirm && recover {
-            // RecoverConfig now writes synchronously and returns a FINAL status
-            // (restored / failed); surface that and do NOT set a trailing Busy,
-            // which would never clear (the recovery already completed).
+            // RecoverConfig writes synchronously and returns a final status, so
+            // it is surfaced directly with no trailing Busy to clear.
             match self.engine.apply(Command::RecoverConfig) {
                 Ok(reaction) => {
                     self.apply_reaction(reaction);
@@ -12018,16 +11918,8 @@ impl App {
         false
     }
 
-    /// Activate the selected Projects-pane item. `on_dormant` distinguishes the
-    /// explicit activate action, which always launches a dormant agent, from the
-    /// fullscreen toggle, which never does: focus alone never launches. With
-    /// [`OnDormant::Leave`] and the target dormant, this minimizes a fullscreen
-    /// overlay or is a no-op.
-    ///
-    /// The two callers also part ways on a live agent: the explicit activate
-    /// focuses the windowed typeable center pane, while the fullscreen toggle
-    /// reopens fullscreen. `InteractAgent` keeps its own jump-straight-to-
-    /// fullscreen path in `handle_left_key`.
+    /// Activate the selected Projects-pane item; `on_dormant` tells an explicit
+    /// activate, which launches, from the fullscreen toggle, which never does.
     fn activate_selected_left_item(&mut self, on_dormant: OnDormant) -> Result<()> {
         let item = self.left_items().get(self.selected_left).copied();
         match item {
@@ -12048,9 +11940,8 @@ impl App {
             Some(LeftItem::Session(_)) => {
                 self.center_mode = CenterMode::Agent;
                 self.focus = FocusPane::Center;
-                // Activating the agent's row is about the agent, so the agent
-                // part takes the keyboard (the layout hands it back to the dock
-                // when the agent part is not drawn).
+                // Activating the row is about the agent, so the agent part takes
+                // the keyboard (the layout hands it back when not drawn).
                 self.session_surface = SessionSurface::Agent;
                 self.reload_changed_files();
                 if self
@@ -12058,11 +11949,8 @@ impl App {
                     .is_some_and(|s| self.engine.providers.contains_key(s.slot_tab_id()))
                 {
                     if on_dormant == OnDormant::Launch {
-                        // Enter (and the sidebar double-click) lands on the
-                        // windowed typeable pane: snap to the live edge and
-                        // leave fullscreen and the raw-input target off, so
-                        // `center_typeable()` routes keystrokes to the agent
-                        // from right here.
+                        // Enter and the sidebar double-click land on the windowed
+                        // typeable pane, leaving fullscreen and the raw-input target off.
                         self.reset_pty_scrollback();
                         self.input_target = InputTarget::None;
                         self.fullscreen_overlay = FullscreenOverlay::None;
@@ -12072,9 +11960,8 @@ impl App {
                     }
                 } else if self.selected_session().is_some() {
                     if on_dormant == OnDormant::Launch {
-                        // Enter from the sidebar focuses the minimized
-                        // typeable center, so its dormant-agent
-                        // launch is minimized-seeking.
+                        // Enter from the sidebar focuses the minimized typeable
+                        // center, so a dormant launch is minimized-seeking.
                         self.reconnect_selected_session(LaunchView::Minimized)?;
                     } else {
                         self.exit_interactive_without_launch();
@@ -12094,15 +11981,8 @@ impl App {
         }
     }
 
-    /// Activate the focused tab of the Center pane's selected agent.
-    ///
-    /// `on_dormant` distinguishes the explicit activate actions, which always
-    /// launch a dormant tab, from the fullscreen toggle, which never does. See
-    /// `activate_selected_left_item` for the same distinction in the Projects
-    /// pane. `view` marks a fullscreen-seeking activation: a launch it starts
-    /// lands fullscreen rather than focused but minimized, and only the
-    /// fullscreen toggle and the double-click maximize gesture pass
-    /// [`LaunchView::Fullscreen`].
+    /// Activate the focused tab of the Center pane's selected agent; `on_dormant`
+    /// tells launch from the fullscreen toggle, and `view` marks a fullscreen-seeking launch.
     pub(crate) fn activate_center_agent(
         &mut self,
         on_dormant: OnDormant,
@@ -12146,7 +12026,7 @@ impl App {
         };
         // Activating brings the agent to the foreground, so refresh its PR status.
         self.engine.spawn_foreground_pr_check(&session_id);
-        // Resolve the FOCUSED tab so activation acts on the visible tab.
+        // Resolve the focused tab so activation acts on the visible tab.
         let tab_id = self.focused_tab_id(&session_id);
         if self.engine.providers.contains_key(TabIdRef::new(&tab_id)) {
             self.reset_pty_scrollback();
@@ -12160,11 +12040,8 @@ impl App {
             .engine
             .is_slot_tab_of(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id))
         {
-            // Dormant extra tab: launch it (only when the caller allows it).
-            // Resume eligibility is decided dynamically by
-            // `tab_resume_decision` inside the launch: this tab may resume
-            // its provider's prior conversation if it is the sole
-            // live/launching tab of that provider, not "never resume".
+            // A dormant extra tab launches only when the caller allows it;
+            // `tab_resume_decision` decides resume inside the launch.
             if on_dormant == OnDormant::Launch {
                 self.launch_focused_extra_tab(&session_id, &tab_id, view);
             } else {
@@ -12178,10 +12055,8 @@ impl App {
         Ok(())
     }
 
-    /// Shared behavior for `ToggleFullscreen` landing on a dormant tab: never
-    /// launch it (only an explicit action launches). If the pane happens to be
-    /// showing a fullscreen overlay, minimize it so Ctrl-g still "does
-    /// something" visible; otherwise this is a silent no-op.
+    /// A fullscreen toggle landing on a dormant tab never launches it: it
+    /// minimizes an open overlay, and otherwise does nothing.
     fn exit_interactive_without_launch(&mut self) {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None) {
             self.fullscreen_overlay = FullscreenOverlay::None;
@@ -12193,11 +12068,8 @@ impl App {
     }
 
     fn activate_center_agent_from_mouse(&mut self) {
-        // A double click maximizes only when the child has no mouse tracking
-        // or the tab is dormant: a mouse-aware child owns its
-        // clicks, so dux must never steal a rapid pair of them to fullscreen
-        // itself. (The press itself is forwarded by `begin_center_mouse_forward`;
-        // a double click on a mouse-mode child is just two forwarded clicks.)
+        // A double click maximizes only when the child has no mouse tracking or
+        // the tab is dormant, so a mouse-aware child keeps its rapid click pair.
         if self
             .selected_terminal_surface_client()
             .is_some_and(dux_core::pty::PtyClient::has_mouse_mode)
@@ -12308,9 +12180,8 @@ impl App {
             return;
         }
 
-        // Tri-state forward decision: forward the wheel to the child when its
-        // `forward_scroll` policy (or live alt-screen + mouse-reporting state)
-        // says so; otherwise scroll dux's own host scrollback.
+        // Forward the wheel to the child when its `forward_scroll` policy or live
+        // alt-screen and mouse state says so; otherwise scroll dux's own scrollback.
         let fs = self.selected_surface_forward_scroll();
         let mouse_mode = if self
             .selected_terminal_surface_client()
@@ -12322,10 +12193,8 @@ impl App {
         };
 
         if should_forward_wheel(fs, mouse_mode) {
-            // Reconstruct the SGR wheel report the child expects, translated
-            // from screen-absolute coordinates to child-relative ones via the
-            // terminal content area's origin. ScrollUp = button 64, down = 65.
-            // crossterm coordinates are 0-based; the SGR wire format is 1-based.
+            // Reconstruct the SGR wheel report the child expects, translated to
+            // child-relative coordinates; crossterm is 0-based, SGR is 1-based.
             let cb = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
                 64
             } else {
@@ -12342,10 +12211,8 @@ impl App {
                 false
             };
             if forwarded {
-                // The child repaints its grid in answer to the wheel. That is
-                // output the USER caused, so it must not read as the agent
-                // working, exactly as on the interactive path. This is the same
-                // byte reaching the same PTY; only the route here differs.
+                // The child repaints in answer to the wheel, output the user caused,
+                // so it must not read as the agent working.
                 if let Some(id) = self.selected_terminal_surface_id() {
                     self.engine
                         .note_pty_pointer(&id, dux_core::pty::PointerReport::Wheel);
@@ -12370,22 +12237,11 @@ impl App {
         self.note_user_scroll();
     }
 
-    /// The OSC 8 address carried by the grid cell under a screen point, or
-    /// `None` when the point is outside the grid, the cell carries no link, or
-    /// hyperlinks are off (with `capabilities.hyperlinks = false` the snapshot
-    /// interns no links at all, so there is nothing here to find).
-    ///
-    /// Read from the last rendered snapshot, whose cell coordinates are already
-    /// viewport-relative, so a scrolled-back view resolves the link the user can
-    /// see and no scrollback offset is ever added. The match is span-aware,
-    /// because the emulator drops the spacer cell after a wide glyph.
+    /// The OSC 8 address carried by the grid cell under a screen point, read from
+    /// the last rendered snapshot; `None` when the cell has no link or links are off.
     fn link_at_screen_point(&self, column: u16, row: u16) -> Option<&str> {
-        // THE SNAPSHOT MUST BE THIS PANE'S. `snapshot_buf` is a reusable buffer
-        // that keeps whatever was last painted into it, so a pane with no live
-        // child of its own (a dormant agent, one still launching, a surface
-        // switched to before the next render) is still showing the PREVIOUS
-        // agent's cells as far as this buffer is concerned. Opening a link out
-        // of them would open an address the user is not looking at.
+        // The snapshot must be this pane's: `snapshot_buf` keeps what was last
+        // painted, so a pane without a live child still shows the previous agent's cells.
         let live = self.selected_terminal_surface_id();
         let snapshot = self.part_snapshots.get(self.focused_part());
         if live.is_none() || snapshot.last_id != live {
@@ -12410,24 +12266,20 @@ impl App {
     /// Record a press dux took an interest in. Nothing opens here: the press
     /// decides, the release acts.
     fn note_link_press(&mut self, decision: LinkPressDecision, mouse: MouseEvent) {
-        // The second click of a double click is the select-a-word gesture, not
-        // a second visit to the same page. Refused at press time, on the cell,
-        // so it holds for both surfaces and for a child that tracks the mouse
-        // (where the ordinary double-click bookkeeping never runs).
+        // The second click of a double click selects a word, not a second visit
+        // to the page; refused at press time on the cell, for both surfaces.
         let repeat = self.last_link_open.is_some_and(|(at, column, row)| {
             column == mouse.column && row == mouse.row && at.elapsed() <= DOUBLE_CLICK_THRESHOLD
         });
         if decision.suppress {
             self.focus = FocusPane::Center;
-            // A withheld click is not half of a double click either: leaving
-            // the record standing would let the NEXT press in the pane read as
-            // the second of a pair and maximize the surface.
+            // A withheld click is not half a double click either, so the record
+            // is cleared before the next press can pair with it.
             self.last_mouse_click = None;
         }
         self.pending_link_click = Some(PendingLinkClick {
             // Only a left press can open a link, so that is the release to
-            // withhold; the record still names it, because it is matched
-            // against whatever button comes back up.
+            // withhold; the record still names it for the matching release.
             button: MouseButton::Left,
             surface: self.selected_terminal_surface_id(),
             part: self.focused_part(),
@@ -12447,33 +12299,18 @@ impl App {
         self.open_url_in_browser(uri, success);
     }
 
-    /// Drop any pending-press bookkeeping. Called wherever the press it belongs
-    /// to can no longer be completed: the host lost focus, the terminal resized
-    /// under the pointer, the surface went away.
-    ///
-    /// The repeat-open guard goes with it: that guard is a screen cell and a
-    /// clock, which only mean "the same link, clicked twice" while the same
-    /// picture is on screen. After a resize or a surface switch the same
-    /// coordinates are a different agent's link.
+    /// Drop pending-press bookkeeping wherever the press can no longer complete;
+    /// the repeat-open guard goes too, since it means one link on one picture.
     pub(crate) fn retire_pending_link_click(&mut self) {
         self.pending_link_click = None;
         self.last_link_open = None;
-        // The banner's press waits for the same release this record does, and
-        // is stranded by exactly the same events, so it retires here rather
-        // than growing a lifecycle of its own.
+        // The banner's press is stranded by the same events, so it retires here
+        // rather than growing a lifecycle of its own.
         self.pending_pr_banner_press = None;
     }
 
-    /// Answer one mouse event against a pending press on the pull-request
-    /// banner. Returns whether the event was consumed.
-    ///
-    /// The release opens, like the link lane beside it and like the web banner it
-    /// mirrors, which is an anchor: a browser opens an anchor when the button
-    /// comes up on it, and a press that slides off the strip opens nothing.
-    ///
-    /// The band the press claimed has to still be the band on screen: a lane that
-    /// moved, went away or now belongs to another agent is not the control the
-    /// gesture began on.
+    /// Answer one mouse event against a pending press on the pull-request banner,
+    /// opening on release inside the same band, as the web banner's anchor does.
     fn handle_pending_pr_banner_mouse(&mut self, mouse: MouseEvent) -> bool {
         let Some(pressed) = self.pending_pr_banner_press else {
             return false;
@@ -12501,19 +12338,8 @@ impl App {
         }
     }
 
-    /// Answer one mouse event against a pending link press. Returns whether the
-    /// event was swallowed (kept from the child AND from the ordinary arms).
-    ///
-    /// The release is where an open happens, matching the web: a press and a
-    /// release in the same cell is a click, a gesture that travelled has to end on
-    /// the link it started on, and anything else opens nothing. While the child
-    /// tracks the mouse the whole gesture is withheld from it; with tracking off
-    /// the press and drag pass through and become dux's own selection, which is
-    /// how a user still selects a URL to copy.
-    ///
-    /// A new press retires the record instead of being swallowed, so a release
-    /// that never arrived cannot strand the next click. A surface change under
-    /// the pending press retires it the same way.
+    /// Answer one mouse event against a pending link press, swallowing it from the
+    /// child and the ordinary arms; a release in the same cell is where it opens.
     fn handle_pending_link_mouse(&mut self, mouse: MouseEvent) -> bool {
         let Some(pending) = self.pending_link_click.clone() else {
             return false;
@@ -12547,9 +12373,8 @@ impl App {
         }
     }
 
-    /// A press over the WINDOWED agent grid, asked the link question first.
-    /// Returns whether the press was consumed; `false` leaves it to today's
-    /// behavior (focus, the double-click bookkeeping, a forward to the child).
+    /// A press over the windowed agent grid, asked the link question first;
+    /// `false` leaves it to focus, double-click bookkeeping and forwarding.
     fn handle_center_link_press(&mut self, mouse: MouseEvent) -> bool {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
             || !matches!(self.center_mode, CenterMode::Agent)
@@ -12581,11 +12406,8 @@ impl App {
                 suppress
             }
             TerminalPressAction::ForwardPlainClick => {
-                // Claimed whether or not the forward gates let it through: the
-                // hatch means "this press is the app's", and a press the gates
-                // refuse (scrolled back, a modal owning the pane) must go
-                // nowhere rather than fall back to focus and the double-click
-                // bookkeeping, which is what the fullscreen path already does.
+                // Claimed whether or not the forward gates let it through, so a
+                // refused hatch press goes nowhere rather than falling back to focus.
                 self.begin_center_mouse_forward_ignoring_modifiers(mouse);
                 true
             }
@@ -12593,23 +12415,8 @@ impl App {
         }
     }
 
-    /// Begin forwarding a pressed mouse button to the windowed center child.
-    ///
-    /// Returns `true` when the press was forwarded: focus moves to Center, the
-    /// translated SGR press is written to the focused surface's PTY, and the
-    /// button is held in `center_mouse_forward` so the drag's motion reports and
-    /// the eventual release follow it. Returns `false`, leaving the click to the
-    /// ordinary focus and double-click handling, when any gate fails:
-    /// - not windowed (fullscreen keeps its raw-input mouse path),
-    /// - the center pane is not showing the agent surface,
-    /// - the click carries a modifier (Shift and Alt clicks stay dux's own
-    ///   selection, as in a real terminal emulator; the Ctrl hatch over a linked
-    ///   cell comes in through `begin_center_mouse_forward_ignoring_modifiers`),
-    /// - the click lands outside the terminal content area,
-    /// - the pane is scrolled back (the scroll vocabulary owns it),
-    /// - a modal surface owns the pane (macro bar, resize mode), matching the
-    ///   keyboard's `center_typeable()` gates,
-    /// - the surface is dormant or the child has no mouse tracking on.
+    /// Begin forwarding a pressed mouse button to the windowed center child,
+    /// returning whether it was forwarded; a modifier or failed gate leaves it to dux.
     fn begin_center_mouse_forward(&mut self, mouse: MouseEvent) -> bool {
         if !mouse.modifiers.is_empty() {
             return false;
@@ -12617,14 +12424,8 @@ impl App {
         self.begin_center_mouse_forward_ignoring_modifiers(mouse)
     }
 
-    /// The same forward, minus the modifier gate: the Ctrl hatch's press is a
-    /// plain click as far as the child is concerned. Every other gate still
-    /// applies, and the report is rebuilt from the button code alone in
-    /// `write_center_mouse_report`, so no modifier bit reaches the child.
-    ///
-    /// A refused gate is not a fall-through: the caller claims the press either
-    /// way, so a hatch click on a scrolled-back pane does nothing rather than
-    /// focusing the pane and half-arming a double click.
+    /// The same forward minus the modifier gate: the Ctrl hatch's press is a plain
+    /// click to the child, and a refused gate is still claimed by the caller.
     fn begin_center_mouse_forward_ignoring_modifiers(&mut self, mouse: MouseEvent) -> bool {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
             || !matches!(self.center_mode, CenterMode::Agent)
@@ -12651,11 +12452,8 @@ impl App {
         if !provider.has_mouse_mode() {
             return false;
         }
-        // A SECOND button pressed mid-drag: the single-slot state can carry
-        // one lifecycle, so the in-flight button is released here (clamped
-        // to the new press's position) before the new one is armed. A real
-        // emulator tracks both lifecycles; releasing first is the honest
-        // rendering of what one slot can say.
+        // A second button pressed mid-drag: one slot carries one lifecycle, so
+        // the in-flight button is released before the new one is armed.
         if self.center_mouse_forward.is_some() {
             self.finish_center_mouse_forward(mouse);
         }
@@ -12666,10 +12464,8 @@ impl App {
         true
     }
 
-    /// Mid-drag motion for a forwarded button. Motion reports are sent only
-    /// when the child asked for them (DECSET 1002/1003), with coordinates
-    /// clamped to the pane edge exactly as a real emulator clamps a drag that
-    /// leaves the window.
+    /// Mid-drag motion for a forwarded button, sent only when the child asked for
+    /// motion reports and clamped to the pane edge as a real emulator does.
     fn continue_center_mouse_forward(&mut self, mouse: MouseEvent) {
         let Some(cb) = self.center_mouse_forward else {
             return;
@@ -12684,12 +12480,8 @@ impl App {
         self.write_center_mouse_report(cb + 32, b'M', mouse.column, mouse.row);
     }
 
-    /// Release of a forwarded button. The release must ALWAYS be delivered,
-    /// clamped to the pane edge when the pointer has left the pane: a dropped
-    /// release leaves the child holding a stuck button. The one exception is
-    /// a child that dropped mouse tracking MID-DRAG: it no longer wants any
-    /// report, so the state is simply cleared (writing one anyway would type
-    /// the raw SGR bytes at whatever replaced the mouse-mode app).
+    /// Release of a forwarded button, always delivered and clamped to the pane
+    /// edge; a child that dropped mouse tracking mid-drag gets nothing.
     fn finish_center_mouse_forward(&mut self, mouse: MouseEvent) {
         let Some(cb) = self.center_mouse_forward.take() else {
             return;
@@ -12703,13 +12495,8 @@ impl App {
         self.write_center_mouse_report(cb, b'm', mouse.column, mouse.row);
     }
 
-    /// Write one SGR mouse report to the focused center surface, clamping the
-    /// screen coordinates into the terminal content area and rebasing them to
-    /// the pane origin via `translate_sgr_mouse` (the same path the forwarded
-    /// wheel takes). Stamps the pointer window so the repaint the report
-    /// provokes is not read as the agent working; the report classifies
-    /// itself (press/release arm the short Button window, motion arms
-    /// nothing), keeping this in lockstep with `classify_pty_write`.
+    /// Write one SGR mouse report to the focused center surface, clamped and
+    /// rebased, stamping the pointer window so the repaint is not read as work.
     fn write_center_mouse_report(&mut self, cb: u16, final_byte: u8, column: u16, row: u16) {
         let Some(term_area) = self.mouse_layout.focused_term else {
             return;
@@ -12743,10 +12530,8 @@ impl App {
         }
     }
 
-    /// Handle a left-click on the agent tab strip. Returns true if the click
-    /// landed on a tab (focus it). There is deliberately no "+" add button:
-    /// new tabs are created via the `new-agent-tab` palette command or the
-    /// `NewTab` keybinding, keeping the strip free of extra chrome.
+    /// Handle a left-click on the agent tab strip, returning whether it landed on
+    /// a tab; there is deliberately no add button, new tabs come from commands.
     fn handle_agent_tab_strip_click(&mut self, column: u16, row: u16) -> bool {
         if let Some((tab_id, _)) = self
             .agent_tab_regions
@@ -12790,7 +12575,6 @@ impl App {
             Some(DraggedDivider::Staged) => {
                 let right = self.mouse_layout.right;
                 if right.height > 0 {
-                    // Staged height = distance from mouse row to bottom of right pane.
                     let right_bottom = right.y + right.height;
                     let staged_rows = right_bottom.saturating_sub(row).clamp(1, right.height);
                     let pct = pct_from_columns(staged_rows, right.height);
@@ -12799,16 +12583,10 @@ impl App {
                 }
             }
             Some(DraggedDivider::Commit) => {
-                // The commit divider resizes the split between "Staged Changes"
-                // and "Commit Message".  We compute relative to the staged
-                // sub-area of the right pane.  The sub-area spans from where
-                // the staged section starts to the bottom of the right pane.
-                // Using the right pane bottom as reference keeps the
-                // calculation stable even when layout rects are stale during
-                // multi-frame drags.
+                // The commit divider resizes the split between Staged Changes and
+                // Commit Message; the right pane bottom keeps it stable while rects are stale.
                 if let Some(staged) = self.mouse_layout.staged_list {
                     let right = self.mouse_layout.right;
-                    // Sub-area = staged block top to right pane bottom.
                     let sub_top = staged.y.saturating_sub(1); // include staged border
                     let sub_bottom = right.y + right.height;
                     let sub_height = sub_bottom.saturating_sub(sub_top);
@@ -12824,9 +12602,8 @@ impl App {
         }
     }
 
-    /// Move the divider between an agent and its dock to `row`. Dragged onto
-    /// the top or bottom edge of the center pane it shows one part alone: the
-    /// terminal at the top, the agent at the bottom.
+    /// Move the divider between an agent and its dock to `row`; dragged to either
+    /// edge of the center pane it shows one part alone.
     fn drag_dock_divider(&mut self, row: u16) {
         let Some(stack) = self.mouse_layout.center_stack else {
             return;
@@ -12876,11 +12653,8 @@ impl App {
         }
     }
 
-    /// Toggle the git/Changes pane between hidden and restored, then persist the
-    /// new visibility to `config.toml` (`ui.show_changes_pane` seeds startup) so
-    /// the choice sticks across restarts. Shared by the keybinding and the
-    /// palette command so both stay in sync; mirrors `persist_pane_widths`'
-    /// lazy config write.
+    /// Toggle the Changes pane and persist the new visibility to `config.toml`, the
+    /// same lazy write `persist_pane_widths` makes, so the choice survives a restart.
     pub(crate) fn toggle_git_pane_removed(&mut self) {
         self.panes.right_hidden = !self.panes.right_hidden;
         if self.panes.right_hidden && self.focus == FocusPane::Files {
@@ -12909,9 +12683,8 @@ impl App {
         ));
     }
 
-    /// Flip `ui.nerd_font_icons` and persist it to `config.toml`. Rendering
-    /// reads the value from `engine.config` on every frame, so the next frame
-    /// already draws the other icon set; nothing caches the glyphs.
+    /// Flip `ui.nerd_font_icons` and persist it; the next frame already draws the
+    /// other icon set, since nothing caches the glyphs.
     pub(crate) fn toggle_nerd_font_icons(&mut self) {
         let next = !self.engine.config.ui.nerd_font_icons;
         self.engine.config.ui.nerd_font_icons = next;
@@ -12932,10 +12705,8 @@ impl App {
         self.set_info(message);
     }
 
-    /// Flip `ui.tab_reaches_agent` and persist it to `config.toml`. Shared by the
-    /// TUI and web command surfaces (the web toggles the same field via
-    /// `WireCommand::ToggleTabReachesAgent`), and every reader consults
-    /// `engine.config` live, so the next keystroke already routes the new way.
+    /// Flip `ui.tab_reaches_agent` and persist it; every reader consults
+    /// `engine.config` live, so the next keystroke routes the new way.
     pub(crate) fn toggle_tab_reaches_agent(&mut self) {
         let next = !self.engine.config.ui.tab_reaches_agent;
         self.engine.config.ui.tab_reaches_agent = next;
@@ -12950,10 +12721,8 @@ impl App {
             ));
             return;
         }
-        // The keys named here must be keys that still REACH dux from the pane
-        // the message is about. `label_for` hands back an action's first key,
-        // which for both pane actions is Tab, so it would offer the very key
-        // this toggle just gave to the agent.
+        // The keys named here must still reach dux from the pane the message is
+        // about: `label_for` hands back Tab, the key this toggle just gave away.
         let next_pane = self
             .bindings
             .label_for_typeable_center(Action::FocusNext, crate::keybindings::TabKey::ReachesAgent);
@@ -13104,10 +12873,8 @@ impl App {
                 if double_click {
                     self.activate_selected_left_item_from_mouse();
                 } else {
-                    // A single press on a reorderable row arms a drag. The second
-                    // press of a double click never does: that press has already
-                    // activated the row, and arming there would leave a gesture
-                    // behind an action the user has finished with.
+                    // A single press on a reorderable row arms a drag; the second
+                    // press of a double click never does, since it already activated the row.
                     self.arm_row_drag(index);
                 }
             }
@@ -13179,18 +12946,8 @@ impl App {
         self.handle_files_pointer_target(target, mouse);
     }
 
-    /// Anchor a local text selection on the MINIMIZED agent grid.
-    ///
-    /// The maximized pane reads its mouse through the raw interactive path, which
-    /// selects whenever the child is not tracking the mouse, and the minimized
-    /// pane answers the same way. Only a press the child will never see reaches
-    /// here: `handle_center_link_press` and `begin_center_mouse_forward` have
-    /// already claimed the presses belonging to a mouse-tracking child, leaving a
-    /// child with no mouse mode or the shift hatch.
-    ///
-    /// The remaining gates are the forward's own: a surface that is not the agent
-    /// grid, a dormant one, and the modal surfaces that suspend the pane have
-    /// nothing to select.
+    /// Anchor a local text selection on the minimized agent grid, for a press the
+    /// child will never see; the forward's own gates still apply.
     fn begin_windowed_terminal_selection(&mut self, mouse: MouseEvent) {
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
             || !matches!(self.center_mode, CenterMode::Agent)
@@ -13209,26 +12966,16 @@ impl App {
             .is_some_and(|selection| selection.dragging)
     }
 
-    /// End a live selection drag while keeping what it highlighted.
-    ///
-    /// The release that would have ended it may never arrive: the pointer can
-    /// leave for another window, and the take-over card can swallow the release
-    /// over a pane somebody else claimed mid-drag. A gesture left marked as
-    /// dragging would then be finished by an unrelated later event, so a new
-    /// press and a lost focus retire it, the same rule the row drag follows.
+    /// End a live selection drag while keeping what it highlighted; a new press
+    /// and a lost focus retire it, since the release may never arrive.
     pub(crate) fn end_terminal_selection_drag(&mut self) {
         if let Some(selection) = self.terminal_selection.as_mut() {
             selection.dragging = false;
         }
     }
 
-    /// Arm a drag-to-reorder gesture on the agent row the press landed on.
-    ///
-    /// Arming is not yet a drag: the gesture only becomes one when the pointer
-    /// reaches another row (see [`Self::continue_row_drag`]), so a press that
-    /// releases where it landed is the same plain click it always was. A press
-    /// on a row that cannot be reordered (the Inactive tail, its toggle) arms
-    /// nothing and clears any gesture a previous press left behind.
+    /// Arm a drag-to-reorder gesture on the pressed row; it becomes a drag only
+    /// when the pointer reaches another row, and an un-reorderable row arms nothing.
     fn arm_row_drag(&mut self, index: usize) {
         if self.panes.left_collapsed {
             // The collapsed rail is a column of glyphs: there is no room to show a
@@ -13245,9 +12992,8 @@ impl App {
         });
     }
 
-    /// What is in row `index`, when that row is one a drag may pick up or drop
-    /// onto. `None` for every other row, which is what makes the tail, the
-    /// toggle and an out-of-range index unreachable.
+    /// What is in row `index` when a drag may pick it up or drop onto it; `None`
+    /// makes the tail, the toggle and an out-of-range index unreachable.
     fn row_drag_id(&self, index: usize) -> Option<LeftRow> {
         if !self.is_reorderable_left_item(index) {
             return None;
@@ -13255,10 +13001,8 @@ impl App {
         self.left_rows.get(index).cloned()
     }
 
-    /// The row the pointer is over, drop target or not. This is the promotion
-    /// threshold's question ("is the pointer still on the row it pressed on?"),
-    /// which is about the rect and not about whether a drop there would mean
-    /// anything.
+    /// The row the pointer is over, drop target or not: the promotion threshold
+    /// asks about the rect, not whether a drop there would mean anything.
     fn row_drag_target_row(&self, mouse: MouseEvent) -> Option<usize> {
         match self.mouse_target(mouse.column, mouse.row) {
             Some(MouseTarget::LeftRow(index)) => Some(index),
@@ -13266,14 +13010,8 @@ impl App {
         }
     }
 
-    /// Track the pointer while a row drag is armed.
-    ///
-    /// The promotion threshold is the source row's own rect: the gesture stays a
-    /// click while the pointer is still on the row it pressed, and becomes a drag
-    /// the moment it leaves in any direction, so the travel a heavy hand adds to
-    /// a click changes nothing. Once promoted, `hover` follows the pointer and is
-    /// `None` wherever a drop would mean nothing: over the source row, the
-    /// Inactive tail, empty space, or outside the sidebar.
+    /// Track the pointer while a row drag is armed: the gesture becomes a drag the
+    /// moment it leaves the source row, and `hover` is `None` where a drop means nothing.
     fn continue_row_drag(&mut self, mouse: MouseEvent) {
         let Some(mut drag) = self.row_drag.clone() else {
             return;
@@ -13285,9 +13023,8 @@ impl App {
                 return;
             }
             drag.promoted = true;
-            // The press is a drag now, so it can no longer be the first half of a
-            // double click: a release that reorders must not also count as a click
-            // the next press can pair with.
+            // The press is a drag now, so it can no longer be half a double click;
+            // the mouse-click record is cleared before the next press can pair with it.
             self.last_mouse_click = None;
         }
         let target = over_row
@@ -13298,14 +13035,8 @@ impl App {
         self.row_drag = Some(drag);
     }
 
-    /// Retire the row drag on release and, when it was a real drag that ended on
-    /// a drop target, apply the reorder.
-    ///
-    /// The move is computed the way the web computes a drop: take the complete
-    /// order of that list as the screen shows it, move the dragged row to the
-    /// slot the row it was dropped on occupies, and hand the whole list to the
-    /// engine, which accepts nothing less. An unpromoted or untargeted gesture
-    /// reorders nothing and says nothing.
+    /// Retire the row drag on release and apply the reorder when it ended on a
+    /// drop target, handing the engine the whole list the web would send.
     fn finish_row_drag(&mut self) {
         let Some(drag) = self.row_drag.take() else {
             return;
@@ -13316,11 +13047,8 @@ impl App {
         let (Some(hover), Some(target_id)) = (drag.hover, drag.hover_id.clone()) else {
             return;
         };
-        // The list can be rebuilt under a held button: an agent attaches, exits or
-        // arrives and every row shifts. The gesture is keyed by id, so a source
-        // row that no longer holds what the press picked up means the user is
-        // looking at a different list from the one the drag was aimed at, and the
-        // gesture is dropped quietly rather than moving a row nobody grabbed.
+        // The list can be rebuilt under a held button, so the gesture is keyed by
+        // id; a source row that changed drops the drag quietly rather than moving the wrong row.
         if self.row_drag_id(drag.source).as_ref() != Some(&drag.source_id)
             || self.row_drag_id(hover).as_ref() != Some(&target_id)
         {
@@ -13335,11 +13063,8 @@ impl App {
     }
 
     fn handle_primary_mouse_down(&mut self, mouse: MouseEvent, layout: PaneLayout) {
-        // A new press retires any previous row drag, wherever it lands. A release
-        // does not always come back: the take-over card swallows one that lands on
-        // the covered pane, and a gesture left armed would be finished later by an
-        // unrelated click somewhere else entirely. Arming happens further down, so
-        // a press on a row still starts its own gesture.
+        // A new press retires any previous row drag, wherever it lands, since a
+        // release does not always come back and a stale gesture would finish later.
         self.row_drag = None;
         self.tab_drag = None;
         self.end_terminal_selection_drag();
@@ -13429,9 +13154,8 @@ impl App {
             {
                 self.handle_terminal_selection_mouse(mouse);
             }
-            // The divider drag returns before the sidebar hit-test ever runs, so
-            // a pane resize and a row reorder can never be live at once; these
-            // arms sit after it for exactly that reason.
+            // The divider drag returns before the sidebar hit-test, so a pane resize
+            // and a row reorder can never be live at once; these arms sit after it.
             MouseEventKind::Drag(MouseButton::Left) if self.tab_drag.is_some() => {
                 self.continue_tab_drag(mouse);
             }
@@ -13495,27 +13219,20 @@ impl App {
         Some(TermGridPos { row, col })
     }
 
-    /// Map screen coordinates to terminal grid position, clamping to the
-    /// terminal area edges. Used during drag so the selection extends to the
-    /// nearest boundary when the mouse leaves the terminal area.
+    /// Map screen coordinates to the terminal grid, clamping to its edges so a
+    /// drag that leaves the pane extends the selection to the nearest boundary.
     fn screen_to_grid_clamped(&self, screen_col: u16, screen_row: u16) -> Option<TermGridPos> {
         let term_area = self.mouse_layout.focused_term?;
         let (col, row) = relative_point_clamped(term_area, screen_col, screen_row);
         Some(TermGridPos { row, col })
     }
 
-    /// The dormant-tab card's "Start session" button, pressed with a mouse.
-    /// Returns whether the card consumed the event.
-    ///
-    /// Deliberately narrower than the take-over card's handler below: that card
-    /// covers a live grid and swallows every event over it, while this one is
-    /// drawn where there is no process, so only the button's own gesture is
-    /// consumed. A drag off the button before release cancels it, as everywhere.
+    /// The dormant-tab card's Start session button, pressed with a mouse; only the
+    /// button's own gesture is consumed, unlike the take-over card's wider handler.
     pub(crate) fn handle_dormant_card_mouse(&mut self, mouse: MouseEvent) -> bool {
         let Some(button) = self.mouse_layout.dormant_tab_button else {
-            // The card can vanish under the pointer: the tab launched, or the
-            // selection moved. An in-flight press dies with its button rather
-            // than firing at whatever is there now.
+            // The card can vanish under the pointer, so an in-flight press dies
+            // with its button rather than firing at whatever is there now.
             self.dormant_tab_press = None;
             return false;
         };
@@ -13569,18 +13286,8 @@ impl App {
         self.launch_focused_extra_tab(&session_id, &tab_id, LaunchView::Minimized);
     }
 
-    /// The take-over card's answer to one mouse event. Returns whether the card
-    /// consumed it.
-    ///
-    /// The card covers the grid, so every event over the grid is the card's:
-    /// pressing its button and releasing inside it takes the terminal over
-    /// (dragging off cancels, as every other button in dux does), and everything
-    /// else over the covered area is swallowed. A press there starts no
-    /// selection, because a highlight the user cannot see would still copy the
-    /// child's cells on release, and a wheel scrolls nothing.
-    ///
-    /// An in-flight press is tracked wherever the pointer goes, so a drag that
-    /// leaves the pane still ends in a released button rather than a stuck one.
+    /// The take-over card's answer to one mouse event: its button takes the
+    /// terminal over and everything else over the covered area is swallowed.
     pub(crate) fn handle_takeover_card_mouse(&mut self, mouse: MouseEvent) -> bool {
         if !self.card_covers_center() {
             // The card can vanish under the pointer: this surface takes over, or
@@ -13622,16 +13329,12 @@ impl App {
             }
             _ => {
                 if matches!(mouse.kind, MouseEventKind::Up(_)) {
-                    // A DRAG CAN PREDATE THE CARD: the user was selecting output
-                    // when another device claimed the pty. The text it covers is
-                    // gone from the screen, so the release retires the selection
-                    // rather than leaving one stuck to a hidden grid, still
-                    // marked as dragging.
+                    // A drag can predate the card, so the release retires the
+                    // selection rather than leaving one stuck to a hidden grid.
                     self.terminal_selection = None;
                 }
-                // Over an agent's stack the card covers every part of it, so
-                // nothing under it can be focused, selected, scrolled or
-                // followed.
+                // Over an agent's stack the card covers every part, so nothing
+                // under it can be focused, selected, scrolled or followed.
                 let covered_area = if self.drawing_agent_stack() {
                     self.mouse_layout.card_cover
                 } else {
@@ -13657,10 +13360,8 @@ impl App {
                         anchor: pos,
                         end: pos,
                         dragging: true,
-                        // Stamp the scroll state the user was LOOKING at, which
-                        // is the one the last frame rendered from, not a fresh
-                        // read of the live grid: the click selects the cells on
-                        // screen, and output may already have arrived since.
+                        // Stamp the scroll state the last frame rendered from, not a
+                        // fresh read: the click selects the cells on screen.
                         origin: self.snapshot_selection_origin(),
                         part: self.focused_part(),
                     });
@@ -13668,20 +13369,14 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let pos = self.screen_to_grid_clamped(mouse_ev.column, mouse_ev.row);
-                // Read the live frame BEFORE taking the mutable borrow of the
-                // selection (the borrow split this needs is the whole reason
-                // the translation is easy to leave out here).
+                // Read the live frame before taking the mutable borrow of the
+                // selection.
                 let now = self.snapshot_selection_origin();
                 if let Some(sel) = &mut self.terminal_selection
                     && sel.dragging
                     && let Some(pos) = pos
-                    // `screen_to_grid_clamped` hands back a LIVE viewport row,
-                    // while `anchor` and `origin` are in the frame the button
-                    // went down in. Storing the live row untranslated makes the
-                    // selection's extent wrong by however far output moved the
-                    // grid during the drag. `None` means the pointer is over
-                    // text that predates the recorded frame, i.e. nothing the
-                    // drag could have covered, so the endpoint simply stays put.
+                    // The clamped row is live while the anchor is in the press's frame,
+                    // so translate it; `None` leaves the endpoint where it was.
                     && let Some(row) = sel.to_origin_row(pos.row, now)
                 {
                     sel.end = TermGridPos { row, col: pos.col };
@@ -13717,14 +13412,11 @@ impl App {
         }
     }
 
-    /// Build the text of the active terminal selection from the CURRENT grid.
-    /// [`Self::copy_terminal_selection`] hands the result to the clipboard
-    /// worker; a test can assert on the text without one in the loop.
+    /// Build the text of the active terminal selection from the current grid, for
+    /// a test to assert on without a clipboard worker in the loop.
     pub(crate) fn terminal_selection_text(&mut self) -> String {
-        // Refresh snapshot to get current content, then retire the selection if
-        // the grid has moved somewhere this can no longer follow it. Both come
-        // BEFORE the clone, or the copy would run off a selection that has just
-        // been judged unfollowable.
+        // Refresh the snapshot and retire a selection the grid can no longer
+        // follow before cloning, since the copy must not run off a stale selection.
         self.refresh_snapshot_buf();
         self.drop_drifted_selection();
         let Some(sel) = self.terminal_selection.clone() else {
@@ -13732,15 +13424,12 @@ impl App {
         };
         let (start, end) = sel.ordered();
 
-        // Read the grid's scroll state from the SAME snapshot the cells below
-        // come from, so the translation cannot be a frame out of step with the
-        // rows it is correcting.
+        // Read the grid's scroll state from the same snapshot the cells come from,
+        // so the translation cannot be a frame out of step with them.
         let now = self.snapshot_selection_origin();
 
-        // Rows are recorded in the frame the drag started in, so translate each
-        // live cell back into that frame before testing it. Without this the copy
-        // takes whatever text has since scrolled into those screen rows instead of
-        // the text the user highlighted.
+        // Rows are recorded in the frame the drag started in, so translate each live
+        // cell back before testing it; otherwise the copy takes text that scrolled in.
         let selected: Vec<(u16, u16, &str)> = self
             .part_snapshots
             .get(self.focused_part())
@@ -13798,10 +13487,8 @@ impl App {
                         anchor: pos,
                         end: pos,
                         dragging: true,
-                        // The log viewer's rows are absolute log lines, not
-                        // viewport rows (`screen_to_startup_log_grid` folds in
-                        // its scroll offset), so it needs no frame to translate
-                        // against and never calls `contains_live`.
+                        // The log viewer's rows are absolute log lines, not viewport
+                        // rows, so the selection needs no frame to translate against.
                         origin: SelectionOrigin::default(),
                         part: crate::app::CenterPart::Main,
                     });
@@ -13894,16 +13581,11 @@ impl App {
         }
     }
 
-    /// Reset all state associated with interactive mode (agent or terminal)
-    /// and show a status message. Used by `ToggleFullscreen` key handling,
-    /// mouse-click-outside-overlay, and the loading-phase exit path.
+    /// Reset all state associated with interactive mode and show a status message.
     pub(crate) fn exit_interactive_mode(&mut self) {
         let return_to_projects = matches!(self.input_target, InputTarget::Agent);
-        // Snap the PTY to the live edge before the surface fields reset, since
-        // the client resolves through the current surface. The terminal library
-        // holds a scrolled-back view still as new lines arrive, so an offset left
-        // behind freezes the minimized pane on stale content. Entering
-        // interactive mode already snaps to the live edge, so exiting mirrors it.
+        // Snap the PTY to the live edge before the surface fields reset, mirroring
+        // entering interactive mode; a scrolled-back view would freeze on stale content.
         self.reset_pty_scrollback();
         // Focus stays on the part that was being typed into.
         self.input_target = InputTarget::None;
@@ -13912,10 +13594,8 @@ impl App {
         self.clear_forwarding_raw_input();
         let key = self.bindings.label_for(Action::ToggleFullscreen);
         if return_to_projects {
-            // Same truthfulness rule as `close_top_overlay`: promise typing
-            // only when the minimized pane actually types (the provider can
-            // have died in the same breath as the minimize, and a dormant
-            // pane has nothing to type into).
+            // Promise typing only when the minimized pane actually types, since
+            // the provider can have died in the same breath as the minimize.
             if self.center_typeable() {
                 self.set_info(format!(
                     "Minimized the agent pane. dux keys are active again and \
@@ -13968,14 +13648,8 @@ impl App {
         })
     }
 
-    /// Scan parsed loading-phase sequences for terminal focus reports (DEC mode
-    /// 1004) and apply them to `terminal_focus`, since the loading phase
-    /// suppresses all input forwarding and would otherwise miss a focus change.
-    ///
-    /// `sequences` must come from the shared `raw_input_parser`, so each
-    /// sequence's `in_bracket_paste` flag is bracket-paste aware: a literal
-    /// `ESC[I` or `ESC[O` pasted as content is data and must never be read as a
-    /// real focus report.
+    /// Scan loading-phase sequences for terminal focus reports, since this phase
+    /// suppresses input forwarding; the sequences must come from the shared parser.
     pub(crate) fn scan_loading_phase_focus(
         &mut self,
         sequences: &[crate::raw_input::ParsedSequence],
@@ -14000,12 +13674,8 @@ impl App {
         }
     }
 
-    /// Feed newly-read loading-phase bytes through the shared
-    /// `raw_input_parser`, apply the focus reports among them, and leave
-    /// fullscreen on a key or click that asks to, handing what followed it on
-    /// to the next reader. No bytes means the Escape wait has ended, which
-    /// decides a held lone Escape or Alt-] as the forwarding path does.
-    /// Returns whether fullscreen was left.
+    /// Feed loading-phase bytes through the shared parser, apply focus reports, and
+    /// leave fullscreen on a key or click that asks to, handing the rest on.
     pub(crate) fn scan_loading_phase(&mut self, new_bytes: &[u8]) -> bool {
         let mut sequences = self.raw_input_parser.feed_sequences(new_bytes);
         if new_bytes.is_empty() {
@@ -14038,10 +13708,8 @@ fn set_create_agent_request_custom_name(request: &mut CreateAgentRequest, name: 
         | CreateAgentRequest::ForkExternalWorktree { custom_name, .. } => {
             *custom_name = Some(name);
         }
-        // A standalone create resolves its title before dispatching (the
-        // folder-browser flow does it), and the field is a plain non-optional
-        // `title` rather than an optional custom name, precisely because a
-        // standalone agent must always have one.
+        // A standalone create resolves its title before dispatching, so its field
+        // is a plain `title` rather than an optional custom name.
         CreateAgentRequest::Standalone { title, .. }
         | CreateAgentRequest::StandaloneInNewFolder { title, .. } => {
             *title = name;
