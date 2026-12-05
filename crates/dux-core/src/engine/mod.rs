@@ -13260,14 +13260,9 @@ mod tests {
 #[cfg(test)]
 mod tab_ops_tests {
     use super::*;
-    use crate::engine::test_support::{sample_session, test_engine};
+    use crate::engine::test_support::{sample_session, spawn_cat, test_engine};
     use crate::model::{AgentTab, SessionStatus};
-    use crate::pty::PtyClient;
     use crate::worker::{AgentLaunchFailedData, AgentLaunchKind, AgentLaunchReadyData};
-
-    fn spawn_cat(cwd: &std::path::Path) -> PtyClient {
-        PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
-    }
 
     fn extra_tab(id: &str, session_id: &str, provider: &str) -> AgentTab {
         AgentTab {
@@ -15368,14 +15363,9 @@ mod tab_ops_tests {
 #[cfg(test)]
 mod resource_monitor_targets_tests {
     use super::*;
-    use crate::engine::test_support::{sample_project, sample_session, test_engine};
+    use crate::engine::test_support::{sample_project, sample_session, spawn_cat, test_engine};
     use crate::model::{AgentTab, CompanionTerminal};
-    use crate::pty::PtyClient;
     use crate::worker::ResourceKind;
-
-    fn spawn_cat(cwd: &std::path::Path) -> PtyClient {
-        PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
-    }
 
     #[test]
     fn resource_monitor_targets_is_empty_with_no_live_ptys() {

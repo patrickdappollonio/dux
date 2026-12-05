@@ -14,6 +14,7 @@ use crate::lockfile::SingleInstanceLock;
 use crate::model::{
     AgentSession, AgentTab, GhStatus, Project, ProjectBranchStatus, ProviderKind, SessionStatus,
 };
+use crate::pty::PtyClient;
 use crate::storage::SessionStore;
 
 /// Construct a minimally-wired `Engine` for tests, alongside the scratch
@@ -236,6 +237,11 @@ pub(crate) fn agent_worktree(
     }
     engine.sessions.push(session);
     worktree
+}
+
+/// A live `cat` provider in `cwd`, for a test that needs a running PTY.
+pub(crate) fn spawn_cat(cwd: &Path) -> PtyClient {
+    PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
 }
 
 /// A Support-tab record (`agent_tabs` entry) owned by `session_id`.

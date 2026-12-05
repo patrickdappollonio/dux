@@ -4144,7 +4144,7 @@ mod tests {
     use super::{REAPED_DRAIN_GRACE, agent_pty_ready_to_prune};
     use super::{format_shutdown_result, format_shutdown_start};
     use crate::engine::Engine;
-    use crate::engine::test_support::{sample_project, sample_session, sample_tab, test_engine};
+    use crate::engine::test_support::{sample_project, sample_session, sample_tab, spawn_cat, test_engine};
     use crate::model::SessionStatus;
     use crate::pty::PtyClient;
     use tempfile::TempDir;
@@ -4165,10 +4165,6 @@ mod tests {
     /// Spawn a real `cat`-backed `PtyClient` in the given working directory.
     /// `cat` echoes stdin and exits 0 on EOF, and exits on SIGTERM, making it
     /// a safe stand-in for both clean-exit and shutdown tests.
-    fn spawn_cat(cwd: &Path) -> PtyClient {
-        PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
-    }
-
     /// A clean exit (code 0) of an EXTRA tab is the user deliberately ending
     /// that conversation (e.g. typing /exit): prune closes the tab's row too,
     /// so no dead pill lingers in the strip. Nothing of value is lost: the

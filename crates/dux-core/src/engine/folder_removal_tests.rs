@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::branch_history::BranchDeleteRequest;
 use crate::engine::test_support::{
+    spawn_cat,
     sample_project, sample_session, sample_standalone_session, test_engine,
 };
 use crate::engine::{
@@ -13,7 +14,6 @@ use crate::engine::{
 };
 use crate::ids::TabId;
 use crate::model::{AgentSession, AgentWorkspace, FolderOrigin, FolderWorkspace};
-use crate::pty::PtyClient;
 use crate::worker::WorkerEvent;
 
 /// A standalone agent whose folder dux created under `root`.
@@ -102,10 +102,6 @@ fn folder_final(engine: &Engine) -> String {
         }
         assert!(Instant::now() < deadline, "the folder removal never ended");
     }
-}
-
-fn spawn_cat(cwd: &Path) -> PtyClient {
-    PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
 }
 
 #[test]
