@@ -1006,7 +1006,7 @@ impl App {
         target_branch: &str,
         leading_branch: String,
     ) {
-        let display_name = project_display_name(path, name);
+        let display_name = project_display_name(name, path);
         let status_message = format!(
             "Checked out \"{target_branch}\" and added project \"{display_name}\" to workspace."
         );
@@ -1030,7 +1030,7 @@ impl App {
         setup: (bool, bool, Option<String>),
     ) {
         let (initialized_repo, seeded_gitignore, seed_warning) = setup;
-        let display_name = project_display_name(path, name);
+        let display_name = project_display_name(name, path);
         let repo = match (initialized_repo, seeded_gitignore) {
             (true, true) => RepoSetup::InitializedWithGitignore,
             (true, false) => RepoSetup::Initialized,
@@ -4680,5 +4680,46 @@ mod tests {
             "{:?}",
             app.tui_fallback_tabs
         );
+    }
+
+    /// The sentence after a checkout-then-add or an initial-commit add names the
+    /// project by its given name, or its folder's own name when none was given.
+    #[test]
+    fn the_add_project_follow_up_sentences_name_the_project_not_its_path() {
+        let cases = [("My App", "My App"), ("", "repo")];
+        for (name, shown) in cases {
+            for initial_commit in [false, true] {
+                let mut app = crate::app::test_support::test_app(
+                    crate::app::test_support::default_bindings(),
+                );
+                let path = "/home/u/src/repo".to_string();
+                let reaction = if initial_commit {
+                    EventReaction::AddProjectAfterInitialCommit {
+                        path,
+                        name: name.to_string(),
+                        branch: "main".to_string(),
+                        leading_branch: "main".to_string(),
+                        initialized_repo: false,
+                        seeded_gitignore: false,
+                        seed_warning: None,
+                        status_op_id: None,
+                    }
+                } else {
+                    EventReaction::AddProjectAfterBranchCheckout {
+                        path,
+                        name: name.to_string(),
+                        target_branch: "main".to_string(),
+                        leading_branch: "main".to_string(),
+                        status_op_id: None,
+                    }
+                };
+                app.apply_reaction(reaction);
+                let (_, message) = app.status.most_recent_tui().expect("a status");
+                assert!(
+                    message.contains(&format!("added project \"{shown}\" to workspace")),
+                    "initial_commit={initial_commit} name={name:?}: {message}"
+                );
+            }
+        }
     }
 }
