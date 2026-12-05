@@ -21,16 +21,13 @@ pub(crate) enum BindingScope {
     /// `Palette`, the shared picker vocabulary (move, confirm, close).
     PullRequestList,
     /// The "New agent in project" chooser. A scope of its own rather than a
-    /// share of `Palette`, which every picker resolves through: an action put
-    /// there would arm its key inside all of them.
+    /// share of `Palette`: an action put there would arm its key inside every picker.
     ProjectChooser,
     Dialog,
     CommitInput,
     Help,
-    /// The `start-web-server` flip's status screen, whose log scrolls. Its own
-    /// return and quit keys (`q`/`Esc`, `Ctrl-c`) are answered before the
-    /// bindings are consulted, so a scroll binding on one of them never fires
-    /// there and is never advertised there.
+    /// The `start-web-server` flip's status screen, whose log scrolls; its own
+    /// return and quit keys win, so a scroll binding on one never fires there.
     ServerScreen,
 }
 
@@ -96,12 +93,8 @@ pub(crate) struct HelpEntry {
     pub description: &'static str,
 }
 
-/// Static definition of a binding. Used as the template for generating default
-/// config and for carrying metadata (scopes, help sections, hint contexts). Key
-/// combos and display labels are resolved at runtime from the config file via
-/// [`RuntimeBindings`]. Palette command names and descriptions live in the
-/// surface-aware core registry ([`dux_core::palette`]); the runtime palette
-/// listing joins them to bindings by [`Action`].
+/// Static definition of a binding: the default keys and metadata a
+/// [`RuntimeBindings`] resolves at startup, with palette names from `dux_core::palette`.
 pub(crate) struct BindingDef {
     pub action: Action,
     pub default_keys: &'static [KeyCombination],
@@ -110,31 +103,8 @@ pub(crate) struct BindingDef {
     pub hint_contexts: &'static [(HintContext, &'static str)],
 }
 
-// ── Keybinding resolution semantics ──────────────────────────────────────
-//
-// Declaration order within each scope determines:
-//   - hint display order in the status bar cheatsheet
-//   - help entry order within each help section
-//   - which action wins when one key is bound twice in a scope (first match)
-// Pane bindings come first so their hints precede the global hints appended
-// at the end of every context.
-//
-// Key matching (see `lookup()`):
-//   - A binding with no modifiers matches only events with no modifiers:
-//     `d` never fires on Ctrl+d.
-//   - A binding with modifiers matches events carrying at least those
-//     modifiers (subset match).
-//
-// Case:
-//   - `crokey::parse()` lowercases its input, so run `normalize_key_string()`
-//     first to rewrite "P" into "shift-p" (crokey convention).
-//   - `crokey::normalized()` canonicalizes case:
-//       Char('P') + no mods  →  Char('P') + SHIFT
-//       Char('p') + SHIFT    →  Char('P') + SHIFT
-//     so `p` and `shift-p` coexist as distinct bindings in one scope.
-//
-// `detect_conflicts()` runs at startup and rejects configs binding one
-// normalized key to two actions in overlapping scopes.
+// Declaration order in each scope sets hint and help order, and the first match
+// wins when a key is bound twice; `detect_conflicts` rejects that at startup.
 pub(crate) const BINDING_DEFS: &[BindingDef] = &[
     // ── Navigation (Left / Files / Palette / Browser) ─────────────
     BindingDef {
@@ -199,10 +169,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[(HintContext::LeftProject, "New agent")],
     },
     BindingDef {
-        // Two keys across both scopes as a flat cross product: the chooser's
-        // search row types printable keys once engaged, so the bare letter is
-        // the pane-and-idle-list key and the chord is the one that still
-        // reaches dux while a filter is being typed.
+        // Two keys in both scopes: the chooser's search row types printable keys,
+        // so the bare letter walks a list and the chord works while a filter is typed.
         action: Action::NewStandaloneAgent,
         default_keys: &[key!(s), key!(ctrl - s)],
         scopes: &[BindingScope::Left, BindingScope::ProjectChooser],
@@ -213,9 +181,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[
             (HintContext::LeftProject, "Standalone"),
             (HintContext::LeftSession, "Standalone"),
-            // The terminals subsection is still the agents pane, and creating
-            // an agent needs nothing selected, so the key works and is named
-            // there too.
+            // The terminals subsection is still the agents pane, and creating an
+            // agent needs nothing selected, so the key is named there too.
             (HintContext::LeftTerminal, "Standalone"),
         ],
     },
@@ -420,9 +387,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[
             (HintContext::LeftSession, "Focus"),
             (HintContext::LeftTerminal, "Focus"),
-            // With the center pane focused this key is TYPED into a live
-            // agent (it is a typing-owned default) and launches a dormant
-            // one, so the footer word is "Type", not "Interact".
+            // With the center pane focused this key is typed into a live agent
+            // and launches a dormant one, so the footer word is "Type", not "Interact".
             (HintContext::Center, "Type"),
         ],
     },
@@ -530,9 +496,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[(HintContext::Center, "Layout")],
     },
     // ── Agent tabs (Center-scope; never in fullscreen) ────────────
-    // Only Ctrl chords are tab keys: the focused center pane
-    // types into a live agent, so a plain arrow must reach it as a caret move
-    // ([`center_typing_owns_key`]) rather than switch tabs.
+    // Only Ctrl chords are tab keys: a plain arrow must reach a live agent as a
+    // caret move ([`center_typing_owns_key`]) rather than switch tabs.
     BindingDef {
         action: Action::NextTab,
         default_keys: &[key!(ctrl - Right)],
@@ -553,15 +518,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         }),
         hint_contexts: &[],
     },
-    // Tab numbers ship with a default key only where the chord reaches dux as
-    // itself. A classic host sends Ctrl-digit in the legacy encoding: Ctrl-1
-    // and Ctrl-9 as the bare digit, Ctrl-2 as NUL (Ctrl-Space), Ctrl-3 as ESC,
-    // Ctrl-4 and Ctrl-5 as the bytes of Ctrl-\ and Ctrl-] (`normalize_ctrl_punct`
-    // folds them, and the macro bar and remove-git-pane hold those), Ctrl-8 as
-    // DEL (Backspace). Ctrl-6 and Ctrl-7 arrive as themselves. A host that
-    // sends extended keys sends each Ctrl-digit as itself, but the defaults
-    // must work on every host. The rest stay reachable through NextTab/PrevTab
-    // or a rebind.
+    // Tab numbers get a default key only where a classic host delivers the chord
+    // as itself: Ctrl-6 and Ctrl-7 do, the others arrive as another key's byte.
     BindingDef {
         action: Action::SelectTab1,
         default_keys: &[],
@@ -703,9 +661,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
-        // Center scope: the chord also opens the bar over the
-        // minimized typeable pane; being a chord, the typing bypass never
-        // swallows it.
+        // Center scope: the chord also opens the bar over the minimized typeable
+        // pane, and being a chord it is never swallowed by the typing bypass.
         action: Action::OpenMacroBar,
         default_keys: &[key!(ctrl - '\\')],
         scopes: &[BindingScope::Interactive, BindingScope::Center],
@@ -726,9 +683,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
-        // A dux chord only while the agent pane is not taking typing: typed
-        // at a live agent, windowed or fullscreen, it reaches the child, where
-        // Ctrl-n is readline's next-history. One of the `LATE_DEFAULTS`.
+        // A dux chord only while the agent pane is not taking typing: typed at a
+        // live agent it reaches the child, where Ctrl-n is readline's next-history.
         action: Action::NextPullRequest,
         default_keys: &[key!(ctrl - n)],
         scopes: &[BindingScope::Center],
@@ -747,11 +703,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
-        // The fullscreen toggle: in Center scope it maximizes the focused agent
-        // (launching a dormant tab fullscreen-seeking), in Interactive scope
-        // its byte pattern minimizes, in Left scope it reopens fullscreen for a
-        // live selected agent without launching a dormant one. The config
-        // loader folds `exit_interactive` bindings into this action.
+        // Fullscreen per scope: Center maximizes the focused agent, Interactive's
+        // byte pattern minimizes, Left reopens a live selected agent without launching a dormant one.
         action: Action::ToggleFullscreen,
         default_keys: &[key!(ctrl - g)],
         scopes: &[
@@ -1119,10 +1072,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
             BindingScope::Browser,
             BindingScope::RuntimeKill,
             BindingScope::StartupCommandLogs,
-            // The project chooser (`PickProject`) falls through to the Palette
-            // scope for this shared vocabulary; the command palette itself
-            // ignores plain chars, so `/` only reaches search-capable list
-            // modals here.
+            // The project chooser falls through to the Palette scope for this
+            // vocabulary; the palette ignores plain chars, so `/` reaches list modals only.
             BindingScope::Palette,
         ],
         help: Some(HelpEntry {
@@ -1264,11 +1215,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         help: None,
         hint_contexts: &[],
     },
-    // Web-surface action, deliberately inert in the TUI (no key, no scope, no
-    // help, no palette row): the web's app menu opens the Monaco config.toml
-    // editor for it. The `BindingDef` stays because `config.rs` validates every
-    // user `[keys]` action name against BINDING_DEFS, and dropping it would reject
-    // an existing config that binds `edit_config`.
+    // Web-surface action, inert in the TUI (the web app menu opens the config.toml
+    // editor for it); kept so a user config binding `edit_config` still validates.
     BindingDef {
         action: Action::EditConfig,
         default_keys: &[],
@@ -1285,11 +1233,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         help: None,
         hint_contexts: &[],
     },
-    // Web-surface action, deliberately inert in the TUI (see `EditConfig`
-    // above): highlight-to-copy is a browser-terminal behavior, exposed on the
-    // web as the `ui.copy_on_select` Preferences row. That row writes through
-    // the generic settings PATCH, but `WireCommand::ToggleCopyOnSelect` still
-    // backs `POST /api/v1/ui/toggle-copy-on-select`.
+    // Web-surface action, inert in the TUI like `EditConfig`: highlight-to-copy is
+    // a browser-terminal behavior, exposed on the web as the `ui.copy_on_select` row.
     BindingDef {
         action: Action::ToggleCopyOnSelect,
         default_keys: &[],
@@ -1360,9 +1305,8 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         }),
         hint_contexts: &[],
     },
-    // The two first-load screens, on demand. Deliberately NO default keybinding:
-    // they are read-once screens, so consuming a hotkey for either would be a bad
-    // trade. The palette is how you reach them.
+    // The two first-load screens, on demand: read-once screens, so neither takes a
+    // default keybinding and the palette is how you reach them.
     BindingDef {
         action: Action::ShowWelcomeScreen,
         default_keys: &[],
@@ -1683,8 +1627,7 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
 pub(crate) const SERVER_SCREEN_HELP_SECTION: &str = "Web server screen";
 
 /// Whether a key reaches the server status screen's bindings: its own return
-/// and quit keys are answered first, so a binding on one of them never fires
-/// there. The one predicate the screen routes with and labels its hints with.
+/// and quit keys are answered first, so a binding on one never fires there.
 pub(crate) fn server_screen_reaches(key: KeyCombination) -> bool {
     let event: KeyEvent = key.into();
     let ctrl_c =
@@ -1703,25 +1646,8 @@ const HELP_SECTION_ORDER: &[&str] = &[
     "Overlays",
 ];
 
-/// Keys that a dialog's single-line text field owns, so the dialog's binding
-/// lookup never sees them.
-///
-/// Plain characters type into the field and the horizontal arrows move its
-/// caret (modified arrows too, which the field maps to word movement), so a
-/// Dialog-scope binding may not claim them where a modal pairs a text field
-/// with checkboxes; `Action::ToggleSelection`'s default `h`/`l`/`Left`/`Right`
-/// otherwise would.
-///
-/// One predicate behind both halves: the input layer suppresses the lookup with
-/// it (`app::input`) and the renderer picks the footer's key with it via
-/// [`RuntimeBindings::label_for_text_field_dialog`], so a hint cannot name a
-/// key the field swallows.
-///
-/// With `extended_keys` on, a character held with Super, Hyper or Meta is a
-/// chord rather than typing, and is left to the bindings.
-///
-/// Accepts anything that converts into a [`KeyCombination`], so the input layer
-/// can hand it a raw crossterm `KeyEvent` and the renderer a stored binding key.
+/// Whether a dialog's single-line text field owns `key`: plain characters and
+/// horizontal arrows. The input layer and the renderer both pick keys with this predicate.
 pub(crate) fn text_field_owns_key(
     key: impl Into<KeyCombination>,
     extended_keys: ExtendedKeys,
@@ -1739,12 +1665,8 @@ pub(crate) fn text_field_owns_key(
     }
 }
 
-/// The one sentence every surface uses for the state `tab_reaches_agent` can
-/// strand a user in: the option is on and the user's own `focus_next` and
-/// `focus_prev` bindings are all keys the typeable pane types, so no keystroke
-/// moves focus out of it. dux warns rather than refusing (the mouse and the
-/// palette still work, and it does not overrule a user's bindings), so the
-/// sentence has to carry the fix with it.
+/// The sentence every surface shows when `tab_reaches_agent` leaves no keyboard
+/// way out of the typeable pane; dux warns rather than refusing, so it carries the fix.
 pub(crate) const NO_PANE_CHORD_ADVICE: &str = "no pane chord reaches dux from the typeable center pane: \
      every key bound to focus_next and focus_prev types into the agent there. Rebind focus_next \
      under [keys] in config.toml (Ctrl-o is its default) to get a keyboard way out.";
@@ -1759,32 +1681,8 @@ pub(crate) enum TabKey {
     MovesPanes,
 }
 
-/// Keys the minimized, typeable center pane forwards to the agent's PTY
-/// instead of resolving as dux bindings.
-///
-/// Chords belong to dux, typing belongs to the agent: Ctrl and Alt chords,
-/// Tab/Shift-Tab and the page keys resolve through the binding ladder;
-/// unmodified (or Shift-modified) printables, Enter, Backspace, Delete, Esc,
-/// the arrows and Home/End type into the agent, or `q`, `?`, `[` and `]` would
-/// make the pane untypeable.
-///
-/// `[ui] tab_reaches_agent` moves that line: with it on, Tab and both spellings
-/// of Shift-Tab type into the agent too (and into an agent's dock terminal
-/// while it is typed into), and the chords bound to
-/// `focus_next`/`focus_prev` are what move panes. Pass the RAW crossterm event,
-/// before backtab normalization, so both spellings are seen.
-///
-/// Ctrl+c is the one chord exception: it forwards to the agent (the encoder
-/// emits 0x03, SIGINT), and Quit stays reachable via `q` from a non-typeable
-/// pane and via the palette.
-///
-/// With `extended_keys` on, Super, Hyper and Meta make a chord too, so it is
-/// dux's like a Ctrl or Alt chord: only a host sending extended keys reports
-/// them.
-///
-/// The sibling of [`text_field_owns_key`]: `app::input::handle_key` suppresses
-/// the Global and Center binding lookups with it while the pane is typeable
-/// and at the live edge, so hints must not advertise a key it swallows.
+/// Keys the minimized, typeable pane forwards to the agent rather than resolving:
+/// typing keys, Ctrl+c, and Tab under `tab_reaches_agent`; callers pass the RAW event.
 pub(crate) fn center_typing_owns_key(
     key: &KeyEvent,
     tab_key: TabKey,
@@ -1830,9 +1728,7 @@ fn normalized_combination(key: &KeyEvent) -> KeyCombination {
 }
 
 /// Whether the terminal UI reads extended keys this run: `CSI … u` keys are
-/// decoded and matched by meaning, and each key reaches a child as its classic
-/// bytes, with Shift-Enter as the soft newline. Decided once when the run
-/// starts.
+/// matched by meaning, and each reaches a child as its classic bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ExtendedKeys {
     /// Keys are read and sent exactly as a classic terminal sends them.
@@ -1865,10 +1761,8 @@ const SELECT_TAB_ACTIONS: [Action; 9] = [
     Action::SelectTab9,
 ];
 
-/// The tab-number defaults an older dux wrote, which every config file it
-/// wrote carries as live rows. None of them reached its tab on the legacy key
-/// encoding (see the tab-number `BindingDef`s), so a row that still says
-/// exactly that is read as the unbound default it would be today.
+/// The tab-number defaults an older dux wrote, still in every config file:
+/// none reached its tab on the legacy key encoding, so such a row is read as unbound.
 const DROPPED_TAB_DEFAULTS: [(Action, &str); 6] = [
     (Action::SelectTab1, "ctrl-1"),
     (Action::SelectTab2, "ctrl-2"),
@@ -1915,10 +1809,8 @@ fn number_runs(numbers: &[u32]) -> String {
         .join(", ")
 }
 
-/// Crossterm maps Ctrl+punctuation bytes 0x1C..0x1F to Ctrl+'4'..'7' instead
-/// of the actual characters `\`, `]`, `^`, `_`. Normalize the digit back to
-/// the real punctuation so that `key!(ctrl - ']')` matches what the terminal
-/// actually delivers.
+/// Crossterm maps Ctrl+punctuation bytes 0x1C..0x1F to Ctrl+'4'..'7' instead of
+/// `\`, `]`, `^`, `_`; normalize the digit back so `key!(ctrl - ']')` matches.
 fn normalize_ctrl_punct(kc: KeyCombination) -> KeyCombination {
     if !kc.modifiers.contains(KeyModifiers::CONTROL) {
         return kc;
@@ -1933,10 +1825,8 @@ fn normalize_ctrl_punct(kc: KeyCombination) -> KeyCombination {
     KeyCombination::new(KeyCode::Char(replacement), kc.modifiers)
 }
 
-/// Returns the shared display format: lowercase modifiers, dash separator.
-/// e.g. `ctrl-p`, `shift-tab`, `space`, `enter`.
-/// Format for UI display: title-case modifiers, natural key names.
-/// e.g. `Ctrl-p`, `Shift-Tab`, `PgDn`, `Enter`.
+/// The shared display format: title-case modifiers and natural key names, as in
+/// `Ctrl-p` and `Shift-Tab`.
 pub(crate) fn display_format() -> KeyCombinationFormat {
     KeyCombinationFormat::default()
 }
@@ -1958,12 +1848,8 @@ pub(crate) fn format_key_for_config(kc: KeyCombination) -> String {
     config_format().to_string(kc).to_lowercase()
 }
 
-/// Normalize a config key string to crokey convention before parsing.
-///
-/// `crokey::parse()` lowercases its input, so a bare uppercase letter like
-/// `"P"` silently becomes lowercase `"p"`. This helper rewrites bare
-/// uppercase letters to the explicit shift form (`"P"` → `"shift-p"`) so
-/// that `crokey::parse` produces the correct `KeyCombination`.
+/// Normalize a config key string to crokey convention: `crokey::parse()`
+/// lowercases its input, so a bare uppercase `P` is rewritten to `shift-p` first.
 pub(crate) fn normalize_key_string(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() == 1 && chars[0].is_ascii_uppercase() {
@@ -1972,10 +1858,6 @@ pub(crate) fn normalize_key_string(s: &str) -> String {
         s.to_string()
     }
 }
-
-// ---------------------------------------------------------------------------
-// RuntimeBindings: the runtime-resolved keybinding table built from config.
-// ---------------------------------------------------------------------------
 
 /// A single runtime-resolved binding.
 pub(crate) struct RuntimeBinding {
@@ -1998,9 +1880,8 @@ pub(crate) struct RuntimeBindings {
 }
 
 impl RuntimeBindings {
-    /// Build runtime bindings from a [`KeysConfig`].
-    /// Parses key strings from the config, falling back to defaults for
-    /// missing or unparseable entries.
+    /// Build runtime bindings from a [`KeysConfig`], parsing the file's key
+    /// strings and falling back to defaults for missing or unparseable entries.
     pub(crate) fn from_keys_config(keys: &crate::config::KeysConfig) -> Self {
         let resolved = resolve_keys(keys);
         Self::new(|action| {
@@ -2019,12 +1900,8 @@ impl RuntimeBindings {
             .iter()
             .map(|def| {
                 let keys = keys_for(def.action);
-                // The palette name/description come from the core registry
-                // (`dux_core::palette`), the single source of truth for the TUI
-                // palette. Every row there is listed by the TUI; an action with
-                // no row (e.g. `EditConfig`, which only ever had a web-palette
-                // row) simply carries no palette name and is never listed. The
-                // exhaustiveness test pins that join in both directions.
+                // Palette name and description come from the core registry, the single
+                // source of truth; an action with no row there carries none and is never listed.
                 let core_palette = dux_core::palette::find_by_action(def.action);
                 RuntimeBinding {
                     action: def.action,
@@ -2045,17 +1922,14 @@ impl RuntimeBindings {
         }
     }
 
-    /// Whether the terminal UI reads extended keys this run. With it on, a
-    /// plain binding on Enter, Esc or Backspace also takes the key with Shift
-    /// (see [`Self::lookup`]), because a classic terminal sends identical bytes
-    /// for those keys with and without Shift.
+    /// Set whether the terminal UI reads extended keys this run; with it on, a plain
+    /// Enter, Esc or Backspace binding also takes the key with Shift (see [`Self::lookup`]).
     pub(crate) fn set_extended_keys(&mut self, extended_keys: ExtendedKeys) {
         self.extended_keys = extended_keys;
     }
 
-    /// Whether `key` is one of the keys bound to `action`, in any scope, with
-    /// exactly the modifiers it names: the decoded-key twin of
-    /// [`Self::byte_patterns_for`].
+    /// Whether `key` is one of the keys bound to `action` in any scope, modifiers
+    /// exact: the decoded-key twin of [`Self::byte_patterns_for`].
     pub(crate) fn binds_exactly(&self, action: Action, key: &KeyEvent) -> bool {
         let incoming = normalized_combination(key);
         self.bindings
@@ -2073,13 +1947,8 @@ impl RuntimeBindings {
         &self.bindings
     }
 
-    /// Find the action for a key event in the given scope.
-    /// Plain bindings (no modifiers) reject Ctrl/Alt combos so that e.g.
-    /// Ctrl+d does not accidentally match a plain `d` binding. A modifier
-    /// binding also takes a chord holding MORE modifiers than it names, but a
-    /// binding naming exactly the modifiers held wins over it, so binding
-    /// `ctrl-alt-x` beside `ctrl-x` makes both reachable. Across scopes the
-    /// key handler applies the same rule through [`Self::lookup_exact`].
+    /// Find the action for a key event in `scope`: an exact modifier match first,
+    /// then a binding the chord extends. A plain binding never takes a modified chord.
     pub(crate) fn lookup(&self, key: &KeyEvent, scope: BindingScope) -> Option<Action> {
         self.lookup_matching(key, scope, ModifierMatch::Exact)
             .or_else(|| self.lookup_matching(key, scope, ModifierMatch::Extending))
@@ -2110,9 +1979,8 @@ impl RuntimeBindings {
                     if modifiers == ModifierMatch::Exact {
                         incoming.modifiers == norm.modifiers
                     } else if norm.modifiers.is_empty() {
-                        // Plain binding: reject if any modifier is pressed,
-                        // except Shift on a key a classic terminal sends the
-                        // same with and without it.
+                        // A plain binding rejects any modifier, except Shift on a key
+                        // a classic terminal sends the same with and without it.
                         incoming.modifiers.is_empty()
                             || (self.extended_keys == ExtendedKeys::On
                                 && incoming.modifiers == KeyModifiers::SHIFT
@@ -2183,9 +2051,8 @@ impl RuntimeBindings {
             })
     }
 
-    /// The server status screen's entries for the `?` help: its scroll keys,
-    /// read from the bindings and only those that reach the screen, then its own
-    /// return and quit keys, which are not bindings.
+    /// The server status screen's entries for the `?` help: its scroll keys that
+    /// reach the screen, then its own return and quit keys.
     pub(crate) fn server_screen_help(&self) -> Vec<(String, &'static str)> {
         let label = |action| {
             self.labels_reaching(action, server_screen_reaches)
@@ -2225,12 +2092,8 @@ impl RuntimeBindings {
         entries
     }
 
-    /// First key combination of an action that satisfies `reachable`.
-    ///
-    /// A surface that routes some keys elsewhere before consulting the
-    /// bindings (see [`text_field_owns_key`]) must not advertise a key it
-    /// swallows. Passing the surface's own suppression rule here keeps the
-    /// hint and the routing reading from one predicate.
+    /// First key combination of an action that satisfies `reachable`; a surface
+    /// passes its own suppression rule so a hint never names a key it swallows.
     pub(crate) fn first_key_reaching(
         &self,
         action: Action,
@@ -2253,23 +2116,14 @@ impl RuntimeBindings {
             .map(|k| self.format.to_string(k))
     }
 
-    /// Display label for an action inside a dialog whose single-line text field
-    /// owns the letters and the horizontal arrows ([`text_field_owns_key`]).
-    ///
-    /// `None` means the user has rebound the action so that every one of its
-    /// keys is swallowed by the field there; a caller must then drop the hint
-    /// rather than name a key that types a character.
+    /// Display label for an action inside a dialog whose text field owns the letters
+    /// and arrows; `None` when every key is swallowed and the caller drops the hint.
     pub(crate) fn label_for_text_field_dialog(&self, action: Action) -> Option<String> {
         self.label_for_reaching(action, |k| !text_field_owns_key(k, self.extended_keys))
     }
 
     /// Display label for an action's first key that still reaches the bindings
-    /// from the typeable center pane ([`center_typing_owns_key`]).
-    ///
-    /// `None` means every one of the action's keys types into the agent there,
-    /// so the hint must drop rather than name a key the pane swallows. This is
-    /// what keeps the hint from naming Tab once `tab_reaches_agent` hands it
-    /// over.
+    /// from the typeable center pane; `None` when every key types into the agent.
     pub(crate) fn label_for_typeable_center(
         &self,
         action: Action,
@@ -2281,11 +2135,8 @@ impl RuntimeBindings {
         })
     }
 
-    /// Whether `tab_reaches_agent` leaves the typeable center pane with no
-    /// keyboard way out: every key bound to `focus_next` AND every key bound to
-    /// `focus_prev` types into the agent there, so nothing on the keyboard
-    /// moves focus off the pane. A user who rebinds both to Tab alone lands
-    /// here, and the surfaces answer with [`NO_PANE_CHORD_ADVICE`].
+    /// Whether `tab_reaches_agent` leaves the typeable center pane with no keyboard
+    /// way out: every `focus_next` and `focus_prev` key types into the agent.
     pub(crate) fn typeable_center_traps_focus(&self, tab_key: TabKey) -> bool {
         tab_key == TabKey::ReachesAgent
             && self
@@ -2406,20 +2257,8 @@ impl RuntimeBindings {
         (label, description)
     }
 
-    /// All palette-visible bindings matching a filter string, in two tiers.
-    ///
-    /// `direct` is a phrase match: case-insensitive, runs of whitespace and
-    /// dashes interchangeable, and the whole query has to appear contiguously
-    /// in the command name or, failing that, its description, so `open current
-    /// pr` finds `open-current-pr` and `new tab` finds nothing.
-    ///
-    /// `other` is the looser tier, listed after the phrase hits: the words in
-    /// any order, each possibly partial, ranked by
-    /// [`dux_core::palette::search`], with everything already in `direct`
-    /// removed. The two tiers tokenize differently, so a single word can reach
-    /// it too: the scorer strips apostrophes, so `agents` reaches a description
-    /// saying `agent's` while the phrase tier, matching the text as written,
-    /// does not.
+    /// All palette-visible bindings matching `input`, in two tiers: phrase hits
+    /// first, then looser word matches ranked by [`dux_core::palette::search`].
     pub(crate) fn palette_matches(&self, input: &str) -> PaletteMatches<'_> {
         let direct = self.direct_palette_matches(input);
         let other = dux_core::palette::search::ranked_matches(input)
@@ -2439,10 +2278,8 @@ impl RuntimeBindings {
         PaletteMatches { direct, other }
     }
 
-    /// Both tiers of [`RuntimeBindings::palette_matches`] as one flat list,
-    /// the direct hits first. That flat list is what the palette draws and
-    /// what its cursor indexes; the tiers exist to fix the order, not to be
-    /// shown apart.
+    /// Both tiers of [`RuntimeBindings::palette_matches`] as one flat list, direct
+    /// hits first; the palette draws and indexes this list.
     pub(crate) fn filtered_palette(&self, input: &str) -> Vec<&RuntimeBinding> {
         let matches = self.palette_matches(input);
         let mut flat = matches.direct;
@@ -2478,10 +2315,8 @@ impl RuntimeBindings {
     }
 }
 
-/// The palette's matches in two tiers rather than one merged ranking,
-/// because the looser hits are meant to sit BELOW the exact ones rather than
-/// be interleaved with them by a score. Nothing draws a boundary between
-/// them; the split is only how the flat list gets its order.
+/// The palette's matches in two tiers: the looser hits sit below the exact ones
+/// instead of interleaving with them by score, and the split only fixes order.
 pub(crate) struct PaletteMatches<'a> {
     /// Contiguous-phrase matches, in the palette's canonical table order.
     pub direct: Vec<&'a RuntimeBinding>,
@@ -2490,10 +2325,8 @@ pub(crate) struct PaletteMatches<'a> {
     pub other: Vec<&'a RuntimeBinding>,
 }
 
-/// Lowercase `s` and collapse any run of whitespace or dash characters into a
-/// single `-`, with no leading or trailing separator. This lets the palette
-/// match natural-language queries like `open current pr` against dashed
-/// command names like `open-current-pr`.
+/// Lowercase `s` and collapse runs of whitespace or dashes into a single `-`, so
+/// `open current pr` matches `open-current-pr`.
 fn normalize_palette_match(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_was_sep = false;
@@ -2515,27 +2348,21 @@ fn normalize_palette_match(s: &str) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Conflict detection: reject configs with duplicate keys in the same scope.
-// ---------------------------------------------------------------------------
-
 /// How two bindings of one key meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConflictKind {
     /// One lookup holds both, so which runs depends on declaration order.
     Collision,
-    /// A global binding is answered before the pane's own: `action_a` is the
-    /// global action and `action_b` the pane action that never runs on that
-    /// key.
+    /// A global binding is answered before the pane's: `action_a` is global and
+    /// `action_b` the pane action that never runs on that key.
     Shadowed,
 }
 
 /// A detected conflict: the same key is bound to two actions in a shared scope.
 #[derive(Debug, Clone)]
 pub(crate) struct KeyConflict {
-    /// The key both bind, as config text. Kept for the tests that check
-    /// which key conflicted: no message prints it, since a binding is never
-    /// repeated in an error (see `config::key_binding_problems`).
+    /// The key both bind, as config text, kept for the tests: no message prints
+    /// it (see `config::key_binding_problems`).
     #[cfg(test)]
     pub key_label: String,
     pub scope: BindingScope,
@@ -2553,32 +2380,16 @@ enum ModifierMatch {
     Extending,
 }
 
-/// Check whether two `KeyCombination` values would conflict in `lookup()`.
-///
-/// Mirrors the matching semantics of `RuntimeBindings::lookup()`: two bindings
-/// conflict only when they name the same key with the same modifiers. A plain
-/// binding never takes a modified chord, and a modifier binding takes a chord
-/// holding more modifiers only when no binding names that chord exactly, in
-/// its own scope or, for a global binding, in the focused pane (the key
-/// handler defers a global that only extends the chord to a pane binding that
-/// names it), so a binding is never shadowed by one it extends.
+/// Whether two keys conflict in `lookup()`: only when they name the same key
+/// with the same modifiers, so a binding is never shadowed by one it extends.
 fn keys_conflict(a: &KeyCombination, b: &KeyCombination) -> bool {
     let na = normalize_ctrl_punct(normalize_backtab(a.normalized()));
     let nb = normalize_ctrl_punct(normalize_backtab(b.normalized()));
     na.codes == nb.codes && na.modifiers == nb.modifiers
 }
 
-/// Defaults added after configs already existed. A `[keys]` written
-/// before one of these could not have avoided it, so where its default key
-/// meets a key the file binds to another action on purpose, the default steps
-/// aside and the action starts unbound, with a warning saying how to bind it
-/// ([`late_default_warnings`]), rather than refusing a config that loaded the
-/// day before. For every other default a collision refuses.
-///
-/// The Pull requests modal's own keys are late too, and so is what a binding
-/// of the shared `move_up`/`move_down` there now meets: those two answer in
-/// the modal as well, so a file giving one of them a modal key (`shift-j`)
-/// keeps it and the modal's default steps aside.
+/// Defaults added after configs already existed: one whose key the file binds to
+/// another reachable action starts unbound with a warning; any other collision refuses.
 const LATE_DEFAULTS: &[Action] = &[
     Action::NextPullRequest,
     Action::CycleTerminalLayout,
@@ -2599,9 +2410,8 @@ fn parse_configured(key_strs: &[String]) -> Vec<KeyCombination> {
         .collect()
 }
 
-/// The action whose explicit `[keys]` binding a late default steps aside
-/// for, when one does: the file leaves `def` out and binds one of its default
-/// keys to another action that a keystroke could reach beside it.
+/// The action whose explicit `[keys]` binding a late default steps aside for: the
+/// file leaves `def` out and binds one of its default keys to a reachable action.
 fn late_default_holder(keys: &crate::config::KeysConfig, def: &BindingDef) -> Option<Action> {
     if !LATE_DEFAULTS.contains(&def.action) || configured_keys(keys, def.action).is_some() {
         return None;
@@ -2646,9 +2456,8 @@ pub(crate) fn late_default_warnings(keys: &crate::config::KeysConfig) -> Vec<Str
         .collect()
 }
 
-/// Build the resolved key list for each action (config overrides, falling
-/// back to defaults), applying `normalize_key_string` to config values. A
-/// late default that meets an explicit binding resolves to no key at all.
+/// Build the resolved key list for each action: config overrides, else defaults,
+/// with a late default that meets an explicit binding resolving to none.
 fn resolve_keys(
     keys: &crate::config::KeysConfig,
 ) -> Vec<(Action, Vec<KeyCombination>, &'static [BindingScope])> {
@@ -2665,28 +2474,8 @@ fn resolve_keys(
         .collect()
 }
 
-/// The scope a collision between these two scopes is reported under, or `None`
-/// when the same keystroke can never reach both.
-///
-/// A surface whose key handler consults one scope and then falls through to
-/// another makes those two collide even though no binding lists both, and the
-/// fallback is silently shadowed by the first lookup. Such a pair reports under
-/// the scope the user can see, not whichever was declared first.
-///
-/// The project chooser is such a ladder: its handler asks `ProjectChooser` and
-/// then `Palette` (`app::input`), and so is the Pull requests modal, which asks
-/// `PullRequestList` and then `Palette`. So is a dialog whose body scrolls (a Confirm
-/// dialog too tall for the screen, an error dialog's message): its own
-/// `Dialog` keys win and the `Help` scope's scroll keys are the fallback, so a
-/// key bound in both reports under `Dialog`. So is the main key handler, which
-/// asks `Global` before the focused pane or resize mode (see
-/// [`global_shadows`]), so a global action on a pane's key reports under the
-/// pane. Add a rule here whenever a handler grows another fallback, or the
-/// shadowing goes unreported.
-///
-/// The answer also says how the two meet: a collision inside one lookup, or a
-/// global binding shadowing a pane's, and for a shadow whether `b` is the
-/// global side (`true`), so the report can name the global action first.
+/// The scope a collision of two scopes is reported under, or `None` when one
+/// keystroke cannot reach both. A fallback ladder reports under the visible scope.
 fn conflict_scope(
     (action_a, a): (Action, BindingScope),
     (action_b, b): (Action, BindingScope),
@@ -2718,11 +2507,8 @@ fn conflict_scope(
     }
 }
 
-/// Whether a `Global` binding of `action` is answered before `scope`'s own
-/// bindings on the same key. The main key handler (`app::input`) asks `Global`
-/// before the focused pane and before resize mode, except that `Quit` gives way
-/// to the agent and files panes when they bind its key. Every other scope is
-/// answered by a handler that runs before `Global` is consulted.
+/// Whether a `Global` binding is answered before `scope`'s own on the same key:
+/// the main handler asks `Global` first, except `Quit` for the agent and files panes.
 fn global_shadows(action: Action, scope: BindingScope) -> bool {
     match scope {
         BindingScope::Left | BindingScope::Resize => true,
@@ -2743,13 +2529,8 @@ fn global_shadows(action: Action, scope: BindingScope) -> bool {
     }
 }
 
-/// Every action bound in interactive mode to a key that sends no bytes of its
-/// own. Interactive mode matches the raw bytes the terminal sends, and on a
-/// classic host a chord such as Ctrl-5 arrives as another key's byte or as
-/// nothing at all: the binding can never fire there. No byte is guessed for
-/// it, because the guess would fire on that other key too. When the host sends
-/// extended keys, the chord arrives as a `CSI … u` key and is matched by
-/// meaning, so it fires in fullscreen after all.
+/// Every action bound in interactive mode to a key that sends no bytes of its own,
+/// so it can never fire there; no byte is guessed for it, which would fire elsewhere.
 pub(crate) fn unmatchable_interactive_bindings(
     keys: &crate::config::KeysConfig,
 ) -> Vec<&'static str> {
@@ -2765,13 +2546,8 @@ pub(crate) fn unmatchable_interactive_bindings(
         .collect()
 }
 
-/// Detect key combination conflicts across bindings that share scopes.
-///
-/// Returns all pairs of actions that bind the same normalized key in at least
-/// one overlapping scope (see [`conflict_scope`], which also decides which
-/// scope such a pair is reported under). This is called during config
-/// validation to prevent silent shadowing (where declaration order would pick a
-/// winner).
+/// All pairs of actions that bind the same normalized key in an overlapping scope
+/// (see [`conflict_scope`] for the reported scope); config validation calls this.
 pub(crate) fn detect_conflicts(keys: &crate::config::KeysConfig) -> Vec<KeyConflict> {
     let resolved = resolve_keys(keys);
     #[cfg(test)]
@@ -2799,7 +2575,6 @@ pub(crate) fn detect_conflicts(keys: &crate::config::KeysConfig) -> Vec<KeyConfl
                 continue;
             }
 
-            // Check every key pair for conflicts.
             for ka in keys_a {
                 for kb in keys_b {
                     if keys_conflict(ka, kb) {
@@ -2829,13 +2604,8 @@ pub(crate) fn detect_conflicts(keys: &crate::config::KeysConfig) -> Vec<KeyConfl
     conflicts
 }
 
-// ---------------------------------------------------------------------------
-// Byte-level binding matching for raw stdin passthrough in interactive mode.
-// ---------------------------------------------------------------------------
-
-/// A single intercepted binding: the raw byte pattern and the action it maps
-/// to. `conditional` is true for bindings that only fire when scrollback is
-/// active (ScrollLineUp/Down).
+/// A single intercepted binding: the raw byte pattern, the action it maps to,
+/// and whether it only fires while scrollback is active (ScrollLineUp/Down).
 #[derive(Debug, Clone)]
 pub(crate) struct InteractiveByteBinding {
     pub pattern: Vec<u8>,
@@ -2872,9 +2642,8 @@ impl RuntimeBindings {
             .collect()
     }
 
-    /// Build byte patterns for all `Interactive`-scoped bindings.
-    /// Each key combination is converted to its raw terminal byte
-    /// representation. Bindings that cannot be byte-encoded are skipped.
+    /// Build byte patterns for all `Interactive`-scoped bindings, converting each
+    /// key to its raw terminal bytes and skipping those with none.
     pub(crate) fn interactive_byte_patterns(&self) -> InteractiveBytePatterns {
         let mut bindings = Vec::new();
         for rb in &self.bindings {
@@ -2895,9 +2664,8 @@ impl RuntimeBindings {
     }
 }
 
-/// Whether an interactive-mode `action` acts only while the pane is scrolled
-/// back, its key otherwise reaching the child. Page-scroll keys always act, and
-/// non-interactive views scroll unconditionally.
+/// Whether an interactive-mode `action` acts only while the pane is scrolled back;
+/// page-scroll keys always act, and non-interactive views scroll unconditionally.
 pub(crate) fn scrolls_only_when_scrolled_back(action: Action) -> bool {
     matches!(
         action,
@@ -2908,20 +2676,15 @@ pub(crate) fn scrolls_only_when_scrolled_back(action: Action) -> bool {
     )
 }
 
-/// Convert a `KeyCombination` to the raw byte sequence a terminal would send.
-/// Returns `None` for key types that can't be represented as bytes (e.g. mouse
-/// buttons or function keys beyond F12).
-///
-/// This is a thin adapter over `key_encode::encode_key`, which owns the one
-/// key-to-bytes table; do not grow a second copy of that table here.
+/// Convert a `KeyCombination` to the raw bytes a terminal would send, or `None` for
+/// key types with no byte form; it delegates to `key_encode::encode_key`.
 pub(crate) fn key_combination_to_bytes(kc: &KeyCombination) -> Option<Vec<u8>> {
     use crokey::OneToThree::One;
 
     let norm = kc.normalized();
     match norm.codes {
-        // app_cursor is false on purpose: these patterns match bytes the HOST
-        // sends to dux, and dux never sets DECCKM on the host, so cursor keys
-        // always arrive in the CSI form.
+        // `app_cursor` is false on purpose: these patterns match bytes the HOST
+        // sends, and dux never sets DECCKM, so cursor keys arrive in CSI form.
         One(code) => crate::key_encode::encode_key(
             code,
             norm.modifiers,
@@ -4169,7 +3932,6 @@ mod tests {
             );
         }
 
-        // The listing contains nothing the core registry didn't surface.
         assert_eq!(
             listed.len(),
             palette::PALETTE_COMMANDS.len(),
@@ -4358,7 +4120,6 @@ mod tests {
     }
     #[test]
     fn every_action_has_config_name() {
-        // Ensure no action panics when asked for config_name
         for def in BINDING_DEFS {
             let name = def.action.config_name();
             assert_ne!(name, "");
@@ -4372,13 +4133,11 @@ mod tests {
             .find(|d| d.action == Action::StartWebServer)
             .expect("StartWebServer must be registered in BINDING_DEFS");
 
-        // It is a palette command with a name in the core registry…
         let palette = dux_core::palette::find_by_action(Action::StartWebServer)
             .expect("StartWebServer must expose a core palette entry");
         assert_eq!(palette.name, "start-web-server");
         assert_ne!(palette.description, "");
 
-        // …but has no default key binding (palette-only) and no help section.
         assert!(
             def.default_keys.is_empty(),
             "StartWebServer must have no default keybinding"
@@ -4387,14 +4146,12 @@ mod tests {
         assert!(def.help.is_none());
         assert_eq!(Action::StartWebServer.config_name(), "start_web_server");
 
-        // A default RuntimeBindings resolves no key to it in any scope.
         let bindings = default_bindings();
         assert!(
             bindings.label_for(Action::StartWebServer).is_empty(),
             "no key should be bound to StartWebServer by default"
         );
 
-        // It shows up in the command palette listing.
         assert!(
             bindings
                 .filtered_palette("")
@@ -4559,8 +4316,6 @@ mod tests {
         }
     }
 
-    // ── normalize_key_string tests ──────────────────────────────────────
-
     #[test]
     fn normalize_key_string_bare_uppercase() {
         assert_eq!(normalize_key_string("P"), "shift-p");
@@ -4591,8 +4346,6 @@ mod tests {
         assert_eq!(normalize_key_string("space"), "space");
         assert_eq!(normalize_key_string("tab"), "tab");
     }
-
-    // ── Conflict detection tests ────────────────────────────────────────
 
     #[test]
     fn detect_conflicts_same_key_same_scope() {
@@ -4724,7 +4477,6 @@ mod tests {
         );
     }
 
-    // ── Resolution semantics tests ──────────────────────────────────────
     // These document intentional behavior for future contributors/agents.
 
     #[test]
@@ -4950,8 +4702,6 @@ mod tests {
         let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
         assert_eq!(bindings.lookup(&n, BindingScope::Help), None);
     }
-
-    // ── key_combination_to_bytes tests ─────────────────────────────────
 
     #[test]
     fn bytes_ctrl_letter() {

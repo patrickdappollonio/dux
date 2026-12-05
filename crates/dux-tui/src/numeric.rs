@@ -1,9 +1,9 @@
 //! Numeric conversions with no `From`, each with its answer for the values
 //! that do not fit written down once.
 //!
-//! The wrapping helpers keep the low bits, exactly as the `as` casts they
-//! replace did; every value the terminal UI passes them (a screen measure, a
-//! millisecond count since start) is far below the width that would wrap.
+//! The wrapping helpers keep the low bits, as an `as` cast does; every value
+//! the terminal UI passes them (a screen measure, a millisecond count since
+//! start) is far below the width that would wrap.
 
 // The conversions between usize and u64 below never truncate only because a
 // usize is exactly 64 bits wide; a build where it is not stops here.
@@ -69,9 +69,8 @@ pub(crate) fn u64_to_f64(n: u64) -> f64 {
     n as f64
 }
 
-/// A colour channel computed in floating point as a `u8`: rounded first by
-/// the caller, then clamped into 0..=255 with NaN as 0, which is what a
-/// float-to-int `as` does.
+/// A colour channel computed in floating point as a `u8`, rounded by the
+/// caller then clamped into 0..=255 with NaN as 0, as a float-to-int `as` does.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
