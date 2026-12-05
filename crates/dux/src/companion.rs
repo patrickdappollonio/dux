@@ -1,19 +1,5 @@
-//! Where the two surfaces meet.
-//!
-//! `dux-tui` sees only `dux-core`; `dux-web` never sees `dux-tui`. This binary is
-//! the one crate that depends on both, so it is the only place a terminal UI can
-//! be handed something that serves HTTP. The seam is a `dux-core` trait
-//! ([`BackgroundServeCompanion`]) that the TUI calls and this module implements
-//! over `dux-web`'s [`BackgroundServer`].
-//!
-//! The whole implementation is bookkeeping around an `Option`. The TUI decides
-//! WHEN to serve (its palette commands, its config, its quit path) and binds the
-//! listeners; this decides nothing and only relays.
-//!
-//! The one core it holds is either a web serve or, while nothing serves the
-//! web, a core that serves only the control socket. Moving between the two
-//! hands the socket over: the old core finishes what it accepted, and anything
-//! that arrives meanwhile waits in the socket's backlog for the new one.
+//! Where the two surfaces meet: the one crate depending on both `dux-tui` and
+//! `dux-web`, implementing `dux-core`'s `BackgroundServeCompanion` over it.
 
 use dux_core::background_serve::{
     BackgroundServeCompanion, DrainedMaintenance, PtyOwnershipEvent, ServiceOutcome, TuiOwnership,
@@ -37,12 +23,10 @@ impl WebCompanion {
         Self::default()
     }
 
-    /// The core, when it serves the web.
     fn serving(&self) -> Option<&BackgroundServer> {
         self.server.as_ref().filter(|server| server.serves_web())
     }
 
-    /// The core, when it serves the web.
     fn serving_mut(&mut self) -> Option<&mut BackgroundServer> {
         self.server.as_mut().filter(|server| server.serves_web())
     }
@@ -64,11 +48,8 @@ impl WebCompanion {
         }
     }
 
-    /// Drop a serve whose required listener died, so the TUI stops servicing a server
-    /// that has stopped answering and says so once rather than every iteration.
-    /// Returns the sentence for the user when it retired something: the status line
-    /// last said "serving on ...", and nobody reads `dux.log` to learn that stopped
-    /// being true.
+    /// Drop a serve whose required listener died, returning the sentence that
+    /// replaces the status line's "serving on ..." so it stops being a lie.
     fn retire_if_failed(&mut self, engine: &mut Engine) -> Option<String> {
         let failed = self
             .serving()
@@ -95,7 +76,6 @@ impl WebCompanion {
         ))
     }
 
-    /// One service turn of the core there is, retiring it when it stopped.
     fn service_core(&mut self, engine: &mut Engine) -> ServiceOutcome {
         let mut outcome = match self.server.as_mut() {
             Some(server) => server.service(engine),
@@ -114,11 +94,8 @@ impl WebCompanion {
             return outcome;
         }
         if outcome.stopped && self.server.is_some() {
-            // The serve's request channel closed, or something asked its loop to
-            // stop. Nothing routine does that while a serve is up, so retiring it
-            // is both the safe answer and the informative one: servicing a stopped
-            // server every iteration forever would be a silent lie about what the
-            // status line said.
+            // The serve's request channel closed or its loop was asked to stop;
+            // nothing routine does that, so retiring it keeps the status line from lying.
             dux_core::logger::warn(
                 "[server] the background web server's request channel closed, so it has stopped \
                  serving. The terminal UI and every agent are unaffected; use \
@@ -242,9 +219,7 @@ impl BackgroundServeCompanion for WebCompanion {
         // The control socket moves to the new serve.
         self.hand_over(engine);
         // The listeners are already bound, so a failure here is a runtime or
-        // adoption problem rather than a busy port; either way nothing has been
-        // taken away from the terminal UI, and dropping `listeners` with the error
-        // releases the addresses again.
+        // adoption problem, not a busy port; dropping them with the error releases the addresses.
         match BackgroundServer::start(engine, listeners, urls, claims, &startup) {
             Ok(mut server) => {
                 server.restore_held_unwatched(std::mem::take(&mut self.held_unwatched));
@@ -281,8 +256,6 @@ impl BackgroundServeCompanion for WebCompanion {
         if !self.is_serving() {
             return;
         }
-        // Stopping trips the PTY forwarders' teardown flag before it waits on
-        // anything, then reaps the legs and the runtime under bounded timeouts.
         self.hand_over(engine);
         self.start_control_socket(engine);
     }

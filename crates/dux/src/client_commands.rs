@@ -26,7 +26,6 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
-    /// What `--local` said, for the client.
     pub(crate) fn local_flag(&self) -> connect::LocalFlag {
         if self.local {
             connect::LocalFlag::Given
@@ -76,10 +75,8 @@ impl Selection {
         Ok(Remotes::load(&paths.root)?.default)
     }
 
-    /// [`Self::remote_name`] for the `dux config` command `args`. A reset goes ahead
-    /// past a remotes.toml it cannot read, so a broken one cannot stop the reset that
-    /// removes it; a saved default it can read is a selected remote like any other.
-    /// Any other command that cannot read it says so, with the ways on.
+    /// `remote_name` for `dux config`: a reset goes ahead past an unreadable
+    /// remotes.toml, while any other command's error names the ways out.
     pub(crate) fn config_remote_name(
         &self,
         paths: &DuxPaths,
@@ -142,9 +139,8 @@ pub(crate) fn finish_with_code(result: Result<(String, i32), CliError>) -> ! {
     std::process::exit(code);
 }
 
-/// Write a command's result to `out`, or its error's sentence to `err`, and return the exit code
-/// the command ends with. A reader that went away (`| head`) ends it quietly with its own code;
-/// any other failure to write the result is said on `err` and ends it as failed.
+/// Write a result to `out` or its error to `err` and return the exit code; a
+/// reader that went away (`| head`) ends it quietly, any other write failure is said.
 fn write_outcome(
     result: Result<(String, i32), CliError>,
     out: &mut impl Write,
@@ -293,7 +289,6 @@ pub(crate) fn remote(
     }
 }
 
-/// `dux remote add`.
 fn remote_add(
     root: &std::path::Path,
     name: &str,
@@ -310,7 +305,6 @@ fn remote_add(
     )))
 }
 
-/// `dux remote rm`.
 fn remote_rm(root: &std::path::Path, name: &str) -> Result<String, CliError> {
     let (was_default, removed) = Remotes::update(root, |saved| {
         let was_default = saved.default.as_deref() == Some(name);
@@ -333,7 +327,6 @@ fn remote_rm(root: &std::path::Path, name: &str) -> Result<String, CliError> {
     Ok(line(&text))
 }
 
-/// `dux remote default`: `name`, or none with `--unset`.
 fn remote_default(root: &std::path::Path, name: Option<String>) -> Result<String, CliError> {
     let before = Remotes::update(root, |saved| {
         let before = saved.default.clone();
@@ -353,7 +346,6 @@ fn remote_default(root: &std::path::Path, name: Option<String>) -> Result<String
     }))
 }
 
-/// `dux remote logout`.
 fn remote_logout(
     root: &std::path::Path,
     name: Option<String>,
@@ -685,8 +677,7 @@ fn change_on_dux(
 }
 
 /// A guarded change: the same, going ahead over a device that drives what it
-/// changes, or lost its connection while driving it, only when asked to in so
-/// many words.
+/// changes, or dropped while driving it, only when asked to in so many words.
 fn guarded_on_dux(
     selection: &Selection,
     err: &mut impl Write,
@@ -1011,7 +1002,6 @@ pub(crate) fn terminals(
 // The server itself
 // ---------------------------------------------------------------------------
 
-/// `dux server connections ls`.
 fn server_connections(command: ConnectionsSub, selection: &Selection) -> Result<String, CliError> {
     let ConnectionsSub::Ls(list) = command;
     let paths = discover()?;
@@ -1040,7 +1030,6 @@ pub(crate) fn server(
     }
 }
 
-/// How `dux server logs` reads the log.
 #[derive(Clone, Copy)]
 enum LogRead {
     /// Print the last lines and stop.
