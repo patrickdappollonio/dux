@@ -2959,12 +2959,7 @@ impl Engine {
     /// provider, clear resume state, and mark it detached. Unknown session is an error; not
     /// running is an idempotent no-op.
     fn kill_session_pty(&mut self, session_id: &str) -> anyhow::Result<(WireStatus, bool)> {
-        let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+        let session = self.session_or_unknown(session_id)?.clone();
         // The teardown (kill the provider, clear every runtime map, detach if last, and stop
         // auto-reopen) is `kill_tab_runtime`, shared with the TUI kill overlay.
         let outcome = self.kill_tab_runtime(session.slot_tab_id().as_str());
@@ -3101,11 +3096,7 @@ impl Engine {
         session_id: &str,
         provider: &str,
     ) -> anyhow::Result<WireStatus> {
-        let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+        let session = self.session_or_unknown(session_id)?;
         let label = session.display_label();
         let current = session.provider.clone();
 
@@ -3386,12 +3377,7 @@ impl Engine {
     /// replaced by the same-key final. An unknown session or project, or no startup command, is
     /// an error.
     fn rerun_startup_command(&mut self, session_id: &str) -> anyhow::Result<WireStatus> {
-        let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+        let session = self.session_or_unknown(session_id)?.clone();
         // A startup command is a project's worktree-provisioning step, so a standalone agent has
         // neither; refused with that shape rather than "could not find the project".
         let managed = self
@@ -3491,12 +3477,7 @@ impl Engine {
     fn checkout_project_default_branch(&mut self, project_id: &str) -> anyhow::Result<WireStatus> {
         // Mirror the TUI's `checkout_selected_project_default_branch` guards:
         // resolve the project and refuse when its checkout path is missing.
-        let project = self
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
+        let project = self.project_or_unknown(project_id)?.clone();
         if project.path_missing {
             anyhow::bail!(
                 "Cannot check out default branch: path not found for \"{}\"",
@@ -3862,12 +3843,7 @@ impl Engine {
                 "GitHub PR agent creation requires GitHub integration and an authenticated gh CLI."
             );
         }
-        let project = self
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
+        let project = self.project_or_unknown(project_id)?.clone();
         // Mirror the TUI's path-missing guard before dispatching the lookup.
         if project.path_missing {
             anyhow::bail!(
@@ -4866,12 +4842,7 @@ impl Engine {
 
     /// A pull of the project's source checkout, refused when the project is unknown or its path is gone.
     fn pull_project_command(&self, project_id: &str) -> anyhow::Result<Command> {
-        let project = self
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
+        let project = self.project_or_unknown(project_id)?.clone();
         if project.path_missing {
             anyhow::bail!("Cannot refresh: path not found for \"{}\"", project.name);
         }
@@ -4995,12 +4966,7 @@ impl Engine {
                 session_id,
                 enabled,
             } => {
-                let branch_name = self
-                    .sessions
-                    .iter()
-                    .find(|s| s.id == session_id)
-                    .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?
-                    .display_label();
+                let branch_name = self.session_or_unknown(&session_id)?.display_label();
                 Command::ToggleAgentAutoReopen {
                     session_id,
                     branch_name,
@@ -5099,12 +5065,7 @@ impl Engine {
         name_checked: Option<&str>,
     ) -> anyhow::Result<Command> {
         let use_existing_branch = existing_branch == ExistingBranch::Attach;
-        let project = self
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
+        let project = self.project_or_unknown(project_id)?.clone();
         let trimmed = name.trim();
         let custom_name = if trimmed.is_empty() {
             None
@@ -5154,12 +5115,7 @@ impl Engine {
                 crate::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
             )?
             .clone();
-        let source_session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+        let source_session = self.session_or_unknown(session_id)?.clone();
         let project = self
             .projects
             .iter()
@@ -5203,12 +5159,7 @@ impl Engine {
         name: &str,
         checked: Option<crate::route_checks::AdoptChecked>,
     ) -> anyhow::Result<Command> {
-        let project = self
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
+        let project = self.project_or_unknown(project_id)?.clone();
         let entry = match checked {
             // The route listed the worktrees on the blocking pool; what can have changed is an
             // agent taking the worktree, which the sessions in memory say by their real location.
@@ -5543,12 +5494,20 @@ impl Engine {
         })
     }
 
-    fn project_name(&self, project_id: &str) -> anyhow::Result<String> {
+    fn session_or_unknown(&self, session_id: &str) -> anyhow::Result<&crate::model::AgentSession> {
+        self.session_by_id(session_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))
+    }
+
+    fn project_or_unknown(&self, project_id: &str) -> anyhow::Result<&Project> {
         self.projects
             .iter()
             .find(|p| p.id == project_id)
-            .map(|p| p.name.clone())
             .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))
+    }
+
+    fn project_name(&self, project_id: &str) -> anyhow::Result<String> {
+        Ok(self.project_or_unknown(project_id)?.name.clone())
     }
 
     /// The directory a changes-panel mutation may run in: a managed worktree, or
