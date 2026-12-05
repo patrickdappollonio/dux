@@ -363,7 +363,6 @@ async fn offline_page_reachable_and_not_shadowed_by_spa_fallback() {
         .await
         .unwrap();
     let html = String::from_utf8_lossy(&bytes);
-    // The real offline page, not the SPA index served by the fallback.
     assert!(
         html.contains("dux is unreachable"),
         "the offline page itself must be served, not the SPA index fallback"
@@ -466,13 +465,12 @@ fn hashed_asset_refs(html: &str) -> Vec<String> {
 ///
 /// A reference is a string literal in emitted JavaScript, so a delimiter is part
 /// of the pattern; that is what keeps a stray word in a comment or a string of
-/// prose from being mistaken for a chunk. Which delimiter, though, is not a
-/// choice this function gets to make, and getting that wrong is THE FINDING this
-/// version exists to repair. Matching only `"./` saw 8 of the 90 names in the
-/// entry bundle, because the bundler writes 85 of them as BACKTICK template
-/// literals; deleting the 88 assets the walk therefore never reached left both
-/// real-build gates passing on a dist whose editor was entirely gone. So all
-/// three JavaScript string delimiters count, and the leading `./` is optional,
+/// prose from being mistaken for a chunk. The delimiter matters: matching only
+/// `"./` saw 8 of the 90 names in the entry bundle, because the bundler writes
+/// 85 of them as BACKTICK template literals; deleting the 88 assets the walk
+/// therefore never reached left both real-build gates passing on a dist whose
+/// editor was entirely gone. So all three JavaScript string delimiters count,
+/// and the leading `./` is optional,
 /// because the editor's web worker is built from `` new Worker(""+new
 /// URL(`editor.worker-<hash>.js`,import.meta.url)) `` with no prefix at all.
 ///
@@ -529,8 +527,8 @@ const PLACEHOLDER_PAGE: &str = "<!doctype html><title>dux</title><div id=\"root\
 
 #[test]
 fn doctype_and_root_element_are_not_evidence_of_a_build() {
-    // THE FINDING, pinned. The weak assertion passes happily on the placeholder,
-    // which is why a placeholder release would have been green.
+    // The weak assertion passes happily on the placeholder, which is why a
+    // placeholder release would have been green.
     let placeholder = PLACEHOLDER_PAGE.to_lowercase();
     assert!(
         placeholder.contains("<!doctype html") && placeholder.contains("id=\"root\""),
@@ -682,8 +680,8 @@ fn chunk_refs_finds_lazy_imports_the_page_never_mentions() {
 
 #[test]
 fn chunk_refs_reads_backticks_and_a_missing_leading_dot_slash() {
-    // THE FINDING. Matching only `"./` saw 8 of the 90 chunk names the real entry
-    // bundle carries: the bundler writes the overwhelming majority as BACKTICK
+    // Matching only `"./` saw 8 of the 90 chunk names the real entry bundle
+    // carries: the bundler writes the overwhelming majority as BACKTICK
     // template literals, and the editor's web worker is constructed from a URL
     // with no `./` prefix at all. Both shapes below are copied from a real build.
     assert_eq!(
@@ -842,10 +840,10 @@ fn the_embedded_asset_set_is_a_whole_frontend_build() {
     // points and it names the cause.
     //
     // It is the in-process twin of the static grep in
-    // `.github/scripts/smoke_archive.sh`, and it is what would have caught the
-    // defect this file's `folder` change repairs: emptying `web/dist` re-ran the
-    // build script ZERO times, rust-embed baked in nothing, and the server
-    // answered 404 at the root with no warning anywhere.
+    // `.github/scripts/smoke_archive.sh`, and it catches what the build script
+    // alone did not: emptying `web/dist` re-ran the build script ZERO times,
+    // rust-embed baked in nothing, and the server answered 404 at the root with
+    // no warning anywhere.
     //
     // The byte floor is compared against the EMBEDDED bytes, which are
     // Brotli-compressed for the text assets, so it is measuring less than the

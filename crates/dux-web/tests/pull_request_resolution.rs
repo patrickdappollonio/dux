@@ -283,9 +283,6 @@ async fn the_folder_check_tells_checkouts_apart(
     addr: SocketAddr,
     root: &Path,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    // The folder the clone would go into: a checkout somebody made by hand is
-    // a checkout, another repository's working copy is refused, and a folder
-    // that does not exist yet is free. Nothing is created.
     let hand_made = root.join("hand-made");
     std::fs::create_dir(&hand_made).expect("create the test directory");
     git_isolated(&hand_made, &["init", "-b", "feature"]);
