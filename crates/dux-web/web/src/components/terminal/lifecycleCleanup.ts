@@ -1,5 +1,4 @@
 import type { RefObject } from "react"
-import type { FitAddon } from "@xterm/addon-fit"
 import type { Terminal } from "@xterm/xterm"
 
 import type { Heartbeat } from "@/lib/heartbeat"
@@ -31,7 +30,6 @@ type TerminalLifecycleCleanupOptions = {
   pty: PtySocket
   ptyRef: RefObject<PtySocket | null>
   termRef: RefObject<Terminal | null>
-  fitAddonRef: RefObject<FitAddon | null>
   terminalSetup: TerminalSetup
 }
 
@@ -56,7 +54,6 @@ export function disposeTerminalLifecycle(
     pty,
     ptyRef,
     termRef,
-    fitAddonRef,
     terminalSetup,
   } = options
 
@@ -77,6 +74,5 @@ export function disposeTerminalLifecycle(
   pty.dispose()
   if (ptyRef.current === pty) ptyRef.current = null
   termRef.current = null
-  fitAddonRef.current = null
   disposeTerminalSetup(terminalSetup)
 }

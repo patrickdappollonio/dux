@@ -48,7 +48,6 @@ export type TerminalLifecyclePorts = {
   hostRef: RefObject<HTMLDivElement | null>
   containerRef: RefObject<HTMLDivElement | null>
   termRef: RefObject<Terminal | null>
-  fitAddonRef: RefObject<FitAddon | null>
   ptyRef: RefObject<PtySocket | null>
   composeInputRef: RefObject<HTMLTextAreaElement | null>
   pointerTypeRef: RefObject<string>
@@ -115,7 +114,6 @@ export function useTerminalLifecycle(
     hostRef,
     containerRef,
     termRef,
-    fitAddonRef,
     ptyRef,
     composeInputRef,
     pointerTypeRef,
@@ -208,10 +206,8 @@ export function useTerminalLifecycle(
     const localGridSubscription = openTerminal({
       setup: terminalSetup,
       container,
-      fit,
       resize,
       termRef,
-      fitAddonRef,
       noteLocalGrid,
     })
 
@@ -367,7 +363,6 @@ export function useTerminalLifecycle(
         pty,
         ptyRef,
         termRef,
-        fitAddonRef,
         terminalSetup,
       })
     }

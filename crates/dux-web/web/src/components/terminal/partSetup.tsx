@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react"
 import type { Terminal } from "@xterm/xterm"
-import type { FitAddon } from "@xterm/addon-fit"
 import {
   composeBarMode,
   composeBarShown,
@@ -275,7 +274,6 @@ export function useTerminalPaneSetup(props: TerminalPartProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
-  const fitAddonRef = useRef<FitAddon | null>(null)
   const ptyRef = useRef<PtySocket | null>(null)
   const phoneDevice = useIsPhoneDevice()
   const isCoarsePointer = useIsCoarsePointer()
@@ -314,7 +312,6 @@ export function useTerminalPaneSetup(props: TerminalPartProps) {
     hostRef,
     containerRef,
     termRef,
-    fitAddonRef,
     ptyRef,
     phoneDevice,
     pickerInput,
