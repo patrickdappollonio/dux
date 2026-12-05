@@ -27,7 +27,7 @@ fn get_all(body: &str, args: &[&str]) -> String {
 }
 
 /// dux itself calls each of these a plaintext password (it stops the start
-/// for that reason), yet `get --show` prints it.
+/// for that reason), so `get --show` must not print it either.
 #[test]
 fn get_show_never_prints_a_plaintext_password_dux_itself_flags() {
     crate::config::install_canonical_renderer();

@@ -38,9 +38,7 @@ pub(crate) struct DiffOutput {
 /// Whether a rendered diff shows line numbers (`[ui] show_diff_line_numbers`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineNumbers {
-    /// It shows them.
     Shown,
-    /// It does not.
     Hidden,
 }
 fn diff_line_number_width(text_diff: &TextDiff<'_, '_, str>, numbers: LineNumbers) -> usize {
@@ -80,9 +78,8 @@ struct ChangeRenderContext<'a> {
     show_line_numbers: bool,
     line_number_width: usize,
     tab_width: u16,
-    /// False once the file is big enough that syntect's per-line cost is the
-    /// dominant one (see [`DiffSizeVerdict`]). The added/removed coloring is
-    /// unaffected; only the token colors inside a line go away.
+    /// False once the file is big enough that syntect's per-line cost dominates
+    /// (see [`DiffSizeVerdict`]); the added/removed coloring stays either way.
     highlight: bool,
 }
 
@@ -122,9 +119,8 @@ fn render_change_line<'a>(
         ));
     }
 
-    // `None` means "render this line plainly", which a skipped highlight and a
-    // highlighter that could not parse the line reach by different routes and
-    // want the same answer to.
+    // A skipped highlight and an unparseable line share `None`, which renders
+    // the line plainly.
     let highlighted_spans = if context.highlight {
         highlighter
             .highlight_line(&line_text, &context.cache.syntax_set)
@@ -163,13 +159,8 @@ fn render_change_line<'a>(
 }
 
 /// Everything that identifies one diff request, so an answer that arrives after
-/// the user has moved on can be recognised and dropped.
-///
-/// The paths say WHICH file, and the two render settings say which shape of it:
-/// toggling line numbers re-requests the same file and the old answer, keyed on
-/// the path alone, would be indistinguishable from the new one. `seq` separates
-/// two requests that agree on all of that, which is what a plain refresh of an
-/// unchanged view is.
+/// the user has moved on is recognised and dropped. `seq` separates two requests
+/// that agree on file and render settings, as a plain refresh does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DiffRequestKey {
     pub(crate) worktree_path: String,
@@ -182,17 +173,13 @@ pub(crate) struct DiffRequestKey {
 /// A finished diff, tagged with the request that asked for it.
 pub(crate) struct DiffAnswer {
     pub(crate) key: DiffRequestKey,
-    /// The rendered diff, or the message the read failed with. Carried rather
-    /// than flattened into empty lines: "git could not answer" and "this file
-    /// has no changes" are different facts.
+    /// The rendered diff, or the message the read failed with: "git could not
+    /// answer" and "this file has no changes" are different facts.
     pub(crate) result: Result<DiffOutput, String>,
 }
 
-/// Compute one diff on a thread of its own and post the answer back.
-///
-/// The only way to reach [`diff_file`] from outside this module. The theme is
-/// copied and the syntax cache is shared by `Arc`, so the worker owns
-/// everything it renders with and the run loop keeps drawing while it works.
+/// Compute one diff on a thread of its own and post the answer back: the only
+/// way in to [`diff_file`], which is too slow to run on the run loop.
 pub(crate) fn spawn_diff_job(
     key: DiffRequestKey,
     theme: &AppTheme,
@@ -219,49 +206,33 @@ pub(crate) fn spawn_diff_job(
 }
 
 /// Combined size of the two versions, in bytes, above which the diff is
-/// rendered with no syntax highlighting.
-///
-/// Syntect's cost is per line of every hunk, and a whole-file rewrite makes
-/// every line a hunk line. Dropping the token colors keeps the part of a diff
-/// people read, which lines went and which arrived.
+/// rendered with no syntax highlighting: a whole-file rewrite makes every line a
+/// hunk line, and syntect's cost is per line.
 pub(crate) const DIFF_PLAIN_ABOVE_BYTES: usize = 1 << 20;
 
 /// Combined line count of the two versions above which the diff is rendered
-/// with no syntax highlighting.
-///
-/// Bytes alone miss a file of very short lines, cheap to read and expensive to
-/// highlight, because the cost is per line rather than per byte.
+/// with no syntax highlighting; bytes alone miss a file of many short lines.
 pub(crate) const DIFF_PLAIN_ABOVE_LINES: usize = 20_000;
 
 /// Combined size of the two versions, in bytes, above which dux says so
-/// instead of diffing.
-///
-/// The diff itself, not the highlighting, is what costs here: `similar` is
-/// superlinear in the number of differing lines, so a pair of multi-megabyte
-/// files can hold a worker thread for minutes.
+/// instead of diffing: `similar` is superlinear in the differing lines, so a
+/// pair of multi-megabyte files can hold a worker thread for minutes.
 pub(crate) const DIFF_REFUSE_ABOVE_BYTES: usize = 16 << 20;
 
 /// Combined line count of the two versions above which dux says so instead of
-/// diffing. The line-shaped twin of [`DIFF_REFUSE_ABOVE_BYTES`], for the same
-/// reason [`DIFF_PLAIN_ABOVE_LINES`] exists.
+/// diffing, the line-shaped twin of [`DIFF_REFUSE_ABOVE_BYTES`].
 pub(crate) const DIFF_REFUSE_ABOVE_LINES: usize = 200_000;
 
 /// What the two versions' size says dux should do with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffSizeVerdict {
-    /// Small enough for the ordinary syntax-highlighted diff.
     Full,
-    /// Diff it, but without syntax highlighting.
     Plain,
-    /// Too large to diff at all; say so rather than freezing on it.
     TooLarge,
 }
 
-/// Judge the two versions by both bytes and lines, taking the worse answer.
-///
-/// Sums the two sides rather than looking at the larger one: the work is done
-/// over both, and a one-line file replaced by a ten-megabyte one costs the same
-/// as two five-megabyte ones.
+/// Judge the two versions by both bytes and lines, taking the worse answer; the
+/// two sides are summed because the work is done over both.
 pub(crate) fn diff_size_verdict(old: &[u8], new: &[u8]) -> DiffSizeVerdict {
     let bytes = old.len() + new.len();
     let lines = count_lines(old) + count_lines(new);
@@ -274,8 +245,6 @@ pub(crate) fn diff_size_verdict(old: &[u8], new: &[u8]) -> DiffSizeVerdict {
     }
 }
 
-/// Count the lines the diff will actually walk: newlines, plus a last line with
-/// no newline after it.
 fn count_lines(bytes: &[u8]) -> usize {
     if bytes.is_empty() {
         return 0;
@@ -288,8 +257,6 @@ fn count_lines(bytes: &[u8]) -> usize {
     }
 }
 
-/// The syntax a file is highlighted with, chosen by its extension; plain text
-/// when nothing matches.
 fn syntax_for<'c>(cache: &'c SyntaxCache, rel_path: &str) -> &'c syntect::parsing::SyntaxReference {
     cache
         .syntax_set
@@ -302,7 +269,6 @@ fn syntax_for<'c>(cache: &'c SyntaxCache, rel_path: &str) -> &'c syntect::parsin
         .unwrap_or_else(|| cache.syntax_set.find_syntax_plain_text())
 }
 
-/// The `--- a/` and `+++ b/` lines a diff opens with.
 fn file_header_lines(rel_path: &str, theme: &AppTheme) -> [Line<'static>; 2] {
     let style = Style::default()
         .fg(theme.diff_file_header)
@@ -313,13 +279,9 @@ fn file_header_lines(rel_path: &str, theme: &AppTheme) -> [Line<'static>; 2] {
     ]
 }
 
-/// The working-tree side of a diff, read the way git sees the path.
-///
-/// Git does not follow symlinks: a path whose parent folder is now a file or
-/// a symlink, or that is now a folder itself, is deleted, and a symlink's
-/// content is its target text. Those all read as git reports them. A file
-/// that is there but cannot be read is an error, since diffing it as empty
-/// would show a deletion that never happened.
+/// The working-tree side of a diff, read the way git sees the path: an absent
+/// path or a parent that is no longer a folder reads as empty, a symlink as its
+/// target text, and an unreadable file as an error, not a deletion.
 fn working_tree_bytes(worktree_path: &Path, rel_path: &str) -> Result<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -361,7 +323,6 @@ fn working_tree_bytes(worktree_path: &Path, rel_path: &str) -> Result<Vec<u8>> {
     }
 }
 
-/// A read that failed because nothing is at the path any more.
 fn is_absent(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
@@ -369,15 +330,9 @@ fn is_absent(error: &std::io::Error) -> bool {
     )
 }
 
-/// Compute a syntax-highlighted, unified diff for a single file.
-///
-/// `worktree_path` is the root of the git worktree and `rel_path` is the
-/// file path relative to it (as reported by `git status --porcelain`).
-///
-/// Private on purpose: the git reads, the whole-file read, the line diff and
-/// the highlighting are each slow enough to freeze the run loop on a large
-/// file, so the only way in from the app is [`spawn_diff_job`], which runs it
-/// on a thread of its own.
+/// Compute a syntax-highlighted, unified diff for a single file, `rel_path`
+/// being relative to the worktree root; private because the git reads and the
+/// highlighting would freeze the run loop, so [`spawn_diff_job`] is the way in.
 fn diff_file(
     worktree_path: &Path,
     rel_path: &str,
@@ -444,10 +399,8 @@ fn diff_file(
     lines.extend(file_header_lines(rel_path, theme));
 
     for hunk in text_diff.unified_diff().context_radius(3).iter_hunks() {
-        // Hunk header (@@ ... @@).
         let mut hunk_spans: Vec<Span<'static>> = Vec::new();
         if numbers == LineNumbers::Shown {
-            // Blank gutter for hunk headers.
             let blank = " ".repeat(ln_width);
             hunk_spans.push(Span::styled(format!("{blank} {blank} "), gutter_style));
             hunk_spans.push(Span::styled("│ ", sep_style));
@@ -458,10 +411,9 @@ fn diff_file(
         ));
         lines.push(Line::from(hunk_spans));
 
-        // We maintain two separate highlighters so that removed lines are
-        // highlighted in the context of the old file and added/context lines
-        // in the context of the new file. This avoids broken highlighting
-        // when a change spans a multi-line construct.
+        // Two highlighters, so removed lines are highlighted against the old
+        // file and added ones against the new; one breaks across a multi-line
+        // construct.
         let mut hl_old = HighlightLines::new(syntax, syn_theme);
         let mut hl_new = HighlightLines::new(syntax, syn_theme);
 
@@ -480,8 +432,7 @@ fn diff_file(
         lines.push(Line::from("No text diff available."));
     }
 
-    // Gutter width includes line numbers, separator, and the +/-/space prefix.
-    // Layout: "{old_ln} {new_ln} │{prefix}" = 2*ln_width + 2 + 1 + 1 = 2*ln_width + 4.
+    // 2*ln_width + 4: the two line-number columns, the separator, the prefix.
     let gutter_width = if numbers == LineNumbers::Shown {
         2 * ln_width + 4
     } else {
@@ -495,11 +446,8 @@ fn diff_file(
 }
 
 /// What the pane shows for a pair dux will not diff in process: the head of
-/// git's own patch, and the banner saying where it was cut.
-///
-/// Syntax highlighting is left off deliberately. The added and removed colors
-/// are what a reader of a diff this size is looking for, and syntect's per-line
-/// cost is the reason the in-process diff bowed out in the first place.
+/// git's own patch and its banner, with no syntax highlighting, since syntect's
+/// per-line cost is why the in-process diff bowed out.
 fn head_diff_output(
     worktree_path: &Path,
     rel_path: &str,
@@ -524,8 +472,7 @@ fn head_diff_output(
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    // The banner leads. A reader who has to scroll four thousand rows to learn
-    // the diff was cut has already been misled by everything above it.
+    // The banner leads, so a reader learns the diff was cut before any of it.
     let banner = dux_core::diff::diff_head_banner(&head);
     if !banner.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -533,8 +480,8 @@ fn head_diff_output(
             Style::default().fg(theme.hint_dim_desc_fg),
         )));
     }
-    // Header-ness is decided by POSITION: before the first `@@` of a file the
-    // lines are git's own chrome, after it they are content.
+    // Header-ness is decided by position: before a file's first `@@` the lines
+    // are git's own chrome, after it they are content.
     let mut in_header = true;
     for line in head.text.lines() {
         lines.push(patch_line(line, theme, &mut in_header));
@@ -546,12 +493,8 @@ fn head_diff_output(
 }
 
 /// Style one line of a unified patch, tracking whether the walk is still in a
-/// file's header.
-///
-/// The leading characters alone cannot answer: a REMOVED line whose content is
-/// the SQL comment `-- foo` is printed `--- foo`, exactly like the old-side
-/// header, and an added `++ bar` is printed `+++ bar`. Only before the first
-/// `@@` do those spellings mean a header.
+/// file's header: a removed line `-- foo` prints `--- foo`, so those spellings
+/// mean a header only before the first `@@`.
 fn patch_line(line: &str, theme: &AppTheme, in_header: &mut bool) -> Line<'static> {
     let header_style = Style::default()
         .fg(theme.diff_file_header)
@@ -580,11 +523,8 @@ fn patch_line(line: &str, theme: &AppTheme, in_header: &mut bool) -> Line<'stati
     Line::from(Span::styled(line.to_string(), style))
 }
 
-/// What the pane shows when even the git fallback could not answer.
-///
-/// Honest rather than empty: it names the sizes it judged and says what the
-/// user can still do, because the file itself is perfectly readable, just not
-/// here.
+/// What the pane shows when even the git fallback could not answer: the sizes
+/// it judged, and what the user can still do.
 fn too_large_diff_output(
     rel_path: &str,
     old_size: usize,
@@ -646,7 +586,6 @@ fn binary_diff_output(
     }
 }
 
-/// Convert a syntect `Style` to a ratatui `Style`.
 fn syntect_to_ratatui(style: SynStyle) -> Style {
     let fg = syntect_color(style.foreground);
     let mut ratatui_style = Style::default();
@@ -675,9 +614,8 @@ fn syntect_color(c: SynColor) -> Option<Color> {
     }
 }
 
-/// Expand tab characters to spaces, aligning to tab stops of the given width,
-/// counted in display columns so a wide glyph moves the next stop by two.
-/// If `tab_width` is 0, tabs are left as-is.
+/// Expand tabs to spaces at stops of `tab_width` display columns, so a wide
+/// glyph moves the next stop by two; a width of 0 leaves tabs as they are.
 fn expand_tabs(line: &str, tab_width: u16) -> String {
     if tab_width == 0 || !line.contains('\t') {
         return line.to_string();
@@ -700,18 +638,9 @@ fn expand_tabs(line: &str, tab_width: u16) -> String {
     out
 }
 
-/// Split a list of spans at a display-column boundary.
-///
-/// Returns `(left, right)` where `left` is the first `col` DISPLAY COLUMNS and
-/// `right` the remainder. Columns, not characters: a CJK glyph or an emoji is
-/// two cells wide, and cutting by character count while measuring by width put
-/// twice the content on a row and lost whatever the renderer then truncated.
-/// A wide glyph straddling the boundary goes wholly to the right, so `left` can
-/// be one column short of `col` and is never one column over.
-///
-/// Characters are the unit of the cut, so a multi-byte scalar is never split.
-/// A grapheme CLUSTER still can be (a combining mark, an emoji sequence): dux
-/// has no segmenter, and the pane's own wrapper works the same way.
+/// Split spans after `col` display columns: a wide glyph straddling the boundary
+/// goes wholly right, so the left part can be one column short but never over,
+/// and a grapheme cluster can still split.
 fn split_spans_at(spans: &[Span<'static>], col: usize) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
     let mut left: Vec<Span<'static>> = Vec::new();
     let mut right: Vec<Span<'static>> = Vec::new();
@@ -726,7 +655,6 @@ fn split_spans_at(spans: &[Span<'static>], col: usize) -> (Vec<Span<'static>>, V
 
         let span_width = display_width(&span.content);
         if consumed + span_width <= col {
-            // Entire span fits in the left side.
             left.push(span.clone());
             consumed += span_width;
             if consumed == col {
@@ -735,8 +663,7 @@ fn split_spans_at(spans: &[Span<'static>], col: usize) -> (Vec<Span<'static>>, V
             continue;
         }
 
-        // Split within this span, one character at a time so a double-width
-        // glyph is never cut in half.
+        // One character at a time, so a double-width glyph is never cut in half.
         let mut left_text = String::new();
         let mut right_text = String::new();
         for ch in span.content.chars() {
@@ -761,10 +688,9 @@ fn split_spans_at(spans: &[Span<'static>], col: usize) -> (Vec<Span<'static>>, V
     (left, right)
 }
 
-/// Display columns of the first character, or 0 when there is none. What the
-/// wrapper falls back to when a single glyph is wider than the whole content
-/// column: emit it on a row of its own rather than loop on a cut that cannot
-/// advance.
+/// Display columns of the first character, or 0 when there is none: a glyph
+/// wider than the content column gets a row of its own rather than looping on a
+/// cut that cannot advance.
 fn first_char_width(spans: &[Span<'static>]) -> usize {
     spans
         .iter()
@@ -772,14 +698,12 @@ fn first_char_width(spans: &[Span<'static>]) -> usize {
         .map_or(0, char_display_width)
 }
 
-/// Build a continuation gutter from real gutter spans: replace every character
-/// with a space except `│`, which is kept with its original style. This keeps
-/// the gutter separator visually connected on wrapped lines.
+/// Build a continuation gutter from real gutter spans: every character becomes
+/// a space except `│`, so the separator stays connected on wrapped lines.
 fn blank_gutter_keeping_separator(gutter_spans: &[Span<'static>]) -> Vec<Span<'static>> {
     let mut out: Vec<Span<'static>> = Vec::with_capacity(gutter_spans.len());
     for span in gutter_spans {
         if span.content.contains('│') {
-            // Rebuild the span: spaces for every character except │.
             let text: String = span
                 .content
                 .chars()
@@ -794,10 +718,9 @@ fn blank_gutter_keeping_separator(gutter_spans: &[Span<'static>]) -> Vec<Span<'s
     out
 }
 
-/// Find the best soft-break position within the first `max_col` characters of
-/// `spans`. Returns the column *after* the last space found, so the space stays
-/// on the current visual line and the next line starts with the following word.
-/// Returns `None` if no space exists within the window.
+/// Find the best soft break within the first `max_col` display columns of
+/// `spans`: the column after the last space, so the space stays on this line,
+/// or `None` when there is no space in the window.
 fn find_soft_break(spans: &[Span<'static>], max_col: usize) -> Option<usize> {
     let mut last_space_end: Option<usize> = None;
     let mut col: usize = 0;
@@ -816,13 +739,8 @@ fn find_soft_break(spans: &[Span<'static>], max_col: usize) -> Option<usize> {
     last_space_end
 }
 
-/// Wrap pre-rendered diff lines so that continuation lines are indented to
-/// align with the content column (past the gutter).
-///
-/// A zero gutter is an ordinary case, not a bail-out: it wraps at the full
-/// width with no indent. The diff pane draws only the rows in the viewport, so
-/// it needs the wrapped extent for every setting, and having one wrapper answer
-/// for both is what keeps the scroll extent and the drawn rows agreeing.
+/// Wrap pre-rendered diff lines so continuation lines align past the gutter; a
+/// zero gutter is an ordinary case that wraps at the full width, not a bail-out.
 pub(crate) fn wrap_diff_lines(
     lines: &[Line<'static>],
     total_width: usize,
@@ -842,14 +760,10 @@ pub(crate) fn wrap_diff_lines(
             continue;
         }
 
-        // Separate gutter spans from content spans.
         let (gutter_spans, content_spans) = split_spans_at(&line.spans, gutter_width);
 
-        // Build continuation gutter: blank out all characters except the │
-        // separator so the gutter column stays visually connected.
         let continuation_gutter = blank_gutter_keeping_separator(&gutter_spans);
 
-        // Split content into chunks of content_width.
         let mut remaining = content_spans;
         let mut first = true;
         loop {
@@ -859,15 +773,13 @@ pub(crate) fn wrap_diff_lines(
             }
 
             let take = if remaining_width > content_width {
-                // Prefer breaking at a word boundary (after the last space).
                 find_soft_break(&remaining, content_width).unwrap_or(content_width)
             } else {
                 remaining_width
             };
             let (chunk, rest) = split_spans_at(&remaining, take);
-            // A single glyph wider than the content column takes nothing, and
-            // the next pass would be handed the same spans forever. Let it
-            // overflow by one cell on a row of its own instead.
+            // A glyph wider than the content column would take nothing and loop
+            // forever, so let it overflow by a cell on a row of its own.
             let (chunk, rest) = if chunk.is_empty() {
                 split_spans_at(&remaining, first_char_width(&remaining))
             } else {
@@ -965,7 +877,6 @@ mod tests {
         );
     }
 
-    /// Helper: create a git repo with a committed file and then modify it.
     fn setup_text_repo(filename: &str, initial: &str, modified: &str) -> tempfile::TempDir {
         let dir = tempdir().unwrap();
         let repo = dir.path();

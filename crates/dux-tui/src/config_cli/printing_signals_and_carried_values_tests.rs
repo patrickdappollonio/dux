@@ -1,4 +1,3 @@
-//! Adversarial review probes.
 use super::*;
 
 struct Canned {

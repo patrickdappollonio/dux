@@ -15,8 +15,8 @@ impl SecretSource for NoSecrets {
     }
 }
 
-/// The terminal UI will not start with this file (its start refuses it),
-/// yet `set` says nothing of it, and that the change applies at the next start.
+/// The terminal UI will not start with this file (its start refuses it), so
+/// `set` must say so, not only that the change applies at the next start.
 #[test]
 fn set_says_the_terminal_ui_will_not_start_with_a_file_it_refuses() {
     let tmp = tempfile::tempdir().expect("tempdir");

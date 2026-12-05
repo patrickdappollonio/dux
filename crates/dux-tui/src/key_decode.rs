@@ -1,15 +1,12 @@
 //! Decoding of one complete input sequence into a key.
 //!
-//! dux's raw-input splitter decides where a sequence ends; terminput only reads
-//! the one sequence it is handed, because it does not report how many bytes it
-//! consumed.
+//! dux's raw-input splitter decides where a sequence ends; terminput reads the
+//! one sequence it is handed and does not report how many bytes it consumed.
 
 use crossterm::event::KeyEvent;
 
-/// Whether `seq` is a key in the Kitty keyboard protocol's `CSI … u` form (or
-/// tmux's `csi-u` extended form): a CSI ending in `u` whose parameters do not
-/// start with `?`, `>`, `<` or `=`, which are the protocol's own requests and
-/// replies rather than keys.
+/// Whether `seq` is a Kitty `CSI … u` key (or tmux's `csi-u`): a CSI ending in
+/// `u` with no `?`, `>`, `<` or `=` leading its parameters, which mark replies.
 pub(crate) fn is_extended_key_sequence(seq: &[u8]) -> bool {
     let Some(body) = seq.strip_prefix(b"\x1b[") else {
         return false;
@@ -20,15 +17,9 @@ pub(crate) fn is_extended_key_sequence(seq: &[u8]) -> bool {
     !matches!(params.first(), Some(b'?' | b'>' | b'<' | b'='))
 }
 
-/// Whether `seq` is a functional key in its legacy shape (`CSI 1 ; m X` or
-/// `CSI n ; m ~`) carrying a field a classic xterm never sends: a modifier
-/// with a lock, Super, Hyper or Meta bit, an event type, or a value out of
-/// range. A host in the Kitty protocol reports arrows, Home, End, the page keys
-/// and F1 to F12 this way, with Caps Lock or Num Lock in the modifier, so such a
-/// key is read by meaning rather than passed on byte for byte. A classic
-/// modifier (`CSI 1 ; 5 A`) is not matched here: those bytes are what a classic
-/// terminal sends and still reach a program unchanged. Three fields (tmux's
-/// xterm format, `CSI 27 ; m ; code ~`) are left alone as well.
+/// Whether `seq` is a legacy functional key carrying a field a classic xterm
+/// never sends: a lock, Super, Hyper or Meta bit, an event type, or an
+/// out-of-range value; a classic modifier (`CSI 1 ; 5 A`) is not matched.
 pub(crate) fn is_extended_legacy_key_sequence(seq: &[u8]) -> bool {
     let Some(body) = seq.strip_prefix(b"\x1b[") else {
         return false;
@@ -66,12 +57,9 @@ pub(crate) fn is_extended_legacy_key_sequence(seq: &[u8]) -> bool {
     event_type.is_some() || !classic_mask
 }
 
-/// The key `seq` encodes, when it is one complete key sequence. `None` for
-/// anything that is not a key (a mouse report, a paste marker) or not complete.
-///
-/// A modifier or event-type field out of the protocol's range is refused here
-/// rather than handed to terminput, which reads such a field as absent: a
-/// mangled Ctrl chord would otherwise come back as a bare letter and be typed.
+/// The key `seq` encodes when it is one complete key sequence, or `None` for
+/// anything else. An out-of-range field is refused because terminput would read
+/// it as absent, turning a mangled Ctrl chord into a typed bare letter.
 pub(crate) fn decode_key(seq: &[u8]) -> Option<KeyEvent> {
     if !modifier_field_in_range(seq) {
         return None;
@@ -82,9 +70,8 @@ pub(crate) fn decode_key(seq: &[u8]) -> Option<KeyEvent> {
     }
 }
 
-/// Whether the modifier field of a CSI key (its second `;` field), when there
-/// is one, holds a mask from 1 to 255 and, after a `:`, an event type from 1 to
-/// 3. Anything that is not a CSI passes: only a CSI key carries these fields.
+/// Whether the modifier field of a CSI key, when there is one, holds a mask
+/// from 1 to 255 and, after a `:`, an event type from 1 to 3; a non-CSI passes.
 fn modifier_field_in_range(seq: &[u8]) -> bool {
     let Some(body) = seq.strip_prefix(b"\x1b[") else {
         return true;

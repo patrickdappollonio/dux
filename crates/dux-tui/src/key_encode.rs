@@ -1,22 +1,5 @@
-//! Encoding of key events into the bytes a child expects.
-//!
-//! The one source of truth for the classic key-to-bytes table, the bytes a
-//! classic xterm sends, used two ways:
-//!
-//! - `key_event_to_pty_bytes` and `encode_for_child` turn a key dux hands to a
-//!   child into its classic bytes. `encode_for_child` also knows the classic
-//!   forms a classic host never sends to dux but a decoded extended key can
-//!   name (Ctrl with digits, modified F-keys, shifted letters), sends
-//!   Shift-Enter as the soft newline, and drops releases.
-//! - `keybindings::key_combination_to_bytes` is a thin adapter over
-//!   `encode_key` for building the interactive-mode byte patterns from crokey
-//!   `KeyCombination`s. It carries no table of its own.
-//!
-//! Arrows and Home/End honor the child's DECCKM state, passed in by the caller:
-//! with application cursor keys on (DECSET 1) the unmodified forms take SS3
-//! (`ESC O A` and friends), and otherwise, as for every modified form, the CSI
-//! encoding applies, exactly as xterm behaves. DECKPAM (application keypad,
-//! `ESC =`) governs the numeric keypad and is out of scope here.
+//! Encoding of key events into the bytes a classic xterm sends: the one source
+//! of truth for the classic key-to-bytes table.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -40,12 +23,8 @@ impl CursorKeys {
     }
 }
 
-/// Convert a crossterm key event into the byte sequence a legacy terminal
-/// would send for it. Returns `None` for release events and for combinations
-/// the legacy protocol cannot represent (callers drop those silently).
-/// `cursor_keys` is the child's DECCKM state (DECSET 1), read from the
-/// receiving PTY at encode time; it switches unmodified arrows and Home/End
-/// to the SS3 application form.
+/// The byte sequence a legacy terminal sends for `key`, or `None` for a
+/// release or an unrepresentable combination. `cursor_keys` picks the SS3 form.
 pub(crate) fn key_event_to_pty_bytes(key: &KeyEvent, cursor_keys: CursorKeys) -> Option<Vec<u8>> {
     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
         return None;
@@ -53,8 +32,6 @@ pub(crate) fn key_event_to_pty_bytes(key: &KeyEvent, cursor_keys: CursorKeys) ->
     encode_key(key.code, key.modifiers, cursor_keys)
 }
 
-/// The xterm-style modifier parameter for CSI sequences:
-/// 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0).
 fn csi_modifier_param(mods: KeyModifiers) -> u8 {
     let mut m = 1u8;
     if mods.contains(KeyModifiers::SHIFT) {
@@ -95,9 +72,7 @@ fn csi_tilde(number: u8, mods: KeyModifiers) -> Vec<u8> {
     }
 }
 
-/// The control byte for Ctrl+char, when one exists: letters map to
-/// 0x01..0x1a, plus the classic symbol forms (Ctrl+Space is NUL, Ctrl+\ is
-/// FS, and so on).
+/// The control byte for Ctrl+char, when the classic encoding has one.
 fn ctrl_byte(c: char) -> Option<u8> {
     let lower = c.to_ascii_lowercase();
     if lower.is_ascii_lowercase() {
@@ -126,29 +101,23 @@ pub(crate) fn encode_key(
 
     match code {
         KeyCode::Char(c) if has_ctrl && has_alt => {
-            // Ctrl+Alt+letter: ESC prefix, then the control byte.
             ctrl_byte(c).map(|b| vec![0x1b, b])
         }
         KeyCode::Char(c) if has_ctrl => {
-            // Ctrl+letter (and Ctrl+Space, Ctrl+\, ...). Shift changes
-            // nothing here: the control byte has no case.
+            // Shift changes nothing here: the control byte has no case.
             ctrl_byte(c).map(|b| vec![b])
         }
         KeyCode::Char(c) if has_alt => {
-            // Alt+char: ESC then the char's UTF-8. This relies on crossterm's
-            // classic decoding, which has already folded Shift into the char
-            // (it delivers capitals as capitals); a decoded key with Shift and
-            // a lower-case letter is upper-cased first by
-            // `encode_for_classic_child`.
+            // Alt+char: ESC then the char's UTF-8; crossterm has already
+            // folded Shift into `c`.
             let mut buf = vec![0x1b];
             let mut char_buf = [0u8; 4];
             buf.extend_from_slice(c.encode_utf8(&mut char_buf).as_bytes());
             Some(buf)
         }
         KeyCode::Char(c) => {
-            // Plain or Shift+char: the char's own UTF-8. crossterm delivers
-            // capitals as Char('P') with SHIFT set, so Shift must not make
-            // the char unencodable or capitals become untypeable.
+            // Plain or Shift+char: the char's own UTF-8. Crossterm delivers
+            // capitals with SHIFT set, so Shift must not make them unencodable.
             let mut buf = [0u8; 4];
             Some(c.encode_utf8(&mut buf).as_bytes().to_vec())
         }
@@ -158,24 +127,21 @@ pub(crate) fn encode_key(
             Some(vec![0x1b, 0x0d])
         }
         KeyCode::Enter => {
-            // CR: a classic terminal sends it for Enter with any modifier but
-            // Alt. Shift-Enter becomes a line feed in `encode_for_child`, not
-            // here, because this table also builds the fullscreen byte
-            // patterns, where a `0x0a` pattern would fire on Ctrl-j.
+            // CR: Shift-Enter becomes a line feed in `encode_for_child`, not
+            // here; this table also builds the fullscreen byte patterns, where
+            // a `0x0a` pattern would fire on Ctrl-j.
             Some(vec![0x0d])
         }
         KeyCode::Tab if !mods.contains(KeyModifiers::SHIFT) => Some(vec![0x09]),
-        // crossterm reports Shift-Tab as BackTab on a classic host and, for a
-        // Kitty `CSI 9;2u`, as BackTab with Shift; terminput-crossterm does the
-        // same. Tab with Shift is kept only as a defensive second spelling.
+        // crossterm and terminput report Shift-Tab as BackTab; Tab with Shift is
+        // kept only as a defensive second spelling.
         KeyCode::Tab | KeyCode::BackTab => Some(vec![0x1b, b'[', b'Z']),
         KeyCode::Backspace if has_ctrl && has_alt => Some(vec![0x1b, 0x08]),
         KeyCode::Backspace if has_ctrl => Some(vec![0x08]),
         KeyCode::Backspace if has_alt => Some(vec![0x1b, 0x7f]),
         KeyCode::Backspace => Some(vec![0x7f]),
-        // DECCKM applies to the cursor keys (arrows, Home, End) and only to
-        // their UNMODIFIED forms: xterm keeps the CSI 1;m encoding for a
-        // modified cursor key even in application mode, and so do we.
+        // DECCKM covers cursor keys and only their unmodified forms: xterm
+        // keeps the CSI `1;m` form for a modified cursor key in application mode.
         KeyCode::Up => Some(cursor_key(b'A', mods, cursor_keys)),
         KeyCode::Down => Some(cursor_key(b'B', mods, cursor_keys)),
         KeyCode::Right => Some(cursor_key(b'C', mods, cursor_keys)),
@@ -205,8 +171,7 @@ pub(crate) fn encode_key(
     }
 }
 
-/// Ctrl-`[` held with Ctrl alone is Esc: classic terminals send it as Esc, and
-/// people press it as Escape everywhere.
+/// Ctrl-`[` held with Ctrl alone is Esc, as a classic terminal sends it.
 pub(crate) fn fold_ctrl_bracket(key: KeyEvent) -> KeyEvent {
     if key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL {
         KeyEvent {
@@ -219,11 +184,8 @@ pub(crate) fn fold_ctrl_bracket(key: KeyEvent) -> KeyEvent {
     }
 }
 
-/// The key dux acts on for `key` as it arrived, or `None` for a release, on
-/// which no dux action fires (crokey drops the kind, so it would fire the
-/// action a second time). A repeat counts as a press, as a classic terminal
-/// sends it, and with extended keys on Ctrl-`[` is Esc. The input debugger's
-/// bindings column asks this too, so it shows what fires.
+/// The key dux acts on for `key`: a repeat counts as a press, extended keys
+/// turn Ctrl-`[` into Esc, and a release is `None`.
 pub(crate) fn acted_on_key(
     key: KeyEvent,
     extended_keys: crate::keybindings::ExtendedKeys,
@@ -248,12 +210,9 @@ const NON_CLASSIC_MODIFIERS: KeyModifiers = KeyModifiers::SUPER
     .union(KeyModifiers::HYPER)
     .union(KeyModifiers::META);
 
-/// Encode `key` for a child. Every child receives classic keys, the bytes a
-/// classic xterm sends, except Shift-Enter: Shift alone with Enter is a line
-/// feed (`0x0a`, the Ctrl-j byte), the soft newline the web sends. A repeat
-/// counts as a press, as a classic terminal sends it. `None` for a release,
-/// which a classic terminal never sends, and for a chord the classic encoding
-/// cannot express.
+/// Encode `key` for a child: the classic xterm bytes, except Shift-Enter,
+/// which is the `0x0a` soft newline. A repeat counts as a press; a release or
+/// an unrepresentable chord is `None`.
 pub(crate) fn encode_for_child(key: &KeyEvent, cursor_keys: CursorKeys) -> Option<Vec<u8>> {
     let key = fold_ctrl_bracket(*key);
     match key.kind {
@@ -269,9 +228,8 @@ pub(crate) fn encode_for_child(key: &KeyEvent, cursor_keys: CursorKeys) -> Optio
     }
 }
 
-/// A terminput key as crossterm's. terminput-crossterm's own conversion drops
-/// Hyper and Meta, which would turn a Hyper chord into a plain key, so they
-/// are carried across here.
+/// A terminput key as crossterm's: terminput-crossterm drops Hyper and Meta,
+/// which would turn a Hyper chord into a plain key, so they are carried across.
 pub(crate) fn from_terminput(key: terminput::KeyEvent) -> KeyEvent {
     let mut converted = terminput_crossterm::to_crossterm_key(key);
     for (terminput_bit, crossterm_bit) in [
@@ -285,11 +243,9 @@ pub(crate) fn from_terminput(key: terminput::KeyEvent) -> KeyEvent {
     converted
 }
 
-/// The bytes a classic xterm sends for `(code, mods)`. Covers the classic forms [`encode_key`] lacks because a
-/// classic host never sends them to dux: Ctrl with digits and with `@`, `[`,
-/// `/` and `?`, upper-case for a shifted letter, and modified F1 to F12.
-/// `None` for a key held with Super, Hyper or Meta: the classic encoding has
-/// no bytes for them, and a bare letter would type a character nobody typed.
+/// The bytes a classic xterm sends for `(code, mods)`, covering the classic
+/// forms [`encode_key`] lacks (Ctrl with digits and symbols, a shifted letter's
+/// capital, modified F1 to F12). `None` for Super, Hyper or Meta.
 pub(crate) fn encode_for_classic_child(
     code: KeyCode,
     mods: KeyModifiers,
@@ -610,7 +566,6 @@ mod tests {
 
     #[test]
     fn app_cursor_switches_unmodified_arrows_to_ss3() {
-        // DECCKM on: unmodified arrows take the SS3 application form.
         for (code, letter) in [
             (KeyCode::Up, b'A'),
             (KeyCode::Down, b'B'),

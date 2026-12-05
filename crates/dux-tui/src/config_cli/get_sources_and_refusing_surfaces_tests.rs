@@ -26,8 +26,8 @@ fn get(paths: &DuxPaths, key: &str) -> (String, String) {
 }
 
 /// `get server` on a file whose only server setting is the deprecated
-/// `bind`: dux serves on 10.0.0.1:4000, carried over from it, yet the table
-/// marks both values `# default` (the defaults are 127.0.0.1 and 3890).
+/// `bind`: dux serves on 10.0.0.1:4000, carried over from it, so the table
+/// must not mark either value `# default` (the defaults are 127.0.0.1 and 3890).
 #[test]
 fn get_of_a_table_never_marks_a_value_carried_from_a_deprecated_key_as_a_default() {
     crate::config::install_canonical_renderer();
@@ -45,8 +45,8 @@ fn get_of_a_table_never_marks_a_value_carried_from_a_deprecated_key_as_a_default
 }
 
 /// The same for the terminal UI's own key resolution: a legacy
-/// `exit_interactive` binding folded into `toggle_fullscreen` is printed as
-/// `toggle_fullscreen = ["ctrl-x"] # default`, while its default is ctrl-g.
+/// `exit_interactive` binding folded into `toggle_fullscreen` must not be
+/// printed as `# default`, since its own default is ctrl-g.
 #[test]
 fn get_keys_never_marks_a_binding_folded_from_a_legacy_action_as_a_default() {
     crate::config::install_canonical_renderer();
@@ -63,8 +63,8 @@ fn get_keys_never_marks_a_binding_folded_from_a_legacy_action_as_a_default() {
     );
 }
 
-/// With a file the terminal UI refuses, `get keys.show_terminal_keys` says
-/// both that the terminal UI uses the value and that it has no value in use.
+/// With a file the terminal UI refuses, `get keys.show_terminal_keys` must
+/// not say the terminal UI uses a value.
 #[test]
 fn get_of_a_key_setting_never_says_a_refusing_terminal_ui_uses_a_value() {
     crate::config::install_canonical_renderer();

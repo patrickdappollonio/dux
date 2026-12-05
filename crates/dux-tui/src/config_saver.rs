@@ -1,8 +1,5 @@
-//! TUI implementation of `dux_core::engine::ConfigSurface`. Owns the two
-//! front-end-specific config concerns the engine can't: reloading + validating
-//! config (the TUI validates `[keys]` via `RuntimeBindings` and runs the
-//! project-sync helpers) and rendering a fully-commented canonical config for
-//! recovery. The engine owns the config *write* path (the `ConfigWriteQueue`).
+//! TUI implementation of `dux_core::engine::ConfigSurface`: it reloads and
+//! validates the terminal UI's config and renders the canonical config.
 
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -14,23 +11,19 @@ use dux_core::worker::{ReloadedConfig, WorkerEvent};
 use crate::keybindings::RuntimeBindings;
 use crate::storage::SessionStore;
 
-/// The TUI's `ConfigSurface` implementation. Stateless because each operation
-/// derives the runtime bindings it needs from the `Config` passed in.
 pub(crate) struct TuiConfigSurface;
 
 impl ConfigSurface for TuiConfigSurface {
-    /// Its reload (`ensure_config`) refuses what stops the terminal UI. The
-    /// flip and the background server both run on this engine, so both judge
-    /// a file the terminal UI's way.
+    /// The flip and the background server both run on this engine, so both
+    /// judge a config file the terminal UI's way.
     fn start_surface(&self) -> dux_core::config::Surface {
         dux_core::config::Surface::TerminalUi
     }
 
     fn reload(&self, paths: DuxPaths, worker_tx: Sender<WorkerEvent>) {
         thread::spawn(move || {
-            // The guard guarantees a `ConfigReloadReady` is posted even if the
-            // load/validate/sync work below panics; otherwise the engine's
-            // reload barrier would never close and config saves would freeze.
+            // The guard posts `ConfigReloadReady` even if this closure panics;
+            // otherwise the reload barrier never closes and saves freeze.
             let guard = ReloadCompletionGuard::new(worker_tx);
             // A file deleted while dux runs is refused rather than recreated
             // from defaults, which would drop the running password.
@@ -53,11 +46,9 @@ impl ConfigSurface for TuiConfigSurface {
                                 &store,
                             )
                             .map_err(|err| format!("{err:#}"))?;
-                            // A list that cannot be read or saved leaves
-                            // building and saving it to the apply, as before
-                            // the worker built one: the sync above may already
-                            // have written, so the reload still stands, with
-                            // the config as the sync left it.
+                            // A list that cannot be read or saved is left to
+                            // the apply; the sync may already have written, so
+                            // the reload still stands.
                             let projects = dux_core::project_browser::reload_project_list(
                                 &store, &config,
                             )
@@ -99,10 +90,8 @@ impl ConfigSurface for TuiConfigSurface {
 mod tests {
     use super::*;
 
-    /// An editor that has emptied config.toml mid-save: the terminal UI's
-    /// reload is refused (the defaults it would read have no password), the
-    /// file is left as it is, and a start with the same empty file still
-    /// reads as the defaults.
+    /// An editor that has emptied config.toml mid-save: the defaults it would
+    /// read have no password, so the reload is refused and the file is left.
     #[test]
     fn a_reload_of_an_emptied_config_is_refused_but_a_start_is_not() {
         let dir = tempfile::tempdir().unwrap();
@@ -202,8 +191,7 @@ mod tests {
     }
 
     /// config.toml is a symlink whose target vanished while dux runs: the
-    /// terminal UI's reload is refused like a deleted file, the running
-    /// config (password included) stays, and nothing is written over the
+    /// reload is refused like a deleted file, and nothing is written over the
     /// symlink.
     #[test]
     fn a_reload_through_a_dangling_symlink_is_refused_and_keeps_the_symlink() {
