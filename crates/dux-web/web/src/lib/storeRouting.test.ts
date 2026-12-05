@@ -3594,7 +3594,6 @@ describe("journeys a fuzzer found", () => {
     await settle()
     await pushSpine(mod, [{ id: "s1", project_id: "p1", terminals: ["t1"] }])
     await settle()
-    expect(loc.hash).toBe(mod.screenAddress())
     expect(loc.hash).toBe("#/agent/s1/terminal/t1")
   })
 

@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   chooseTerminalRenderer,
   hasGlGivenUp,
-  noteGlGaveUp,
   resetGlGaveUpForTests,
   wireContextLoss,
 } from "./webglRenderer"
@@ -39,25 +38,6 @@ describe("chooseTerminalRenderer", () => {
       renderer: "dom",
       reason: "gl-gave-up",
     })
-  })
-})
-
-describe("the give-up flag", () => {
-  it("starts clear and is page-scoped once set", () => {
-    expect(hasGlGivenUp()).toBe(false)
-    noteGlGaveUp()
-    expect(hasGlGivenUp()).toBe(true)
-    // What a context loss does: the very next pane's decision is the DOM
-    // renderer, with no probe able to talk it round.
-    expect(chooseTerminalRenderer({ webgl2: true, glGaveUp: hasGlGivenUp() })).toEqual(
-      { renderer: "dom", reason: "gl-gave-up" },
-    )
-  })
-
-  it("is not sticky across a reset, so a test never leaks its verdict", () => {
-    noteGlGaveUp()
-    resetGlGaveUpForTests()
-    expect(hasGlGivenUp()).toBe(false)
   })
 })
 

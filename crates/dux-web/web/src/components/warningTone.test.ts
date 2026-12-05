@@ -31,9 +31,6 @@ function walk(dir: string): string[] {
 const PALETTE_AMBER = /\b[a-z-]+-(?:amber|yellow)-\d{2,3}\b/g
 const PALETTE_STATE = /\b[a-z-]+-(?:green|red|emerald|rose|purple|violet|fuchsia)-\d{2,3}\b/g
 
-// File and exact class, with why it cannot be a token.
-const ALLOWED: Record<string, { classes: string[]; why: string }> = {}
-
 // The state tokens, each with the class that paints it in each file that must
 // use it.
 const STATE_TOKENS: { token: string; uses: Record<string, string> }[] = [
@@ -118,9 +115,8 @@ describe("warning tone", () => {
       const name = relative(srcDir, path)
       if (!/\.tsx?$/.test(name) || name.includes(".test.")) continue
       const source = readFileSync(path, "utf-8")
-      const allowed = ALLOWED[name]?.classes ?? []
       for (const match of source.matchAll(PALETTE_AMBER)) {
-        if (!allowed.includes(match[0])) offenders.push(`${name}: ${match[0]}`)
+        offenders.push(`${name}: ${match[0]}`)
       }
     }
     expect(offenders).toEqual([])

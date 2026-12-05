@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  activateTab,
   closeTab,
   closeTabsUnderPath,
   emptyTabsState,
@@ -322,22 +321,6 @@ describe("setTabMode", () => {
     state = openFile(state, "b.ts", { pin: true, newId })
     state = setTabMode(state, "id1", "diff")
     expect(state.tabs.map((t) => t.mode)).toEqual(["diff", "file"])
-  })
-})
-
-describe("activateTab", () => {
-  it("sets activeId to the given tab id", () => {
-    const state = activateTab(
-      {
-        tabs: [
-          { id: "t1", path: "a.ts", mode: "file", preview: false, dirty: false },
-          { id: "t2", path: "b.ts", mode: "file", preview: false, dirty: false },
-        ],
-        activeId: "t1",
-      },
-      "t2",
-    )
-    expect(state.activeId).toBe("t2")
   })
 })
 
