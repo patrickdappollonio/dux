@@ -375,6 +375,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("delete_project_terminal", Decision::Gated),
     ("delete_standalone_terminal", Decision::Gated),
     ("reorder_terminals", Decision::Gated),
+    ("apply_sidebar_order", Decision::Gated),
     ("add_terminal_row_tab", Decision::Gated),
     ("reorder_terminal_row_tabs", Decision::Gated),
     ("delete_terminal_row", Decision::Gated),
@@ -690,6 +691,32 @@ fn post(handler: &'static str, path: String, body: serde_json::Value) -> Ask {
     ask(handler, Method::POST, path, body)
 }
 
+/// A whole sidebar order that swaps the agent's own terminals, so the row
+/// guard judges it for that agent.
+fn sidebar_order_request(terminals: &Terminals) -> Ask {
+    let Terminals {
+        docked,
+        docked_too,
+        of_project,
+        standalone,
+        ..
+    } = terminals;
+    let order = json!([docked_too, docked, of_project, standalone]);
+    post(
+        "apply_sidebar_order",
+        "/api/v1/sidebar/order".into(),
+        json!({
+            "expected_session_ids": ["s1"],
+            "expected_terminal_ids": order,
+            "expected_sort": "manual",
+            "session_ids": ["s1"],
+            "terminal_ids": order,
+            "placements": [],
+            "sort": "manual",
+        }),
+    )
+}
+
 fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
     let Terminals {
         docked,
@@ -746,6 +773,7 @@ fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
             "/api/v1/terminals/reorder".into(),
             order,
         ),
+        sidebar_order_request(terminals),
         ask(
             "patch_session",
             Method::PATCH,
@@ -1016,6 +1044,26 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
             assert_refused(&format!("{handler} ({method} {path}) from {who}"), &answer);
         }
     }
+
+    // Going ahead over everybody gets a sidebar order past the driver, as for
+    // every other gated change.
+    let sidebar = requests
+        .iter()
+        .find(|request| request.handler == "apply_sidebar_order")
+        .expect("the sidebar order is one of the gated requests");
+    let forced = send(
+        addr,
+        &Method::POST,
+        &format!("{}?force_connected=true", sidebar.path),
+        sidebar.body.as_ref(),
+        As::Nobody,
+    )
+    .await;
+    assert_ne!(
+        forced.0, 423,
+        "force_connected must go ahead over the driver: {}",
+        forced.1
+    );
 
     let agent = AGENT;
     let root = tmp.path();

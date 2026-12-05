@@ -20,8 +20,8 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
-    await_new_project, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, id_within_bound, idempotency_key, operation_accepted,
+    await_new_project, changed_or_refusal, create_failed, delete_operation_response,
+    delete_wire_response, dispatch_guarded, id_within_bound, idempotency_key, operation_accepted,
     require_configured_provider, scope_from_headers,
 };
 use crate::server::AppState;
@@ -579,25 +579,35 @@ fn the_settings(settings: &[&str]) -> Option<String> {
 #[derive(Deserialize)]
 struct ReorderBody {
     project_ids: Vec<String>,
+    /// The order the caller read; when present, a changed list answers 409.
+    #[serde(default)]
+    expected_project_ids: Option<Vec<String>>,
 }
 
 async fn reorder_projects(
     State(state): State<AppState>,
+    Query(operation): Query<OperationQuery>,
     headers: HeaderMap,
     Json(body): Json<ReorderBody>,
 ) -> Response {
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::ReorderProjects {
-                project_ids: body.project_ids,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
+    let command = WireCommand::ReorderProjects {
+        project_ids: body.project_ids,
+        expected_project_ids: body.expected_project_ids,
+    };
+    let scope = scope_from_headers(&headers, &state.connections);
+    if operation.asked() {
+        return match state
+            .engine
+            .apply_wire_operation(command, scope, OperationKind::ProjectMove)
+            .await
+        {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(e) => changed_or_refusal(e),
+        };
+    }
+    match state.engine.apply_wire_scoped(command, scope).await {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => changed_or_refusal(e),
     }
 }
 

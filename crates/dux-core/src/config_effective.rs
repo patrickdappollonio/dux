@@ -168,7 +168,7 @@ pub fn effective_pane_height_pct(configured: u16) -> u16 {
 }
 
 /// Every `[ui] agent_sort` value, with the order it names.
-pub(crate) const AGENT_SORTS: [(&str, FlatSortMode); 6] = [
+pub const AGENT_SORTS: [(&str, FlatSortMode); 6] = [
     ("active", FlatSortMode::Active),
     ("updated", FlatSortMode::Updated),
     ("created", FlatSortMode::Created),

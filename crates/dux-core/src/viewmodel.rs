@@ -1361,7 +1361,7 @@ impl Engine {
     /// EVERY companion terminal as one flat, owner-bearing list, ordered by the
     /// manual `sort_order`: the single terminal projection, with no per-owner
     /// variant to forget to extend.
-    fn terminal_views(&self) -> Vec<TerminalView> {
+    pub(crate) fn terminal_views(&self) -> Vec<TerminalView> {
         let mut terminals: Vec<TerminalView> = self
             .companion_terminals
             .iter()

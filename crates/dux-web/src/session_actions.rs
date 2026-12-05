@@ -38,10 +38,11 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
-    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
-    delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
-    require_configured_provider, scope_from_headers, unknown_session,
+    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op,
+    changed_or_refusal, create_failed, delete_operation_response, delete_wire_response,
+    dispatch_guarded, dispatch_guarded_unrecorded, id_within_bound, idempotency_key,
+    operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
+    unknown_session,
 };
 use crate::server::AppState;
 
@@ -59,6 +60,7 @@ pub fn routes() -> Router<AppState> {
             post(check_pull_request_clone_destination),
         )
         .route("/api/v1/sessions/reorder-global", post(reorder_agents))
+        .route("/api/v1/sidebar/order", post(apply_sidebar_order))
         .route(
             "/api/v1/sessions/{id}",
             patch(patch_session).delete(delete_session),
@@ -1683,6 +1685,33 @@ async fn reorder_agents(
     }
 }
 
+/// `POST /api/v1/sidebar/order`. Place a row in the sidebar in one step: the
+/// agent order, the terminal order, the project and standalone rows' places and
+/// the sort, all refused whole when any list is no longer the one sent.
+async fn apply_sidebar_order(
+    State(state): State<AppState>,
+    Query(operation): Query<OperationQuery>,
+    headers: HeaderMap,
+    Json(order): Json<dux_core::wire::SidebarOrder>,
+) -> Response {
+    let command = WireCommand::ApplySidebarOrder { order };
+    let scope = scope_from_headers(&headers, &state.connections);
+    if operation.asked() {
+        return match state
+            .engine
+            .apply_wire_operation(command, scope, OperationKind::SidebarMove)
+            .await
+        {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(e) => changed_or_refusal(e),
+        };
+    }
+    match state.engine.apply_wire_scoped(command, scope).await {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => changed_or_refusal(e),
+    }
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn engine_unavailable() -> Response {
@@ -1734,6 +1763,40 @@ mod tests {
             answered.ends_with("Another device drives it."),
             "{answered}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let order = |expected_sort: &str| {
+            serde_json::json!({
+                "expected_session_ids": [],
+                "expected_terminal_ids": [],
+                "expected_sort": expected_sort,
+                "session_ids": [],
+                "terminal_ids": [],
+                "placements": [],
+                "sort": "manual",
+            })
+        };
+        let post = |body: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(post(order("active"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+        let resp = app.oneshot(post(order("active"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
     }
 
     #[tokio::test]

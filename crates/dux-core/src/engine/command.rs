@@ -2100,6 +2100,115 @@ impl Engine {
         reorder_in_place(&mut self.projects, |p| new_pos.get(p.id.as_str()).copied());
         Ok(())
     }
+
+    /// [`Self::reorder_projects`], refused as [`crate::wire::StaleOrder`] when
+    /// the list is no longer the one the caller read.
+    pub(crate) fn reorder_projects_expecting(
+        &mut self,
+        expected: &[String],
+        project_ids: &[String],
+    ) -> anyhow::Result<()> {
+        let current: Vec<String> = self.projects.iter().map(|p| p.id.clone()).collect();
+        if current != expected {
+            anyhow::bail!(crate::wire::StaleOrder);
+        }
+        self.reorder_projects(project_ids)
+    }
+
+    /// [`Self::reorder_agent_tabs`], refused as [`crate::wire::StaleOrder`]
+    /// when the strip is no longer the one the caller read.
+    pub(crate) fn reorder_agent_tabs_expecting(
+        &mut self,
+        session_id: &str,
+        expected: &[String],
+        tab_ids: &[String],
+    ) -> anyhow::Result<()> {
+        if !self.sessions.iter().any(|s| s.id == session_id) {
+            anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
+        }
+        let current: Vec<String> = self
+            .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
+            .into_iter()
+            .map(TabId::into_string)
+            .collect();
+        if current != expected {
+            anyhow::bail!(crate::wire::StaleOrder);
+        }
+        self.reorder_agent_tabs(session_id, tab_ids)
+    }
+
+    /// [`Command::ApplySidebarOrder`]'s one step: check that every list is still
+    /// the one the command read, validate the whole new order, and only then
+    /// apply it.
+    pub(crate) fn apply_sidebar_order(
+        &mut self,
+        order: crate::wire::SidebarOrder,
+    ) -> anyhow::Result<()> {
+        use crate::model::TerminalOwnerRef;
+        use crate::wire::StaleOrder;
+
+        let current_sessions: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        if current_sessions != order.expected_session_ids {
+            anyhow::bail!(StaleOrder);
+        }
+        let current_terminals: Vec<String> = self
+            .terminal_views()
+            .into_iter()
+            .map(|terminal| terminal.id)
+            .collect();
+        if current_terminals != order.expected_terminal_ids {
+            anyhow::bail!(StaleOrder);
+        }
+        let current_sort = crate::config_effective::agent_sort_name(
+            crate::config_effective::effective_agent_sort(&self.config.ui.agent_sort),
+        )
+        .to_string();
+        if current_sort != order.expected_sort {
+            anyhow::bail!(StaleOrder);
+        }
+        if crate::config_effective::parse_agent_sort(&order.sort).is_none() {
+            let known: Vec<&str> = crate::config_effective::AGENT_SORTS
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            anyhow::bail!(
+                "There is no sidebar sort \"{}\". Choose one of: {}.",
+                order.sort,
+                known.join(", ")
+            );
+        }
+        validate_reorder(&current_sessions, &order.session_ids, "agent")
+            .map_err(|_| anyhow::Error::from(StaleOrder))?;
+        validate_reorder(&current_terminals, &order.terminal_ids, "terminal")
+            .map_err(|_| anyhow::Error::from(StaleOrder))?;
+
+        let session_ids: std::collections::HashSet<&str> =
+            current_sessions.iter().map(String::as_str).collect();
+        for placement in &order.placements {
+            let Some(terminal) = self.companion_terminals.get(&placement.terminal_id) else {
+                anyhow::bail!(StaleOrder);
+            };
+            if matches!(terminal.owner.as_ref(), TerminalOwnerRef::Session(_)) {
+                anyhow::bail!(StaleOrder);
+            }
+            if let Some(anchor) = &placement.after_agent
+                && !session_ids.contains(anchor.as_str())
+            {
+                anyhow::bail!(StaleOrder);
+            }
+        }
+
+        self.reorder_agents(&order.session_ids)?;
+        self.reorder_terminals(&order.terminal_ids)?;
+        for placement in order.placements {
+            self.place_terminal_in_list(&placement.terminal_id, placement.after_agent);
+        }
+        if current_sort != order.sort {
+            self.config.ui.agent_sort = order.sort;
+            self.config_writer.save_lazy(self.config.clone());
+        }
+        Ok(())
+    }
 }
 
 fn project_added_reaction(
@@ -3313,6 +3422,134 @@ mod tests {
             .map(|_| ())
             .expect_err("duplicate id must error");
         assert!(err.to_string().contains("duplicate"), "err: {err}");
+    }
+
+    #[test]
+    fn a_sidebar_order_applies_every_list_and_the_sort_together() {
+        use crate::model::{TerminalOwner, TerminalOwnerRef};
+        use crate::wire::{SidebarOrder, SidebarPlacement};
+
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            let session = sample_session(id, "p1", id);
+            engine.session_store.upsert_session(&session).unwrap();
+            engine.sessions.push(session);
+        }
+        insert_terminal(&mut engine, "t1", 0);
+        engine
+            .companion_terminals
+            .get_mut("t1")
+            .expect("inserted")
+            .owner = TerminalOwner::Project("p1".to_string());
+        engine
+            .terminal_rows
+            .open(TerminalOwner::Project("p1".to_string()), "t1", 0, None);
+
+        engine
+            .apply_sidebar_order(SidebarOrder {
+                expected_session_ids: vec!["a".into(), "b".into()],
+                expected_terminal_ids: vec!["t1".into()],
+                expected_sort: "active".into(),
+                session_ids: vec!["b".into(), "a".into()],
+                terminal_ids: vec!["t1".into()],
+                placements: vec![SidebarPlacement {
+                    terminal_id: "t1".into(),
+                    after_agent: Some("b".into()),
+                }],
+                sort: "manual".into(),
+            })
+            .expect("apply the whole order");
+
+        let order: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, vec!["b", "a"]);
+        assert_eq!(engine.config.ui.agent_sort, "manual");
+        assert_eq!(engine.terminal_list_after("t1"), Some("b"));
+        assert_eq!(
+            engine
+                .companion_terminals
+                .get("t1")
+                .map(|terminal| terminal.owner.as_ref()),
+            Some(TerminalOwnerRef::Project("p1"))
+        );
+    }
+
+    #[test]
+    fn a_stale_sidebar_order_changes_nothing() {
+        use crate::wire::SidebarOrder;
+
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            engine.sessions.push(sample_session(id, "p1", id));
+        }
+        insert_terminal(&mut engine, "t1", 0);
+        let before_sort = engine.config.ui.agent_sort.clone();
+
+        let err = engine
+            .apply_sidebar_order(SidebarOrder {
+                expected_session_ids: vec!["b".into(), "a".into()],
+                expected_terminal_ids: vec!["t1".into()],
+                expected_sort: "active".into(),
+                session_ids: vec!["b".into(), "a".into()],
+                terminal_ids: vec!["t1".into()],
+                placements: Vec::new(),
+                sort: "manual".into(),
+            })
+            .expect_err("a stale order is refused");
+        assert!(
+            err.downcast_ref::<crate::wire::StaleOrder>().is_some(),
+            "{err}"
+        );
+
+        let order: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, vec!["a", "b"]);
+        assert_eq!(engine.config.ui.agent_sort, before_sort);
+        assert_eq!(engine.companion_terminals["t1"].sort_order, 0);
+    }
+
+    #[test]
+    fn a_stale_project_order_is_refused_as_stale() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo/one"));
+        engine.projects.push(sample_project("p2", "/repo/two"));
+        let before: Vec<String> = engine.projects.iter().map(|p| p.id.clone()).collect();
+
+        let err = engine
+            .reorder_projects_expecting(
+                &["p2".to_string(), "p1".to_string()],
+                &["p2".to_string(), "p1".to_string()],
+            )
+            .expect_err("the projects did not change");
+        assert!(
+            err.downcast_ref::<crate::wire::StaleOrder>().is_some(),
+            "{err}"
+        );
+        let after: Vec<String> = engine.projects.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_stale_tab_order_is_refused_as_stale() {
+        let (mut engine, _tmp) = test_engine();
+        let session = sample_session("s1", "p1", "feat");
+        engine.sessions.push(session);
+
+        let err = engine
+            .reorder_agent_tabs_expecting(
+                "s1",
+                &["a-tab-that-is-gone".to_string()],
+                &["s1-slot".to_string()],
+            )
+            .expect_err("the strip did not change");
+        assert!(
+            err.downcast_ref::<crate::wire::StaleOrder>().is_some(),
+            "{err}"
+        );
+        let tabs: Vec<String> = engine
+            .ordered_tab_ids_for_session(SessionIdRef::new("s1"))
+            .into_iter()
+            .map(TabId::into_string)
+            .collect();
+        assert_eq!(tabs, vec!["s1-slot"]);
     }
 
     #[test]

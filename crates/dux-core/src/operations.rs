@@ -90,6 +90,15 @@ pub enum OperationKind {
     /// order.
     #[serde(rename = "pr.move")]
     PrMove,
+    /// Placing a row in the sidebar, and switching its sort when a move does.
+    #[serde(rename = "sidebar.move")]
+    SidebarMove,
+    /// Placing a project among projects.
+    #[serde(rename = "project.move")]
+    ProjectMove,
+    /// Placing a tab among an agent's tabs.
+    #[serde(rename = "tab.move")]
+    TabMove,
 }
 
 impl OperationKind {
@@ -121,6 +130,9 @@ impl OperationKind {
             Self::PrShow => "showing a pull request again",
             Self::PrSort => "sorting pull requests",
             Self::PrMove => "moving a pull request",
+            Self::SidebarMove => "moving a row in the sidebar",
+            Self::ProjectMove => "moving a project",
+            Self::TabMove => "moving a tab",
         }
     }
 }

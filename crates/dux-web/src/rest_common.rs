@@ -240,6 +240,20 @@ pub(crate) fn refusal(error: String, otherwise: StatusCode) -> Response {
     (status, error).into_response()
 }
 
+/// The answer to a move refused because its list changed: `409
+/// {"error":"changed"}`, which the command line reads as a stale order and
+/// tells the person to run again.
+pub(crate) fn changed_or_refusal(error: String) -> Response {
+    if dux_core::wire::is_stale_order(&error) {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({ "error": "changed", "message": error })),
+        )
+            .into_response();
+    }
+    refusal(error, StatusCode::BAD_REQUEST)
+}
+
 /// Map a delete command's accepted, soft-refused, and hard-error outcomes.
 pub(crate) fn delete_wire_response(result: Result<WireCommandOutcome, String>) -> Response {
     match result {
