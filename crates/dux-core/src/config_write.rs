@@ -3256,13 +3256,6 @@ fn insert_at_path(doc: &mut DocumentMut, path: &[PathSeg], key: &Key, item: Item
     true
 }
 
-/// Escape triple-quotes in a TOML multiline basic string: `"""` inside one can be
-/// included by escaping at least one quote. Public because the TUI's canonical
-/// renderer reuses it for the same multiline fields.
-pub fn escape_toml_multiline(value: &str) -> String {
-    value.replace("\"\"\"", "\"\"\\\"")
-}
-
 #[cfg(test)]
 #[expect(
     deprecated,

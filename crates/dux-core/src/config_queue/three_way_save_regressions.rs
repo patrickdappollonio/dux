@@ -1855,7 +1855,7 @@ fn macros_providers_and_keys_keep_hand_additions_and_comments_over_many_saves() 
         }
         queue.save_eager(memory.clone()).unwrap();
         let written = read(&path);
-        let config = crate::config::config_from_text_as_written(&written)
+        crate::config::config_from_text_as_written(&written)
             .unwrap_or_else(|error| panic!("{round}: {}\n{written}", error.reason()));
         for (needle, what) in [
             ("text = \"h\"", "the hand macro"),
@@ -1873,7 +1873,6 @@ fn macros_providers_and_keys_keep_hand_additions_and_comments_over_many_saves() 
         }
         // Within each form (inline entries, `[macros.<name>]` sections),
         // the file reads back in memory's order, the hand macro aside.
-        let _ = &config;
         assert_order_within_each_form(&memory, &written, &["hand"]);
         if round == 9 {
             drop(queue);
