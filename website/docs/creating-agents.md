@@ -84,8 +84,8 @@ generated name filled in:
 
 ### Renaming an agent
 
-Rename an agent from its `⋯` menu in the browser, or with `rename-agent` in the terminal
-UI. Both open the same dialog and follow the same rules.
+Rename an agent from its `⋯` menu in the browser, with `rename-agent` in the terminal UI,
+or with `dux agents rename <agent> <name>` from a shell. All three follow the same rules.
 
 - **The name is what the agent shows.** The field holds the custom name you gave it, empty
   when there is none, with the name it falls back to shown faintly behind it. It follows
@@ -1176,8 +1176,9 @@ Toggle every level without editing the file. In the terminal UI,
 `toggle-project-auto-reopen-agents` flips the selected project's setting and
 `toggle-agent-auto-reopen` flips a single agent's. In the browser, the global switch is a
 **Preferences…** row, the project one is in **Project settings…**, and an agent's own is
-**Enable/Disable agent auto-reopen** on its `⋯` menu. Changes take effect the next time
-dux starts.
+**Enable/Disable agent auto-reopen** on its `⋯` menu. From a shell, `dux projects set
+<project> --auto-reopen` or `--no-auto-reopen` and `dux agents set <agent> --auto-reopen`
+or `--no-auto-reopen` do the same. Changes take effect the next time dux starts.
 
 If an agent's provider command is not found at reopen time, the worktree is left intact
 and the error is reported. The agent still appears in the list, and you can reconnect it
