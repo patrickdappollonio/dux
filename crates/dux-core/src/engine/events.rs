@@ -6955,12 +6955,10 @@ mod tests {
 
     #[test]
     fn re_adopting_an_orphaned_worktree_launders_a_dux_made_branch_into_a_kept_one() {
-        // ACCEPTED behavior, pinned so nobody "fixes" it by accident. Deleting
-        // without the checkbox keeps the worktree and destroys the session row,
-        // and the provenance dies with it. Re-adopting that orphan yields
-        // Adopted, so a branch dux originally minted now survives deletion.
-        // Unknowable is treated as not-ours: losing a cleanup is recoverable,
-        // losing a branch is not. The worktree manager is the manual way out.
+        // Accepted, and pinned here: deleting without the checkbox keeps the
+        // worktree and destroys the session row, so re-adopting the orphan
+        // yields Adopted and a branch dux minted survives. Unknowable counts as
+        // not-ours: losing a cleanup is recoverable, losing a branch is not.
         let (mut engine, tmp) = test_engine();
         let repo = repo_with_branches(tmp.path(), &["dux-made"]);
         let worktree = attach_worktree(&repo, "dux-made");
@@ -7032,11 +7030,9 @@ mod tests {
 
     #[test]
     fn clearing_a_tab_retires_the_form_it_launched_with() {
-        // The sticky launched form is what lets a live tab keep its quoting after
-        // its provider is renamed out of config. It must RETIRE with the process:
-        // an entry that outlived its tab would keep publishing a provider name the
-        // workspace no longer runs, and a later tab launching under that same name
-        // would inherit a form nobody configured.
+        // The launched form lets a live tab keep its quoting after its provider
+        // is renamed out of config, and it retires with the process: a survivor
+        // would publish a provider name the workspace no longer runs.
         let (mut engine, _tmp) = test_engine();
         engine.launched_drop_paste.insert(
             TabId::new("s1"),
@@ -7110,11 +7106,9 @@ mod tests {
         assert!(engine.agent_tabs.contains_key(TabIdRef::new("v-tab")));
     }
 
-    /// Two spellings of one directory are one directory. Under a raw string
-    /// compare a symlinked path lets a second agent launch a provider in a
-    /// worktree another agent is already running in, which is the
-    /// shared-conversation hazard every other same-directory check in dux
-    /// compares canonically to avoid.
+    /// Two spellings of one directory are one directory: a raw string compare
+    /// would let a symlinked path start a second agent in another agent's
+    /// worktree, the shared-conversation hazard dux avoids by comparing canonically.
     #[test]
     fn detach_conflicting_sees_through_a_symlinked_spelling_of_the_worktree() {
         use crate::pty::PtyClient;
@@ -7397,7 +7391,6 @@ mod tests {
             ),
         });
 
-        // In-flight entry is cleared regardless of result.
         assert_eq!(engine.project_folder_action(&repo_path), None);
 
         // Project's current branch is updated; status is NotLeading because
@@ -7537,7 +7530,6 @@ mod tests {
         assert_eq!(s.branch_name().expect("managed test session"), "new");
         assert!(s.updated_at >= before_updated_at);
 
-        // Verify the upsert hit the session store.
         let loaded = engine.session_store.load_sessions().expect("load");
         let stored = loaded.iter().find(|s| s.id == "s1").expect("stored s1");
         assert_eq!(stored.branch_name(), Some("new"));
@@ -7612,7 +7604,6 @@ mod tests {
         )]));
 
         assert!(matches!(reaction, EventReaction::Nothing));
-        // Session store should not contain "s1" since no upsert happened.
         let loaded = engine.session_store.load_sessions().expect("load");
         assert!(loaded.iter().all(|s| s.id != "s1"));
     }
@@ -7674,7 +7665,6 @@ mod tests {
              (original was server-mode). If unexpected, check for git activity in the worktree outside dux"
         );
         assert!(msg.contains("sess-1"));
-        // The actionable clause must be present so a reader knows what to check.
         assert!(msg.contains("check for git activity in the worktree outside dux"));
     }
 
@@ -7707,7 +7697,6 @@ mod tests {
             "server-mode",
             "the mid-rename session's branch must not be mutated by branch-sync"
         );
-        // The session store was never upserted for s1 (no drift persisted).
         let loaded = engine.session_store.load_sessions().expect("load");
         assert!(loaded.iter().all(|s| s.id != "s1"));
     }
@@ -7802,12 +7791,9 @@ mod tests {
     /// A deferred worktree removal that finds another agent living in the
     /// directory keeps it, and says who is there.
     ///
-    /// The removal is planned when the delete begins and runs only once the
-    /// dying agent's PTYs reap. A standalone agent created in that window
-    /// occupies the directory, and `closing_sessions` does not see it: that
-    /// blocks new TABS on the dying agent, not a new agent pointed at the same
-    /// place. Without the re-check this ran `git worktree remove --force` on a
-    /// directory a live provider was working in.
+    /// The removal runs once the dying agent's PTYs reap, and a standalone
+    /// agent created in that window occupies the directory unseen by the
+    /// closing-session guard, which only blocks new tabs on the dying agent.
     #[test]
     fn a_deferred_removal_keeps_a_directory_another_agent_moved_into() {
         let (mut engine, tmp) = test_engine();
@@ -7895,7 +7881,6 @@ mod tests {
             "old-branch",
             "an unexpected mid-rename branch must not mutate the session"
         );
-        // Nothing was persisted for s1 (no drift written).
         let loaded = engine.session_store.load_sessions().expect("load");
         assert!(loaded.iter().all(|s| s.id != "s1"));
     }
@@ -7903,10 +7888,9 @@ mod tests {
     #[test]
     fn revert_optimistic_rename_unwinds_title_marker_and_expectation() {
         // On a synchronous worker-spawn failure no `BranchRenameCompleted`
-        // fires, so the call site must unwind the optimistic state itself.
-        // `revert_optimistic_rename` restores the title, clears the in-flight
-        // marker, and drops the expected-branch stash. Otherwise the Busy would
-        // hang forever and drift detection would be frozen for the session.
+        // fires, so the call site unwinds the optimistic state itself:
+        // restoring the title, clearing the in-flight marker and the expected
+        // branch, or the Busy hangs and drift detection freezes.
         let (mut engine, _tmp) = test_engine();
         let mut session = sample_session("s1", "p1", "old-branch");
         session.title = Some("optimistic-new-name".into());
@@ -7937,7 +7921,6 @@ mod tests {
             Some("original-title"),
             "the optimistic title must be reverted"
         );
-        // The revert was persisted (reload sees the restored title).
         let loaded = engine.session_store.load_sessions().expect("load");
         let stored = loaded.iter().find(|s| s.id == "s1").expect("stored s1");
         assert_eq!(stored.title.as_deref(), Some("original-title"));
@@ -8164,7 +8147,7 @@ mod tests {
         );
     }
 
-    // ── ChangedFilesReady (stale-poll race / CF1 invariant) ──────────────
+    // ── ChangedFilesReady (stale-poll race) ──────────────────────────────
 
     fn sample_changed_file(path: &str) -> crate::model::ChangedFile {
         crate::model::ChangedFile {
@@ -8333,7 +8316,6 @@ mod tests {
             read: 0,
         });
 
-        // Dropped: no view follow-up, and engine state is unchanged.
         assert!(matches!(reaction, EventReaction::Nothing));
         assert_eq!(engine.staged_files.len(), 1);
         assert_eq!(engine.staged_files[0].path, "keep-staged.txt");
@@ -9219,7 +9201,6 @@ mod tests {
         let reaction =
             engine.process_worker_event(pr_status_ready(vec![("s1".to_string(), Some(pr))]));
 
-        // changed -> RebuildLeftItems (engine writes the timestamp directly).
         assert!(
             matches!(reaction, EventReaction::RebuildLeftItems),
             "expected RebuildLeftItems, got {}",
@@ -9227,7 +9208,6 @@ mod tests {
         );
         assert!(engine.pr_last_checked.contains_key("s1"));
 
-        // The row is in memory and in sqlite.
         assert!(engine.shown_pr("s1").is_some());
         let stored = engine.session_store.latest_found_prs_for_tests();
         let row = stored.iter().find(|p| p.session_id == "s1").expect("row");
@@ -9659,14 +9639,10 @@ mod tests {
 
     #[test]
     fn a_return_check_is_skipped_when_a_batch_just_answered_for_that_agent() {
-        // What the debounce actually guards, stated precisely. It is NOT boot:
-        // the boot refresh is asynchronous, so nothing has stamped
-        // `pr_last_checked` by the time the auto-reopen sweep flips agents out
-        // of Inactive, and the debounce lets every one of those through. It
-        // guards any burst of status flips that lands AFTER a batch's answers
-        // have been applied, which stamps every agent in it: the re-arm path
-        // that seeds, replans and refreshes together is the one that does this
-        // today, and any future path that stamps before flipping gets it free.
+        // The debounce guards a burst of status flips landing after a batch's
+        // answers were applied and stamped every agent in it: the re-arm path
+        // that seeds, replans and refreshes together. Boot is not guarded, since
+        // its refresh is asynchronous and has stamped nothing by the flip.
         let (mut engine, _tmp) = test_engine();
         engine.github_integration_enabled = true;
         engine.gh_status = crate::model::GhStatus::Available;
@@ -10177,11 +10153,9 @@ mod tests {
 
     #[test]
     fn a_started_operation_is_live_until_its_final_reaches_the_status_controller() {
-        // The two halves of liveness, end to end on one operation: the engine
-        // registers the key where it starts the work, and the SURFACE's
-        // controller retires it when the final lands. Nothing in between reads a
-        // registry, which is what lets an operation with no registry at all use
-        // the same mechanism.
+        // The two halves of liveness on one operation: the engine registers the
+        // key where the work starts and the surface's controller retires it when
+        // the final lands, so no registry is read in between.
         let (mut engine, _tmp) = test_engine();
         let mut status = crate::statusline::KeyedStatusController::emitting_finals()
             .with_live_keys(engine.live_status_keys.clone());
@@ -10339,7 +10313,6 @@ mod tests {
         let status = unwrap_status(reaction);
         assert_eq!(status.tone, StatusTone::Busy);
         assert_eq!(status.key.as_deref(), Some(op_id.as_str()));
-        // The op is NOT consumed by progress.
         assert!(engine.pending_create_ops.contains_key(&op_id));
     }
 
@@ -10510,12 +10483,10 @@ mod tests {
         assert_eq!(pinned.as_deref(), Some("claude"));
     }
 
-    /// A launch whose client is DROPPED arms no resume-fallback candidate. The
-    /// candidate is about the process that was launched, and that process is
-    /// gone; the child left in the tab is the OLD one, which was never resuming.
-    /// Left armed, a survivor that simply stayed quiet past its resume wait was
-    /// read as a hung resume, and the sweep tore the tab down and `SIGKILLed` a
-    /// healthy agent.
+    /// A launch whose client is dropped arms no resume-fallback candidate: the
+    /// candidate is about the process that was launched, which is gone, while
+    /// the child left in the tab is the old one. Left armed, a quiet survivor
+    /// was read as a hung resume and the sweep killed a healthy agent.
     #[test]
     fn a_dropped_launch_arms_no_resume_fallback_and_leaves_the_survivor_running() {
         let (mut engine, _tmp) = test_engine();
@@ -10884,12 +10855,9 @@ mod tests {
 
     #[test]
     fn process_agent_launch_failed_tab_is_silent_for_a_ghost_tab() {
-        // An extra tab whose row was deleted (closed by the
-        // user) while its launch was in flight must not be treated as a real
-        // failure: no ERROR log's worth of user-facing warning, and no
-        // redundant `delete_agent_tab` call against a row that is already
-        // gone. The engine has no `agent_tabs` row for "tab-1" here, exactly
-        // like a tab closed mid-launch.
+        // An extra tab closed by the user while its launch was in flight has no
+        // row left: a failure here is silent, not a warning, and must not delete
+        // the already-gone row again.
         let (mut engine, _tmp) = test_engine();
         engine
             .sessions
@@ -11110,7 +11078,6 @@ mod tests {
             Err("disk full".to_string()),
             None,
         );
-        // Engine did NOT mutate state on error.
         assert_eq!(engine.projects.len(), 1);
         assert!(matches!(
             outcome.view,
@@ -11324,7 +11291,6 @@ mod tests {
             engine.session_store.latest_found_prs_for_tests(),
             Vec::<crate::storage::StoredPr>::new()
         );
-        // A single success status is emitted (no silent removal).
         let status = unwrap_status(reaction);
         assert_eq!(status.tone, StatusTone::Info);
         assert!(status.message.contains("Removed project \"p1-name\""));
@@ -11527,7 +11493,7 @@ mod tests {
         );
     }
 
-    // ── Engine::apply on the deletion family (E4a) ───────────────────────
+    // ── Engine::apply on the deletion family ─────────────────────────────
 
     #[test]
     fn apply_begin_delete_session_returns_already_in_flight_when_pending() {
@@ -11597,7 +11563,6 @@ mod tests {
                 status_op_id: None,
             })
             .expect("apply succeeds");
-        // Add is now inline: returns ProjectPersistenceOutcome directly, not Nothing.
         assert!(
             matches!(
                 reaction,
@@ -11606,9 +11571,7 @@ mod tests {
             ),
             "expected Added outcome for p1"
         );
-        // The project must be in the in-memory list.
         assert!(engine.projects.iter().any(|p| p.id == "p1"));
-        // The worker channel must be empty: no background worker was dispatched.
         assert!(
             engine
                 .worker_rx
@@ -11618,7 +11581,7 @@ mod tests {
         );
     }
 
-    // ── Engine::apply on the agent-creation dispatch family (E4c) ───────────
+    // ── Engine::apply on the agent-creation dispatch family ──────────────
 
     #[test]
     fn apply_dispatch_create_agent_request_returns_error_when_in_flight() {
@@ -11647,7 +11610,6 @@ mod tests {
                 ..
             })
         ));
-        // Engine state should be unchanged on the already-in-flight path.
         assert!(engine.is_in_flight(&InFlightKey::CreateAgent));
     }
 
@@ -11711,7 +11673,7 @@ mod tests {
         ));
     }
 
-    // ── E4e: OpenPath, ToggleAgentAutoReopen, DeleteTerminal ────────────
+    // ── OpenPath, ToggleAgentAutoReopen, DeleteTerminal ──────────────────
 
     #[test]
     fn apply_toggle_agent_auto_reopen_updates_session_and_returns_status() {
@@ -11795,14 +11757,10 @@ mod tests {
         assert!(view.label.is_none());
     }
 
-    // Note: `Command::OpenPath` is intentionally NOT unit-tested here. The
-    // apply arm spawns a detached thread that calls
-    // `crate::startup::open_path` (which shells out to xdg-open / `open`),
-    // and even though we only care about the synchronous Status reaction,
-    // the spawned thread still fires the real system handler, producing a
-    // desktop notification on dev machines and a flaky failure in CI. The
-    // status-message formatting is trivial and exercised end-to-end by the
-    // App-level startup-command-log open flow.
+    // `Command::OpenPath` has no unit test here: its apply arm spawns a
+    // detached thread that calls `crate::startup::open_path`, so even a test of
+    // the synchronous status reaction opens the real handler and flakes CI.
+    // The formatting is exercised by the App-level startup-command-log flow.
 
     // ── spawn_pr_check_for_session rate limit ───────────────────────────────
 
@@ -12089,10 +12047,6 @@ mod tests {
     }
 
     // ── Command::PersistGlobalEnv / ReloadConfig / RecoverConfig ────────────
-    //
-    // PersistGlobalEnv now eager-saves through the engine's config writer;
-    // ReloadConfig opens the reload barrier and drives the surface's reload;
-    // RecoverConfig renders via the surface and writes synchronously.
 
     /// A recording `ConfigSurface` used by the dispatch tests below. It logs
     /// which method was called into a shared `Vec<String>` so the test can
@@ -12129,7 +12083,6 @@ mod tests {
         let reaction = engine
             .apply(crate::engine::Command::PersistGlobalEnv { env })
             .expect("apply PersistGlobalEnv");
-        // Eager save returns a synchronous Info status.
         let status = unwrap_status(reaction);
         assert_eq!(status.tone, StatusTone::Info);
         engine.config_writer.flush();
@@ -12182,11 +12135,9 @@ mod tests {
     }
 
     /// Two `dux config set` runs in quick succession each ask for a reload; the
-    /// second arrives while the first is still reading. It must not be
-    /// dropped: it runs right after, so the file's final state is what runs.
-    /// A client that asked for either reload follows its own: the one asked
-    /// during the first waits for the follow-up, not for the reload that was
-    /// already reading.
+    /// second arrives while the first is still reading and runs right after it.
+    /// A client that asked during the first waits for the follow-up, not for
+    /// the reload already reading.
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -12755,8 +12706,6 @@ mod tests {
         );
     }
 
-    // Sixth review cases.
-
     #[test]
     fn rv_failed_apply_resurrects_project_deleted_by_hand() {
         let (mut engine, _tmp) = test_engine();
@@ -12880,7 +12829,6 @@ mod tests {
             *recorder.lock().unwrap(),
             vec!["recover_render".to_string()]
         );
-        // The rendered body was written to disk.
         assert_eq!(
             std::fs::read_to_string(&engine.paths.config_path).unwrap(),
             "# recovered\n"
@@ -13047,7 +12995,6 @@ mod tests {
             matches!(first, WorkerEvent::ResourceStatsReady(ref rows, _) if rows.is_empty()),
             "expected ResourceStatsReady(empty), the silent-spawn path must not synthesise a CommandWorkerStarted event",
         );
-        // No further events should be queued.
         assert!(engine.worker_rx.try_recv().is_err());
     }
 
@@ -13081,8 +13028,6 @@ mod tests {
             "no worker event should arrive when panic_event is None",
         );
     }
-
-    // ── spawn_loop_worker primitive ───────────────────────────────────────
 
     // ── Keyed status pairs ──────────────────────────────────────────────
 
@@ -13250,12 +13195,9 @@ mod tests {
         use crate::engine::{LoopControl, LoopWorkerSpec};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        // Documents the behaviour that distinguishes the loop primitive from
-        // the one-shot ones: a panicking iteration must NOT kill the
-        // long-running watcher. The body panics on iteration 0, returns
-        // `Break` on iteration 1, and would return `Continue` thereafter.
-        // The test passes if iteration 1 runs at all: that is only possible
-        // if the panic on iteration 0 was caught and the loop continued.
+        // Distinguishing the loop primitive from the one-shot ones: a panicking
+        // iteration must not kill the watcher. The body panics twice, then
+        // breaks, so iteration 2 running proves the panics were caught.
         let (engine, _tmp) = test_engine();
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_for_body = Arc::clone(&counter);
@@ -13350,12 +13292,6 @@ mod tests {
 
     // ── Panic-safety: worktree-remove worker ─────────────────────────────
 
-    /// A panicking worktree-remove worker must still post
-    /// `WorktreeRemoveCompleted { result: Err(_) }` so the engine can clear
-    /// `pending_deletions` and surface the failure. This test exercises the
-    /// `catch_unwind` wrapper added to `begin_delete_session` by spawning an
-    /// equivalent thread, triggering a deliberate panic, and asserting that the
-    /// synthesised error event arrives on the channel and that
     #[test]
     fn the_deferred_removal_worker_honors_provenance_too() {
         // The async path (a live agent whose PTY must reap first) runs the
@@ -13415,7 +13351,9 @@ mod tests {
         );
     }
 
-    /// `process_worker_event` then clears the pending state.
+    /// A panicking worktree-remove worker still posts
+    /// `WorktreeRemoveCompleted { result: Err(_) }`; the handler then clears the
+    /// pending state and surfaces the failure.
     #[test]
     fn worktree_remove_panic_posts_failure_event_and_clears_pending() {
         let (mut engine, _tmp) = test_engine();
@@ -13450,14 +13388,12 @@ mod tests {
             .join()
             .expect("thread should not panic at outer level");
 
-        // The event must have arrived.
         let event = engine
             .worker_rx
             .try_recv()
             .expect("WorktreeRemoveCompleted must be on the channel");
         let reaction = engine.process_worker_event(event);
 
-        // Pending state must be cleared by the event handler.
         assert!(
             !engine.pending_deletions.contains("s1"),
             "pending_deletions must be cleared after a panicked removal"
