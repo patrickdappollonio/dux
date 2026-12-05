@@ -353,9 +353,9 @@ fn project_settings_through_the_command_line(root: &Path) {
     assert!(
         run.stdout().contains(
             "Project hello now uses claude for new agents. Startup auto-reopen is now enabled for \
-             project hello. Its agents come back only if the global auto-reopen setting is on, \
-             each agent allows it, and it was running when dux stopped. Project hello now runs its \
-             startup command in new worktrees."
+             project hello. Its agents come back only if the global auto-reopen setting is on, and \
+             then only those that allow it and were running when dux stopped. Project hello now \
+             runs its startup command in new worktrees."
         ),
         "{}",
         run.stdout()

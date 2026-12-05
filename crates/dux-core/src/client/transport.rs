@@ -95,13 +95,25 @@ impl Request {
     }
 }
 
-/// A reply: its status and its whole body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A reply: its status, its headers and its whole body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
     /// The HTTP status code.
     pub status: u16,
+    /// Each header as it arrived, its name in lower case.
+    pub headers: Vec<(String, String)>,
     /// The whole body.
     pub body: Vec<u8>,
+}
+
+impl Response {
+    /// The value of the first header called `name`, which is lower case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// Why a request got no reply.
@@ -380,7 +392,9 @@ fn read_streamed(
     mut reader: impl BufRead,
     on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
 ) -> Result<(), TransportError> {
-    let (status, framing) = read_head(&mut reader)?;
+    let Head {
+        status, framing, ..
+    } = read_head(&mut reader)?;
     let mut piece = |bytes: &[u8]| on_body(status, bytes);
     if piece(&[]).is_break() {
         return Ok(());
@@ -455,9 +469,16 @@ enum Framing {
     UntilClose,
 }
 
-/// Read a reply's status line and headers: its status and how its body is
-/// delimited. Anything short of that is [`TransportError::Dropped`].
-fn read_head(reader: &mut impl BufRead) -> Result<(u16, Framing), TransportError> {
+/// A reply's status line and headers.
+struct Head {
+    status: u16,
+    framing: Framing,
+    headers: Vec<(String, String)>,
+}
+
+/// Read a reply's status line and headers: its status, how its body is
+/// delimited, and its headers. Anything short of that is [`TransportError::Dropped`].
+fn read_head(reader: &mut impl BufRead) -> Result<Head, TransportError> {
     let dropped = |why: &str| TransportError::Dropped(why.to_string());
     let status_line =
         read_line(reader)?.ok_or_else(|| dropped("the connection closed before a reply"))?;
@@ -468,6 +489,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<(u16, Framing), TransportError
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| dropped("the reply did not start with an HTTP status line"))?;
     let mut framing = Framing::UntilClose;
+    let mut headers = Vec::new();
     let mut head = HeadBudget::default();
     loop {
         let line = read_line(reader)?
@@ -490,15 +512,24 @@ fn read_head(reader: &mut impl BufRead) -> Result<(u16, Framing), TransportError
                 .map_err(|_| dropped("the reply's Content-Length is not a number"))?;
             framing = Framing::Length(length);
         }
+        headers.push((name.to_ascii_lowercase(), value.to_string()));
     }
-    Ok((status, framing))
+    Ok(Head {
+        status,
+        framing,
+        headers,
+    })
 }
 
 /// Read one HTTP/1.1 reply from `reader`. Anything short of a whole reply is
 /// [`TransportError::Dropped`].
 fn read_response(mut reader: impl BufRead) -> Result<Response, TransportError> {
     let dropped = |why: &str| TransportError::Dropped(why.to_string());
-    let (status, framing) = read_head(&mut reader)?;
+    let Head {
+        status,
+        framing,
+        headers,
+    } = read_head(&mut reader)?;
     let body = match framing {
         Framing::Length(length) => {
             if length > BODY_LIMIT {
@@ -527,7 +558,11 @@ fn read_response(mut reader: impl BufRead) -> Result<Response, TransportError> {
             body
         }
     };
-    Ok(Response { status, body })
+    Ok(Response {
+        status,
+        headers,
+        body,
+    })
 }
 
 /// What is left of the header (or trailer) lines and bytes a reply may use.
@@ -724,13 +759,24 @@ impl HttpTransport {
     ) -> Result<Response, TransportError> {
         let mut response = self.open(request, base, host, Some(time_allowed(request)))?;
         let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect();
         let body = response
             .body_mut()
             .with_config()
             .limit(BODY_LIMIT)
             .read_to_vec()
             .map_err(|error| TransportError::DroppedAfterSend(error.to_string()))?;
-        Ok(Response { status, body })
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
     }
 
     /// One attempt at `request`, its body handed to `on_body` as it arrives.

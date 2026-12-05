@@ -871,6 +871,47 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
     )
 }
 
+/// What a test's stand-in channel does with one request on its way to the engine.
+#[cfg(test)]
+pub(crate) enum Pass {
+    /// Hand it to the engine.
+    Forward,
+    /// Drop it, so the engine never answers it.
+    Drop,
+    /// Hand it to the engine and take no request after it.
+    ForwardThenClose,
+}
+
+/// `handle` with each request shown to `pass` first, so a test can have the engine
+/// never answer one, or stop taking requests after one.
+#[cfg(test)]
+pub(crate) fn passing_through(
+    mut handle: EngineHandle,
+    mut pass: impl FnMut(&EngineRequest) -> Pass + Send + 'static,
+) -> EngineHandle {
+    let engine = handle.req_tx.clone();
+    let (tx, mut rx) = mpsc::channel(REQ_CHANNEL_CAPACITY);
+    handle.req_tx = tx;
+    tokio::spawn(async move {
+        while let Some(request) = rx.recv().await {
+            match pass(&request) {
+                Pass::Forward => {
+                    if engine.send(request).await.is_err() {
+                        return;
+                    }
+                }
+                Pass::Drop => drop(request),
+                Pass::ForwardThenClose => {
+                    rx.close();
+                    let _ = engine.send(request).await;
+                    return;
+                }
+            }
+        }
+    });
+    handle
+}
+
 /// The address admission `engine` keeps for its whole life, made the first
 /// time a serve asks for it.
 fn process_admission(engine: &Engine) -> Arc<crate::auth::admission::Admission> {
@@ -919,6 +960,41 @@ pub(crate) enum ProjectSaveFailure {
     /// The engine stopped answering after the request was sent, so nobody can say
     /// whether the change was saved.
     NoAnswer,
+    /// The request never reached the engine, so nothing was saved.
+    NotSent,
+}
+
+/// Why a change sent to the engine did not succeed.
+#[derive(Debug)]
+pub(crate) enum WireFailure {
+    /// The engine refused it, with why.
+    Refused(WireError),
+    /// The engine took it and stopped answering, so nobody knows if it was made.
+    NoAnswer,
+    /// It never reached the engine, so it was not made.
+    NotSent,
+}
+
+impl WireFailure {
+    /// What a client reads came of the change.
+    pub(crate) fn failure(&self) -> dux_core::client::stated::Failure {
+        use dux_core::client::stated::Failure;
+        match self {
+            Self::Refused(_) => Failure::Refused,
+            Self::NoAnswer => Failure::NoAnswer,
+            Self::NotSent => Failure::NotSent,
+        }
+    }
+}
+
+impl From<WireFailure> for WireError {
+    fn from(failure: WireFailure) -> Self {
+        match failure {
+            WireFailure::Refused(error) => error,
+            WireFailure::NoAnswer => Self::from("engine reply dropped".to_string()),
+            WireFailure::NotSent => Self::from("engine thread gone".to_string()),
+        }
+    }
 }
 
 /// A project setting saved on the project-persistence worker, whose route waits
@@ -1172,7 +1248,7 @@ impl EngineHandle {
         self.req_tx
             .send(EngineRequest::SaveProjectSetting(command, origin, tx))
             .await
-            .map_err(|_| ProjectSaveFailure::NoAnswer)?;
+            .map_err(|_| ProjectSaveFailure::NotSent)?;
         rx.await.map_err(|_| ProjectSaveFailure::NoAnswer)?
     }
 
@@ -1332,6 +1408,18 @@ impl EngineHandle {
         command: WireCommand,
         origin: StatusScope,
     ) -> Result<WireCommandOutcome, WireError> {
+        self.apply_wire_reported(command, origin)
+            .await
+            .map_err(WireError::from)
+    }
+
+    /// Like [`apply_wire_scoped_err`](Self::apply_wire_scoped_err), telling a request
+    /// that never reached the engine from one it stopped answering about.
+    pub(crate) async fn apply_wire_reported(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+    ) -> Result<WireCommandOutcome, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
@@ -1342,9 +1430,10 @@ impl EngineHandle {
                 RowAsker::current(),
             ))
             .await
-            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
+            .map_err(|_| WireFailure::NotSent)?;
         rx.await
-            .map_err(|_| WireError::from("engine reply dropped".to_string()))?
+            .map_err(|_| WireFailure::NoAnswer)?
+            .map_err(WireFailure::Refused)
     }
 
     /// Bump and return the next monotonic changed-files revision for `session_id`.
@@ -5725,10 +5814,31 @@ mod tests {
         );
     }
 
-    /// A save the engine stopped answering about is neither saved nor not
-    /// saved: it is the third outcome.
+    /// A save the engine took and stopped answering about is neither saved
+    /// nor not saved: it is the third outcome.
     #[tokio::test]
     async fn a_project_save_the_engine_never_answers_is_told_apart() {
+        let (_tmp, paths) = temp_paths();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = passing_through(handle, |_| Pass::Drop);
+
+        let answer = handle
+            .save_project_setting(
+                WireCommand::UpdateProjectStartupCommand {
+                    project_id: "p1".to_string(),
+                    startup_command: None,
+                },
+                StatusScope::All,
+            )
+            .await;
+
+        assert_eq!(answer, Err(ProjectSaveFailure::NoAnswer));
+    }
+
+    /// A save that never reached the engine was not made.
+    #[tokio::test]
+    async fn a_project_save_the_engine_never_took_was_not_made() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("engine");
         let (handle, ends) = build_actor_channels(&engine);
@@ -5744,7 +5854,7 @@ mod tests {
             )
             .await;
 
-        assert_eq!(answer, Err(ProjectSaveFailure::NoAnswer));
+        assert_eq!(answer, Err(ProjectSaveFailure::NotSent));
     }
 
     fn temp_paths() -> (tempfile::TempDir, DuxPaths) {

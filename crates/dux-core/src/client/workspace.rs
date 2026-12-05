@@ -437,7 +437,7 @@ fn yes_or_blank(value: Option<&Value>) -> String {
 }
 
 /// `text` with its first character written as a capital.
-fn sentence_start(text: &str) -> String {
+pub(crate) fn sentence_start(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
@@ -569,11 +569,24 @@ pub fn projects_show(client: &Client, query: &str) -> Result<String, CliError> {
             Some(false) => "off",
             None => "inherits the global setting",
         },
-        "startup_command": project.startup_command.as_deref().unwrap_or("(none)"),
+        "startup_command": project
+            .startup_command
+            .as_deref()
+            .map_or_else(|| "(none)".to_string(), one_line),
         "startup_command_set": project.startup_command.is_some(),
         "env": project.env.keys().collect::<Vec<_>>(),
         "agents": agents,
     })))
+}
+
+/// `text` as one `show` line: as it is, unless it spans lines or starts with a
+/// double quote, when it is a JSON string a script decodes.
+fn one_line(text: &str) -> String {
+    if text.contains(['\n', '\r']) || text.starts_with('"') {
+        Value::from(text).to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 /// `dux projects worktrees ls <p>`: the worktree manager's own entries.
@@ -1338,24 +1351,12 @@ pub fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<Stri
         bearer: None,
         timeout: None,
     })?;
-    let sentence = super::connect::reply_sentence(&reply);
     if reply.status == 200 {
         return Ok(format!("{}\n", change.success));
     }
-    if wait::unknown_outcome(reply.status) {
-        let message = if reply.status == 500 {
-            format!("{sentence}\nCheck what is saved before running the command again.")
-        } else {
-            format!(
-                "{} answered the change with server error {}, so whether the change was made \
-                 is unknown: {sentence}\nCheck before running it again.",
-                client.target(),
-                reply.status
-            )
-        };
-        return Err(CliError::new(Exit::Unknown, message));
-    }
-    Err(client.refusal(&reply))
+    Err(client
+        .server_error(&reply)
+        .unwrap_or_else(|| client.refusal(&reply)))
 }
 
 /// Wait for the create `refused` named to finish, or, when it named none, send the create
@@ -1566,12 +1567,12 @@ pub fn projects_set(
         body.insert("auto_reopen_agents".into(), json!(open));
         if open {
             asks.push(format!(
-                "make project {name} reopen its agents when dux starts"
+                "allow project {name}'s agents to reopen when dux starts"
             ));
             says.push(format!(
                 "Startup auto-reopen is now enabled for project {name}. Its agents come back \
-                 only if the global auto-reopen setting is on, each agent allows it, and it was \
-                 running when dux stopped."
+                 only if the global auto-reopen setting is on, and then only those that allow it \
+                 and were running when dux stopped."
             ));
         } else {
             asks.push(format!(
@@ -2761,12 +2762,12 @@ pub fn agents_start(
 }
 
 /// `dux agents rename <a> <name>`, renaming the git branch too when
-/// `rename_branch` is set and the agent has one.
+/// `rename_branch` is set.
 ///
 /// # Errors
 ///
 /// Fails when the dux cannot be reached or refuses, `query` names no single
-/// agent, or `name` is empty.
+/// agent, `name` is empty, or the branch is to be renamed and the agent has none.
 pub fn agents_rename(
     client: &Client,
     query: &str,
@@ -2788,8 +2789,8 @@ pub fn agents_rename(
             Exit::Usage,
             crate::engine::standalone_agent_refusal(
                 &agent.name(),
-                "rename its branch",
-                crate::engine::STANDALONE_ADD_AS_PROJECT_REMEDY,
+                "rename in git",
+                "Leave out --rename-branch to rename only the agent.",
             ),
         ));
     }
@@ -2858,7 +2859,7 @@ pub fn agents_set(
     if let Some(open) = auto_reopen {
         body.insert("auto_reopen".into(), json!(open));
         if open {
-            asks.push(format!("make agent {name} reopen when dux starts"));
+            asks.push(format!("allow agent {name} to reopen when dux starts"));
             let project = if agent.project_id().is_some() {
                 ", its project allows it,"
             } else {
@@ -5311,7 +5312,13 @@ mod settings_tests {
          "startup_command":null},
         {"id":"p3","name":"word","path":"/src/word","default_provider":"claude",
          "explicit_default_provider":null,"auto_reopen_agents":null,
-         "startup_command":"none"}
+         "startup_command":"none"},
+        {"id":"p4","name":"lines","path":"/src/lines","default_provider":"claude",
+         "explicit_default_provider":null,"auto_reopen_agents":null,
+         "startup_command":"make deps\nmake setup"},
+        {"id":"p5","name":"quoted","path":"/src/quoted","default_provider":"claude",
+         "explicit_default_provider":null,"auto_reopen_agents":null,
+         "startup_command":"\"./setup\" --fast"}
     ]"#;
 
     struct Dux {
@@ -5431,17 +5438,11 @@ mod settings_tests {
         )
         .expect_err("a standalone agent has no branch");
         assert_eq!(refused.exit, Exit::Usage);
-        assert!(
-            refused
-                .message
-                .starts_with("Agent \"f\" is a standalone agent:"),
-            "{}",
-            refused.message
-        );
-        assert!(
-            refused.message.contains("nothing to rename its branch"),
-            "{}",
-            refused.message
+        assert_eq!(
+            refused.message,
+            "Agent \"f\" is a standalone agent: it runs in a folder you chose and has no branch \
+             of its own, so there is nothing to rename in git. Leave out --rename-branch to \
+             rename only the agent."
         );
         assert!(
             dux.fake
@@ -5492,7 +5493,7 @@ mod settings_tests {
         .unwrap();
         assert_eq!(
             planned.question,
-            "Change agent one's provider to codex and make agent one reopen when dux starts"
+            "Change agent one's provider to codex and allow agent one to reopen when dux starts"
         );
         assert_eq!(
             (planned.method, planned.path.as_str(), planned.body.clone()),
@@ -5645,10 +5646,14 @@ mod settings_tests {
         )
         .unwrap();
         assert_eq!(
+            reopen.question,
+            "Allow project app's agents to reopen when dux starts"
+        );
+        assert_eq!(
             reopen.success,
             "Startup auto-reopen is now enabled for project app. Its agents come back only if the \
-             global auto-reopen setting is on, each agent allows it, and it was running when dux \
-             stopped."
+             global auto-reopen setting is on, and then only those that allow it and were running \
+             when dux stopped."
         );
 
         let inherit = projects_set(
@@ -5696,13 +5701,48 @@ mod settings_tests {
         );
     }
 
+    use crate::client::stated::{Failure, Stated, project_no_answer_sentence};
+
+    /// What a route states for a change that stopped at `field`.
+    fn stated(
+        failure: Failure,
+        field: &str,
+        done: &[&str],
+        not_tried: &[&str],
+    ) -> Vec<(&'static str, String)> {
+        Stated {
+            failure,
+            field: Some(field.to_string()),
+            done: done.iter().map(|field| (*field).to_string()).collect(),
+            not_tried: not_tried.iter().map(|field| (*field).to_string()).collect(),
+        }
+        .headers()
+    }
+
+    fn startup_command(command: &str) -> ProjectChanges {
+        ProjectChanges {
+            startup_command: Some(Some(command.to_string())),
+            ..ProjectChanges::default()
+        }
+    }
+
     #[test]
     fn a_change_the_dux_refuses_prints_its_sentence_for_agents_and_projects() {
-        const AGENT_REFUSAL: &str = "The agent is locked by another change; nothing was changed.";
-        const PROJECT_REFUSAL: &str = "The project's startup command could not be saved.";
+        const AGENT_REFUSAL: &str =
+            "Agent \"one\" is being deleted, so its provider cannot change.";
+        const PROJECT_REFUSAL: &str = "The startup command for project \"app\" was not saved: the \
+                                       session database could not be written: disk full";
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("PATCH", "/api/v1/sessions/a1") => Reply::json(400, AGENT_REFUSAL),
-            ("PATCH", "/api/v1/projects/p1") => Reply::json(400, PROJECT_REFUSAL),
+            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
+                400,
+                &stated(Failure::Refused, "provider", &[], &[]),
+                AGENT_REFUSAL,
+            ),
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                400,
+                &stated(Failure::Refused, "startup_command", &[], &[]),
+                PROJECT_REFUSAL,
+            ),
             _ => Reply::json(404, "{}"),
         });
 
@@ -5711,26 +5751,31 @@ mod settings_tests {
         assert_eq!(refused.exit, Exit::Failed);
         assert_eq!(refused.message, AGENT_REFUSAL);
 
-        let project = projects_set(
-            &dux.client,
-            "app",
-            &ProjectChanges {
-                startup_command: Some(Some("make setup".to_string())),
-                ..ProjectChanges::default()
-            },
-        )
-        .unwrap();
+        let project = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
         let refused = perform_answered(&dux.client, &project).expect_err("the dux refused");
         assert_eq!(refused.exit, Exit::Failed);
         assert_eq!(refused.message, PROJECT_REFUSAL);
     }
 
+    /// The route saves the provider, then auto-reopen, then the startup command,
+    /// so a refusal at auto-reopen has saved the provider and never tried the rest.
     #[test]
-    fn a_project_change_the_dux_half_applied_names_what_it_saved() {
-        const PARTLY: &str = "Could not save the startup command. Already saved before that: the \
-                              default provider. Not attempted: the auto-reopen setting.";
+    fn a_project_change_the_dux_applied_in_part_names_what_it_saved() {
+        const PARTLY: &str = "The auto-reopen setting for project \"app\" was not saved: the \
+                              session database could not be written: disk full Already saved \
+                              before that: the default provider. Not attempted: the startup \
+                              command.";
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("PATCH", "/api/v1/projects/p1") => Reply::json(400, PARTLY),
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                400,
+                &stated(
+                    Failure::Refused,
+                    "auto_reopen_agents",
+                    &["provider"],
+                    &["startup_command"],
+                ),
+                PARTLY,
+            ),
             _ => Reply::json(404, "{}"),
         });
         let planned = projects_set(
@@ -5743,18 +5788,30 @@ mod settings_tests {
             },
         )
         .unwrap();
-        let refused = perform_answered(&dux.client, &planned).expect_err("half applied");
+        let refused = perform_answered(&dux.client, &planned).expect_err("applied in part");
         assert_eq!(refused.exit, Exit::Failed);
-        assert!(
-            refused
-                .message
-                .contains("Already saved before that: the default provider")
-        );
-        assert!(
-            refused
-                .message
-                .contains("Not attempted: the auto-reopen setting")
-        );
+        assert_eq!(refused.message, PARTLY);
+    }
+
+    /// A field in the database but not in `config.toml` is a known outcome
+    /// whatever its status: a failure, never an unknown one.
+    #[test]
+    fn a_setting_saved_to_the_database_but_not_the_config_file_is_a_failure() {
+        const HALF: &str = "The startup command for project \"app\" was saved to the database, \
+                            but config.toml could not be updated, so it can revert the next time \
+                            dux starts: Permission denied (os error 13)";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                500,
+                &stated(Failure::HalfSaved, "startup_command", &[], &[]),
+                HALF,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let failed = perform_answered(&dux.client, &planned).expect_err("half saved");
+        assert_eq!(failed.exit, Exit::Failed);
+        assert_eq!(failed.message, HALF);
     }
 
     #[test]
@@ -5764,20 +5821,25 @@ mod settings_tests {
             ("PATCH", "/api/v1/sessions/a1?force_connected=true") => {
                 Reply::json(200, r#"{"provider_change":"pending_reconnect"}"#)
             }
-            ("PATCH", "/api/v1/sessions/a1") => Reply::json(423, DRIVEN),
+            ("PATCH", "/api/v1/sessions/a1/tabs/a1-b?force_connected=true") => Reply::json(200, ""),
+            ("PATCH", "/api/v1/sessions/a1" | "/api/v1/sessions/a1/tabs/a1-b") => {
+                Reply::json(423, DRIVEN)
+            }
             _ => Reply::json(404, "{}"),
         });
 
-        let planned =
-            agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
-        let refused = perform_answered(&dux.client, &planned).expect_err("driven");
-        assert_eq!(refused.exit, Exit::Refused);
-        assert!(refused.message.starts_with(DRIVEN), "{}", refused.message);
-        assert!(
-            refused.message.contains("--dangerously-ignore-connected"),
-            "{}",
-            refused.message
-        );
+        let agent = agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
+        let tab = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::Refuse).unwrap();
+        for planned in [agent, tab] {
+            let refused = perform_answered(&dux.client, &planned).expect_err("driven");
+            assert_eq!(refused.exit, Exit::Refused);
+            assert!(refused.message.starts_with(DRIVEN), "{}", refused.message);
+            assert!(
+                refused.message.contains("--dangerously-ignore-connected"),
+                "{}",
+                refused.message
+            );
+        }
 
         let forced =
             agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::GoAhead).unwrap();
@@ -5786,47 +5848,156 @@ mod settings_tests {
             "Agent one now uses codex when it next starts. A running agent keeps its current \
              provider until then.\n"
         );
+        let forced = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::GoAhead).unwrap();
+        assert_eq!(
+            perform_answered(&dux.client, &forced).unwrap(),
+            "The codex tab of agent one now uses claude when it next starts. A running tab keeps \
+             its current provider until then.\n"
+        );
     }
 
+    /// The project route's unknown outcome carries the browser's advice in its
+    /// body; the command words its own sentence from what the dux stated.
     #[test]
-    fn an_unknown_outcome_reply_is_unknown_and_never_prints_browser_advice() {
-        const UNSAVED: &str = "The server stopped answering before it said whether the startup \
-                               command was saved, so it may or may not have been.";
-        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("PATCH", "/api/v1/projects/p1") => Reply::json(500, UNSAVED),
-            _ => Reply::json(404, "{}"),
-        });
+    fn a_project_save_with_an_unknown_outcome_is_unknown_and_never_prints_browser_advice() {
+        let browser = format!(
+            "{} Already saved before that: the default provider.",
+            project_no_answer_sentence("startup command")
+        );
+        let dux = dux(
+            move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+                ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                    503,
+                    &stated(Failure::NoAnswer, "startup_command", &["provider"], &[]),
+                    &browser,
+                ),
+                _ => Reply::json(404, "{}"),
+            },
+        );
         let planned = projects_set(
             &dux.client,
             "app",
             &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
                 startup_command: Some(Some("make setup".to_string())),
                 ..ProjectChanges::default()
             },
         )
         .unwrap();
-        let refused = perform_answered(&dux.client, &planned).expect_err("unknown");
-        assert_eq!(refused.exit, Exit::Unknown);
+        let unknown = perform_answered(&dux.client, &planned).expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
         assert_eq!(
-            refused.message,
-            format!("{UNSAVED}\nCheck what is saved before running the command again.")
+            unknown.message,
+            "This machine's dux stopped answering before it said whether the startup command was \
+             changed, so it may or may not have been. Already changed before that: the \
+             provider.\nCheck what is set now before running the command again."
         );
-        assert!(!refused.message.contains("Reopen Project settings"));
     }
 
+    /// The agent and tab routes answer a dropped engine reply with a 400 whose
+    /// body is the engine's own words; what the dux states makes it unknown.
     #[test]
-    fn the_exit_code_follows_the_status_not_words_in_the_sentence() {
-        const WORDS: &str =
-            "The change may or may not have been saved, but the dux refused it outright.";
+    fn an_agent_or_tab_change_the_engine_never_answered_is_unknown() {
         let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("PATCH", "/api/v1/sessions/a1") => Reply::json(400, WORDS),
+            ("PATCH", "/api/v1/sessions/a1") => Reply::with_headers(
+                400,
+                &stated(Failure::NoAnswer, "provider", &["auto_reopen"], &[]),
+                "Only part of this request was applied. dux changed whether it reopens when dux \
+                 starts and that stays changed; it did not change the provider. What stopped \
+                 it: engine reply dropped",
+            ),
+            ("PATCH", "/api/v1/sessions/a1/tabs/a1-b") => Reply::with_headers(
+                400,
+                &stated(Failure::NoAnswer, "provider", &[], &[]),
+                "engine reply dropped",
+            ),
             _ => Reply::json(404, "{}"),
         });
-        let planned =
-            agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
-        let refused = perform_answered(&dux.client, &planned).expect_err("refused");
-        assert_eq!(refused.exit, Exit::Failed);
-        assert_eq!(refused.message, WORDS);
+        let agent = agents_set(
+            &dux.client,
+            "a1",
+            Some("codex"),
+            Some(true),
+            IfAttached::Refuse,
+        )
+        .unwrap();
+        let unknown = perform_answered(&dux.client, &agent).expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert_eq!(
+            unknown.message,
+            "This machine's dux stopped answering before it said whether the provider was \
+             changed, so it may or may not have been. Already changed before that: the startup \
+             auto-reopen setting.\nCheck what is set now before running the command again."
+        );
+        let tab = tabs_set(&dux.client, "a1", "codex", "claude", IfAttached::Refuse).unwrap();
+        let unknown = perform_answered(&dux.client, &tab).expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert!(
+            unknown.message.starts_with(
+                "This machine's dux stopped answering before it said whether the provider was \
+                 changed"
+            ),
+            "{}",
+            unknown.message
+        );
+    }
+
+    /// The exit code is what the dux states, never a guess from the status or
+    /// from words in the sentence: the project route answers a request it could
+    /// not hand to its engine with the browser's "may or may not" sentence.
+    #[test]
+    fn the_exit_code_follows_what_the_dux_states_not_words_in_the_sentence() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => Reply::with_headers(
+                503,
+                &stated(Failure::NotSent, "startup_command", &[], &[]),
+                &project_no_answer_sentence("startup command"),
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let failed = perform_answered(&dux.client, &planned).expect_err("not sent");
+        assert_eq!(failed.exit, Exit::Failed);
+        assert_eq!(
+            failed.message,
+            "This machine's dux could not hand the request to its engine, so the startup command \
+             was not changed.\nRestart dux, then run the command again."
+        );
+    }
+
+    /// One reply means one exit code, whether a settings command or an
+    /// existing changing command reads it.
+    #[test]
+    fn a_settings_command_reads_each_reply_as_the_changing_commands_do() {
+        let replies = [
+            ("refused", 400, Some(Failure::Refused), "No."),
+            ("half saved", 500, Some(Failure::HalfSaved), "Half."),
+            ("no answer", 503, Some(Failure::NoAnswer), "Gone."),
+            ("not sent", 503, Some(Failure::NotSent), "Gone."),
+            (
+                "unavailable",
+                503,
+                None,
+                "the engine is unavailable; retry shortly",
+            ),
+            ("server error", 500, None, "Something broke."),
+        ];
+        for (what, status, failure, body) in replies {
+            let headers =
+                failure.map_or_else(Vec::new, |failure| stated(failure, "provider", &[], &[]));
+            let dux = dux(move |seen| match seen.method.as_str() {
+                "PATCH" => Reply::with_headers(status, &headers, body),
+                _ => Reply::json(404, "{}"),
+            });
+            let planned =
+                agents_set(&dux.client, "a1", Some("codex"), None, IfAttached::Refuse).unwrap();
+            let answered = perform_answered(&dux.client, &planned).expect_err(what);
+            let changed = dux
+                .client
+                .change(Method::Patch, "/api/v1/sessions/a1", None)
+                .expect_err(what);
+            assert_eq!(answered.exit, changed.exit, "{what}");
+        }
     }
 
     #[test]
@@ -5848,6 +6019,20 @@ mod settings_tests {
         let word = projects_show(&dux.client, "word").unwrap();
         assert!(word.contains("startup_command: none"), "{word}");
         assert!(word.contains("startup_command_set: true"), "{word}");
+        let lines = projects_show(&dux.client, "lines").unwrap();
+        assert!(
+            lines.contains("startup_command: \"make deps\\nmake setup\"\n"),
+            "a command of several lines is one JSON string on one line: {lines}"
+        );
+        assert!(
+            lines.lines().all(|line| line.contains(": ")),
+            "every line is one field: {lines}"
+        );
+        let quoted = projects_show(&dux.client, "quoted").unwrap();
+        assert!(
+            quoted.contains(r#"startup_command: "\"./setup\" --fast""#),
+            "a command that starts with a quote is a JSON string too: {quoted}"
+        );
         let agent = agents_show(&dux.client, "a1").unwrap();
         assert!(agent.contains("auto_reopen: on"), "{agent}");
         let folder = agents_show(&dux.client, "folder").unwrap();

@@ -552,8 +552,8 @@ pub(crate) enum ProjectsSub {
         project: String,
     },
     /// Change a project's settings: the provider its new agents use, whether
-    /// its agents reopen when dux starts, and the startup command run in each
-    /// new worktree.
+    /// its agents may reopen when dux starts, and the startup command run in
+    /// each new worktree.
     #[command(group(
         clap::ArgGroup::new("setting")
             .args([
@@ -576,7 +576,9 @@ pub(crate) enum ProjectsSub {
         /// Use the global default provider for new agents in this project.
         #[arg(long)]
         inherit_provider: bool,
-        /// Reopen this project's agents when dux starts.
+        /// Allow this project's agents to reopen when dux starts; an agent
+        /// reopens only while the global auto-reopen setting is on and the agent
+        /// allows it.
         #[arg(long, conflicts_with = "no_auto_reopen")]
         auto_reopen: bool,
         /// Do not reopen this project's agents when dux starts.
@@ -679,9 +681,9 @@ pub(crate) enum AgentsSub {
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
-    /// Change an agent's settings: the provider it runs and whether it reopens
-    /// when dux starts. A provider change takes effect when the agent next
-    /// starts; a running agent keeps its current provider.
+    /// Change an agent's settings: the provider it runs and whether it may
+    /// reopen when dux starts. A provider change takes effect when the agent
+    /// next starts; a running agent keeps its current provider.
     #[command(group(
         clap::ArgGroup::new("setting")
             .args(["provider", "auto_reopen", "no_auto_reopen"])
@@ -694,7 +696,8 @@ pub(crate) enum AgentsSub {
         /// The provider the agent runs.
         #[arg(long, value_name = "NAME")]
         provider: Option<String>,
-        /// Reopen this agent when dux starts.
+        /// Allow this agent to reopen when dux starts; it reopens only while the
+        /// global auto-reopen setting is on and its project allows it.
         #[arg(long, conflicts_with = "no_auto_reopen")]
         auto_reopen: bool,
         /// Do not reopen this agent when dux starts.

@@ -383,7 +383,7 @@ impl Client {
     }
 
     /// The error a non-success reply means: the dux's own sentence, and the
-    /// exit code its status calls for.
+    /// exit code what it stated about the change, else its status, calls for.
     pub fn refusal(&self, reply: &Response) -> CliError {
         if reply.status == 401
             && let Some(name) = &self.remote
@@ -397,6 +397,18 @@ impl Client {
         }
         if reply.status == 423 {
             return driven(&reply_sentence(reply));
+        }
+        if let Some(stated) = super::stated::Stated::read(reply) {
+            let exit = match stated.failure {
+                super::stated::Failure::NoAnswer => Exit::Unknown,
+                super::stated::Failure::Refused
+                | super::stated::Failure::HalfSaved
+                | super::stated::Failure::NotSent => Exit::Failed,
+            };
+            let sentence = stated
+                .sentence(&self.target)
+                .unwrap_or_else(|| reply_sentence(reply));
+            return CliError::new(exit, sentence);
         }
         let exit = match reply.status {
             409 => Exit::Refused,
@@ -975,6 +987,7 @@ mod tests {
         let reply = |status, body: &str| Response {
             status,
             body: body.as_bytes().to_vec(),
+            ..Response::default()
         };
         assert_eq!(
             reply_sentence(&reply(

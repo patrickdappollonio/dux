@@ -519,6 +519,20 @@ pub(crate) async fn require_configured_provider(
     }
 }
 
+/// `response` carrying what came of a change it could not wholly make, in the
+/// headers a program reads; the body stays the sentence the browser shows.
+pub(crate) fn with_stated(
+    mut response: Response,
+    stated: &dux_core::client::stated::Stated,
+) -> Response {
+    for (name, value) in stated.headers() {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            response.headers_mut().insert(name, value);
+        }
+    }
+    response
+}
+
 /// Read the optional `Idempotency-Key` request header, trimmed and non-empty.
 pub fn idempotency_key(headers: &HeaderMap) -> Option<String> {
     headers

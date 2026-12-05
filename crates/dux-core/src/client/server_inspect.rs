@@ -179,6 +179,7 @@ pub(crate) fn log_follow(
         return Err(client.refusal(&super::transport::Response {
             status,
             body: refusal,
+            ..super::transport::Response::default()
         }));
     }
     // The stream ended part-way through a line: it is still a line.
