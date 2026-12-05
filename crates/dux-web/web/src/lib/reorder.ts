@@ -37,11 +37,7 @@ export function reorderById<T extends { id: string }>(
 }
 
 export function ordersMatch(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
+  return a.length === b.length && a.every((id, i) => id === b[i])
 }
 
 // Whether `server` and `pending` put their shared ids in the same relative
