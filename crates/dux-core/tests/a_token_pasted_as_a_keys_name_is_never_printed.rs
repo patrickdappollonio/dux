@@ -1,8 +1,7 @@
-//! `[keys]` is a map whose keys the branch itself counts as names the user
-//! chose (see `stray_password_hashes`, which exempts it with `[env]`,
-//! providers, projects and macros). A token pasted there as a name breaks
-//! the map's rule (it is no action), yet it is quoted by the start checks
-//! and written to dux.log by `dux server`'s load.
+//! `[keys]` is one of the maps whose keys are names the user chose, bound to
+//! actions. A token pasted there as a name breaks the name rule (it is no
+//! action), and must not be quoted by the start checks or written to dux.log by
+//! `dux server`'s load.
 
 const TOKEN: &str = "sk-proj-AbCdEf0123456789";
 

@@ -1,10 +1,7 @@
-//! `dux server` reads a deprecated key (`[server] tailscale_enabled`,
-//! `[defaults] prompt_for_name`) through the load migration, in memory only.
-//! Every save removes the deprecated key, but the three-way save now treats
-//! the carried-over replacement as "seen and unchanged", so it never writes
-//! it. One unrelated save (a preference toggled in the web UI) therefore
-//! silently resets the user's setting to its default at the next start.
-//! 7437238c kept it (its full patch wrote the replacement).
+//! An unrelated save keeps the value `dux server` read from a deprecated key
+//! (`[server] tailscale_enabled`, `[defaults] prompt_for_name`): the load
+//! migration reads it in memory, and the save must not drop the carried-over
+//! replacement. 7437238c kept it (its full patch wrote the replacement).
 use dux_core::config::DuxPaths;
 use dux_core::config_queue::ConfigWriteQueue;
 
@@ -32,7 +29,6 @@ fn tailscale_disabled_by_the_deprecated_key_stays_disabled_after_an_unrelated_sa
     assert_eq!(memory.server.tailscale, "no", "precondition: read as no");
     let writer = ConfigWriteQueue::with_base(paths.config_path.clone(), &memory);
 
-    // An unrelated preference saved from the web UI.
     memory.ui.copy_on_select = false;
     writer.save_eager(memory).unwrap();
 

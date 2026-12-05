@@ -13,7 +13,8 @@ fn server_uses(raw: &str) -> dux_core::config::Config {
 }
 
 /// A custom provider with one wrong-typed field: dux server drops the whole
-/// provider, but `get providers.mytool.command` says it uses the file's command.
+/// provider, and `get providers.mytool.command` must not claim the file's
+/// command is in use without a correction.
 #[test]
 fn get_reports_a_dropped_custom_providers_command_as_in_use() {
     let raw = "[providers.mytool]\ncommand = \"my-tool\"\nargs = 5\n";
@@ -31,8 +32,8 @@ fn get_reports_a_dropped_custom_providers_command_as_in_use() {
 }
 
 /// A stock provider with a custom command and one wrong-typed field: dux
-/// server falls back to the stock provider (command "claude"), but get
-/// reports the custom command with no correction.
+/// server falls back to the stock provider (command "claude"), and get must
+/// report what server uses or a correction rather than the custom command.
 #[test]
 fn get_reports_a_stock_providers_custom_command_dux_server_replaced() {
     let raw = "[providers.claude]\ncommand = \"my-claude\"\nargs = 5\n";
@@ -49,8 +50,9 @@ fn get_reports_a_stock_providers_custom_command_dux_server_replaced() {
     );
 }
 
-/// Two wrong-typed fields in [ui] make dux server reset the whole section,
-/// so a valid ui value beside them is not used; get reports it as in use.
+/// Two wrong-typed fields in [ui] make dux server reset the whole section, so
+/// a valid ui value beside them is not used; get must not report it as in use
+/// without a correction.
 #[test]
 fn get_reports_a_valid_ui_value_dux_server_reset_with_its_section() {
     let raw =

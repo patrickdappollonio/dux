@@ -8,8 +8,6 @@ use std::time::Duration;
 /// by checking that the process exits cleanly.
 #[test]
 fn pty_spawn_and_detect_exit() {
-    // We cannot import PtyClient directly (private module), so we test
-    // the underlying portable-pty crate to ensure it works on this platform.
     use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 
     let pty_system = NativePtySystem::default();
@@ -28,7 +26,6 @@ fn pty_spawn_and_detect_exit() {
     let mut child = pair.slave.spawn_command(cmd).expect("failed to spawn");
     drop(pair.slave);
 
-    // Wait for exit.
     let status = child.wait().expect("failed to wait");
     assert!(status.success());
 }
@@ -177,7 +174,6 @@ fn pty_write_input() {
     let _ = child.kill();
     let text = String::from_utf8_lossy(&output[..n]);
 
-    // The output should contain our input echoed back.
     assert!(
         text.contains("test-input"),
         "Expected 'test-input' in output, got: {text}"
@@ -199,7 +195,6 @@ fn pty_resize() {
         })
         .expect("failed to open PTY");
 
-    // Resize should not panic.
     pair.master
         .resize(PtySize {
             rows: 40,

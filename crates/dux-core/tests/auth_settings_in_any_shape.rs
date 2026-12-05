@@ -1,5 +1,5 @@
-//! Auth settings written where dux does not read them, which dux starts
-//! with, reading the mistake as less protection.
+//! Auth settings written where dux does not read them must stop the start rather
+//! than let dux serve reading the mistake as less protection.
 use dux_core::auth::{Password, hash_password};
 use dux_core::config::{config_from_text_as_loaded, start_problems_of};
 
@@ -23,8 +23,8 @@ fn assert_refused(text: &str) {
     );
 }
 
-/// `[server.auths]` (a table) is refused; the same table written as an
-/// array of tables is read as nothing.
+/// An auth table under `[server.auths]` is refused whether written as a table
+/// or as an array of tables.
 #[test]
 fn an_array_of_auth_like_tables_under_server_is_refused() {
     let table = format!(
@@ -41,9 +41,8 @@ fn an_array_of_auth_like_tables_under_server_is_refused() {
     ));
 }
 
-/// `[Server.auth]` holding a password hash is refused; the same table
-/// holding `require` beside the real password is read as nothing, so the
-/// password is asked for off this machine only.
+/// A `[Server.auth]` table is refused, whether it holds a password hash or
+/// `require` beside the real password.
 #[test]
 fn an_auth_table_under_a_differently_cased_server_is_refused() {
     assert_refused(&format!(
@@ -52,15 +51,15 @@ fn an_auth_table_under_a_differently_cased_server_is_refused() {
     ));
 }
 
-/// `blocked_addresses` applies with or without a password; under
-/// `[SERVER.auth]` it is read as nothing and the address is not blocked.
+/// `blocked_addresses` under `[SERVER.auth]` is refused like any auth setting
+/// dux does not read there.
 #[test]
 fn blocked_addresses_under_a_differently_cased_server_is_refused() {
     assert_refused("[SERVER.auth]\nblocked_addresses = [\"203.0.113.7\"]\n");
 }
 
-/// `"auth.password_hash"` written as one key under `[server]` is refused;
-/// `"auth.require"` in the same place is read as nothing.
+/// `"auth.password_hash"` and `"auth.require"` written as one key under
+/// `[server]` are both refused.
 #[test]
 fn a_dotted_auth_setting_written_as_one_key_under_server_is_refused() {
     let hashed = format!("[server]\n\"auth.password_hash\" = \"{}\"\n", hash());
@@ -74,8 +73,8 @@ fn a_dotted_auth_setting_written_as_one_key_under_server_is_refused() {
     ));
 }
 
-/// The whole header quoted as one name: `["server.auth"]`. Its password
-/// hash is refused; its `blocked_addresses` is read as nothing.
+/// The whole header quoted as one name, `["server.auth"]`, is refused whether
+/// it holds a password hash or `blocked_addresses`.
 #[test]
 fn a_quoted_server_auth_header_holding_blocked_addresses_is_refused() {
     let hashed = format!("[\"server.auth\"]\npassword_hash = \"{}\"\n", hash());

@@ -23,8 +23,8 @@ fn hash() -> String {
 }
 
 /// `require = "everywhere"` written under `[server]` instead of `[server.auth]`
-/// (beside a real password): dux starts and asks for the password only off this
-/// machine, so behind a same-machine reverse proxy nobody is asked at all.
+/// (beside a real password) is refused, rather than letting dux ask for the
+/// password only off this machine while a same-machine reverse proxy asks nobody.
 #[test]
 fn require_written_under_server_is_not_silently_ignored() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -54,8 +54,8 @@ fn require_in_a_near_miss_table_is_refused() {
 }
 
 /// A password hash under `password-hash` (kebab case, as many TOML files
-/// spell keys) directly under `[server]`: dux starts with no password, while
-/// `PASSWORD_HASH` or `Password_Hash` in the same place stop the start.
+/// spell keys) directly under `[server]` is refused, just as `PASSWORD_HASH` or
+/// `Password_Hash` in the same place are.
 #[test]
 fn a_dashed_password_hash_under_server_is_not_silently_ignored() {
     let dir = tempfile::TempDir::new().unwrap();

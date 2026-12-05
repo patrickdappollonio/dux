@@ -2,8 +2,8 @@
 //! path, name or id (what a user may keep private in a pasted bug report).
 //! A `[[projects]]` entry whose path was edited by hand no longer matches
 //! the path SQLite holds for the same id; the error that stops `dux server`
-//! (and the terminal UI's start and every reload) names the id and both
-//! paths.
+//! (and the terminal UI's start and every reload) names the projects by their
+//! line instead.
 
 const ID: &str = "client-acme-secret-id";
 const OLD_PATH: &str = "/home/u/clients/acme-merger-2026";

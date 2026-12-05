@@ -1,7 +1,7 @@
 //! Every permission dux sets on a file is decided in
-//! `crates/dux-core/src/file_modes.rs`: no production source outside it calls
+//! `crates/dux-core/src/file_modes.rs`. A production line elsewhere that calls
 //! `set_permissions`, builds a mode with `from_mode(`, or calls `chmod` (as a
-//! function or as a command).
+//! function or as a command) must be in the allowlist below with its reason.
 //!
 //! Test code is exempt: files under a `tests/` directory, files declared as
 //! `#[cfg(test)] mod name;`, and lines inside a `#[cfg(test)] mod name { .. }`.

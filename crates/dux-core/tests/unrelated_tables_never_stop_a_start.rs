@@ -1,5 +1,5 @@
-//! A table of the user's own that has nothing to do with the web password,
-//! and that dux before the branch ignored, must not stop either surface.
+//! A table of the user's own that has nothing to do with the web password
+//! must not stop either surface.
 use dux_core::config::{Surface, start_refusal};
 
 #[test]

@@ -1,10 +1,8 @@
 //! `dux config set` must never be blocked, for an unrelated key, by problems
 //! already in the file. A `[ui]` holding two values of the wrong type is
 //! read by `dux server` as its defaults as a whole, so every key in it is
-//! already reset before the set. Setting `ui.theme` adds nothing to that,
-//! yet it is refused, blaming the change ("that change would make dux reset
-//! ui.theme"), while the same situation for a DROPPED entry is let through
-//! as the first of the repairs.
+//! already reset before the set; setting `ui.theme` adds nothing to that and
+//! must go ahead, as must the same situation for a DROPPED entry.
 
 use dux_core::config_keys::{lookup, set_plain};
 
