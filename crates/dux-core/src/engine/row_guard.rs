@@ -32,14 +32,6 @@ pub enum RowChange {
     /// A new order for every terminal: the row of each agent whose own
     /// terminals would change places.
     TerminalOrder(Vec<String>),
-    /// A whole sidebar order: the rows of every agent whose own terminals move,
-    /// and each project or standalone terminal row whose place changes.
-    SidebarOrder {
-        /// Every terminal, in the new manual order.
-        terminal_ids: Vec<String>,
-        /// The project and standalone terminal rows whose place moves.
-        placed_terminal_ids: Vec<String>,
-    },
     /// Starting this agent: its row, and the row of every agent running in
     /// its folder, which a start stops.
     StartAgent(String),
@@ -197,7 +189,11 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         WireCommand::ReorderTerminals { terminal_ids } => {
             RowChange::TerminalOrder(terminal_ids.clone())
         }
-        WireCommand::ApplySidebarOrder { order } => sidebar_order_row_change(order),
+        // Placing a project or standalone row, like `PlaceTerminalInList`, changes
+        // no row; only an agent's own terminals changing places does.
+        WireCommand::ApplySidebarOrder { order } => {
+            RowChange::TerminalOrder(order.terminal_ids.clone())
+        }
         // Ends every agent and terminal of the project.
         WireCommand::RemoveProject { project_id } | WireCommand::DeleteProject { project_id } => {
             RowChange::Project(project_id.clone())
@@ -265,19 +261,6 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::SetTailscaleMode { .. }
         | WireCommand::SetSettings(_) => RowChange::NoRow,
         WireCommand::SaveProviders { providers, .. } => provider_save_row_change(providers),
-    }
-}
-
-/// What a whole sidebar order would change of a driven row: the agents whose
-/// own terminals move, and each project or standalone row whose place moves.
-fn sidebar_order_row_change(order: &crate::wire::SidebarOrder) -> RowChange {
-    RowChange::SidebarOrder {
-        terminal_ids: order.terminal_ids.clone(),
-        placed_terminal_ids: order
-            .placements
-            .iter()
-            .map(|placement| placement.terminal_id.clone())
-            .collect(),
     }
 }
 
@@ -390,10 +373,6 @@ impl Engine {
                 .into_iter()
                 .map(|row| (row, Reach::Named))
                 .collect(),
-            RowChange::SidebarOrder {
-                terminal_ids,
-                placed_terminal_ids,
-            } => self.sidebar_order_rows(terminal_ids, placed_terminal_ids),
             RowChange::StartAgent(session_id) => {
                 let mut rows = named(RowKey::Agent(session_id.clone()));
                 rows.extend(self.agents_a_start_would_stop(session_id));
@@ -536,27 +515,6 @@ impl Engine {
             || session_id.to_string(),
             crate::model::AgentSession::display_label,
         )
-    }
-
-    /// The rows a whole sidebar order changes: every agent whose own terminals
-    /// move, then each project or standalone row whose place moves.
-    fn sidebar_order_rows(
-        &self,
-        terminal_ids: &[String],
-        placed_terminal_ids: &[String],
-    ) -> Vec<(RowKey, Reach)> {
-        let mut rows: Vec<(RowKey, Reach)> = self
-            .agents_reordered_by(terminal_ids)
-            .into_iter()
-            .map(|row| (row, Reach::Named))
-            .collect();
-        for terminal_id in placed_terminal_ids {
-            let row = self.pty_row(terminal_id);
-            if !rows.iter().any(|(seen, _)| seen == &row) {
-                rows.push((row, Reach::Named));
-            }
-        }
-        rows
     }
 
     /// The agents whose own terminals `order` would put in a different order

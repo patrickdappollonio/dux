@@ -717,6 +717,43 @@ fn sidebar_order_request(terminals: &Terminals) -> Ask {
     )
 }
 
+/// A whole sidebar order, read from the lists the server shows, that moves
+/// only the row whose first tab is `terminal` to sit after `after_agent`.
+async fn sidebar_order_placing(
+    addr: SocketAddr,
+    terminal: &str,
+    after_agent: Option<&str>,
+) -> serde_json::Value {
+    let read = |path: &'static str| async move {
+        reqwest::get(format!("http://{addr}{path}"))
+            .await
+            .expect("read a list")
+            .json::<serde_json::Value>()
+            .await
+            .expect("a JSON answer")
+    };
+    let ids = |listed: &serde_json::Value| -> Vec<serde_json::Value> {
+        listed
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|item| item["id"].clone())
+            .collect()
+    };
+    let sessions = ids(&read("/api/v1/sessions").await);
+    let terminals = ids(&read("/api/v1/terminals").await);
+    let sort = read("/api/v1/bootstrap").await["agent_sort"].clone();
+    json!({
+        "expected_session_ids": sessions,
+        "expected_terminal_ids": terminals,
+        "expected_sort": sort,
+        "session_ids": sessions,
+        "terminal_ids": terminals,
+        "placements": [{ "terminal_id": terminal, "after_agent": after_agent }],
+        "sort": "manual",
+    })
+}
+
 fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
     let Terminals {
         docked,
@@ -1132,6 +1169,28 @@ async fn one_device_drives_every_tab_of_a_terminal_row() {
         let answer = send(addr, &method, &path, body, As::Nobody).await;
         assert_refused(&format!("{what} from a client with no connection"), &answer);
     }
+    // Placing the row in the sidebar changes no row, from the browser's own
+    // request or as part of a whole sidebar order.
+    let place = json!({ "terminal_id": first, "after_agent": "s1" });
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/terminals/place",
+        Some(&place),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(answer.0, 200, "the browser's placement: {}", answer.1);
+    let order = sidebar_order_placing(addr, &first, None).await;
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sidebar/order",
+        Some(&order),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(answer.0, 200, "a sidebar order placing it: {}", answer.1);
     let (added, _) = create_terminal_as(addr, &add, As::Page(&firefox_page)).await;
     let (status, body) = send(
         addr,
