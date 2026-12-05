@@ -1068,7 +1068,10 @@ fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
 async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force_connected): Query<ForceConnectedQuery>,
     headers: HeaderMap,
+    client: crate::server::SocketClient,
     Json(body): Json<PatchSessionBody>,
 ) -> Response {
     if !id_within_bound(&id) {
@@ -1077,7 +1080,39 @@ async fn patch_session(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    let scope = scope_from_headers(&headers, &state.connections);
+    // A branch rename outlives this answer, so the command follows it as an
+    // operation like every other change that finishes later.
+    if operation.asked()
+        && body.provider.is_none()
+        && body.auto_reopen.is_none()
+        && let Some(title) = body.title.clone()
+    {
+        return followed_rename(
+            &state,
+            &headers,
+            &operation,
+            &force_connected,
+            &client,
+            WireCommand::RenameSession {
+                session_id: id.clone(),
+                title,
+                rename_branch: body.rename_branch,
+            },
+        )
+        .await;
+    }
+    apply_session_fields(&state, &id, &headers, body).await
+}
+
+/// [`patch_session`]'s independently applied fields, in the order the browser's
+/// dialog sends them.
+async fn apply_session_fields(
+    state: &AppState,
+    id: &str,
+    headers: &HeaderMap,
+    body: PatchSessionBody,
+) -> Response {
+    let scope = scope_from_headers(headers, &state.connections);
 
     // Validate a provider before the independently applied fields so an invalid
     // value cannot leave earlier fields partially committed.
@@ -1090,7 +1125,7 @@ async fn patch_session(
     // a request refused at its second would have applied its first.
     if let Err(refused) = state
         .engine
-        .admit_row_change(dux_core::engine::RowChange::Agent(id.clone()))
+        .admit_row_change(dux_core::engine::RowChange::Agent(id.to_string()))
         .await
     {
         return refused.into_response();
@@ -1098,35 +1133,29 @@ async fn patch_session(
     // A take-over landing between two fields still refuses the later one,
     // and the answer then says which fields had been changed already.
     let asked = [
-        (body.title.is_some(), "the name"),
+        (body.title.is_some(), "the name", "title"),
         (
             body.auto_reopen.is_some(),
             "whether it reopens when dux starts",
+            "auto_reopen",
         ),
-        (body.provider.is_some(), "the provider"),
+        (body.provider.is_some(), "the provider", "provider"),
     ];
-    let fields: Vec<&str> = asked
+    let fields: Vec<(&str, &str)> = asked
         .iter()
-        .filter_map(|(asked, field)| asked.then_some(*field))
+        .filter_map(|(asked, words, field)| asked.then_some((*words, *field)))
         .collect();
     let mut applied = 0;
-    let stopped = |applied: usize, why: String| {
-        let (changed, unchanged) = fields.split_at(applied);
-        crate::row_asker::RowAsker::current()
-            .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
-        (
-            StatusCode::BAD_REQUEST,
-            partly_applied(changed, unchanged, &why),
-        )
-            .into_response()
+    let stopped = |applied: usize, failure: crate::engine_actor::WireFailure| {
+        stopped_at(&fields, applied, failure)
     };
 
     if let Some(title) = body.title {
         if let Err(e) = state
             .engine
-            .apply_wire_scoped(
+            .apply_wire_reported(
                 WireCommand::RenameSession {
-                    session_id: id.clone(),
+                    session_id: id.to_string(),
                     title,
                     rename_branch: body.rename_branch,
                 },
@@ -1142,9 +1171,9 @@ async fn patch_session(
     if let Some(enabled) = body.auto_reopen {
         if let Err(e) = state
             .engine
-            .apply_wire_scoped(
+            .apply_wire_reported(
                 WireCommand::ToggleAgentAutoReopen {
-                    session_id: id.clone(),
+                    session_id: id.to_string(),
                     enabled,
                 },
                 scope.clone(),
@@ -1160,9 +1189,9 @@ async fn patch_session(
     if let Some(provider) = body.provider {
         if let Err(e) = state
             .engine
-            .apply_wire_scoped(
+            .apply_wire_reported(
                 WireCommand::ChangeAgentProvider {
-                    session_id: id.clone(),
+                    session_id: id.to_string(),
                     provider,
                 },
                 scope,
@@ -1181,6 +1210,77 @@ async fn patch_session(
         Json(PatchSessionResponse { provider_change }),
     )
         .into_response()
+}
+
+/// [`apply_session_fields`]' answer when the field at `applied` of `fields` (each
+/// its words and its body field) failed, the ones before it changed.
+fn stopped_at(
+    fields: &[(&str, &str)],
+    applied: usize,
+    failure: crate::engine_actor::WireFailure,
+) -> Response {
+    let words: Vec<&str> = fields.iter().map(|(words, _)| *words).collect();
+    let named = |fields: &[(&str, &str)]| -> Vec<String> {
+        fields
+            .iter()
+            .map(|(_, field)| (*field).to_string())
+            .collect()
+    };
+    let (changed, unchanged) = words.split_at(applied);
+    crate::row_asker::RowAsker::current()
+        .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
+    let stated = dux_core::client::stated::Stated {
+        failure: failure.failure(),
+        field: Some(fields[applied].1.to_string()),
+        done: named(&fields[..applied]),
+        not_tried: named(&fields[applied + 1..]),
+    };
+    let why = crate::engine_actor::WireError::from(failure).message;
+    crate::rest_common::with_stated(
+        (
+            StatusCode::BAD_REQUEST,
+            partly_applied(changed, unchanged, &why),
+        )
+            .into_response(),
+        &stated,
+    )
+}
+
+/// [`patch_session`] when the rename is followed as an operation: the record
+/// ends when the branch rename does.
+async fn followed_rename(
+    state: &AppState,
+    headers: &HeaderMap,
+    operation: &OperationQuery,
+    force_connected: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
+    command: WireCommand,
+) -> Response {
+    let result = match dispatch_guarded(
+        state,
+        command,
+        headers,
+        OperationKind::AgentRename,
+        operation,
+        force_connected,
+        client,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(refused) => return refused.into_response(),
+    };
+    match result {
+        Ok(guarded) => match guarded.record {
+            Some(record) => operation_accepted(&record),
+            None => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::engine_actor::MISSING_OPERATION_RECORD,
+            )
+                .into_response(),
+        },
+        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    }
 }
 
 // ── Reconnect ────────────────────────────────────────────────────────────────

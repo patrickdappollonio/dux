@@ -393,9 +393,9 @@ async fn retarget_tab(
     if let Err(resp) = resolve_tab_of_session(&state, &id, &tab).await {
         return *resp;
     }
-    match state
+    let Err(failure) = state
         .engine
-        .apply_wire_scoped(
+        .apply_wire_reported(
             WireCommand::ChangeAgentTabProvider {
                 session_id: id,
                 tab_id: tab,
@@ -404,13 +404,24 @@ async fn retarget_tab(
             scope_from_headers(&headers, &state.connections),
         )
         .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
-        // A concurrent close removed the row after the ownership check; that is a
-        // 404, not a validation error.
-        Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    }
+    else {
+        return StatusCode::OK.into_response();
+    };
+    let stated = dux_core::client::stated::Stated {
+        failure: failure.failure(),
+        field: Some("provider".to_string()),
+        done: Vec::new(),
+        not_tried: Vec::new(),
+    };
+    let e = crate::engine_actor::WireError::from(failure).message;
+    // A concurrent close removed the row after the ownership check; that is a
+    // 404, not a validation error.
+    let status = if e.contains("unknown tab") {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    crate::rest_common::with_stated((status, e).into_response(), &stated)
 }
 
 /// `PUT /api/v1/sessions/:id/focused-tab`: remember the tab the user last focused

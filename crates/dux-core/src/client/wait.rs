@@ -159,20 +159,8 @@ impl Client {
             bearer: None,
             timeout,
         })?;
-        // A server error, the dux's own or a proxy's in front of it, does not prove
-        // nothing changed. A 503 is a dux that is not taking requests yet.
-        if matches!(reply.status, 500 | 502 | 504) {
-            return Err(CliError::new(
-                Exit::Unknown,
-                format!(
-                    "{} answered the change with server error {}, so whether the change was made \
-                     is unknown: {}\nCheck before running it again.",
-                    self.target(),
-                    reply.status,
-                    super::connect::reply_sentence(&reply)
-                ),
-            )
-            .into());
+        if let Some(unknown) = self.server_error(&reply) {
+            return Err(unknown.into());
         }
         if reply.status != 202 {
             let operation = serde_json::from_slice::<serde_json::Value>(&reply.body)
@@ -195,6 +183,26 @@ impl Client {
             )
             .into()
         })
+    }
+
+    /// The unknown outcome a reply to a change means when the dux stated nothing about
+    /// it and its status is a server error, the dux's own or a proxy's in front of it,
+    /// which does not prove nothing changed. A 503 is a dux not taking requests yet.
+    pub(crate) fn server_error(&self, reply: &super::transport::Response) -> Option<CliError> {
+        if super::stated::Stated::read(reply).is_some() || !matches!(reply.status, 500 | 502 | 504)
+        {
+            return None;
+        }
+        Some(CliError::new(
+            Exit::Unknown,
+            format!(
+                "{} answered the change with server error {}, so whether the change was made is \
+                 unknown: {}\nCheck before running it again.",
+                self.target(),
+                reply.status,
+                super::connect::reply_sentence(reply)
+            ),
+        ))
     }
 
     /// The record `id` as it stands, without waiting.

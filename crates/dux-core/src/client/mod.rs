@@ -8,6 +8,7 @@ pub mod reload;
 pub mod remotes;
 pub mod server_inspect;
 pub mod sign_in;
+pub mod stated;
 pub mod transport;
 pub mod wait;
 pub mod workspace;

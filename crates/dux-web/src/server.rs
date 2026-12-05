@@ -3784,6 +3784,7 @@ impl Drop for ClientCountGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dux_core::client::stated::{Failure, Stated};
 
     use crate::pty_owners::WriteClaim;
     use crate::test_support::test_engine_handle;
@@ -3963,7 +3964,8 @@ mod tests {
     }
 
     /// A field saved to the database whose config.toml write failed is told
-    /// apart from one that was not saved, by its own status.
+    /// apart from one that was not saved, by its own status, and a program reads
+    /// that it is half saved.
     #[tokio::test]
     async fn project_patch_tells_a_half_saved_field_apart() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3972,17 +3974,254 @@ mod tests {
         let _ = std::fs::remove_file(&config);
         std::fs::create_dir(&config).unwrap();
 
-        let (status, message) =
-            patch_project_p1(router(handle), r#"{"startup_command":"make"}"#).await;
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"provider":"claude","startup_command":"make"}"#,
+        )
+        .await;
 
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{message}");
+        let message = String::from_utf8_lossy(&reply.body);
+        assert_eq!(reply.status, 500, "{message}");
         assert!(
             message.starts_with(
-                "The startup command for project \"p1\" was saved to the database, but \
+                "The default provider for project \"p1\" was saved to the database, but \
                  config.toml could not be updated"
-            ),
+            ) && message.ends_with("Not attempted: the startup command."),
             "{message}"
         );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::HalfSaved,
+                field: Some("provider".to_string()),
+                done: Vec::new(),
+                not_tried: vec!["startup_command".to_string()],
+            })
+        );
+    }
+
+    /// A save the engine took and never answered is the browser's 503 with
+    /// its advice, as it always was, and a program reads that its outcome is
+    /// unknown and which field was saved before it.
+    #[tokio::test]
+    async fn project_patch_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::SaveProjectSetting(
+                dux_core::wire::WireCommand::UpdateProjectStartupCommand { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"provider":"claude","startup_command":"make"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 503);
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "The server stopped answering before it said whether the startup command was saved, \
+             so it may or may not have been. Reopen Project settings to check what is saved now. \
+             Already saved before that: the default provider."
+        );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::NoAnswer,
+                field: Some("startup_command".to_string()),
+                done: vec!["provider".to_string()],
+                not_tried: Vec::new(),
+            })
+        );
+    }
+
+    /// A save that could not be handed to the engine answers the browser the
+    /// same 503, and a program reads that it was never sent.
+    #[tokio::test]
+    async fn project_patch_never_handed_to_the_engine_is_not_made() {
+        use crate::engine_actor::{Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        // The project lookup is the one request the engine takes.
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 503);
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "The server stopped answering before it said whether the startup command was saved, \
+             so it may or may not have been. Reopen Project settings to check what is saved now."
+        );
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
+    /// An agent change the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn session_patch_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(
+                dux_core::wire::WireCommand::ChangeAgentProvider { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1",
+            r#"{"auto_reopen":true,"provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "Only part of this request was applied. dux changed whether it reopens when dux \
+             starts and that stays changed; it did not change the provider. What stopped it: \
+             engine reply dropped"
+        );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::NoAnswer,
+                field: Some("provider".to_string()),
+                done: vec!["auto_reopen".to_string()],
+                not_tried: Vec::new(),
+            })
+        );
+    }
+
+    /// A followed rename the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn followed_rename_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
+                Pass::Drop
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// A followed rename that never reached the engine keeps the browser's 400
+    /// and sentence, and a program reads that nothing was changed.
+    #[tokio::test]
+    async fn followed_rename_never_handed_to_the_engine_is_not_sent() {
+        use crate::engine_actor::{Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
+    /// A tab change the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(
+                dux_core::wire::WireCommand::ChangeAgentTabProvider { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1/tabs/s1-slot",
+            r#"{"provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// PATCH `uri` with `body` and read the reply the way the command line does.
+    async fn patch_as_a_program(
+        app: Router,
+        uri: &str,
+        body: &'static str,
+    ) -> dux_core::client::transport::Response {
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PATCH")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect();
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap()
+            .to_vec();
+        dux_core::client::transport::Response {
+            status,
+            headers,
+            body,
+        }
     }
 
     /// The session PATCH applies the same up-front provider guard: for a resolvable

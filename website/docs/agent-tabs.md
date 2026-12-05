@@ -51,8 +51,9 @@ tab closes and its place passes on.
 - **In the terminal UI**, the `new-agent-tab` palette command opens a picker of your
   configured providers with the project default preselected. With only one provider
   configured it skips the picker.
-- **To retarget a tab later**, use its `⋯` menu on the web, or the
-  `change-agent-provider` palette command in the terminal UI.
+- **To retarget a tab later**, use its `⋯` menu on the web, the
+  `change-agent-provider` palette command in the terminal UI, or
+  `dux agents tabs set <agent> <tab> --provider <name>` from a shell.
 
 > [!NOTE]
 > A per-agent cap keeps the strip sane: 20 tabs by default. Change it with
