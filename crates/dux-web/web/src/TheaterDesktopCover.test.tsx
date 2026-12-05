@@ -5,6 +5,7 @@ import type { ReactNode } from "react"
 import type { PanelProps } from "react-resizable-panels"
 
 import type { DuxState, SessionView } from "@/lib/store"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // THEATER'S COVER EXCEPTION ON THE COMPUTER LAYOUT. That layout is chosen by
 // width alone, so a tablet with no keyboard lands on it and has no Escape; under
@@ -46,33 +47,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   return { ...actual, useDux: () => mockState, setSidebarOpen: vi.fn() }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { DesktopShell } = await import("./App")
 const { agentRowKey, registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
 const { registerLayoutGestureHolder } = await import("@/lib/layoutGesture")
@@ -148,7 +123,7 @@ function theaterButton(): HTMLElement | null {
 }
 
 beforeEach(() => {
-  installBootStubs()
+  installBootStubsAndMatchMedia()
   mockState = makeState(true)
 })
 

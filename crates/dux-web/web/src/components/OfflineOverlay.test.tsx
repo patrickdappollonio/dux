@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 
 import type { DuxState } from "@/lib/store"
 import type { ReconnectPlanEvent } from "@/lib/reconnectingSocket"
+import { installBootStubs } from "@/test/bootStubs"
 
 // Override `useDux` so the overlay reads our seeded connection state, and stub
 // `reconnect` so we can assert the button wiring without touching the real socket.
@@ -16,19 +17,6 @@ vi.mock("@/lib/store", async (importOriginal) => {
 
 // The real store boots on import (localStorage + bootstrap fetch). jsdom doesn't
 // provide those as bare globals, so stub them before the component loads.
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 const { OfflineOverlay } = await import("./OfflineOverlay")
 

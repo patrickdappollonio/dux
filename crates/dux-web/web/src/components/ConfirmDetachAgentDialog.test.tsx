@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView, SessionView } from "@/lib/types"
+import { installBootStubs } from "@/test/bootStubs"
 
 const closeStopAgent = vi.fn()
 const killSessionPty = vi.fn()
@@ -27,19 +28,6 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 const { ConfirmDetachAgentDialog } = await import("./ConfirmDetachAgentDialog")
 

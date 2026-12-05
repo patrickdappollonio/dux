@@ -5,6 +5,7 @@ import type { ReactNode } from "react"
 
 import type { DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
+import { installBootStubs } from "@/test/bootStubs"
 
 // Override only `useDux` so the dialog reads our seeded state, while the real
 // store exports (closeAttachWorktree, attachWorktree) stay intact.
@@ -43,19 +44,6 @@ vi.mock("@/components/SimpleTooltip", () => ({
 
 // The real store boots on import (localStorage + bootstrap fetch). jsdom doesn't
 // provide those as bare globals, so stub them before the component loads.
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 const { WorktreesDialog } = await import("./WorktreesDialog")
 

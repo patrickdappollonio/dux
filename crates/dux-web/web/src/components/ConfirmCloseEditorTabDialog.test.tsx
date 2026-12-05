@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { DuxState } from "@/lib/store"
 import type { EditorTab, EditorTabsState } from "@/lib/editorTabs"
 import { agentRoot, rootKey, type EditorRoot } from "@/lib/editorRoot"
+import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
 const editorCloseTabMock = vi.fn()
@@ -19,19 +20,6 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 const { ConfirmCloseEditorTabDialog } = await import(
   "./ConfirmCloseEditorTabDialog"

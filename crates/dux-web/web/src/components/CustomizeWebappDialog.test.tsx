@@ -5,6 +5,7 @@ import type { ReactNode } from "react"
 
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { DuxState } from "@/lib/store"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -73,33 +74,7 @@ function installPointerCaptureStubs() {
 }
 installPointerCaptureStubs()
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { CustomizeWebappDialog } = await import("./CustomizeWebappDialog")
 const store = await import("@/lib/store")
 const setInstanceIdentity = vi.mocked(store.setInstanceIdentity)
@@ -186,7 +161,7 @@ async function back() {
 }
 
 beforeEach(() => {
-  installBootStubs()
+  installBootStubsAndMatchMedia()
   phone = false
   setAsidePreferencesDraft.mockClear()
   openConfigEditor.mockClear()

@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 import { holdCloseAnimations } from "@/test/closeAnimation"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 let mockState: DuxState
 const closeAgentInfoSpy = vi.hoisted(() => vi.fn())
@@ -13,33 +14,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   return { ...actual, useDux: () => mockState, closeAgentInfo: closeAgentInfoSpy }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { AgentInfoDialog } = await import("./AgentInfoDialog")
 
 const base = {
@@ -104,7 +79,7 @@ function prRow(): HTMLElement {
 }
 
 beforeEach(() => {
-  installBootStubs()
+  installBootStubsAndMatchMedia()
   closeAgentInfoSpy.mockClear()
 })
 
