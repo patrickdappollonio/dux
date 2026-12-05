@@ -14,7 +14,9 @@ use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
+use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::router;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;

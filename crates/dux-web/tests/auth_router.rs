@@ -23,7 +23,9 @@ use dux_web::auth::Arrival;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
+use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
 use futures_util::StreamExt;
 use serde_json::{Value, json};

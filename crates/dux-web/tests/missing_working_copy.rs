@@ -18,7 +18,9 @@ use dux_web::server::{RouterParams, build_app};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
-const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
+use engine_tick::TEST_ENGINE_TICK;
 const TEST_POLL_TIMINGS: PollTimings = PollTimings {
     active: Duration::from_millis(40),
     idle: Duration::from_millis(200),
