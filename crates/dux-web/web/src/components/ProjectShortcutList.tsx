@@ -10,29 +10,8 @@ import type {
   ProjectShortcutView,
 } from "@/lib/types"
 
-/**
- * The New standalone agent picker's project shortcuts: your projects, above the
- * folder explorer, each one a way to send the explorer to that project's folder.
- *
- * Render-only on purpose. The rows, their order, which cannot be picked, the
- * words for why and the caption all arrive from the server
- * (`dux_core::standalone_shortcuts`), the same list the terminal UI draws, so
- * the two surfaces cannot disagree. Nothing here filters, sorts or judges a row.
- *
- * A row that cannot be picked is a disabled button: it takes no click and no
- * focus, and says why in the server's words. On a phone the reason sits on a
- * line of its own under the name, so it never squeezes the folder down to
- * nothing; from the `md` breakpoint up it trails the folder on the same line.
- *
- * The rows scroll under their heading once there are more than fit, and the
- * edge with rows hidden past it fades out (a `ScrollList`, as every list's
- * does), so a list cut at a row boundary still says there is more.
- *
- * Until the server answers (`list` null) it holds the room the rows will take,
- * so the dialog does not change height under the pointer when they arrive:
- * one row per project the app already knows of, up to the cap, or the whole
- * cap while it knows of none yet.
- */
+/** Render-only project shortcuts for the standalone agent picker; row order,
+ * disabled reasons, and caption all come from `dux_core::standalone_shortcuts`. */
 export function ProjectShortcutList({
   list,
   expectedRows = null,
@@ -70,12 +49,6 @@ export function ProjectShortcutList({
     <div className="flex shrink-0 flex-col gap-1.5">
       <div className="flex flex-col overflow-hidden rounded-md border">
         <ModalGroupHeading inset>Your projects</ModalGroupHeading>
-        {/* Capped and scrolling by itself, so a long project list takes the
-            explorer's room only up to a point. The cap is about three and a
-            half coarse rows on a phone or any coarse pointer (44px each), and a
-            little under four compact rows with a fine pointer, so the next
-            row peeks; a taller two-line row can move the cut, and the fade is
-            what says more rows follow wherever it lands. */}
         <ScrollList scroll="own" height="peek" scrollbar="native">
           {list.rows.map((row) => (
             <button
@@ -85,8 +58,6 @@ export function ProjectShortcutList({
               data-picked={pickedProjectId === row.project_id ? "" : undefined}
               disabled={row.reason !== null}
               onClick={() => onPick(row)}
-              // The touch floor on a phone's width and on any coarse pointer; a
-              // fine pointer at desktop width keeps the compact py-2 density.
               className={`flex shrink-0 items-center gap-2 px-3 py-2 text-left text-sm enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11 pointer-coarse:min-h-11 ${INSET_FOCUS_RING} ${
                 pickedProjectId === row.project_id ? "bg-accent" : ""
               }`}

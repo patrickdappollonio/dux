@@ -69,9 +69,7 @@ describe("PrBanner", () => {
   it("renders the visible #number once, not repeated in the tooltip", () => {
     render(banner([pr()]))
 
-    // The number is visible in the banner itself.
     expect(screen.getByText("#42")).toBeTruthy()
-    // The tooltip content carries only the title, not another "#42".
     const tooltip = screen.getByTestId("tooltip-content")
     expect(tooltip.textContent).not.toContain("#42")
   })

@@ -34,25 +34,11 @@ import { cn } from "@/lib/utils"
 
 import { swapTheaterGlyphs } from "./theaterFlightParts"
 
-// The pane's one action cluster, wherever it is painted: the theater toggle,
-// Macros, the changed-file count where an agent has one, the terminal-keys
-// toggle where the pane has a key row on offer, on a phone the switch between
-// an agent and its terminals, and the surface `⋯`.
-// The phone's docked flap renders it, and so does the floating theater pill on
-// both form factors, because the detach animation flies one into the other as a
-// single object.
-//
-// Which controls render is a parameter, never a form factor, and the `⋯` is
-// handed in because only the surface knows which pane it is over. How they look
-// is not a parameter: every control wears the same treatment at every dock.
-//
-// The geometry is load-bearing. Every control is 40px tall (the touch-target
-// floor), the row's gap is 2px, and the count is the only control wider than it
-// is tall, because a count is data and must stay legible on a phone.
+// Shared pane action cluster rendered in both the mobile docked flap and the
+// floating theater pill so the detach transition flies them as one surface.
 
-/// The shared button treatment: a bare 40px circle on whichever rounded surface
-/// the cluster is sitting on. Not `outline`, deliberately: the flap and the pill
-/// are each ONE surface, and a bordered button inside either reads as two.
+// Bare 40px circle (ghost, not outline): the flap and pill are each a single
+// rounded surface, where bordered buttons would read as nested surfaces.
 const CLUSTER_BUTTON = "size-10 shrink-0 rounded-full"
 
 export function PaneActionCluster({
@@ -62,16 +48,11 @@ export function PaneActionCluster({
   ellipsis,
 }: {
   target: SelectedTarget
-  /// The agent whose changed files the count is about, or `undefined` for a
-  /// pane with no agent behind it, which carries no count at all. Same rule at
-  /// every dock: a terminal has no changed-file summary to show.
+  // Agent behind this pane, or undefined for a non-agent terminal (omits changes count and part switch).
   sessionId: string | undefined
-  /// The theater toggle's node, so the surface around it can hand focus back
-  /// when the OTHER surface's press brought it on screen.
+  // Ref to the theater toggle so the enclosing surface can restore focus after a mode switch.
   theaterRef?: React.RefObject<HTMLButtonElement | null>
-  /// The surface's own `⋯`, the same menu at both docks so the flight is
-  /// honest. A prop rather than something this component builds, because only
-  /// the surface knows which pane it is over and what that pane is about.
+  // Surface-provided `⋯` menu trigger, shared across docks during the detach transition.
   ellipsis: ReactNode
 }) {
   return (
@@ -86,15 +67,8 @@ export function PaneActionCluster({
   )
 }
 
-// The toggle morphs rather than swaps: both icons are stacked in one grid cell
-// and `aria-pressed` picks the settled one, and the mode flipping rotates one
-// out while the other rotates in, right under the finger (see
-// `swapTheaterGlyphs`). A conditional pair of icons has nothing to animate
-// between, and the control reads as two buttons rather than one changing state.
-//
-// It is also the way out wherever the cluster is floating: the pill exists only
-// while theater is on, so this toggle is always painted there, labelled and
-// announced as "Leave theater mode".
+// Keeps both icons mounted in one grid cell so toggling theater mode can
+// cross-rotate them in place instead of swapping elements.
 function TheaterMorphButton({
   buttonRef,
 }: {
@@ -133,9 +107,8 @@ function TheaterMorphButton({
   )
 }
 
-/// Swaps the glyphs when the mode flips under a mounted toggle, in the commit
-/// that flips `aria-pressed`, so the first frame of the new state is the
-/// swap's first frame. A toggle that mounts into a mode shows it settled.
+// Animates the icon swap in layout commit when `theater` flips on a mounted
+// toggle; initial mount renders settled.
 function useGlyphSwap(theater: boolean) {
   const ref = useRef<HTMLSpanElement | null>(null)
   const reducedMotion = usePrefersReducedMotion()
@@ -144,8 +117,6 @@ function useGlyphSwap(theater: boolean) {
   useLayoutEffect(() => {
     const flipped = shown.current !== theater
     shown.current = theater
-    // Asking for less motion stops a swap already playing, whatever the mode
-    // is doing: the glyph the stylesheet picks is the settled one.
     if (reducedMotion) {
       swaps.current.forEach((a) => a.cancel())
       swaps.current = []
@@ -158,14 +129,6 @@ function useGlyphSwap(theater: boolean) {
   return ref
 }
 
-// The changed-file count, its own control rather than a badge on the `⋯`. The
-// diff glyph already draws the `±`, so the text beside it is the bare count.
-// Content-sized on the shared 40px height, the one control wider than it is
-// tall, because the number is data.
-//
-// It acts rather than reports: one call opens the changed files, which is the
-// changes screen on a phone and, on a computer, leaving theater for the layout
-// with the Changes pane in it. Either way it pushes, so Back returns.
 function ChangesCountButton({ sessionId }: { sessionId: string | undefined }) {
   const { changes } = useDux()
   const summary = changesSummary(changes, sessionId)
@@ -187,12 +150,7 @@ function ChangesCountButton({ sessionId }: { sessionId: string | undefined }) {
   )
 }
 
-// The terminal-keys show/hide toggle, on a phone only: a computer carries the
-// same toggle as a row of the top menu's Input group, so each width has it in
-// exactly one place. It stays on offer while the keys are hidden, because
-// hiding them must never take away the way to show them again. Present exactly
-// while the pane under this cluster publishes a key row for this device, which
-// it does only for the input's owner.
+// Phone-only toggle; desktop surfaces expose this control in PaneInputGroup.
 function KeysToggleButton({ target }: { target: SelectedTarget }) {
   const isMobile = useIsMobile()
   const duxState = useDux()
@@ -218,11 +176,6 @@ function KeysToggleButton({ target }: { target: SelectedTarget }) {
   )
 }
 
-// The look the switch's icon takes for the part it points to: the busy colour
-// while it works (the pulse itself is the glyph's), and the shared attention
-// colour and blink when it needs you. The icon carries it with no dot beside
-// it, and it never bounces: one bouncing icon among still ones would pull the
-// eye all the time.
 const PART_CUE_LOOK: Record<PartCue, string | undefined> = {
   attention: "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none",
   working: "text-dux-working",
@@ -235,11 +188,8 @@ const PART_CUE_WORDS: Record<PartCue, string> = {
   plain: "",
 }
 
-// A phone shows an agent or its terminals, never both, and this is how it moves
-// between them: the other part's icon, with the terminal count over the agent.
-// A computer lays the two out together and has no switch. Present only on an
-// agent with a terminal to switch to, and only on a row this device drives:
-// under the take-over card, nothing may say the agent has terminals.
+// Phone-only switcher between an agent and its terminals; hidden while
+// watched so nothing under the take-over card advertises terminals.
 function PartSwitchButton({
   target,
   sessionId,
@@ -276,18 +226,14 @@ function PartSwitchButton({
         size="icon"
         data-testid="pane-part-switch"
         data-cue={shown.cue}
-        // Content-sized like the changes count over the agent, because the
-        // count beside the icon is data.
         className={
           toTerminals ? "h-10 w-auto shrink-0 gap-1.5 rounded-full px-3" : CLUSTER_BUTTON
         }
         aria-label={label}
         onClick={() => switchPhonePart(session.id)}
       >
-        {/* The working glyph without its bounce: a hand-over to needs-you
-          * lets the pulse land before the attention look eases in, as on the
-          * list, and the flap and the pill it flies into share one clock, so
-          * they pulse as one. */}
+        {/* No bounce in the static cluster; shared cueKey keeps flap and pill
+            pulses in phase across the detach transition. */}
         <WorkingGlyph
           {...source}
           working={shown.cue === "working"}

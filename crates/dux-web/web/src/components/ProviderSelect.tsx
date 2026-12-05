@@ -8,11 +8,8 @@ import {
 } from "@/components/ui/select"
 import { useDux } from "@/lib/store"
 
-/**
- * The choice among the providers the server is configured with, as one field.
- * `labelled` draws the word "Provider" above it; without it, only a screen
- * reader says the word, for a dialog whose title already does.
- */
+/** Configured provider picker; `labelled` shows a visible "Provider" label
+ * instead of screen-reader-only text for dialogs whose title already names it. */
 export function ProviderSelect({
   provider,
   onChange,
