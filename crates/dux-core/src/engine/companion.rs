@@ -15,11 +15,8 @@ use crate::pty::PtyClient;
 use super::Engine;
 
 impl Engine {
-    /// Spawn a new companion terminal in the given session's worktree and register
-    /// it in `companion_terminals`. Returns the generated `(terminal_id, label)`.
-    ///
-    /// The terminal runs `config.terminal.command` and `args` with the session's
-    /// resolved environment, the global env merged with the owning project's.
+    /// Spawn a companion terminal in the session's worktree, running the
+    /// configured terminal command, and return its `(terminal_id, label)`.
     ///
     /// # Errors
     ///
@@ -66,14 +63,8 @@ impl Engine {
         )
     }
 
-    /// Spawn a new project terminal at the given project's repo root, in a new
-    /// row of the agents list of its own, and register it in
-    /// `companion_terminals`. Returns the generated `(terminal_id, label)`.
-    ///
-    /// A project terminal is a plain shell with no agent attached: the same
-    /// terminal command and the global env merged with the project's, owned by
-    /// the project instead of a session. It does not run the project's
-    /// `startup_command`, which is worktree provisioning, not a shell rc.
+    /// Spawn a project terminal at the project's repo root in a new row of the
+    /// agents list: a plain shell with the project's env and no `startup_command`.
     ///
     /// # Errors
     ///
@@ -96,17 +87,8 @@ impl Engine {
         )
     }
 
-    /// Spawn a new standalone terminal in the user's home directory, in a new
-    /// row of the agents list of its own, and register it in
-    /// `companion_terminals`. Returns the generated `(terminal_id, label)`.
-    ///
-    /// A standalone terminal belongs to no agent and no project, so it takes its
-    /// directory from [`crate::home_path::standalone_terminal_dir`] rather than
-    /// an owner's path and gets the global environment with no project overlay,
-    /// where the owned kinds merge `config.env` with their project's `env`.
-    ///
-    /// Like a project terminal it does not run any `startup_command`: that is
-    /// worktree provisioning for new agents, not a shell rc.
+    /// Spawn a standalone terminal in the user's home directory in a new row of
+    /// the agents list, with the global environment and no `startup_command`.
     ///
     /// # Errors
     ///
@@ -117,16 +99,13 @@ impl Engine {
         self.spawn_terminal(TerminalOwner::Standalone, &dir, &env, (rows, cols), None)
     }
 
-    /// Spawn a new terminal as the last tab of the project or standalone
-    /// terminal row `row_id`, where a new row of that kind opens and with the
-    /// same environment. Returns the generated `(terminal_id, label)`.
-    ///
-    /// A row holds as many tabs as an agent may: `[ui] agent_tabs_max`.
+    /// Spawn a terminal as the last tab of the project or standalone terminal
+    /// row `row_id`, where a new row of that kind opens and with its environment.
     ///
     /// # Errors
     ///
-    /// Returns an error for a row that is not open, a row already at the tab
-    /// limit, and every error a new row of the same kind can meet.
+    /// Returns an error for a row that is not open, a row already at the
+    /// `[ui] agent_tabs_max` limit, and every error a new row can meet.
     pub fn create_terminal_row_tab(
         &mut self,
         row_id: &str,
@@ -194,17 +173,15 @@ impl Engine {
     }
 
     /// The agent the row of terminal `terminal_id` sits right after in the
-    /// agents list's manual order, `None` for the top and for a terminal that
-    /// is not in a row.
+    /// agents list, `None` for the top and for a terminal not in a row.
     pub fn terminal_list_after(&self, terminal_id: &str) -> Option<&str> {
         self.terminal_rows
             .row_of(terminal_id)
             .and_then(|(_, row)| row.list_after.as_deref())
     }
 
-    /// Where a project terminal of `project_id` opens and the environment it
-    /// gets, refused for an unknown project, a path that is not a directory on
-    /// disk, or an environment that cannot be resolved.
+    /// Where a project terminal opens and the environment it gets, refused for
+    /// an unknown project, a missing directory, or an unresolvable environment.
     fn project_terminal_spawn(&self, project_id: &str) -> Result<(PathBuf, Vec<(String, String)>)> {
         let project = self
             .projects
@@ -253,20 +230,11 @@ impl Engine {
         join: Option<&str>,
     ) -> Result<(String, String)> {
         // A companion terminal is a plain shell, so it opts out of agent-signal
-        // tracking: its bytes are never scanned for OSC or bell attention
-        // signals and it can never raise a spurious attention flag.
-        //
-        // `rows` and `cols` come from the caller so a spawn beside a visible
-        // pane matches it on the first frame, with no initial reflow of the
-        // shell; a headless caller passes a default and relies on the client's
-        // first resize.
-        //
-        // Announced before the check and kept until the session is registered
-        // below, so a removal claiming the folder meanwhile either refuses
-        // this spawn or waits to see its session.
-        // Chosen before the spawn so the process registry's description of
-        // the shell names it exactly as the row will.
+        // tracking; `rows` and `cols` come from the caller to match a visible pane,
+        // and the label is chosen before the spawn so the registry names the row.
         let label = self.default_terminal_label(&owner);
+        // Held until the session is registered below, so a removal claiming the
+        // folder either refuses this spawn or waits to see its session.
         let _spawning = self
             .spawn_gate()
             .enter(cwd)
@@ -287,11 +255,9 @@ impl Engine {
             },
         )?;
 
-        // A terminal of an agent is remembered for the agent's whole life, so
-        // a worktree removal can end what was started in it even after it was
-        // closed. A project or standalone terminal belongs to no agent and is
-        // never purged; it is remembered so its session number is never
-        // mistaken for one a deleted agent used before.
+        // An agent's terminal is remembered for the agent's whole life so a
+        // worktree removal can end it; a project or standalone terminal is
+        // remembered so its session number is never mistaken for a deleted one.
         if let Some(process) = client.process_session() {
             let key = match owner.as_ref() {
                 crate::model::TerminalOwnerRef::Session(session_id) => session_id,
@@ -369,13 +335,9 @@ impl Engine {
         Ok((terminal_id, label))
     }
 
-    /// The name a new terminal of `owner` gets: "Terminal N", where N is the
-    /// smallest positive number no live terminal of the same owner holds under
-    /// that default form. An agent's first terminal is therefore "Terminal 1"
-    /// whatever exists elsewhere, and a closed terminal's number is reused. A
-    /// terminal whose label is anything but exactly the default form holds no
-    /// number. Every surface opens terminals through the engine, so this is
-    /// the one place a default name is minted.
+    /// The name a new terminal of `owner` gets: "Terminal N", the smallest
+    /// positive number no live terminal of the same owner holds. A closed
+    /// terminal's number is reused, and an agent's first is always "Terminal 1".
     fn default_terminal_label(&self, owner: &TerminalOwner) -> String {
         let taken: std::collections::HashSet<u64> = self
             .companion_terminals
@@ -390,8 +352,7 @@ impl Engine {
     }
 
     /// Put the row of project or standalone terminal `terminal_id`, every tab
-    /// of it, right after `after_agent` in the agents list's manual order, or
-    /// first when `None`. Runtime only, like the terminal.
+    /// of it, right after `after_agent` in the agents list, or first when `None`.
     pub fn place_terminal_in_list(&mut self, terminal_id: &str, after_agent: Option<String>) {
         let Some(row_id) = self.terminal_row_id(terminal_id).map(str::to_string) else {
             return;
@@ -401,26 +362,9 @@ impl Engine {
         }
     }
 
-    /// Where a file dropped onto the pane currently showing `pty_id` should be
-    /// saved.
-    ///
-    /// `pty_id` is whatever the browser pane is attached to, the only
-    /// identifier it reliably has: a terminal id, an agent's session id (the
-    /// session-slot tab), or an extra tab's id. Resolving all three here keeps
-    /// the upload route from having to know how tabs relate to sessions.
-    ///
-    /// The two answers differ in kind because the intents differ. An agent
-    /// means "look at this for me", so the file goes to that agent's upload
-    /// directory, inside the worktree and ignored by git, where it never touches
-    /// the user's git status and dies with the agent; every tab of one agent
-    /// shares one worktree, so which tab is on screen changes nothing.
-    ///
-    /// A terminal gets a plan rather than a path: the real answer is the live
-    /// working directory of a shell that may have been `cd`'d anywhere, and that
-    /// must not be computed on this thread. A terminal is where the user is
-    /// working, so a drop lands there whoever owns it, and a standalone terminal
-    /// is matched here first, as a terminal, so it never reaches the upload
-    /// branch it has no worktree for.
+    /// Where a file dropped onto the pane showing `pty_id` should be saved: an
+    /// agent's upload directory, or a terminal plan that asks the shell's live
+    /// working directory. `pty_id` is a terminal id, a session id or a tab id.
     pub fn file_drop_destination(
         &self,
         pty_id: &str,
@@ -431,10 +375,8 @@ impl Engine {
             ));
         }
         let session = self.session_behind_pty(pty_id)?;
-        // No destination at all when the agent's directory is gone: the upload
-        // directory lives inside it, so creating one would put a hidden folder
-        // back where the working copy was and the paste would name a path that
-        // leads nowhere.
+        // No destination when the agent's directory is gone: the upload directory
+        // lives inside it, so creating one would name a path that leads nowhere.
         if self.missing_directory_reason(&session.id).is_some() {
             return None;
         }
@@ -448,25 +390,9 @@ impl Engine {
         })
     }
 
-    /// Whether the hidden upload directory dux creates inside an agent's
-    /// working directory should be seeded with a self-gitignoring `.gitignore`.
-    ///
-    /// For a managed worktree the configured preference decides, and the
-    /// directory is inside a repository anyway.
-    ///
-    /// A standalone agent's folder is the user's, so the preference is `ANDed`
-    /// with whether git can see the path at all. The rule is git visibility
-    /// rather than "is this a working repository", because a folder sitting
-    /// inside somebody else's repository is exactly where untracked uploads
-    /// would pollute their `git status`. A plain folder and a folder dux could
-    /// not classify both get nothing written: dux never cleans the folder up,
-    /// so writing there on a guess cannot be undone.
-    ///
-    /// A drop landing before the folder is classified still creates the upload
-    /// directory, unconditionally, just without the `.gitignore`. The next drop
-    /// into the same agent heals it: `DropDir::open_uploads` runs again with the
-    /// verdict in hand and its `.gitignore` create is `O_CREAT | O_EXCL`, so it
-    /// seeds the directory already there.
+    /// Whether the hidden upload directory is seeded with a self-gitignoring
+    /// `.gitignore`: a managed worktree follows the preference, a standalone
+    /// folder only when git can see it, and an unclassified folder gets nothing.
     fn upload_seed_allowed(&self, session: &crate::model::AgentSession) -> bool {
         if !self.config.ui.upload_write_gitignore {
             return false;
@@ -479,22 +405,9 @@ impl Engine {
         }
     }
 
-    /// Where a file dropped onto the editor's file tree should be saved: the
-    /// tree directory the user dropped on, inside that agent's worktree. The
-    /// other intent from [`Self::file_drop_destination`], which answers "look at
-    /// this for me" with the invisible upload directory; this answers "add this
-    /// file to my project" with an ordinary file git can see.
-    ///
-    /// A terminal id answers with the directory the terminal was spawned in,
-    /// never its live working directory, which is where this parts company with
-    /// [`Self::file_drop_destination`]. A drop on the terminal itself follows
-    /// the shell, because it means "put this where I am typing"; the tree was
-    /// drawn from the pinned root, so following the shell here would land the
-    /// same click somewhere else after a `cd`.
-    ///
-    /// `relative` is carried through unvalidated: the guards belong next to the
-    /// walk that opens the directory, `DropDir::open_tree_dir`, on the blocking
-    /// pool rather than the engine thread.
+    /// Where a file dropped onto the editor's file tree should be saved: the tree
+    /// directory inside the agent's worktree, or a terminal's spawn directory
+    /// rather than its live one. `relative` is carried through unvalidated.
     pub fn file_drop_tree_destination(
         &self,
         pty_id: &str,
@@ -513,22 +426,12 @@ impl Engine {
         })
     }
 
-    /// The agent pane whose changed files a drop on `pty_id` could affect: its
-    /// session id and its worktree, or `None` when there is no agent behind the
-    /// pane at all.
-    ///
-    /// This answers ownership only, never whether the file landed in that
-    /// worktree: a terminal's directory is discovered from a live process whose
-    /// shell may have been `cd`'d anywhere, so the caller checks containment
-    /// against the final path once the file exists.
-    ///
-    /// A terminal owned by a project or by nothing answers `None`, having no
-    /// agent pane listing changed files. The match is exhaustive so a fourth
-    /// kind of owner has to be answered for here.
+    /// The agent pane whose changed files a drop on `pty_id` could affect, or
+    /// `None` when no agent is behind it. Ownership only: the caller checks
+    /// containment against the final path once the file exists.
     pub fn file_drop_refresh_target(&self, pty_id: &str) -> Option<(String, PathBuf)> {
-        // The two branches resolve different keyspaces and must not share a
-        // lookup: a companion terminal names its owner by session id, while a
-        // bare pane id is a tab id, and no tab id is ever a session id.
+        // The two branches resolve different keyspaces: a companion terminal
+        // names its owner by session id, while a bare pane id is a tab id.
         let session = match self.companion_terminals.get(pty_id) {
             Some(terminal) => match terminal.owner.as_ref() {
                 crate::model::TerminalOwnerRef::Session(id) => self.session_by_id(id)?,
@@ -540,19 +443,9 @@ impl Engine {
         Some((session.id.clone(), PathBuf::from(session.directory())))
     }
 
-    /// The runtime PTY key a PANE's addressed id names, or `None` when nothing
-    /// on this workspace answers to it.
-    ///
-    /// A pane addresses its PTY with whichever id its surface holds, and for an
-    /// agent's slot tab that is not always the tab's own id: the browser's URL
-    /// grammar spells "whichever tab is in the slot" as the session id, because
-    /// a hash is parsed before any spine has named the real one, and the pane
-    /// carries that placeholder into every id it sends afterwards. The agent PTY
-    /// socket route resolves the same spelling, streaming `slot_tab_id` rather
-    /// than the path's session id.
-    ///
-    /// The answer is a key into the runtime maps, a companion terminal id or a
-    /// tab id, and never a session id.
+    /// The runtime PTY key a pane's addressed id names, or `None` when nothing
+    /// answers to it. A bare session id resolves to its slot tab id, as the agent
+    /// PTY socket route does; the answer is a terminal id or a tab id.
     pub fn pty_key_for_pane_id(&self, pane_id: &str) -> Option<String> {
         if self.companion_terminals.contains_key(pane_id) {
             return Some(pane_id.to_string());
@@ -564,14 +457,9 @@ impl Engine {
             .map(|session| session.slot_tab_id().to_string())
     }
 
-    /// The agent session a pane's pty id belongs to: the agent whose
-    /// session-slot tab it is, or the session owning that extra tab. The id is
-    /// canonicalized first, so the bare per-agent spelling a browser sends for a
-    /// slot tab resolves here as it does on the PTY socket, then routed through
-    /// `owning_session_for_tab` so a tab id resolves one way everywhere.
-    ///
-    /// A companion terminal id canonicalizes to itself and owns no session, so
-    /// it answers `None`; every caller matches terminals first anyway.
+    /// The agent session a pane's pty id belongs to, after canonicalizing a bare
+    /// per-agent spelling and routing tabs through `owning_session_for_tab`. A
+    /// companion terminal id owns no session and answers `None`.
     fn session_behind_pty(&self, pty_id: &str) -> Option<&crate::model::AgentSession> {
         let tab_id = self.pty_key_for_pane_id(pty_id)?;
         let session_id = self.owning_session_for_tab(&tab_id)?;

@@ -21,12 +21,9 @@ use crate::worker::{ReloadedConfig, WorkerEvent};
 /// Guarantees a reload worker posts exactly one
 /// `WorkerEvent::ConfigReloadReady`, even on an early return or a panic.
 ///
-/// A reload opens a barrier on the engine (the config writer quiesces and
-/// config-mutating commands defer) that only `ConfigReloadReady` closes, so a
-/// missing completion freezes saves for the rest of the process. Every
-/// [`ConfigSurface::reload`] implementation must drive its completion through
-/// this guard: call [`ReloadCompletionGuard::complete`] with the real result on
-/// the success and error paths; `Drop` posts an `Err` if it was never reached.
+/// A reload opens a barrier on the engine that only `ConfigReloadReady` closes,
+/// so a missing completion freezes saves. Completion runs through
+/// [`ReloadCompletionGuard::complete`]; `Drop` posts an `Err` if it never ran.
 #[derive(Debug)]
 pub struct ReloadCompletionGuard {
     worker_tx: Sender<WorkerEvent>,
@@ -79,28 +76,23 @@ impl Drop for ReloadCompletionGuard {
 }
 
 /// Front-end-specific configuration surface. [`ConfigSurface::reload`] spawns
-/// its own worker thread and posts `WorkerEvent::ConfigReloadReady` when done;
-/// [`ConfigSurface::recover_render`] is pure and the Engine does the writing.
+/// its own worker thread; [`ConfigSurface::recover_render`] is pure.
 pub trait ConfigSurface: Send + Sync {
-    /// Reload the user config from disk, validate it, and re-sync project
-    /// records against the session store. Post `WorkerEvent::ConfigReloadReady`
-    /// when done. Runs on its own worker thread.
+    /// Reload the user config from disk, validate it, and resync project records
+    /// against the session store on its own worker thread.
     fn reload(&self, paths: DuxPaths, worker_tx: Sender<WorkerEvent>);
 
     /// Render the full config file text for `config`. Produces bytes only: the
-    /// Engine's `RecoverConfig` handler writes them over a corrupt on-disk
-    /// config through `config_write::write_config_secure`.
+    /// Engine writes them through `config_write::write_config_secure`.
     fn recover_render(&self, config: &Config) -> String;
 
-    /// Which surface's start checks [`ConfigSurface::reload`] refuses a file
-    /// by, so a caller that wrote the file can say whether this run will apply
-    /// it (a password is in force only when the reload will take it).
+    /// Which surface's start checks [`ConfigSurface::reload`] refuses a file by,
+    /// so a caller that wrote the file can say whether this run will apply it.
     fn start_surface(&self) -> crate::config::Surface;
 }
 
 /// A no-op implementation for tests constructing an `Engine` with no front end.
-/// `reload` posts a success `WorkerEvent` immediately so a caller draining the
-/// worker channel still observes completion; `recover_render` serializes plainly.
+/// `reload` posts a success immediately; `recover_render` serializes plainly.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct NoopConfigSurface;
