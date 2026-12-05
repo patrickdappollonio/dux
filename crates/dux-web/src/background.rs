@@ -70,6 +70,8 @@ pub struct HandedOver {
     /// them made and the statuses it raised are still owed to the terminal UI,
     /// whose next turn is the one that reports them.
     pub drained: ServiceOutcome,
+    /// Unwatched warnings/errors held by the retiring core for the first browser.
+    pub held_unwatched: Vec<dux_core::statusline::KeyedWireStatus>,
     /// The first listener failure, if one was recorded.
     pub error: Option<anyhow::Error>,
 }
@@ -243,10 +245,22 @@ impl BackgroundServer {
         }
         // This core is stopping on purpose, so its loop ending is no news.
         drained.stopped = false;
+        let held_unwatched = self.service.drain_held_unwatched();
         HandedOver {
             drained,
+            held_unwatched,
             error: self.stop(),
         }
+    }
+
+    /// Drain unwatched warnings/errors still held for the first browser.
+    pub fn drain_held_unwatched(&mut self) -> Vec<dux_core::statusline::KeyedWireStatus> {
+        self.service.drain_held_unwatched()
+    }
+
+    /// Restore unwatched warnings/errors drained from a previous core.
+    pub fn restore_held_unwatched(&mut self, held: Vec<dux_core::statusline::KeyedWireStatus>) {
+        self.service.restore_held_unwatched(held);
     }
 
     /// The log file this serve opened, `None` when it could not open one.
@@ -346,6 +360,12 @@ impl BackgroundServer {
     #[cfg(test)]
     pub(crate) fn tailscale_mode_control(&self) -> crate::serve_legs::TailscaleModeControl {
         self.core.tailscale_mode()
+    }
+
+    /// Advance the serve's status clock without sleeping for `FINAL_REPLAY_WINDOW`.
+    #[cfg(test)]
+    pub(crate) fn tick_statuses_at(&mut self, now: std::time::Instant) {
+        self.service.tick_statuses_at(now);
     }
 
     /// The terminal UI's seat in this serve's PTY-ownership registry, or
@@ -1187,5 +1207,369 @@ mod tests {
         })
         .join();
         assert_eq!(shutdown.leg_addrs(), None);
+    }
+
+    /// Drive `server` and drain `engine.worker_rx` onto `server.on_reaction`
+    /// while `predicate` stays false, mirroring the TUI run loop's seam.
+    fn pump_background_server(
+        server: &mut BackgroundServer,
+        engine: &mut dux_core::engine::Engine,
+        duration: std::time::Duration,
+    ) {
+        let deadline = std::time::Instant::now() + duration;
+        while std::time::Instant::now() < deadline {
+            while let Ok(event) = engine.worker_rx.try_recv() {
+                let reaction = engine.process_worker_event(event);
+                server.on_reaction(engine, &reaction);
+            }
+            server.service(engine);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Spawn a real `/ws/events` browser connection on its own thread and
+    /// stream every `status` / `status_cleared` JSON frame back over a channel.
+    fn spawn_events_browser(
+        addr: std::net::SocketAddr,
+    ) -> (
+        std::sync::mpsc::Receiver<serde_json::Value>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("browser test runtime");
+            rt.block_on(async move {
+                let req = format!("ws://{addr}/ws/events")
+                    .into_client_request()
+                    .expect("ws request");
+                let (mut ws, _) = tokio_tungstenite::connect_async(req)
+                    .await
+                    .expect("connect /ws/events");
+                while !stop_flag.load(Ordering::Relaxed) {
+                    match tokio::time::timeout(std::time::Duration::from_millis(30), ws.next())
+                        .await
+                    {
+                        Ok(Some(Ok(Message::Text(text)))) => {
+                            if let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+                                && matches!(
+                                    frame.get("event").and_then(serde_json::Value::as_str),
+                                    Some("status" | "status_cleared")
+                                )
+                            {
+                                let _ = tx.send(frame);
+                            }
+                        }
+                        Ok(Some(Ok(_))) | Err(_) => {}
+                        Ok(Some(Err(_)) | None) => break,
+                    }
+                }
+            });
+        });
+        (rx, stop, handle)
+    }
+
+    /// Pump the background server until `frames` satisfies `ready` or the timeout
+    /// lapses, returning every status frame collected so far.
+    fn pump_until_frames(
+        server: &mut BackgroundServer,
+        engine: &mut dux_core::engine::Engine,
+        rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+        timeout: std::time::Duration,
+        ready: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Vec<serde_json::Value> {
+        let mut frames = Vec::new();
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            while let Ok(event) = engine.worker_rx.try_recv() {
+                let reaction = engine.process_worker_event(event);
+                server.on_reaction(engine, &reaction);
+            }
+            server.service(engine);
+            while let Ok(frame) = rx.try_recv() {
+                frames.push(frame);
+            }
+            if ready(&frames) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        frames
+    }
+
+    fn seed_engine_with_missing_default_and_agent(
+        config_toml: &str,
+        agent_provider: Option<&str>,
+    ) -> (dux_core::engine::Engine, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = dux_core::config::DuxPaths {
+            root: tmp.path().to_path_buf(),
+            config_path: tmp.path().join("config.toml"),
+            sessions_db_path: tmp.path().join("sessions.sqlite3"),
+            worktrees_root: tmp.path().join("worktrees"),
+            lock_path: tmp.path().join("dux.lock"),
+            socket_path: tmp.path().join("dux.sock"),
+        };
+        std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
+        std::fs::write(&paths.config_path, config_toml).expect("write config");
+        if let Some(provider) = agent_provider {
+            let store =
+                dux_core::storage::SessionStore::open(&paths.sessions_db_path).expect("open store");
+            let mut session = crate::test_support::sample_agent("s1");
+            session.provider = dux_core::model::ProviderKind::new(provider);
+            store.upsert_session(&session).expect("save session");
+        }
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        engine.config.server.tailscale = "no".to_string();
+        engine
+            .changed_files_poller_started
+            .store(true, Ordering::Relaxed);
+        (engine, tmp)
+    }
+
+    #[test]
+    fn missing_provider_warning_in_background_serve_starts_updates_and_withdraws_past_replay_window()
+     {
+        let (mut engine, _tmp) = seed_engine_with_missing_default_and_agent(
+            "[defaults]\nprovider = \"ghost\"\n",
+            Some("gone-agent"),
+        );
+        // Simulate the terminal UI having already drained the boot warning before
+        // starting the background server.
+        while engine.worker_rx.try_recv().is_ok() {}
+
+        let (listener, addr) = loopback_listener();
+        let mut server = BackgroundServer::start(
+            &mut engine,
+            vec![listener],
+            vec![format!("http://{addr}")],
+            dux_core::background_serve::ServeClaims::Nothing,
+            &dux_core::serve_log::StartupNotes::default(),
+        )
+        .expect("background serve starts");
+
+        // Advance past the 30-second replay window before the first browser connects.
+        let past_window = std::time::Instant::now()
+            + dux_core::statusline::FINAL_REPLAY_WINDOW
+            + std::time::Duration::from_secs(1);
+        server.tick_statuses_at(past_window);
+
+        let (rx, stop, browser) = spawn_events_browser(addr);
+        let initial = pump_until_frames(
+            &mut server,
+            &mut engine,
+            &rx,
+            std::time::Duration::from_secs(5),
+            |frames| {
+                frames.iter().any(|f| {
+                    f["event"] == "status"
+                        && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+                })
+            },
+        );
+        let initial_msg = initial
+            .iter()
+            .find(|f| f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY)
+            .and_then(|f| f["message"].as_str())
+            .expect("first browser receives standing missing-providers warning");
+        assert!(
+            initial_msg.contains("ghost") && initial_msg.contains("gone-agent"),
+            "initial warning must name both missing providers: {initial_msg}"
+        );
+
+        // Update: repair the global default to codex while agent s1 still names gone-agent.
+        engine.config.set_default_provider("codex");
+        engine.reconcile_missing_providers();
+        let updated = pump_until_frames(
+            &mut server,
+            &mut engine,
+            &rx,
+            std::time::Duration::from_secs(5),
+            |frames| {
+                frames.iter().any(|f| {
+                    f["event"] == "status"
+                        && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+                })
+            },
+        );
+        assert!(
+            !updated.iter().any(|f| {
+                f["event"] == "status_cleared"
+                    && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+            }),
+            "warning must update rather than withdraw while gone-agent is still missing: {updated:?}"
+        );
+        let updated_msg = updated
+            .iter()
+            .find(|f| {
+                f["event"] == "status" && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+            })
+            .and_then(|f| f["message"].as_str())
+            .expect("updated warning");
+        assert!(
+            !updated_msg.contains("ghost")
+                && updated_msg.contains("gone-agent")
+                && updated_msg.contains("codex"),
+            "updated warning must name gone-agent with fallback codex: {updated_msg}"
+        );
+
+        // Advance past the 30-second replay window again, then withdraw the last missing ref.
+        let past_second_window = past_window
+            + dux_core::statusline::FINAL_REPLAY_WINDOW
+            + std::time::Duration::from_secs(1);
+        server.tick_statuses_at(past_second_window);
+        let slot_tab = engine
+            .sessions
+            .iter()
+            .find(|s| s.id == "s1")
+            .expect("session s1")
+            .slot_tab_id()
+            .as_str()
+            .to_string();
+        engine
+            .change_tab_provider(
+                "s1",
+                &slot_tab,
+                &dux_core::model::ProviderKind::new("codex"),
+            )
+            .expect("retarget agent s1");
+        let cleared = pump_until_frames(
+            &mut server,
+            &mut engine,
+            &rx,
+            std::time::Duration::from_secs(5),
+            |frames| {
+                frames.iter().any(|f| {
+                    f["event"] == "status_cleared"
+                        && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+                })
+            },
+        );
+        assert!(
+            cleared.iter().any(|f| {
+                f["event"] == "status_cleared"
+                    && f["key"] == dux_core::engine::MISSING_PROVIDERS_STATUS_KEY
+            }),
+            "withdrawing >30s after raising must emit status_cleared: {cleared:?}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        server.stop();
+        let _ = browser.join();
+    }
+
+    #[test]
+    fn unwatched_missing_provider_warning_updates_and_withdraws_past_replay_window_in_background_serve()
+     {
+        // Case 1: updated while unwatched past 30s -> first browser gets only the updated warning.
+        let (mut engine, _tmp) = seed_engine_with_missing_default_and_agent(
+            "[defaults]\nprovider = \"ghost\"\n",
+            Some("gone-agent"),
+        );
+        while engine.worker_rx.try_recv().is_ok() {}
+        let (listener, addr) = loopback_listener();
+        let mut server = BackgroundServer::start(
+            &mut engine,
+            vec![listener],
+            vec![format!("http://{addr}")],
+            dux_core::background_serve::ServeClaims::Nothing,
+            &dux_core::serve_log::StartupNotes::default(),
+        )
+        .expect("serve starts");
+
+        let t1 = std::time::Instant::now()
+            + dux_core::statusline::FINAL_REPLAY_WINDOW
+            + std::time::Duration::from_secs(1);
+        server.tick_statuses_at(t1);
+        engine.config.set_default_provider("codex");
+        engine.reconcile_missing_providers();
+        pump_background_server(
+            &mut server,
+            &mut engine,
+            std::time::Duration::from_millis(50),
+        );
+        server.tick_statuses_at(
+            t1 + dux_core::statusline::FINAL_REPLAY_WINDOW + std::time::Duration::from_secs(1),
+        );
+
+        let (rx, stop, browser) = spawn_events_browser(addr);
+        let frames = pump_until_frames(
+            &mut server,
+            &mut engine,
+            &rx,
+            std::time::Duration::from_secs(5),
+            |frames| !frames.is_empty(),
+        );
+        pump_background_server(
+            &mut server,
+            &mut engine,
+            std::time::Duration::from_millis(100),
+        );
+        let mut all_frames = frames;
+        while let Ok(frame) = rx.try_recv() {
+            all_frames.push(frame);
+        }
+        assert_eq!(all_frames.len(), 1, "{all_frames:?}");
+        let msg = all_frames[0]["message"].as_str().unwrap_or_default();
+        assert!(
+            !msg.contains("ghost") && msg.contains("gone-agent") && msg.contains("codex"),
+            "first browser must receive only the updated warning: {all_frames:?}"
+        );
+        stop.store(true, Ordering::Relaxed);
+        server.stop();
+        let _ = browser.join();
+
+        // Case 2: withdrawn while unwatched past 30s -> first browser sees nothing.
+        let (mut engine, _tmp) =
+            seed_engine_with_missing_default_and_agent("[defaults]\nprovider = \"ghost\"\n", None);
+        while engine.worker_rx.try_recv().is_ok() {}
+        let (listener, addr) = loopback_listener();
+        let mut server = BackgroundServer::start(
+            &mut engine,
+            vec![listener],
+            vec![format!("http://{addr}")],
+            dux_core::background_serve::ServeClaims::Nothing,
+            &dux_core::serve_log::StartupNotes::default(),
+        )
+        .expect("serve starts");
+
+        let t1 = std::time::Instant::now()
+            + dux_core::statusline::FINAL_REPLAY_WINDOW
+            + std::time::Duration::from_secs(1);
+        server.tick_statuses_at(t1);
+        engine.config.set_default_provider("claude");
+        engine.reconcile_missing_providers();
+        pump_background_server(
+            &mut server,
+            &mut engine,
+            std::time::Duration::from_millis(50),
+        );
+
+        let (rx, stop, browser) = spawn_events_browser(addr);
+        pump_background_server(
+            &mut server,
+            &mut engine,
+            std::time::Duration::from_millis(300),
+        );
+        let mut after_withdraw = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            after_withdraw.push(frame);
+        }
+        assert!(
+            after_withdraw.is_empty(),
+            "first browser connecting after unwatched >30s withdrawal must see no warning: {after_withdraw:?}"
+        );
+        stop.store(true, Ordering::Relaxed);
+        server.stop();
+        let _ = browser.join();
     }
 }

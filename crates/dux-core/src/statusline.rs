@@ -1541,12 +1541,76 @@ impl KeyedStatusController {
             return;
         }
         let held = entry.clone();
-        let standing = |held: &KeyedStatus| {
-            held.key.as_deref() == Some(crate::engine::MISSING_PROVIDERS_STATUS_KEY)
-        };
+        self.hold_unwatched_entry(held);
+    }
+
+    fn is_standing_missing_providers(key: Option<&str>) -> bool {
+        key == Some(crate::engine::MISSING_PROVIDERS_STATUS_KEY)
+    }
+
+    fn hold_unwatched_entry(&mut self, held: KeyedStatus) {
+        let standing =
+            |entry: &KeyedStatus| Self::is_standing_missing_providers(entry.key.as_deref());
         self.late_finals
             .retain(|other| other.tone != held.tone || standing(other) != standing(&held));
         self.late_finals.push(held);
+    }
+
+    /// Drain every unwatched bad final held for the first client, including
+    /// entries still inside [`FINAL_REPLAY_WINDOW`], so a replacement server can
+    /// carry them across a hand-over without waiting for its predecessor's
+    /// replay snapshot to expire.
+    pub fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
+        std::mem::take(&mut self.late_finals)
+            .into_iter()
+            .map(|entry| KeyedWireStatus {
+                key: entry.key,
+                tone: entry.tone.as_wire().to_string(),
+                message: entry.message,
+                segments: entry.segments,
+                scope: entry.scope,
+                sticky: entry.sticky,
+            })
+            .collect()
+    }
+
+    /// Restore unwatched bad finals drained from a retiring server so the first
+    /// browser to connect still receives them once. Skips
+    /// [`crate::engine::MISSING_PROVIDERS_STATUS_KEY`], which a new server seeds
+    /// from live engine state.
+    pub fn restore_held_unwatched(&mut self, now: Instant, held: Vec<KeyedWireStatus>) {
+        if self.retention != StatusRetention::Emit {
+            return;
+        }
+        for status in held {
+            if Self::is_standing_missing_providers(status.key.as_deref()) {
+                continue;
+            }
+            let tone = StatusTone::from_wire(&status.tone);
+            if !matches!(tone, StatusTone::Warning | StatusTone::Error) {
+                continue;
+            }
+            if let Some(key) = status.key.as_deref() {
+                self.drop_late_final_for_key(key);
+            }
+            let generation = Generation(self.next_gen);
+            let seq = self.next_seq;
+            self.next_gen += 1;
+            self.next_seq += 1;
+            self.hold_unwatched_entry(KeyedStatus {
+                key: status.key,
+                tone,
+                message: status.message,
+                segments: status.segments,
+                scope: status.scope,
+                sticky: status.sticky,
+                unwatched: true,
+                generation,
+                since: now,
+                heartbeat: now,
+                seq,
+            });
+        }
     }
 
     /// Drop any held late final under `key`, because the key has been written
@@ -2767,6 +2831,67 @@ mod tests {
         let late = c.take_late_finals();
         let keys: Vec<Option<&str>> = late.iter().map(|held| held.key.as_deref()).collect();
         assert_eq!(keys, [Some(standing), Some("launch")], "{late:?}");
+    }
+
+    #[test]
+    fn drain_and_restore_held_unwatched_carries_non_standing_bad_finals_inside_replay_window() {
+        let t0 = Instant::now();
+        let mut old = KeyedStatusController::emitting_finals();
+        let standing = crate::engine::MISSING_PROVIDERS_STATUS_KEY;
+        set_unwatched(
+            &mut old,
+            t0,
+            Some(standing),
+            StatusTone::Warning,
+            "Default provider ghost is not configured.",
+        );
+        old.set_scoped(
+            t0,
+            Some("pr-sync".into()),
+            StatusTone::Warning,
+            named(),
+            super::StatusScope::All,
+            crate::statusline::Stickiness::Sticky,
+        );
+        old.mark_unwatched(Some("pr-sync"));
+        set_unwatched(
+            &mut old,
+            t0,
+            Some("launch"),
+            StatusTone::Error,
+            "Agent launch failed.",
+        );
+
+        // Drain inside FINAL_REPLAY_WINDOW: unlike take_late_finals, nothing is
+        // filtered out against the retiring controller's replay snapshot.
+        let carried = old.drain_held_unwatched();
+        assert_eq!(carried.len(), 3, "{carried:?}");
+        assert_eq!(old.late_finals_waiting(), 0);
+
+        // New server seeds fresh standing missing-providers warning, then restores.
+        let mut fresh = KeyedStatusController::emitting_finals();
+        set_unwatched(
+            &mut fresh,
+            t0,
+            Some(standing),
+            StatusTone::Warning,
+            "Fresh standing notice.",
+        );
+        fresh.restore_held_unwatched(t0, carried);
+
+        // Inside the replay window: standing comes from snapshot, carried warning
+        // and error come from take_late_finals without duplicating standing.
+        let snap = fresh.snapshot();
+        assert_eq!(snap.len(), 1, "{snap:?}");
+        assert_eq!(snap[0].key.as_deref(), Some(standing));
+        assert_eq!(snap[0].message, "Fresh standing notice.");
+
+        let late = fresh.take_late_finals();
+        let keys: Vec<Option<&str>> = late.iter().map(|s| s.key.as_deref()).collect();
+        assert_eq!(keys, [Some("pr-sync"), Some("launch")], "{late:?}");
+        assert_eq!(late[0].segments.as_deref(), named().segments());
+        assert!(late[0].sticky);
+        assert!(fresh.take_late_finals().is_empty());
     }
 
     #[test]

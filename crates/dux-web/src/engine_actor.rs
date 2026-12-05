@@ -4153,6 +4153,19 @@ impl EngineService {
     fn tick_statuses(&mut self) {
         self.status.tick(Instant::now());
     }
+
+    pub(crate) fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
+        self.status.drain_held_unwatched()
+    }
+
+    pub(crate) fn restore_held_unwatched(&mut self, held: Vec<KeyedWireStatus>) {
+        self.status.restore_held_unwatched(held);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_statuses_at(&mut self, now: Instant) {
+        self.status.tick(now);
+    }
 }
 
 /// The shared engine request/drain loop. Runs on the CALLER's thread (a spawned
@@ -4445,6 +4458,14 @@ impl StatusEmitter {
             let _ = self.snapshot_tx.send(self.controller.snapshot());
         }
         taken
+    }
+
+    fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
+        self.controller.drain_held_unwatched()
+    }
+
+    fn restore_held_unwatched(&mut self, held: Vec<KeyedWireStatus>) {
+        self.controller.restore_held_unwatched(Instant::now(), held);
     }
 
     fn clear(&mut self, key: String) -> bool {
