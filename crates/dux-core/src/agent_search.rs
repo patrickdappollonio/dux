@@ -1,18 +1,9 @@
-//! Pure search matching for the flat agent/terminal list: the core-owned rule
-//! the TUI's pane filter and the web's sidebar and hub search both apply, so a
-//! query filters identically on either surface.
-//!
-//! Mirrors the web's `crates/dux-web/web/src/lib/agentSearch.ts` exactly, and the
-//! tests below share vectors with it. A query matches case-insensitively as a
-//! substring against a small set of fields per row kind; an empty or whitespace
-//! query matches everything. An agent is also found by its pull requests and
-//! repositories: see [`match_agent`]. When that is how a row matched, [`match_line`]
-//! says so in the words its extra line shows.
+//! Pure search matching for the flat agent/terminal list, shared by the TUI's pane
+//! filter and the web's sidebar and hub search; mirrors `lib/agentSearch.ts`.
 
 use crate::prose::Prose;
 
-/// Normalize a raw query: trimmed and lowercased. An empty result means "match
-/// everything".
+/// Normalize a raw query: trimmed and lowercased. An empty result matches everything.
 pub fn normalize_query(query: &str) -> String {
     query.trim().to_lowercase()
 }
@@ -26,16 +17,8 @@ fn haystack_has(query: &str, fields: &[Option<&str>]) -> bool {
         .any(|field| field.unwrap_or("").to_lowercase().contains(query))
 }
 
-/// Match an agent row against a raw query. Fields: the display name, the
-/// branch, and the LOCATION.
-///
-/// `branch_name` is `None` for a standalone agent, and `location` is whatever
-/// the row's second line shows: the project name for a managed agent, the folder
-/// label for a standalone one. The field that appears on the row is the field
-/// that should match, so typing part of a path finds a standalone agent.
-///
-/// Provider names are deliberately NOT searched: "claude" and "codex" are far
-/// too generic, so a provider-only hit would surface almost every agent.
+/// Match an agent row by its display name, branch and location (`location` is the
+/// project name or standalone folder label); provider names are not searched.
 pub fn matches_session(
     title: Option<&str>,
     branch_name: Option<&str>,
@@ -127,12 +110,8 @@ pub struct MatchLine {
     pub highlight: (usize, usize),
 }
 
-/// The line an agent row adds under a search, or `None` when the row needs
-/// none: it does not match, or it matched by name, branch or location.
-///
-/// The highlight sits on the first name the line gives, a pull request's `#N`
-/// or a repository: the part of it the query spells, or all of it when the
-/// query named it another way, as an address does.
+/// The line an agent row adds under a search, or `None` when it does not match or
+/// matched by name, branch or location; the highlight covers the first name it gives.
 pub fn match_line(fields: &AgentSearchFields<'_>, query: &str) -> Option<MatchLine> {
     let reason = match_reason(fields, query)?;
     let (lead, named) = match reason {
@@ -176,10 +155,8 @@ pub enum AgentMatch {
     OnlyByPullRequestRepository,
 }
 
-/// What both surfaces say when they refuse to reorder the list because the
-/// search shows some agents out of their usual order: a move made there would
-/// save an order the person never saw. The browser's copy is in
-/// `lib/agentSearch.ts`, and the shared fixture holds both to these words.
+/// What both surfaces say when they refuse to reorder while the search shows agents
+/// out of their usual order: a move there would save an order the person never saw.
 pub const REORDER_REFUSED_DURING_SEARCH: &str = "Nothing was reordered, because this search \
      lists some agents out of their usual order. Clear the search, then reorder the list.";
 
@@ -191,22 +168,16 @@ pub fn rank_by_match<T>(rows: &mut [T], how: impl Fn(&T) -> AgentMatch) -> bool 
     moved
 }
 
-/// Match an agent row against a raw query, or `None` when it does not match.
-///
-/// Beyond [`matches_session`]'s fields: `#418` matches pull request numbers
-/// that start with `418` and nothing else, and plain digits match them too. A
-/// pull request address (`https://host/owner/repo/pull/418…`) or `owner/repo#418`
-/// matches that one pull request. A repository address (`https://host/owner/repo…`,
-/// or without the scheme when the host has a dot) matches that repository
-/// exactly; any other text matches as part of `owner/repo`.
+/// Match an agent row against a raw query, or `None` when it does not match. Besides
+/// [`matches_session`]'s fields, `#418` and plain digits match pull request numbers
+/// that start with `418`; an address for a pull request or repository matches that one
+/// exactly; any other text matches part of `owner/repo`.
 pub fn match_agent(fields: &AgentSearchFields<'_>, query: &str) -> Option<AgentMatch> {
     match_reason(fields, query).map(MatchReason::rank)
 }
 
-/// Why an agent row matches a raw query, by [`match_agent`]'s rule, or `None`
-/// when it does not. When several reasons hold, the first of these wins: its
-/// name, branch or location, a pull request, its own repository, a pull
-/// request's repository.
+/// Why an agent row matches a raw query, or `None`; the first reason wins: name,
+/// branch or location, a pull request, its own repository, a pull request's repository.
 pub fn match_reason<'a>(fields: &AgentSearchFields<'a>, query: &str) -> Option<MatchReason<'a>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -346,16 +317,9 @@ fn parse_address(trimmed: &str) -> Option<Address> {
     })
 }
 
-/// The CHAR range (start inclusive, end exclusive, never bytes) of the first
-/// case-insensitive occurrence of `query` in `field`, or `None` when the query
-/// is empty or whitespace or does not occur. It applies the exact normalization
-/// the filter applies, so what highlights is what matched.
-///
-/// Char indices, deliberately: user-visible labels carry multi-byte UTF-8, and
-/// byte-based slicing panics inside a multi-byte char. Lowercasing can EXPAND a
-/// char (ß becomes ss), so the haystack is lowered char by char while recording
-/// each lowered char's SOURCE char index, and the range is mapped back through
-/// that record.
+/// The char range (start inclusive, end exclusive) of the first case-insensitive
+/// occurrence of `query` in `field`, or `None` when absent. Char indices, not bytes:
+/// lowercasing can expand a char, so the range maps through each lowered char's source.
 pub fn match_char_range(field: &str, query: &str) -> Option<(usize, usize)> {
     let q: Vec<char> = normalize_query(query).chars().collect();
     if q.is_empty() {
@@ -382,9 +346,8 @@ pub fn match_char_range(field: &str, query: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Match a terminal row against a raw query. Fields: the terminal's label and its
-/// running foreground command, the owner label ("agent name" or "project"), and the
-/// project name.
+/// Match a terminal row against a raw query: its label, its running foreground
+/// command, the owner label (an agent's name or a project's), and the project name.
 pub fn matches_terminal(
     label: &str,
     foreground_cmd: Option<&str>,
@@ -427,9 +390,7 @@ mod tests {
         // "höhe-fix": the umlaut is two UTF-8 bytes but ONE char; "fix" starts
         // at char index 5, not byte index 6.
         assert_eq!(match_char_range("höhe-fix", "fix"), Some((5, 8)));
-        // An emoji (single char here) before the hit shifts the range by one.
         assert_eq!(match_char_range("🦆 duck", "duck"), Some((2, 6)));
-        // Matching THROUGH multi-byte chars works too.
         assert_eq!(match_char_range("日本語テスト", "語テ"), Some((2, 4)));
     }
 
@@ -442,7 +403,6 @@ mod tests {
 
     #[test]
     fn matches_name_branch_and_project_case_insensitively() {
-        // Title.
         assert!(matches_session(
             Some("API-Refactor"),
             Some("b"),
@@ -456,23 +416,17 @@ mod tests {
             Some("proj"),
             "LOGIN"
         ));
-        // Project name.
         assert!(matches_session(
             Some("x"),
             Some("b"),
             Some("demo-web"),
             "web"
         ));
-        // Non-match.
         assert!(!matches_session(Some("x"), Some("b"), Some("proj"), "zzz"));
     }
 
-    /// A standalone agent's row shows its FOLDER where an ordinary agent shows
-    /// its project, so the folder joins the haystack: typing part of a path
-    /// must find the agent, exactly as terminal searching already works.
-    ///
-    /// Shared vectors with the web twin in
-    /// `crates/dux-web/web/src/lib/agentSearch.ts`.
+    /// A standalone agent's row shows its folder where an ordinary agent shows its
+    /// project, so typing part of a path must find it.
     #[test]
     fn a_standalone_agents_folder_is_searchable() {
         // No branch, no project: the folder is the only location field it has.
@@ -498,10 +452,8 @@ mod tests {
 
     #[test]
     fn provider_names_do_not_match() {
-        // Provider names ("claude", "codex", ...) are too generic as search
-        // terms, so an agent named nothing like the query must NOT surface
-        // just because it runs that provider (providers are not a searched
-        // field).
+        // Provider names are too generic to search: an agent must not surface
+        // just because it runs the provider named in the query.
         assert!(!matches_session(
             Some("api"),
             Some("main"),
@@ -568,9 +520,8 @@ mod tests {
             .collect()
     }
 
-    /// Shared with `lib/agentSearch.test.ts`: both surfaces find the same
-    /// agents for a query, list them in the same order, and give each row the
-    /// same line saying what matched.
+    /// Shared with `lib/agentSearch.test.ts`: both surfaces find the same agents for
+    /// a query, in the same order, with the same line saying what matched.
     #[test]
     fn the_shared_agent_search_fixture_holds() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

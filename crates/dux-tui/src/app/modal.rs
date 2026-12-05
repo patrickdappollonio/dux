@@ -1,49 +1,7 @@
 //! The modal registry: what kind of thing each modal is, and what it owes.
-//!
-//! Built as an exhaustive match with no `_` arm, the way
-//! [`super::overlay_dismiss::outside_click_policy`] is: a new [`PromptState`]
-//! variant does not compile until someone has answered "what family is this, and
-//! does it need a confirm button?".
-//!
-//! # The four families
-//!
-//! Derived from what a keystroke means in the modal, not from how it looks:
-//!
-//! | Family | Shape | Up/Down | Left/Right | Enter | Space |
-//! |---|---|---|---|---|---|
-//! | [`ModalFamily::Report`] | read-only prose, scrollable | scroll the body |, | dismiss | scroll/dismiss |
-//! | [`ModalFamily::Confirm`] | prose, two buttons, maybe a checkbox |, | move focus between controls | act on the focused control | act on the focused control |
-//! | [`ModalFamily::Picker`] | rows with a selection cursor, maybe a filter | move the SELECTION (a value, not focus) |, | pick the selected row | typed into the filter |
-//! | [`ModalFamily::Form`] | fields plus buttons |, | belongs to the CARET; never reaches the binding lookup | see the dual-mode rule below | typed when a field has focus |
-//!
-//! A Picker's Up/Down changes a value (which row is selected); a Confirm's
-//! Left/Right changes focus and nothing else. A Form's horizontal arrows belong
-//! to the text caret, which is why [`crate::keybindings::text_field_owns_key`]
-//! gates the binding lookup there (see [`binding_lookup_is_suppressed`]).
-//!
-//! # What this registry enforces, and what it only declares
-//!
-//! The compiler enforces the exhaustive matches in [`modal_spec`] and
-//! [`prompt_text_inputs`]: adding a [`PromptState`] variant is a build error
-//! until somebody classifies it. That gate holds whether or not any code reads
-//! the result, which is why every item only the tests read carries
-//! `#[expect(dead_code)]` outside test builds.
-//!
-//! [`ModalSpec`], [`ModalFamily`], [`KNOWN_DUAL_MODE_VIOLATIONS`] and
-//! [`ModalSpec::satisfies_dual_mode_rule`] are read by the guard tests and by
-//! nothing on the render or input path, so a misdeclared family or a dual-mode
-//! violation is caught only by `cargo test`, and only as far as the fixtures in
-//! `every_prompt` reach.
-//!
-//! The families themselves are enforced nowhere: no dispatcher consults
-//! `spec.family` before routing a key, so a modal declared `Report` whose
-//! handler moves a selection cursor compiles and ships. Declare the family
-//! honestly, and change the declaration in the same edit as the key behaviour.
-//!
-//! Coverage is `PromptState`, not every typing surface in dux: the
-//! commit-message pane (`App::commit_input`) and the startup-log viewer
-//! (`App::startup_log_viewer`) are dual-mode text surfaces that are not
-//! `PromptState` variants, so nothing here guards them.
+//! Built as an exhaustive match with no `_` arm, like
+//! [`super::overlay_dismiss::outside_click_policy`]: a new [`PromptState`] does
+//! not compile until declared, and no dispatcher enforces the declared family.
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -57,12 +15,9 @@ use super::{App, OverlayMouseLayout, PromptState};
 use crate::keybindings::{Action, text_field_owns_key};
 
 /// What kind of thing a modal is, in terms of what its keys mean.
-///
-/// See the module docs for the full table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// Not called from the render or input paths: the registry is a declaration
-// whose value is the exhaustive match the compiler checks whether or not
-// anything reads the result. Do not "clean it up" by deleting an unread arm.
+// Not called from the render or input paths: its value is the exhaustive match
+// itself.
 pub(crate) enum ModalFamily {
     /// Read-only and scrollable. No focus concept, because there is nothing to
     /// focus: the vertical keys scroll the body.
@@ -77,34 +32,23 @@ pub(crate) enum ModalFamily {
     Form,
 }
 
-/// Everything the registry declares about one open modal, as one struct behind
-/// one match: two exhaustive matches over the same enum would be two places to
-/// forget.
+/// Everything the registry declares about one open modal, in one struct, so the
+/// exhaustive match is not written twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ModalSpec {
     /// Which of the four families this modal belongs to.
     pub(crate) family: ModalFamily,
-    /// Whether the modal contains a full-text (multiline) field. Not knowable
-    /// from the type, since multiline-ness is a runtime flag set at construction
-    /// by [`TextInput::with_multiline`], so this is a claim the guard tests check
-    /// against a real instance through [`prompt_text_inputs`].
+    /// Whether the modal contains a full-text (multiline) field; it is a runtime
+    /// flag, so a claim the guard tests check through [`prompt_text_inputs`].
     pub(crate) multiline_field: bool,
-    /// Whether the modal publishes a button that commits it (Apply, Save,
-    /// Delete, Quit) as opposed to one that merely dismisses it (Close, OK).
-    /// Also a claim, checked by rendering the variant and asking
-    /// [`layout_publishes_confirm_button`].
+    /// Whether the modal publishes a button that commits it (Apply, Save, Delete,
+    /// Quit) rather than one that merely dismisses it (Close, OK).
     pub(crate) confirm_button: bool,
 }
 
 impl ModalSpec {
-    /// The dual-mode rule: **a modal containing a multi-line text field must
-    /// have a confirm button.**
-    ///
-    /// With a button, Enter engages the field while it is unengaged, inserts a
-    /// newline while it is engaged, and activates the control focus is on.
-    /// Without one there is no third meaning for Enter to land on. A modal with
-    /// only single-line fields needs no button, because Enter submits and
-    /// nothing competes for it. House style for modals, not a logical necessity.
+    /// The dual-mode rule: a multi-line field needs a confirm button, because
+    /// Enter has three meanings (engage, newline, activate); a single-line Enter submits.
     #[cfg_attr(
         not(test),
         expect(
@@ -117,11 +61,8 @@ impl ModalSpec {
     }
 }
 
-/// The modals that break the dual-mode rule today, by title.
-///
-/// Empty, and it must stay that way. The test asserts this set exactly, so a new
-/// violator cannot be added without writing its name here and defending it in
-/// review. The list should only ever shrink.
+/// The modals that break the dual-mode rule, by title; empty, and a test holds
+/// this set exactly.
 #[cfg_attr(
     not(test),
     expect(
@@ -131,12 +72,8 @@ impl ModalSpec {
 )]
 pub(crate) const KNOWN_DUAL_MODE_VIOLATIONS: &[&str] = &[];
 
-/// The registry. `None` means "no modal is open" ([`PromptState::None`]).
-///
-/// The match is exhaustive with no `_` arm: a new `PromptState` variant is a
-/// compile error here until its family and its two obligations are declared. Do
-/// not add a catch-all arm, and do not group a new variant into an existing arm
-/// without checking that all three answers really are the same.
+/// The registry, `None` for no modal. The match is exhaustive with no `_` arm,
+/// so a new variant does not compile until its family and obligations are declared.
 pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
     use ModalFamily::{Confirm, Form, Picker, Report};
     #[expect(
@@ -157,16 +94,12 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         | PromptState::ProjectInfo(_) => ModalSpec { family: Report, multiline_field: false, confirm_button: false },
 
         // A Picker despite reading like a report: a `ListState` cursor over the
-        // runs, vertical keys that move that selection (the output pane scrolls
-        // on the paging keys), a filter, and a confirm key that promotes the
-        // selected run to the fullscreen viewer. Its one button is a Close, a way
-        // out and not a commit, so the confirm-button claim stays false.
+        // runs, vertical keys that move the selection, a filter, and a confirm key
+        // that promotes the selected run. Its Close is a way out, not a commit.
         PromptState::StartupCommandLogs(_) => ModalSpec { family: Picker, multiline_field: false, confirm_button: false },
 
-        // A Picker despite reading like a report: a `ListState` selection cursor,
-        // vertical keys that move that cursor (a value, not a scroll offset and
-        // not focus), and a confirm key that acts on the selected row by
-        // expanding it rather than choosing it and closing.
+        // A Picker despite reading like a report: a selection cursor moved by the
+        // vertical keys, and a confirm key that expands the selected row.
         PromptState::ResourceMonitor { .. } => ModalSpec { family: Picker, multiline_field: false, confirm_button: false },
 
         // ── Confirm ─────────────────────────────────────────────────────
@@ -180,7 +113,7 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         // The shared prose and a Cancel / Change pair, Cancel focused.
         | PromptState::ConfirmChangeBaseBranch(_)
         // Prose and a Cancel / Danger pair, Cancel focused: the project-scoped
-        // deletes, the same questions the browser's dialogs ask.
+        // deletes.
         | PromptState::ConfirmDeleteProject { .. }
         | PromptState::ConfirmRemoveProject { .. }
         | PromptState::ConfirmQuit { .. }
@@ -198,14 +131,9 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         | PromptState::ConfigReloadFailed { .. } => ModalSpec { family: Confirm, multiline_field: false, confirm_button: true },
 
         // ── Picker ──────────────────────────────────────────────────────
-        // A selection cursor over rows; Enter picks. The palette types into
-        // its query at once; the other filter rows open on the search binding
-        // and then take typing at once, with the movement keys still moving
-        // the cursor and the query's first match highlighted. Every filter is
-        // single-line, so no multiline engage question arises.
-        // A picker gets no Cancel and no Apply: its footer names the keys
-        // through the bindings, and a button label cannot stay truthful once a
-        // user rebinds.
+        // A selection cursor over rows; Enter picks. Every filter is single-line,
+        // and a picker gets no buttons: its footer names the keys through the
+        // bindings, which a fixed button label cannot follow after a rebind.
         PromptState::Command { .. }
         | PromptState::BrowseProjects { .. }
         | PromptState::PickEditor { .. }
@@ -217,9 +145,8 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         // picking a free one raises the confirmation. No buttons.
         | PromptState::ChangeBaseBranch(_)
         | PromptState::PickProjectWorktree(_)
-        // The worktree manager: rows with a selection cursor over the
-        // REMOVABLE worktrees, and a confirm key that acts on the selection by
-        // raising the removal confirmation. No buttons, so no confirm button.
+        // The worktree manager: a selection over the removable worktrees, and a
+        // confirm key that raises the removal confirmation. No buttons.
         | PromptState::ManageWorktrees(_)
         // A left-over folder's actions: rows with a selection cursor, and
         // picking one runs it. No buttons.
@@ -232,14 +159,12 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         // nothing else, so no buttons and no focus concept.
         | PromptState::SetTailscaleMode(_)
         // An agent's pull requests (or its branches) with a selection cursor;
-        // Enter opens the selected one and every other key is a binding of the
-        // modal's own scope. No buttons.
+        // Enter opens the selected one. No buttons.
         | PromptState::PullRequests(_) => ModalSpec { family: Picker, multiline_field: false, confirm_button: false },
 
-        // The one picker that keeps its buttons: they are distinct actions (kill
-        // the hovered runtime, kill the marked ones, kill everything the filter
-        // shows), not a confirm/cancel pair restating what Enter does. Do not
-        // remove them for consistency.
+        // The one picker with buttons: they are distinct actions (kill one hovered
+        // runtime, the marked ones, or everything filtered), not a restatement of
+        // Enter.
         PromptState::KillRunning(_) => ModalSpec { family: Picker, multiline_field: false, confirm_button: true },
 
         // ── Form ────────────────────────────────────────────────────────
@@ -256,24 +181,21 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
         // submits and the rule asks no button of it either.
         | PromptState::NameStandaloneAgent { .. } => ModalSpec { family: Form, multiline_field: false, confirm_button: false },
 
-        // The three configure modals: one full-text field plus Cancel/Save.
-        // They were the dual-mode rule's only violators and are now compliant,
-        // so `KNOWN_DUAL_MODE_VIOLATIONS` is empty.
+        // The three configure modals: one full-text field plus Cancel/Save, so the
+        // violation list stays empty.
         PromptState::ConfigureStartupCommand { .. }
         | PromptState::ConfigureProjectEnv { .. }
         | PromptState::ConfigureGlobalEnv { .. } => ModalSpec { family: Form, multiline_field: true, confirm_button: true },
 
         // ── The one variant that is two modals ──────────────────────────
-        // `EditMacros` serves two families depending on its own state, so the
-        // registry answers as a function of state rather than of the variant.
-        // The arms below must stay ordered most-specific first.
+        // `EditMacros` serves two families depending on its own state, so the arms
+        // below answer as a function of state and stay ordered most-specific first.
         PromptState::EditMacros {
             pending_delete: Some(_),
             ..
         } => ModalSpec { family: Confirm, multiline_field: false, confirm_button: true },
         // The editor: a name field, a multiline body, a surface selector, and
-        // Cancel/Save. Compliant with the dual-mode rule, and the reference for
-        // what compliance looks like.
+        // Cancel/Save.
         PromptState::EditMacros {
             editing: Some(_), ..
         } => ModalSpec { family: Form, multiline_field: true, confirm_button: true },
@@ -284,10 +206,8 @@ pub(crate) fn modal_spec(prompt: &PromptState) -> Option<ModalSpec> {
     Some(spec)
 }
 
-/// Every [`TextInput`] the open modal owns, so the registry's `multiline_field`
-/// claim can be checked against a live instance instead of trusted. Exhaustive
-/// for the same reason [`modal_spec`] is: a new variant that quietly grows a
-/// text field would otherwise sail past the dual-mode check.
+/// Every [`TextInput`] the open modal owns, so the registry's claim can be
+/// checked against a live instance. Exhaustive, like [`modal_spec`].
 #[cfg_attr(
     not(test),
     expect(
@@ -391,11 +311,8 @@ pub(crate) fn prompt_has_multiline_field(prompt: &PromptState) -> bool {
         .any(|input| input.is_multiline())
 }
 
-/// Whether a published mouse layout carries a button that commits the modal.
-///
-/// Commit versus dismiss: an `ok_button` on an error report or a `close_button`
-/// on a log viewer is a way out, not a third meaning for Enter to land on, so
-/// neither counts. Exhaustive with no `_` arm.
+/// Whether a published mouse layout carries a button that commits the modal: a
+/// Close or OK is a way out, not a third meaning for Enter.
 #[cfg_attr(
     not(test),
     expect(
@@ -431,9 +348,8 @@ pub(crate) fn layout_publishes_confirm_button(layout: &OverlayMouseLayout) -> bo
         | OverlayMouseLayout::ResourceMonitor { .. }
         | OverlayMouseLayout::StartupCommandLogs { .. }
         | OverlayMouseLayout::RenameSession { .. }
-        // The PR modal's one button hands over to the project picker; it does
-        // not commit the form. Its field is single-line, so Enter still submits
-        // and the dual-mode rule asks no confirm button of it.
+        // The PR modal's one button hands over to the project picker, so it does
+        // not commit the form, and its single-line field needs no confirm button.
         | OverlayMouseLayout::PullRequestInput { .. }
         // One single-line field and nothing else: Enter submits, so the
         // dual-mode rule asks no confirm button of it.
@@ -485,17 +401,8 @@ pub(crate) struct ModalFrame {
 }
 
 impl App {
-    /// Open a modal: dim the app behind it, clear and claim its rect, and paint
-    /// the titled border ring.
-    ///
-    /// [`App::clear_overlay_area`] is the one chokepoint that records the
-    /// topmost modal's rect for the click-outside engine, which fails closed, so
-    /// a modal that clears its area some other way becomes undismissable by
-    /// mouse. [`App::themed_overlay_block`]'s border ring doubles as the refusal
-    /// cue for an outside click answered with a blink rather than a close.
-    ///
-    /// `area` stays the caller's: modals size themselves by percentage, by exact
-    /// cells, or by content.
+    /// Open a modal: dim the app, clear and claim its rect, and paint the titled
+    /// border. [`App::clear_overlay_area`] is the one chokepoint that records it.
     pub(crate) fn open_modal_frame(
         &self,
         frame: &mut Frame<'_>,
@@ -513,15 +420,8 @@ impl App {
 
 // ── Click routing ───────────────────────────────────────────────────────────
 
-/// Which published control a click landed on, or `None` for a click that hit
-/// no control.
-///
-/// On a hit the caller moves focus to that control and then acts on it, in that
-/// order: acting alone leaves the modal's visible focus pointing somewhere the
-/// next keystroke will act on instead.
-///
-/// `targets` is the modal's published rects in any order; overlapping rects
-/// resolve to the first match, so publish the topmost control first.
+/// Which published control a click landed on, `None` for none. Move focus before
+/// acting; publish the topmost control first, because the first rect to match wins.
 pub(crate) fn click_target<T: Copy>(targets: &[(Rect, T)], column: u16, row: u16) -> Option<T> {
     targets
         .iter()
@@ -535,16 +435,12 @@ pub(crate) fn click_target<T: Copy>(targets: &[(Rect, T)], column: u16, row: u16
 /// focus, then act on focus, then fall through to whatever text field has focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ModalKeyStep {
-    /// Dismiss the modal, through its real cancel path (never a bare
-    /// `prompt = None`; see [`super::overlay_dismiss`]).
+    /// Dismiss the modal through the cancel path its Esc key uses.
     Close,
     /// Move focus in the given direction.
     MoveFocus(FocusStep),
-    /// The confirm key. What it means is the family's business: a `Confirm` or
-    /// `Picker` acts on whatever has focus, while a `Form` whose fields are all
-    /// single-line submits whichever control has focus. Collapsing this into
-    /// [`ModalKeyStep::ActivateFocus`] would change the rename-agent modal,
-    /// where Enter submits while the checkbox has focus and Space toggles it.
+    /// The confirm key: a `Confirm` or `Picker` acts on focus, while a `Form` of
+    /// single-line fields submits; Enter and Space differ on a focused checkbox.
     Confirm,
     /// Space, with focus NOT on a text field: act on the focused control,
     /// activate a button, toggle a checkbox.
@@ -562,17 +458,8 @@ pub(crate) enum TextFieldFocus {
     Elsewhere,
 }
 
-/// Whether the binding lookup must be skipped for this key.
-///
-/// True exactly when a text field has focus and the field owns the key, which
-/// keeps plain characters and the horizontal arrows away from the bindings: the
-/// movement action's default key set includes the horizontal arrows, so without
-/// this gate Left in the rename-agent modal flips the "also rename the git
-/// branch" checkbox instead of moving the caret.
-///
-/// The renderer must ask the same question when it picks the footer's key
-/// (`RuntimeBindings::label_for_text_field_dialog`), so the hint can never name
-/// a key the field swallows.
+/// Whether the binding lookup is skipped: true when a text field has focus and
+/// owns the key. The footer asks the same question, so it names no swallowed key.
 pub(crate) fn binding_lookup_is_suppressed(
     key: KeyEvent,
     focus: TextFieldFocus,
@@ -581,13 +468,8 @@ pub(crate) fn binding_lookup_is_suppressed(
     focus == TextFieldFocus::Field && text_field_owns_key(key, extended_keys)
 }
 
-/// Classify a key into its rung, given the action the bindings resolved it to
-/// (or `None`, whether because nothing is bound or because
-/// [`binding_lookup_is_suppressed`] said not to look).
-///
-/// `focus` only affects Space: Space is content in both kinds of
-/// text field, so it may only act on focus when focus is sitting on a button or
-/// a checkbox.
+/// Classify a key into its rung from the resolved action (or `None`). `focus`
+/// affects only Space, which acts on focus only on a button or a checkbox.
 pub(crate) fn modal_key_step(
     action: Option<Action>,
     key: KeyEvent,
@@ -604,13 +486,8 @@ pub(crate) fn modal_key_step(
     }
 }
 
-/// Whether a focus-movement key means "backwards".
-///
-/// The movement action carries no direction of its own, so the key that
-/// triggered it supplies one: `Shift-Tab`/`BackTab` and the two conventional
-/// "left" keys walk backwards, and anything else walks forwards. This is a
-/// directional hint for the default key set, not a hardcoded binding: a
-/// rebound key simply moves forwards.
+/// Whether a focus-movement key means backwards: Shift-Tab, BackTab and the
+/// conventional left keys go backwards, and anything else forwards.
 fn focus_move_is_reverse(key: KeyEvent) -> bool {
     use ratatui::crossterm::event::KeyModifiers;
     matches!(key.code, KeyCode::BackTab)
@@ -832,11 +709,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Every `PromptState` variant, in a state a user can really reach, paired
-    /// with the name the registry knows it by.
-    ///
-    /// `EditMacros` appears THREE times, once per state, because it is one
-    /// variant serving three modals - see the note on `modal_spec`.
+    /// The worktree manager fixture, with no entries.
     fn manage_worktrees_prompt(project: &crate::model::Project) -> ManageWorktreesPrompt {
         ManageWorktreesPrompt {
             return_to: None,
@@ -889,7 +762,8 @@ pub(super) mod tests {
 
     /// Every modal as the registry's fixtures build it. Shared with the confirm
     /// dialog's own journey tests, so a new Confirm-family modal is covered
-    /// there the moment it has a fixture here.
+    /// there the moment it has a fixture here. `EditMacros` has one entry per
+    /// state, because it serves three modals.
     #[expect(
         clippy::too_many_lines,
         reason = "a table of one fixture per prompt variant, one entry each"

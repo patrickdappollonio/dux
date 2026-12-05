@@ -1,14 +1,8 @@
-//! The bodies of the "delete project?" and "remove project?" confirmations,
-//! built once as prose for both surfaces, and the status lines that answer
-//! them, built from parts so a toast can chip the project's name.
+//! The bodies of the "delete project?" and "remove project?" confirmations and
+//! the status lines that answer them, built once for both surfaces.
 //!
-//! The terminal UI renders them in its Confirm Delete Project and Confirm
-//! Remove Project dialogs, and the browser's `lib/projectConfirm.ts` builds the
-//! same segments for `DeleteProjectDialog` and `RemoveProjectDialog`. The two
-//! are pinned against each other by `tests/fixtures/prose_cross_language.json`.
-//!
-//! `project_name` is `None` only where a surface has no name to show; the
-//! sentence then says "this project" rather than inventing one.
+//! The browser's `crates/dux-web/web/src/lib/projectConfirm.ts` builds the same
+//! sentences, pinned against these by `tests/fixtures/prose_cross_language.json`.
 
 use crate::prose::Prose;
 use crate::status_text;
@@ -22,10 +16,8 @@ fn project(prose: Prose, project_name: Option<&str>) -> Prose {
     }
 }
 
-/// The worktree-deleting cascade: the project, every agent in it and their
-/// worktrees go, and the source checkout stays. The agents and worktrees are
-/// named only when there are any, because a project with no agents has no
-/// worktrees to mention.
+/// The "delete project?" body: the project, every agent in it and their
+/// worktrees go, and the source checkout stays.
 pub fn delete_project_confirm_prose(project_name: Option<&str>, agent_count: usize) -> Prose {
     let lead = project(Prose::new().text("This deletes "), project_name);
     let lead = if agent_count > 0 {
@@ -60,9 +52,7 @@ pub fn remove_project_confirm_prose(project_name: Option<&str>, agent_count: usi
 }
 
 /// The status line after the "delete project?" confirmation is dismissed:
-/// nothing was deleted, and whatever the cascade would have taken is named as
-/// still here, because a silent close is indistinguishable from a delete that
-/// quietly did nothing.
+/// nothing was deleted, and the agents and worktrees it would have taken are named.
 pub fn delete_project_cancelled_message(project_name: &str, agent_count: usize) -> StatusText {
     let kept = match agent_count {
         0 => String::new(),
@@ -102,8 +92,7 @@ pub fn project_gone_message(project_name: &str, verb: ProjectGoneVerb) -> Status
 }
 
 /// The status line when a confirm arrives after the project gained agents the
-/// dialog never showed: nothing was done, the dialog stays open with the true
-/// count, and the user is asked again. Consent covers what was on screen.
+/// dialog never showed: nothing was done, the count is restated, and the user is asked again.
 pub fn project_gained_agents_message(
     project_name: &str,
     agent_count: usize,

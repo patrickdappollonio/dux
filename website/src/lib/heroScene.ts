@@ -1,8 +1,7 @@
 /**
- * The homepage hero's fleet: floating terminal panes over an analytic
- * background pass, driven by three.js. Everything that can be decided without a
- * canvas lives in `heroFleet.ts` and is unit tested there; this module is the
- * WebGL orchestration around it.
+ * The homepage hero's fleet: floating terminal panes over an analytic background pass,
+ * driven by three.js. Everything decidable without a canvas lives in `heroFleet.ts` and is
+ * unit tested there; this module is the WebGL orchestration around it.
  */
 import * as THREE from "three";
 
@@ -69,9 +68,9 @@ interface Pane {
   nextDraw: number;
 }
 
-// `CanvasRenderingContext2D.roundRect` throws rather than no-ops where it is
-// missing, once per pane per redraw forever, because the loop reschedules before
-// the throw. The arcTo path draws the same rectangle everywhere else.
+// `roundRect` throws rather than no-ops where it is missing, once per pane per redraw
+// forever, because the loop reschedules before the throw; the arcTo path draws the same
+// rectangle everywhere else.
 const HAS_ROUND_RECT =
   typeof CanvasRenderingContext2D !== "undefined" &&
   typeof CanvasRenderingContext2D.prototype.roundRect === "function";
@@ -210,9 +209,8 @@ export interface HeroScene {
 }
 
 /**
- * Starts the hero scene on `canvas`, sized and pointed at by `hero`. Returns
- * `null` when WebGL is unavailable, which is the caller's cue to leave the CSS
- * fallback layer showing.
+ * Starts the hero scene on `canvas`, sized and pointed at by `hero`; returns null when
+ * WebGL is unavailable, which is the caller's cue to leave the CSS fallback showing.
  */
 export function mountHeroScene(
   hero: HTMLElement,
@@ -250,14 +248,12 @@ export function mountHeroScene(
   const group = new THREE.Group();
   scene.add(group);
 
-  // Ambience is one fullscreen analytic pass, never sprites: additive blending
-  // accumulates destination alpha too, so a glow sprite punches a hole in the
-  // page's own gradients and renders darker than the backdrop it should lift.
+  // Ambience is one fullscreen analytic pass, never sprites: additive blending accumulates
+  // destination alpha too, so a glow sprite would render darker than the backdrop it should lift.
   const bgScene = new THREE.Scene();
   const bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  // Each slot is (x, y, birth, strength), the origin in CSS pixels from the
-  // canvas's bottom-left corner. A zero strength is the empty slot, which is
-  // also the state the whole array stays in under reduced motion.
+  // Each slot is (x, y, birth, strength), the origin in CSS pixels from the canvas's
+  // bottom-left corner; a zero strength is the empty slot of reduced motion.
   const ripples = Array.from(
     { length: RIPPLE.slots },
     () => new THREE.Vector4(0, 0, -1000, 0),
@@ -288,9 +284,8 @@ export function mountHeroScene(
     c.width = W;
     c.height = H;
     const ctx = c.getContext("2d") as CanvasRenderingContext2D;
-    // Deliberately no `colorSpace`: three then treats these sRGB canvas bytes as
-    // linear and re-encodes them on output. The pane colours are tuned against
-    // exactly that pipeline, so setting SRGBColorSpace is a redesign, not a fix.
+    // Deliberately no `colorSpace`: three treats these sRGB canvas bytes as linear and
+    // re-encodes them on output, and the pane colours are tuned against that pipeline.
     const tex = new THREE.CanvasTexture(c);
     tex.minFilter = THREE.LinearFilter;
     tex.generateMipmaps = false;
@@ -452,10 +447,8 @@ export function mountHeroScene(
     cursor: readonly [number, number] | null;
   }
 
-  // The scrolling feed both pane kinds paint: the last `ROWS` lines with the
-  // palette falling back to the literal colour, then the 2 Hz block cursor
-  // under them. Returns the y the cursor row sits on, for whatever the caller
-  // draws beside it.
+  // The scrolling feed both pane kinds paint: the last `ROWS` lines with the palette
+  // falling back to the literal colour, then the 2 Hz block cursor; returns the cursor row's y.
   function drawFeed(p: Pane, t: number, g: FeedGeometry): number {
     const ctx = p.ctx
     ctx.font = g.font;
@@ -591,9 +584,8 @@ export function mountHeroScene(
   const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
   let lastFine = -1e9;
   const ring = new RippleRing();
-  // Impulses are stamped with the last rendered scene time, the same clock the
-  // frame loop feeds `uTime`, never `performance.now()`: at most one frame stale,
-  // and never on a different timebase from the front that grows out of it.
+  // Impulses are stamped with the last rendered scene time, the same clock the frame loop
+  // feeds `uTime`, not `performance.now()`: at most one frame stale, one timebase.
   let sceneTime = 0;
 
   function onPointerMove(e: PointerEvent): void {
@@ -628,14 +620,12 @@ export function mountHeroScene(
     dropRipple(ring.claim(), e.clientX, e.clientY, RIPPLE.pressAmp);
   }
 
-  // Reduced motion gets a still lattice and no ripple listeners, so the slots stay
-  // empty and the shader's ripple branch never fires. The parallax listeners above
-  // are unconditional, but nothing renders after the still frame, so they move nothing.
+  // Reduced motion gets a still lattice and no ripple listeners, so the slots stay empty;
+  // the parallax listeners are unconditional but nothing renders after the still frame.
   const hoverCapable = window.matchMedia("(hover: hover)").matches;
   if (!reduced) {
-    // A glide trail needs a cursor that hovers. A finger dragging has no such
-    // state, and spawning off touch-moves would fight the page's own scrolling;
-    // a tap still splashes, through pointerdown.
+    // A glide trail needs a cursor that hovers; a finger dragging has no such state, and
+    // spawning off touch-moves would fight the page's own scrolling, so a tap splashes on pointerdown.
     if (hoverCapable) {
       hero.addEventListener("pointermove", onGlide, { passive: true });
     }
@@ -666,9 +656,8 @@ export function mountHeroScene(
     pointer.y = approach(pointer.y, ty, step, 0.06);
     group.rotation.y = pointer.x * 0.085;
     group.rotation.x = pointer.y * -0.055;
-    // The sway carries extra translation of its own. Rotation alone stays at
-    // the few degrees a parallax tilt is worth, and a few degrees is not enough
-    // travel to read as motion on a phone-sized frustum.
+    // The sway carries extra translation of its own: rotation stays at a few degrees,
+    // too little travel to read as motion on a phone-sized frustum.
     group.position.x = pointer.x * 0.4 + sway * drift.x * 0.7;
     group.position.y = pointer.y * 0.14 + sway * drift.y * 0.4;
 
@@ -699,14 +688,12 @@ export function mountHeroScene(
     const w = hero.clientWidth || 1;
     const h = hero.clientHeight || 1;
     const narrow = w < NARROW_WIDTH_PX;
-    // The CSS layer sizes its circles against the fold height and the shader
-    // against the canvas's real one, so the crossfade pops when the copy
-    // overflows the fold. The stylesheet's default stands for a scripts-off visit.
+    // The CSS layer sizes its circles against the fold height and the shader against the
+    // canvas's real one, so the crossfade pops when the copy overflows the fold.
     hero.style.setProperty("--hero-fold-h", `${h}px`);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    // The lattice is measured in CSS pixels, so the shader needs the ratio it
-    // must divide gl_FragCoord by. Read it back from the renderer rather than
-    // from `window`, so the clamp above cannot be missed here.
+    // The lattice is measured in CSS pixels, so the shader needs the ratio it divides
+    // `gl_FragCoord` by; read it from the renderer so the clamp above cannot be missed.
     bgUniforms.uDpr.value = renderer.getPixelRatio();
     renderer.setSize(w, h, false);
     camera.aspect = w / h;

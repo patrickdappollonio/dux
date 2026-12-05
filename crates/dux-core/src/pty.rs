@@ -1,8 +1,6 @@
 //! PTY-based terminal client plus the surface-agnostic cell types for its
-//! terminal-grid snapshot. The client spawns a CLI in a pseudo-terminal and
-//! keeps a full terminal grid (via `alacritty_terminal`); the snapshot's
-//! `CellColor`/`CellModifier` let each surface convert to its own medium (the
-//! TUI to `ratatui` types; the web to CSS) at its render boundary.
+//! terminal-grid snapshot: a CLI runs in a pseudo-terminal whose full grid each
+//! surface converts to its own medium (the TUI to `ratatui`, the web to CSS).
 
 use std::collections::VecDeque;
 use std::env;
@@ -32,9 +30,8 @@ use portable_pty::{Child, CommandBuilder, MasterPty, NativePtySystem, PtySize, P
 use crate::logger;
 use crate::scroll_margins::{ScrollRegion, ScrollRegionTracker};
 
-/// Mirrors the variant set of `ratatui::style::Color` so the PTY snapshot can
-/// describe any cell color without depending on a UI toolkit. The TUI converts
-/// 1:1 to `ratatui::Color`.
+/// A cell color, mirroring the variant set of `ratatui::style::Color` so the
+/// snapshot needs no UI toolkit; the TUI converts 1:1 to `ratatui::Color`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CellColor {
     /// The terminal's default color.
@@ -185,8 +182,8 @@ pub struct SnapshotCell {
     /// The text attributes.
     pub modifier: CellModifier,
     /// Index into [`TerminalSnapshot::links`] when this cell is part of an OSC 8
-    /// hyperlink, else `None`. The TUI wraps the cell symbol in an OSC 8 open/close
-    /// pair so a host terminal that supports hyperlinks renders it clickable.
+    /// hyperlink, else `None`; the TUI wraps the symbol in an OSC 8 pair so a
+    /// capable host terminal renders it clickable.
     pub link: Option<u16>,
 }
 
@@ -206,30 +203,27 @@ pub struct TerminalSnapshot {
     pub cursor: Option<SnapshotCursor>,
     /// The visible cells, wide-character spacers left out.
     pub cells: Vec<SnapshotCell>,
-    /// Interned OSC 8 hyperlink URIs referenced by `cells[..].link`. A per-snapshot
-    /// table so a link spanning many cells stores its URI once.
+    /// Interned OSC 8 hyperlink URIs referenced by `cells[..].link`: one table
+    /// per snapshot, so a link spanning many cells stores its URI once.
     pub links: Vec<String>,
 }
 
-/// Maximum number of distinct OSC 8 hyperlink URIs interned in a single snapshot.
-/// A real terminal frame references only a handful; this bounds the per-frame link
-/// table so an agent that emits a flood of unique links cannot balloon it. Cells
-/// beyond the cap render as plain text (`link = None`).
+/// Cap on the distinct OSC 8 hyperlink URIs interned in one snapshot. A real
+/// frame references a handful; cells beyond the cap render as plain text
+/// (`link = None`), so a flood of unique links cannot balloon the table.
 const MAX_SNAPSHOT_LINKS: usize = 256;
 
-/// The smallest grid a PTY is given: the emulator's own minimum
-/// (`alacritty_terminal::term::MIN_SCREEN_LINES` and `MIN_COLUMNS`), two
-/// columns being what one wide character needs. Below it the emulator's
-/// arithmetic on the last column underflows.
+/// The smallest grid a PTY is given: the emulator's own minimum rows, and two
+/// columns because that is what one wide character needs. Below them the
+/// emulator's arithmetic on the last column underflows.
 pub const PTY_MIN_ROWS: u16 = 1;
-/// See [`PTY_MIN_ROWS`].
+/// The smallest grid a PTY is given, in columns; see [`PTY_MIN_ROWS`].
 pub const PTY_MIN_COLS: u16 = 2;
-/// The largest grid a PTY is given, well past what a full 8K display holds at
-/// a small font (about 1300 by 450 cells). The bound is on memory: the
-/// emulator allocates every cell of the viewport and every scrollback row at
-/// this width, so an unbounded `u16` square is tens of gigabytes.
+/// The largest grid a PTY is given, well past what a full 8K display holds at a
+/// small font. The bound is on memory: the emulator allocates every viewport and
+/// scrollback cell at this width, so an unbounded `u16` square is tens of gigabytes.
 pub const PTY_MAX_ROWS: u16 = 1024;
-/// See [`PTY_MAX_ROWS`].
+/// The largest grid a PTY is given, in columns; see [`PTY_MAX_ROWS`].
 pub const PTY_MAX_COLS: u16 = 2048;
 
 /// Whether `rows` by `cols` lies within the grid bounds a PTY supports.
@@ -247,10 +241,9 @@ pub fn bounded_grid(rows: u16, cols: u16) -> (u16, u16) {
 }
 
 /// Whether an OSC 8 hyperlink URI is safe to forward to the host terminal: an
-/// `http://` or `https://` scheme (case-insensitive) with no control bytes. This
-/// mirrors the web link handler's gate so both surfaces treat the same links as
-/// clickable; a `file://`, `javascript:`, or control-laced URI is treated as plain
-/// text on both.
+/// `http://` or `https://` scheme (case-insensitive) with no control bytes.
+/// Mirrors the web link handler, so both surfaces treat the same links as
+/// clickable and a `file://` or `javascript:` URI stays plain text on both.
 fn is_forwardable_link_uri(uri: &str) -> bool {
     if uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return false;
@@ -274,17 +267,10 @@ impl TerminalSnapshot {
     }
 }
 
-/// Build an ANSI byte sequence that repaints `snapshot` onto a freshly-connected
-/// client's terminal. On the alternate `screen`, switch the client into the
-/// alternate-screen buffer first so full-screen apps (vim, claude) render
-/// correctly. Reflects the visible screen only (no scrollback replay).
-///
-/// `scroll_region` is the child's scrolling region, restored at the end. The
-/// ordering is load bearing and pinned by its own test: the painting addresses
-/// cells absolutely, so it has to run with the whole screen scrolling or every
-/// cell lands somewhere else, and setting a region homes the cursor, so the
-/// cursor can only be placed once the region is already in place. Hence the whole
-/// screen up front, cells, region, cursor.
+/// Build an ANSI byte sequence that repaints `snapshot`'s visible screen (no
+/// scrollback replay) onto a freshly-connected client, restoring `scroll_region`
+/// at the end. Order is load bearing: the cells address absolutely and setting a
+/// region homes the cursor, so it is whole screen, cells, region, cursor.
 pub(crate) fn synthesize_repaint(
     snapshot: &TerminalSnapshot,
     screen: ScreenBuffer,
@@ -294,10 +280,8 @@ pub(crate) fn synthesize_repaint(
     if screen == ScreenBuffer::Alternate {
         out.push_str("\x1b[?1049h");
     }
-    // Widen to the whole screen and turn origin mode off before painting. A
-    // reconnecting client has reset and already has both, but a client arriving
-    // from another PTY carries whatever that one had, and either a leftover region
-    // or a leftover origin mode would misplace every cell this paints.
+    // Widen to the whole screen and turn origin mode off: a client arriving from
+    // another PTY may carry either, and both would misplace every cell this paints.
     out.push_str("\x1b[?6l");
     out.push_str("\x1b[r");
     out.push_str("\x1b[2J\x1b[H");
@@ -329,48 +313,10 @@ pub(crate) fn synthesize_repaint(
     out.into_bytes()
 }
 
-/// DECSET/DECRST sequences that re-assert the child's private terminal MODES on
-/// a client that has just (re)connected.
-///
-/// A repaint rebuilds CELLS. Modes are not cells: the child enabled them once,
-/// at its own startup, and never emits them again. A reconnecting web client
-/// resets its terminal before applying the replay, so without this block it comes
-/// back with a correct-looking screen and default modes. The visible symptom was
-/// touch scrolling over a full-screen agent: the web pane forwards a finger drag
-/// as SGR wheel reports only while the app has mouse tracking on, so a lost mode
-/// left a drag with nowhere to go and the gesture did nothing at all.
-///
-/// Both polarities are always emitted so the result is a full assignment rather
-/// than a set of deltas against an assumed-default client. That makes the block
-/// correct for a client that was NOT freshly reset (a client switching between
-/// PTYs, say) at a cost of well under 100 bytes on a frame that can carry a
-/// hundred thousand replayed lines.
-///
-/// Both the private (DEC) modes and the two ANSI modes the engine tracks are
-/// covered. The ANSI pair is spelled WITHOUT the `?`: insert mode is IRM,
-/// `CSI 4 h`, and line-feed/new-line mode is LNM, `CSI 20 h`. The private `?4` is
-/// a different setting entirely (DECSCLM, smooth scrolling) that the engine does
-/// not track at all, so do not reach for it here. Insert mode is the one whose
-/// loss is immediately visible: a program sitting in it comes back with the
-/// client OVERWRITING at the cursor where the program expects each character to
-/// push the rest of the line right.
-///
-/// Deliberately absent: origin mode (`?6`). Origin mode
-/// makes every coordinate relative to the scrolling region's top margin, so it is
-/// not a flag the repaint can simply assert alongside the others: the repaint
-/// paints with absolute addressing, and the one coordinate that outlives the
-/// painting, the final cursor position, would have to be translated into
-/// region-relative space to survive it. The repaint does no such translation, so
-/// it does not restore origin mode. It does CLEAR it, up front, in the same place
-/// it widens the scrolling region, which is a different thing and a necessary
-/// one: the repaint now sets a region before it places the cursor, so a client
-/// that arrived with the flag already on would take that final position relative
-/// to the top margin and land the cursor a whole margin too low. Clearing it
-/// costs one sequence and makes the frame's own absolute positioning true
-/// regardless of what the client was carrying. The margins themselves ARE
-/// restored (see [`ScrollRegion::decstbm_sequence`]), so a program that scrolls a
-/// pinned region keeps its region across a reconnect even though it does not keep
-/// this flag.
+/// DECSET/DECRST sequences re-asserting the child's terminal modes on a
+/// (re)connecting client: a repaint rebuilds cells, and a mode set once at startup is
+/// not a cell. Both polarities always go out, a full assignment rather than deltas.
+/// The ANSI pair takes no `?`; origin mode is cleared by the repaint, not restored.
 fn mode_restore_sequence(mode: TermMode) -> String {
     let mut out = String::with_capacity(96);
     let mut set = |code: u16, on: bool| {
@@ -381,23 +327,9 @@ fn mode_restore_sequence(mode: TermMode) -> String {
     set(1, mode.contains(TermMode::APP_CURSOR));
     set(7, mode.contains(TermMode::LINE_WRAP));
     set(25, mode.contains(TermMode::SHOW_CURSOR));
-    // The three mouse-TRACKING modes are one escalating setting on the receiving
-    // end, not three independent flags: xterm.js keeps a single active protocol
-    // and a DECRST of ANY of 1000/1002/1003 drops it to none, so emitting the
-    // disables after the enable would silently undo the enable (measured: a
-    // `1000l 1002h 1003l` block leaves `mouseTrackingMode === "none"`). Emit
-    // every unset one first and the set one(s) last, ascending, so the most
-    // capable tracking mode is what lands.
-    //
-    // On OUR side at most one of the three is ever set. alacritty_terminal makes
-    // the protocols mutually exclusive the same way xterm.js does: setting any of
-    // 1000/1002/1003 clears `MOUSE_MODE` (all three bits) before inserting the one
-    // asked for, so `mode` can never carry two at once. The second loop therefore
-    // emits at most one enable in practice; it is written to handle several
-    // because that costs nothing and keeps the ordering rule true whatever the
-    // flags come from. When the child has none set, all three disables go out,
-    // which is the full assignment a client re-used from another PTY needs,
-    // whichever one of them it happens to be carrying.
+    // The three mouse-TRACKING modes are one active protocol on the receiving end: a
+    // DECRST of ANY of 1000/1002/1003 drops it to none, so every disable goes first
+    // and the enable(s) last, ascending. alacritty keeps at most one set.
     let tracking = [
         (1000u16, TermMode::MOUSE_REPORT_CLICK),
         (1002, TermMode::MOUSE_DRAG),
@@ -414,16 +346,15 @@ fn mode_restore_sequence(mode: TermMode) -> String {
         }
     }
     set(1004, mode.contains(TermMode::FOCUS_IN_OUT));
-    // The mouse ENCODING modes are independent of the protocol above and of each
-    // other, so plain both-polarity assignment is correct here.
+    // The mouse ENCODING modes are independent of the tracking protocol and of
+    // each other, so plain both-polarity assignment is correct here.
     set(1005, mode.contains(TermMode::UTF8_MOUSE));
     set(1006, mode.contains(TermMode::SGR_MOUSE));
     set(1007, mode.contains(TermMode::ALTERNATE_SCROLL));
     set(2004, mode.contains(TermMode::BRACKETED_PASTE));
-    // The two ANSI (non-private) modes, so no `?`. These go out AFTER the block
-    // above and, at both call sites, after the repaint has finished painting:
-    // asserting insert mode before the cells would make the client push the
-    // replay's own output sideways as it lands.
+    // The two ANSI (non-private) modes, so no `?`, emitted after the cells:
+    // insert mode asserted first would push the replay's own output sideways as
+    // it lands.
     let mut ansi_set = |code: u16, on: bool| {
         out.push_str("\x1b[");
         out.push_str(&code.to_string());
@@ -440,49 +371,9 @@ fn mode_restore_sequence(mode: TermMode) -> String {
     out
 }
 
-/// The DECSCUSR and OSC colour sequences that re-assert the child's cursor SHAPE
-/// and any palette entries it repainted, for a client that has just
-/// (re)connected.
-///
-/// Same reasoning as [`mode_restore_sequence`]: a repaint rebuilds cells, and
-/// neither of these is a cell. A child sets its cursor shape (`CSI Ps SP q`) and
-/// its palette (`OSC 4/10/11/12`) once and never mentions them again, so a
-/// reconnecting client would otherwise never learn either. `alacritty_terminal`
-/// tracks both and exposes them (`Term::cursor_style`, `Term::colors`), and
-/// xterm.js honours both on the way back in, so the round trip is available; it
-/// was simply never made.
-///
-/// The two halves make different promises, because a client-side `reset()`
-/// treats them differently (measured against xterm.js): reset re-defaults the
-/// cursor style (DECSCUSR state lives in the private-mode set that reset
-/// re-clones) but does NOT restore the palette (OSC 4/10/11/12 overrides
-/// survive a reset; only OSC 104/110/111/112 clear them).
-///
-/// So the palette half is RESET-THEN-DIFFS: it leads with the full resets
-/// (`OSC 104/110/111/112`), then re-asserts every entry the child repainted.
-/// Both replay call sites already follow a client-side reset plus a full
-/// repaint, so the leading resets never un-paint a client that was correct;
-/// what they buy is a client whose palette a reset could not scrub (or one
-/// re-used from another PTY) coming back to a known baseline.
-///
-/// The cursor half ALWAYS asserts the current style. The client's cursor
-/// baseline is not a value this side can name: dux's own web client opens
-/// xterm with a blinking cursor, so "steady block" is alacritty's default but
-/// not the client's, and suppressing it left a child that asked for DECSCUSR 2
-/// showing the client's blink. Always emitting is one line where a baseline
-/// table would have to guess per client. Accepted cost: a child that never
-/// set a style gets alacritty's default asserted anyway, because
-/// `Term::cursor_style` folds "never set" into the default and cannot report
-/// the difference.
-///
-/// Known limit, of the same kind as the legacy X10 mouse mode (`?9`) that
-/// [`mode_restore_sequence`] cannot assert because the engine keeps no flag for
-/// it: the rest of the child's non-cell state is in `Term`'s PRIVATE fields with
-/// no accessor at all. Tab stops, the DECSC saved cursor, and the G0..G3 charset
-/// assignments cannot be read back out of the crate, so they are not restored and
-/// cannot be until upstream exposes them. A child that moved its tab stops or
-/// switched to the line-drawing charset and then stopped emitting comes back
-/// without either. Do not reach into the crate for these; the fix is upstream.
+/// Re-assert the child's cursor shape and repainted palette on a (re)connecting
+/// client: a reset keeps palette overrides but re-defaults the cursor, so the palette
+/// is reset then diffed and the cursor style always asserted, its baseline unknowable.
 fn cursor_and_palette_restore_sequence(
     style: alacritty_terminal::vte::ansi::CursorStyle,
     colors: &term::color::Colors,
@@ -491,35 +382,24 @@ fn cursor_and_palette_restore_sequence(
 
     let mut out = String::new();
 
-    // DECSCUSR pairs each shape with a blinking and a steady code. `Hidden` has no
-    // DECSCUSR spelling at all; visibility is `?25`, which the mode block already
-    // restores, so it contributes nothing here. `HollowBlock` likewise: it is the
-    // shape alacritty renders for an unfocused window, never one a child can ask
-    // for, so it maps to the block codes it came from.
+    // DECSCUSR pairs each shape with a blinking and a steady code; `Hidden` has no
+    // spelling (`?25` carries visibility), and `HollowBlock` maps to the block codes
+    // it came from.
     let code = match style.shape {
         CursorShape::Block | CursorShape::HollowBlock => Some(if style.blinking { 1 } else { 2 }),
         CursorShape::Underline => Some(if style.blinking { 3 } else { 4 }),
         CursorShape::Beam => Some(if style.blinking { 5 } else { 6 }),
         CursorShape::Hidden => None,
     };
-    // Always asserted, never diffed: the client's baseline is unknowable (see
-    // the doc comment), so the current style goes out whether or not it is
-    // alacritty's default.
     if let Some(code) = code {
         let _ = write!(out, "\x1b[{code} q");
     }
 
-    // The palette baseline first: a client-side reset does not scrub OSC
-    // colour overrides, so put every slot back to the client's defaults before
-    // re-asserting the child's diffs.
+    // Reset every slot first: a client-side reset does not scrub these overrides.
     out.push_str("\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\");
 
-    // `Colors` is a fixed array with `None` for "never touched", so a `Some` is
-    // exactly an entry the child repainted. The named slots past the background
-    // are mostly alacritty's own derived colours (dim and bright variants) with
-    // no OSC a child could have set them through; the cursor colour is the one
-    // exception, tracked from `OSC 12` under `NamedColor::Cursor`, so it is
-    // diffed alongside the foreground and background.
+    // `Colors` is a fixed array with `None` for "never touched", so a `Some` is exactly
+    // an entry the child repainted; the cursor colour comes from `OSC 12`.
     for index in 0..256usize {
         if let Some(rgb) = colors[index] {
             let _ = write!(out, "\x1b]4;{index};{}\x1b\\", osc_color(rgb));
@@ -537,8 +417,8 @@ fn cursor_and_palette_restore_sequence(
     out
 }
 
-/// An `rgb:RR/GG/BB` colour specification, the form xterm defines for `OSC 4` and
-/// friends and the one xterm.js parses most reliably.
+/// An `rgb:RR/GG/BB` colour specification: the form xterm defines for `OSC 4` and
+/// friends, and the one xterm.js parses most reliably.
 fn osc_color(rgb: alacritty_terminal::vte::ansi::Rgb) -> String {
     format!("rgb:{:02x}/{:02x}/{:02x}", rgb.r, rgb.g, rgb.b)
 }
@@ -610,55 +490,38 @@ fn bg_sgr(color: CellColor) -> String {
     }
 }
 
-/// Safety ceiling on how many grid rows a single reconnect repaint replays.
-/// `agent_scrollback_lines` is an unbounded user value; this bounds the one-time
-/// buffer a connect builds (under the terminal lock) so a pathological config
-/// can't stall the engine thread or balloon memory. The default scrollback
-/// (`10_000`) is far below this, so normal use is never truncated; when it is, the
-/// most recent lines are kept and the drop is logged.
+/// Ceiling on the grid rows one reconnect repaint replays; `agent_scrollback_lines` is
+/// unbounded and the buffer is built under the terminal lock. Past it the most recent
+/// lines are kept and the drop is logged.
 const MAX_RECONNECT_REPLAY_LINES: i32 = 100_000;
 
-/// Topmost grid line a reconnect repaint should start from: the buffer top,
-/// unless that would exceed [`MAX_RECONNECT_REPLAY_LINES`] rows, in which case it
-/// is pulled down to keep only the most recent lines.
+/// Topmost grid line a reconnect repaint starts from: the buffer top, pulled down
+/// when the replay would exceed [`MAX_RECONNECT_REPLAY_LINES`] rows.
 fn clamp_replay_top(full_top: i32, bottom: i32) -> i32 {
     full_top.max(bottom + 1 - MAX_RECONNECT_REPLAY_LINES)
 }
 
-/// Bounded depth (in chunks) of the PTY outbound write queue. Keystrokes and the
-/// terminal parser's query replies are queued here for the dedicated writer
-/// thread. When a child stops reading its input the writer thread blocks and the
-/// queue fills; past this cap, new chunks are dropped rather than blocking the
-/// caller: a child that is not reading would discard the input anyway.
+/// Depth, in chunks, of the PTY outbound write queue. Past it new chunks are dropped
+/// rather than blocking the caller: a child that is not reading its input would
+/// discard them anyway.
 pub(crate) const PTY_WRITE_QUEUE_CAP: usize = 1024;
 
-/// How long `PtyWriter::drop` will wait for the writer thread to acknowledge its
-/// shutdown signal before abandoning the join. A well-behaved teardown (child
-/// group killed, PTY slave released) finishes in microseconds; this generous
-/// ceiling only fires when a write is genuinely wedged (slave still open despite
-/// the group kill, e.g. a double-forked daemon that left the group). On timeout
-/// the thread is abandoned rather than hanging the dropping thread indefinitely.
+/// How long `PtyWriter::drop` waits for the writer thread to acknowledge shutdown
+/// before abandoning the join; only a genuinely wedged write reaches it, and the
+/// thread is then abandoned rather than hanging the dropping thread.
 const PTY_WRITER_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Messages sent to the PTY writer thread.
 enum PtyWriteMsg {
-    /// Forward these bytes to the underlying PTY master writer.
     Bytes(Vec<u8>),
-    /// Exit the writer thread unconditionally. Sent by [`PtyWriter::drop`] so
-    /// teardown is independent of how many sender clones are still alive (the
-    /// reader thread holds one), and independent of whether a write is blocked.
+    /// Exit the writer thread unconditionally: sent by [`PtyWriter::drop`] so
+    /// teardown does not depend on how many sender clones remain or whether a write
+    /// is blocked.
     Shutdown,
 }
 
-/// Push a chunk onto a PTY write queue without ever blocking, reporting whether
-/// it was taken. A full queue (the child is not draining its terminal) drops the
-/// chunk rather than blocking the caller, since a child that is not reading would
-/// discard the bytes anyway. A disconnected channel (the writer thread is gone)
-/// is a no-op and not a drop worth reporting.
-///
-/// The drop is reported rather than logged so a caller enqueuing inside a
-/// critical section can say so once it is out of it: [`log_dropped_pty_write`]
-/// is the one sentence every drop site uses.
+/// Push a chunk onto a PTY write queue without blocking, reporting whether it was
+/// taken. A full queue drops the chunk and a disconnected channel is a no-op; the drop
+/// is reported rather than logged, so a caller can say so outside its critical section.
 fn pty_queue_send(tx: &std::sync::mpsc::SyncSender<PtyWriteMsg>, bytes: Vec<u8>) -> bool {
     !matches!(
         tx.try_send(PtyWriteMsg::Bytes(bytes)),
@@ -666,47 +529,27 @@ fn pty_queue_send(tx: &std::sync::mpsc::SyncSender<PtyWriteMsg>, bytes: Vec<u8>)
     )
 }
 
-/// Report a chunk dropped by a full PTY write queue. One sentence for user input
-/// and parser replies alike, so the two can never drift.
+/// Report a chunk dropped by a full PTY write queue.
 pub fn log_dropped_pty_write() {
     logger::debug(
         "PTY write queue full; dropping bytes for a child that is not draining its terminal",
     );
 }
 
-/// Owns the PTY master writer on a dedicated thread and accepts outbound byte
-/// chunks over a bounded channel.
-///
-/// This decouples *writing to the child* from the threads that must stay
-/// responsive. The web engine runs every request on a single thread, and the PTY
-/// reader thread must keep draining the child's output; a raw blocking `write()`
-/// to a child that has stopped reading its input (e.g. a CLI paused on a network
-/// call) would wedge whichever thread called it. Routing every write through this
-/// one thread means only it can ever block (never the engine thread and never
-/// the reader), which is what prevents one stalled child from freezing the whole
-/// server. A single writer thread also serializes input and parser replies in
-/// submission order.
+/// Owns the PTY master writer on a dedicated thread, fed over a bounded queue: only
+/// that thread can block on a child that stopped reading, so neither the single engine
+/// thread nor the reader wedges, and one writer keeps replies in submission order.
 struct PtyWriter {
-    /// The sender half of the write queue. Used to push [`PtyWriteMsg::Bytes`]
-    /// chunks to the writer thread, and to send [`PtyWriteMsg::Shutdown`] on
-    /// drop. `None` only transiently during `Drop` after the shutdown signal has
-    /// been sent and before the join completes.
+    /// The sender half of the write queue; `None` only transiently during `Drop`,
+    /// after the shutdown signal and before the join.
     tx: Option<std::sync::mpsc::SyncSender<PtyWriteMsg>>,
     thread: Option<thread::JoinHandle<()>>,
     input_drops: Arc<InputDropEpisode>,
 }
 
-/// Input dropped by a full write queue, reported once per episode: an episode
-/// opens at the first dropped chunk and closes when the writer drains the queue.
-/// A drop that comes once the episode's last report has had its time on screen
-/// is reported again, so a program stuck for an hour does not swallow typing
-/// in silence after the first warning has cleared.
-///
-/// Two losses are never reported. On Linux a program whose terminal is in
-/// line-by-line (canonical) mode never blocks the writer: the kernel discards
-/// what does not fit in its line buffer, so the queue never fills. And a drop while the last
-/// report is still on screen is not said again, so a stuck program does not
-/// warn on every keystroke.
+/// Input dropped by a full write queue, reported once per episode: an episode opens at
+/// the first drop and closes when the writer drains the queue, and a later drop is
+/// reported again once the last report has had its time on screen.
 #[derive(Default)]
 struct InputDropEpisode {
     /// Cleared by the writer thread each time it finds the queue empty.
@@ -770,14 +613,9 @@ impl PtyWriter {
             })
         };
         let thread = thread::spawn(move || {
-            // A blocking write here only ever stalls THIS thread. On teardown the
-            // child's process group is killed first, which closes the PTY and makes
-            // the write return an error, so the loop exits promptly. If a
-            // `Shutdown` message arrives first, the loop exits unconditionally
-            // without waiting for that error, so a surviving sender clone (the
-            // reader thread holds one) can never prevent the thread from stopping.
-            // Loop exits on `Shutdown` or a channel error (the pattern stops
-            // matching), or on a write error (explicit break below).
+            // A blocking write only ever stalls this thread: teardown kills the
+            // child's process group first, closing the PTY, and a `Shutdown` message
+            // exits unconditionally whatever sender clones remain.
             while let Ok(PtyWriteMsg::Bytes(chunk)) = next_message() {
                 if writer.write_all(&chunk).is_err() {
                     break;
@@ -792,8 +630,8 @@ impl PtyWriter {
         }
     }
 
-    /// A clonable handle for the reader thread to push the terminal parser's query
-    /// replies through the same single writer (preserving submission order).
+    /// A clonable handle for the reader thread to push parser replies through the
+    /// same single writer, preserving submission order.
     fn sender(&self) -> std::sync::mpsc::SyncSender<PtyWriteMsg> {
         self.tx
             .as_ref()
@@ -802,8 +640,7 @@ impl PtyWriter {
     }
 
     /// Queue bytes for the child, reporting whether the queue took them. Never
-    /// blocks: a full queue (child not draining) drops the chunk, and a gone
-    /// writer thread (child exited) is a no-op.
+    /// blocks: a full queue drops the chunk and a gone writer thread is a no-op.
     fn send(&self, bytes: Vec<u8>) -> bool {
         let queued = match self.tx.as_ref() {
             Some(tx) => pty_queue_send(tx, bytes),
@@ -823,29 +660,20 @@ impl PtyWriter {
 
 impl Drop for PtyWriter {
     fn drop(&mut self) {
-        // Send an explicit Shutdown rather than relying on channel disconnect.
-        // The reader thread holds a clone of `tx`, so merely dropping our copy
-        // does not disconnect the channel: the writer thread's `recv` would
-        // keep blocking, and the join below would hang. `Shutdown` is obeyed
-        // unconditionally regardless of how many sender clones remain alive.
+        // Send an explicit Shutdown rather than relying on channel disconnect: the
+        // reader thread holds a clone of `tx`, so dropping ours would leave the
+        // writer blocked in `recv` and the join below hanging.
         if let Some(tx) = self.tx.take() {
-            // `try_send` never blocks: if the queue is full (writer is wedged on
-            // a stalled write and the queue has been flooded), the Shutdown is
-            // dropped here. That is acceptable because the bounded join below will
-            // time out and abandon the thread rather than hanging indefinitely.
-            // On disconnect (`Err(Disconnected)`) the writer has already exited,
-            // so the join completes immediately.
+            // `try_send` never blocks: a full queue drops the Shutdown, and the
+            // bounded join below then times out and abandons the thread; a
+            // disconnected channel means the writer already exited.
             let _ = tx.try_send(PtyWriteMsg::Shutdown);
         }
 
         if let Some(handle) = self.thread.take() {
-            // Bounded join: in the normal path (child group killed, PTY slave
-            // released) the writer thread exits in microseconds. On timeout the
-            // thread is abandoned rather than blocking the dropping thread. A
-            // well-behaved teardown (`PtyClient::drop` kills the child group
-            // and joins the reader before this runs) means the write has already
-            // errored out, so the timeout is never reached in practice; it is a
-            // last-resort safety net for a wedged write on a misbehaving child.
+            // Bounded join: a normal teardown exits in microseconds; on timeout the
+            // thread is abandoned rather than blocking the dropping thread, a last
+            // resort for a wedged write.
             let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
             thread::spawn(move || {
                 let _ = handle.join();
@@ -865,14 +693,9 @@ impl Drop for PtyWriter {
 /// Shared subscriber list: id-tagged senders fanned out by the PTY reader loop.
 type SubscriberList = Arc<Mutex<Vec<(u64, std::sync::mpsc::Sender<Vec<u8>>)>>>;
 
-/// Hand one chunk of raw PTY output to every live subscriber, pruning senders
-/// whose receiver has hung up. Cheap no-op when there are none.
-///
-/// The caller MUST already hold the terminal lock: the fan-out and the ingest of
-/// the same chunk are one atomic step with respect to
-/// [`PtyClient::subscribe_with_repaint`], which holds that same lock while it
-/// registers a subscriber and snapshots the grid. See the comment at the reader's
-/// call site for why.
+/// Hand one chunk of raw PTY output to every live subscriber, pruning hung-up senders.
+/// Callers must hold the terminal lock, so the fan-out and the ingest of the chunk are
+/// one step with respect to [`PtyClient::subscribe_with_repaint`].
 fn fan_out_to_subscribers(subscribers: &SubscriberList, data: &[u8]) {
     if let Ok(mut subs) = subscribers.lock()
         && !subs.is_empty()
@@ -881,9 +704,9 @@ fn fan_out_to_subscribers(subscribers: &SubscriberList, data: &[u8]) {
     }
 }
 
-/// RAII guard returned by [`PtyClient::subscribe`] and
-/// [`PtyClient::subscribe_with_repaint`]. Dropping it immediately removes the
-/// subscriber from the fan-out list without waiting for the next PTY output.
+/// RAII guard from [`PtyClient::subscribe`] and
+/// [`PtyClient::subscribe_with_repaint`]; dropping it removes the subscriber
+/// immediately.
 #[derive(Debug)]
 pub struct PtyViewerGuard {
     id: u64,
@@ -898,13 +721,9 @@ impl Drop for PtyViewerGuard {
     }
 }
 
-/// Test-only instrumentation for the resize critical section, used to pin the
-/// ordering that [`PtyClient::resize`] guarantees: the `TIOCSWINSZ` and the
-/// emulator resize happen under one hold of the terminal lock, so no PTY bytes
-/// can be parsed into the old geometry in between. The gate lets a test hold
-/// that section open after the ioctl and observe the reader thread queueing on
-/// the lock, which is the state the ordering has to survive. It is keyed on one
-/// terminal's identity so a test never observes another test's reader.
+/// Test-only gate pinning the resize critical section: after the ioctl it blocks
+/// the resize, so a test can observe the reader thread queued on the terminal lock.
+/// Keyed on one terminal's identity so a test never sees another test's reader.
 #[cfg(test)]
 struct ResizeTestGate {
     /// Address of the watched client's terminal `Arc`, compared by pointer.
@@ -972,109 +791,70 @@ pub struct PtyClient {
     writer: PtyWriter,
     terminal: Arc<Mutex<TerminalState>>,
     child: Box<dyn Child + Send + Sync>,
-    /// The directory this PTY's child was spawned in, kept verbatim. This is
-    /// the type that owns the child's process id and the foreground-group
-    /// probe, so it is the one place a "where is this terminal actually
-    /// working" question can be answered from without spreading half the
-    /// policy across the terminal record and the web routes.
-    ///
-    /// This is the SPAWN directory and nothing more: a shell's directory changes
-    /// the moment someone types `cd`, so this is a fallback, not the live
-    /// answer. Nothing here looks up the live one yet.
+    /// The directory this PTY's child was spawned in, kept verbatim. Only a
+    /// fallback: a shell's directory changes the moment someone types `cd`.
     spawn_dir: std::path::PathBuf,
-    /// The scrollback ring capacity this PTY was spawned with, in lines.
-    ///
-    /// Capacity is fixed when `alacritty_terminal`'s `Term` is built and nothing
-    /// resizes the ring afterwards, so a live config reload changes the setting
-    /// without changing any running PTY. Callers that need to know whether the
-    /// ring is saturated (selection drift detection) must read THIS, never the
-    /// current config value, or a reload that raises the setting makes a full
-    /// ring read as unsaturated.
+    /// The scrollback ring capacity this PTY was spawned with, in lines. A config
+    /// reload leaves a running PTY's ring alone, so callers must read this rather
+    /// than the current config value.
     scrollback_capacity: usize,
-    /// The child's exit status the first time [`PtyClient::try_wait`] observed
-    /// it, plus when that reap happened. `Child::try_wait` yields the status
-    /// EXACTLY ONCE (the second call sees no zombie and returns `None`), so
-    /// without this cache the first caller to poll consumes the status out from
-    /// under every later one. The reap instant is what lets callers tell
-    /// "the child just died" from "the child died a while ago and this PTY's
-    /// read side is still being held open by something else".
+    /// The child's exit status the first time [`PtyClient::try_wait`] observed it, plus
+    /// the reap instant; `Child::try_wait` yields the status exactly once, so caching it
+    /// keeps the first poller from consuming it for every later one.
     reaped: Option<(portable_pty::ExitStatus, Instant)>,
-    /// When the child was spawned. The start of the clock every "how long did
-    /// this run last" question is answered against; paired with whichever of
-    /// `exited_at` / `reaped` arrives first it gives the run's real duration
-    /// without any caller having to stamp a launch time of its own (a stamp in
-    /// an engine map would have to be cleared on every teardown path, and the
-    /// one that matters here is the teardown the prune itself performs).
+    /// When the child was spawned; paired with whichever of `exited_at` / `reaped`
+    /// arrives first, it gives the run's real duration.
     spawned_at: Instant,
-    /// The session the child leads (portable-pty calls `setsid`), recorded at
-    /// spawn so whatever the child leaves running in it can still be found
-    /// after the child itself is gone. `None` when the platform gave no pid.
+    /// The session the child leads (portable-pty calls `setsid`), recorded at spawn
+    /// so what it leaves running can be found after the child is gone; `None` when
+    /// the platform gave no pid.
     process_session: Option<crate::process_sessions::ProcessSession>,
     exited: Arc<AtomicBool>,
-    /// When the reader thread reached end of input, written once immediately
-    /// BEFORE it sets `exited`, so anyone who observes `exited` (an `Acquire`
-    /// load paired with the `Release` store below) also sees this instant. It is
-    /// what bounds a wait that is keyed on EOF: `reaped` cannot bound one,
-    /// because a child that closes its descriptors and keeps running reaches EOF
-    /// and is never reaped at all.
+    /// When the reader thread reached end of input, written once immediately BEFORE
+    /// it sets `exited`, so anyone who observes `exited` (an `Acquire` load paired
+    /// with the `Release` store below) also sees this instant.
     exited_at: Arc<OnceLock<Instant>>,
-    /// The read error that ended this PTY's reader loop, if one did.
-    ///
-    /// A read error and a clean end of input both stop the loop and both set
-    /// `exited`, but they are not the same fact: EOF means the child closed the
-    /// other end, while an error means dux stopped listening to a child that may
-    /// well still be alive, and which the teardown that follows then kills. The
-    /// difference does not show up in the exit status (there frequently is none)
-    /// so it is recorded and logged, or an agent that vanished under a
-    /// read error would look exactly like one that quit. Written once,
-    /// before `exited`, so anyone who observes the exit also sees this.
+    /// The read error that ended this PTY's reader loop, if one did; written once,
+    /// before `exited`. It tells a child that closed its end apart from one dux
+    /// stopped listening to, which the exit status cannot.
     read_error: Arc<OnceLock<String>>,
     has_output: Arc<AtomicBool>,
-    /// Set by the reader thread or scroll/resize methods when the terminal
-    /// state changes. Cleared by `snapshot_into` after rebuilding the buffer.
+    /// Set by the reader thread or scroll/resize methods when the terminal state
+    /// changes; cleared by `snapshot_into` after rebuilding the buffer.
     dirty: Arc<AtomicBool>,
-    /// Set by the reader thread when new data arrives. Cleared by
-    /// `take_received_data`, used to detect streaming activity without
-    /// interfering with the snapshot dirty flag.
+    /// Set by the reader thread when new data arrives; cleared by
+    /// `take_received_data`, which detects streaming activity without touching the
+    /// snapshot dirty flag.
     received_data: Arc<AtomicBool>,
     /// Records the last resize so `take_received_data` can suppress the
     /// redraw burst that follows a `SIGWINCH`.
     last_resize_at: Mutex<Option<Instant>>,
-    /// Live raw-byte subscribers (web clients). Each receives a clone of every
-    /// chunk read from the PTY. Each entry
-    /// is tagged with a stable id so the RAII [`PtyViewerGuard`] can remove its
-    /// own slot on drop without waiting for the next PTY output. The reader loop
-    /// also prunes hung-up senders reactively as a backstop.
+    /// Live raw-byte subscribers (web clients), each entry tagged with a stable id
+    /// so its [`PtyViewerGuard`] can remove its own slot on drop; the reader loop
+    /// also prunes hung-up senders.
     subscribers: SubscriberList,
     /// Monotonically increasing counter used to assign unique ids to subscribers.
     next_sub_id: AtomicU64,
     /// Handle to the background reader thread. Joined in `Drop` (after the
     /// child is killed and reaped) so the thread does not outlive the client.
     reader_thread: Option<thread::JoinHandle<()>>,
-    /// Consuming flag set by the reader loop's raw-byte scanner when it sees a
-    /// bare terminal bell (`0x07` outside any escape sequence). Drained by
-    /// [`PtyClient::take_attention`]. Never set for companion terminals, which
-    /// spawn with signal tracking off.
+    /// Consuming flag set by the reader loop's raw-byte scanner on a bare terminal
+    /// bell (`0x07` outside any escape sequence), drained by
+    /// [`PtyClient::take_attention`]; never set when signal tracking is off.
     attention_bell: Arc<AtomicBool>,
-    /// Consuming flag set by the reader loop's raw-byte scanner when an `OSC 9` /
-    /// `OSC 777` notification is seen. Drained by [`PtyClient::take_attention`].
+    /// Consuming flag set by the reader loop's raw-byte scanner on an `OSC 9` /
+    /// `OSC 777` notification, drained by [`PtyClient::take_attention`].
     attention_notify: Arc<AtomicBool>,
-    /// The most recent `OSC 9;4` progress report, or `None` if the agent has not
-    /// emitted one. Read (not consumed) by the engine's working predicate; the
-    /// engine applies its own staleness window.
+    /// The most recent `OSC 9;4` progress report, or `None` if the agent never
+    /// emitted one; read without consuming, with staleness left to the engine.
     progress: Arc<Mutex<Option<ProgressReport>>>,
-    /// Bounded ring of whitelisted passthrough sequences the reader loop captured
-    /// (notifications, progress, clipboard SETs, kitty notifications) awaiting
-    /// forwarding to the host terminal. Drained by [`PtyClient::take_passthrough`].
-    /// Capped ([`PASSTHROUGH_RING_CAP`] entries, [`PASSTHROUGH_SEQ_MAX`] bytes each)
-    /// so a headless server that never drains, or an agent that floods sequences,
-    /// cannot grow it without bound; the oldest entries are dropped. Empty for
-    /// companion terminals (signal tracking off).
+    /// Bounded ring of whitelisted passthrough sequences (notifications, progress,
+    /// clipboard SETs, kitty notifications), drained by
+    /// [`PtyClient::take_passthrough`]; the oldest entries are dropped.
     passthrough: Arc<Mutex<VecDeque<crate::attention::CapturedSeq>>>,
-    /// Run once the child is gone, at the end of `Drop`: the engine records
-    /// what is still running in the child's session at that moment, the only
-    /// evidence it keeps that those processes are dux's once their leader has
-    /// exited. A mutex only so the client stays `Sync`.
+    /// Run once the child is gone, at the end of `Drop`: the engine records what is
+    /// still running in the child's session at that moment. A mutex only so the
+    /// client stays `Sync`.
     leader_exit_hook: Mutex<Option<crate::process_sessions::LeaderExitHook>>,
     /// The registry and session the hook records into, kept after the hook
     /// has run, so a drop can tell whether the record has landed.
@@ -1084,9 +864,9 @@ pub struct PtyClient {
             crate::process_sessions::ProcessSession,
         )>,
     >,
-    /// What dux recorded still running in the child's session when the child
-    /// exited (see `leader_exit_hook`). Once the child is reaped, its group
-    /// is signalled only while one of these is alive in it.
+    /// What dux recorded still running in the child's session when the child exited
+    /// (see `leader_exit_hook`); once the child is reaped, its group is signalled
+    /// only while one of these is alive in it.
     recorded_members: Mutex<Option<RecordedMembers>>,
 }
 
@@ -1106,17 +886,15 @@ pub(crate) type RecordedMembers =
     Box<dyn Fn() -> Vec<crate::process_sessions::ProcessIdentity> + Send>;
 
 /// Maximum number of captured passthrough sequences retained before the oldest is
-/// dropped. Small: the host is expected to drain every tick, so this only bounds a
-/// burst or a never-draining headless server.
+/// dropped; the host is expected to drain every tick, so this bounds a burst or a
+/// never-draining headless server.
 const PASSTHROUGH_RING_CAP: usize = 64;
 /// Maximum size of a single captured passthrough sequence. A larger one (a huge
 /// OSC 52 clipboard payload, say) is dropped rather than buffered.
 const PASSTHROUGH_SEQ_MAX: usize = 8 * 1024;
 
-/// The most recent `OSC 9;4` progress report an agent emitted, with the moment
-/// it arrived. The engine reads this to drive a truer "working" indicator: while
-/// the report is fresh it overrides the output-activity heuristic, and it goes
-/// stale (falling back to the heuristic) if no newer report arrives. `working`
+/// The most recent `OSC 9;4` progress report an agent emitted, with the moment it
+/// arrived; while fresh it overrides the output-activity heuristic, and `working`
 /// mirrors [`crate::attention::AttentionEvent::Progress`].
 #[derive(Debug, Clone, Copy)]
 pub struct ProgressReport {
@@ -1132,9 +910,8 @@ struct ReaderLoopState {
     exited: Arc<AtomicBool>,
     exited_at: Arc<OnceLock<Instant>>,
     read_error: Arc<OnceLock<String>>,
-    /// What this PTY is running, for the reader thread's own log lines. The
-    /// thread knows no tab id (a PTY is spawned before anything files it under
-    /// one), so it names the process; the engine's prune names the tab.
+    /// What this PTY is running, for the reader thread's own log lines; the thread
+    /// knows no tab id, so it names the process.
     label: String,
     has_output: Arc<AtomicBool>,
     dirty: Arc<AtomicBool>,
@@ -1155,10 +932,9 @@ impl ReaderLoopState {
         self.exited.store(true, Ordering::Release);
     }
 
-    /// End the read side because reading FAILED, rather than because the child
-    /// closed it. The child may still be running; nothing here kills it, and the
-    /// teardown that follows this will. Recorded and logged at warning level
-    /// because it is a real fault with a real cost.
+    /// End the read side because reading FAILED rather than because the child closed it;
+    /// the child may still be running, and the teardown that follows will kill it. The
+    /// error is recorded and logged at warning level.
     fn mark_dead_after_read_error(&self, err: &std::io::Error) {
         let _ = self.read_error.set(err.to_string());
         logger::warn(&format!(
@@ -1249,10 +1025,9 @@ impl ReaderLoopState {
         if terminal.take_content_change() {
             self.received_data.store(true, Ordering::Release);
         }
-        // Raised while the grid is still locked, so anyone who can see the
-        // parsed output (every grid read takes this lock) also sees the flag.
-        // Raised after the release, a renderer could find the text in the grid
-        // and still draw the loading card in its place.
+        // Raised while the grid is still locked, so anyone who can see the parsed
+        // output (every grid read takes this lock) also sees the flag; raised after
+        // the release, a renderer could find the text and still draw the loading card.
         let newly_visible =
             !self.has_output.load(Ordering::Acquire) && terminal.has_visible_output();
         if newly_visible {
@@ -1291,11 +1066,9 @@ impl PtyClient {
         Self::spawn_with_env(command, args, cwd, rows, cols, scrollback_lines, &[])
     }
 
-    /// Spawn with an explicit environment. Agent signal tracking (the OSC / bell
-    /// [`crate::attention::AttentionScanner`]) is ON: this is the path agent tabs
-    /// use. Companion terminals want it off and go through
-    /// [`PtyClient::spawn_with_env_opts`]. No terminal-identity mutation is applied
-    /// (the caller env is the only override).
+    /// Spawn with an explicit environment, agent signal tracking ON and no
+    /// terminal-identity mutation: the path agent tabs use. Companion terminals go
+    /// through [`PtyClient::spawn_with_env_opts`].
     ///
     /// # Errors
     ///
@@ -1324,13 +1097,9 @@ impl PtyClient {
         )
     }
 
-    /// Spawn with an explicit environment and control over agent signal tracking
-    /// plus the terminal-identity mutation. When `opts.track_agent_signals` is
-    /// false the reader loop skips the attention scanner entirely, so
-    /// `take_attention` stays `false` and `progress_report` stays `None` for the
-    /// life of the client. Companion terminals pass `false`: they are plain shells,
-    /// not agents, so scanning their every byte for OSC / bell signals only burns
-    /// cycles and could raise spurious attention.
+    /// Spawn with an explicit environment, signal-tracking and identity choice. With
+    /// `track_agent_signals` false the reader skips the attention scanner, so
+    /// `take_attention` stays `false` and `progress_report` stays `None`.
     pub(crate) fn spawn_with_env_opts(
         command: &str,
         args: &[String],
@@ -1369,11 +1138,9 @@ impl PtyClient {
         // Drop slave so reads on master get EOF when child exits.
         drop(pair.slave);
 
-        // A child is already forked at this point. If the reader/writer setup
-        // fails we must reap it before returning `Err`, or a live orphaned
-        // process leaks with no `PtyClient` (and no `providers` entry) to track
-        // or terminate it: the tab-create failure cleanup relies on a spawn
-        // `Err` meaning "no live process".
+        // The child is already forked: if reader/writer setup fails, reap it before
+        // returning `Err`, or a live orphaned process leaks with no `PtyClient` to
+        // track or terminate it.
         let (reader, pty_writer) = match master_reader_and_writer(pair.master.as_ref()) {
             Ok(ends) => ends,
             Err(err) => {
@@ -1385,9 +1152,9 @@ impl PtyClient {
 
         let terminal_state = TerminalState::new(rows, cols, scrollback_lines);
         let terminal = Arc::new(Mutex::new(terminal_state));
-        // The bell flag is driven by the raw-byte scanner in the reader loop (the
-        // single bell-detection path), not by the terminal emulator, so it is an
-        // independent flag like `attention_notify`.
+        // The bell flag is driven by the raw-byte scanner (the single bell-detection
+        // path), not by the emulator, so it is an independent flag like
+        // `attention_notify`.
         let attention_bell = Arc::new(AtomicBool::new(false));
         let writer = PtyWriter::spawn(pty_writer);
         let writer_tx = writer.sender();
@@ -1492,11 +1259,9 @@ impl PtyClient {
         rustix::process::Pid::from_raw(self.child.process_id()?.cast_signed())
     }
 
-    /// Whether the child has exited, asked WITHOUT reaping it (`WNOWAIT`), so
-    /// its pid and session number stay allocated until `try_wait` or `wait`
-    /// reaps it. `wait` says whether to wait for the exit. `None` when the
-    /// question cannot be asked (no pid, already reaped elsewhere, an error):
-    /// the caller then reaps as before.
+    /// Whether the child has exited, asked WITHOUT reaping it (`WNOWAIT`), so its pid
+    /// and session number stay allocated until `try_wait` or `wait` reaps it. `None`
+    /// when the question cannot be asked, and the caller then reaps as before.
     fn child_exit_unreaped(&self, wait: ExitWait) -> Option<bool> {
         let pid = rustix::process::Pid::from_raw(self.child.process_id()?.cast_signed())?;
         let mut options =
@@ -1522,10 +1287,8 @@ impl PtyClient {
         }
     }
 
-    /// Whether the child's own process group may still be signalled: always
-    /// before the child is reaped (its pid, and so the group id, is held),
-    /// and after only while a member dux recorded is alive in the group (see
-    /// [`crate::process_sessions::group_reserved_by`]).
+    /// Whether the child's own process group may still be signalled: always before
+    /// the reap, and after only while a member dux recorded is alive in it.
     fn child_group_signallable(&self, group: u32) -> bool {
         if self.reaped.is_none() {
             return true;
@@ -1557,10 +1320,9 @@ impl PtyClient {
         }
     }
 
-    /// Run the leader-exit hook now, once: the child is gone and what it left
-    /// running in its session is recorded without waiting for this client to
-    /// drop. A quit calls it after every child has stopped, because the
-    /// clients themselves may never drop before the process exits.
+    /// Run the leader-exit hook now, once: a quit calls it after every child has
+    /// stopped, because the clients themselves may never drop before the process
+    /// exits.
     pub(crate) fn fire_leader_exit_hook(&self) {
         if let Some(hook) = self
             .leader_exit_hook
@@ -1600,47 +1362,34 @@ impl PtyClient {
         state.disconnect_subscribers();
     }
 
-    /// Write raw bytes to the PTY (forwards keystrokes to the child process).
-    /// Also marks the terminal dirty so the next render frame rebuilds the
-    /// snapshot: the child process will echo or react to this input, and
-    /// pre-marking dirty avoids a one-frame delay waiting for the reader
-    /// thread to process the echo.
+    /// Write raw bytes to the PTY and mark the terminal dirty, so the next frame
+    /// rebuilds without waiting for the child's echo.
     ///
     /// # Errors
     ///
     /// Fails when the write to the PTY fails.
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<()> {
-        // Hand the bytes to the dedicated writer thread and return immediately.
-        // The write itself may block on a child that has stopped reading its
-        // input, but that can only ever stall the writer thread, never this
-        // caller, which on the web server is the single engine thread that must
-        // stay responsive for every other session. Delivery is best-effort: a
-        // full queue drops the chunk (logged) rather than blocking. The `Result`
-        // is retained for API stability with existing callers.
+        // Hand the bytes to the writer thread and return at once: a blocked write can
+        // only stall that thread, never this caller. Delivery is best-effort, and the
+        // `Result` is retained for API stability with existing callers.
         if !self.enqueue_bytes(bytes) {
             log_dropped_pty_write();
         }
         Ok(())
     }
 
-    /// The same write with the drop left unreported, so the caller can report it
-    /// after whatever it is holding is released.
-    ///
-    /// [`crate::logger`] takes the log-file mutex and writes to disk, which must
-    /// not happen inside the PTY-ownership critical section that
-    /// [`crate::pty_owners::PtySizeOwners::write_if_owner`] runs its enqueue in.
-    /// Returns whether the write queue took the bytes; a `false` is the same
-    /// dropped chunk [`write_bytes`](Self::write_bytes) logs for itself.
+    /// The same write with the drop left unreported, so the caller can report it after
+    /// releasing whatever it holds; [`crate::logger`] takes the log-file mutex, which
+    /// must not happen inside the PTY-ownership critical section.
     pub fn enqueue_bytes(&self, bytes: &[u8]) -> bool {
         let queued = self.writer.send(bytes.to_vec());
         self.dirty.store(true, Ordering::Release);
         queued
     }
 
-    /// Whether input written to this pty was dropped by a full write queue since
-    /// the last call and should be said. Answers `true` once per episode of
-    /// drops, and again for a drop at least `repeat_after` after the last `true`;
-    /// an episode ends when the program has read everything queued for it.
+    /// Whether input written to this pty was dropped by a full write queue and should be
+    /// said: `true` once per episode, and again for a drop at least `repeat_after` after
+    /// the last `true`; an episode ends when the program reads what is queued.
     pub fn take_input_drop_report(&self, repeat_after: Option<Duration>) -> bool {
         self.writer.take_input_drop_report(repeat_after)
     }
@@ -1655,40 +1404,18 @@ impl PtyClient {
         terminal.snapshot()
     }
 
-    /// How many live subscribers are on this PTY's byte stream.
-    ///
-    /// Which is to say: how many browsers have it open. The subscriber list is
-    /// exactly the web PTY sockets, because the terminal UI renders from the
-    /// emulator grid and never subscribes, so this counts the OTHER people looking
-    /// at the same terminal, and it is structurally zero when nothing is serving.
-    ///
-    /// Sockets, not watchers: the browser that currently holds input is one of
-    /// these too. That is why the indicator built on it says "remote" rather than
-    /// "watching".
-    ///
-    /// A count for a label, so a poisoned lock answers zero rather than taking the
-    /// process down over an indicator.
+    /// How many live subscribers are on this PTY's byte stream, which is how many
+    /// browsers have it open: the TUI renders from the grid and never subscribes.
+    /// A poisoned lock answers zero rather than taking the process down over an
+    /// indicator.
     pub fn subscriber_count(&self) -> usize {
         self.subscribers.lock().map_or(0, |subs| subs.len())
     }
 
-    /// Subscribe to the live raw-byte stream. Returns a [`PtyViewerGuard`] and a
-    /// `Receiver`. The receiver gets a clone of every chunk read from the PTY
-    /// from now on. Dropping the guard immediately removes this subscriber from
-    /// the fan-out list; the receiver will observe disconnection on the next
-    /// `recv` or `try_recv` call after the guard is dropped.
-    ///
-    /// The channel is unbounded on purpose: the reader fans out under the
-    /// terminal lock and must never wait on a viewer, and dropping a viewer
-    /// that falls behind would send it round a full-replay reconnect. What it
-    /// holds is bounded by the socket instead. Before the forwarder starts, the
-    /// web layer's opening sends run under their own deadline. After it, the
-    /// forwarder drains this into a bounded queue a stalled peer stops
-    /// emptying, and its socket holds the sink while it waits; that socket's next
-    /// liveness ping then cannot get onto the wire and ends the socket, and a
-    /// peer that stops answering is ended at its quiet deadline. Either way the
-    /// receiver is dropped and this subscriber pruned, so a viewer that stops
-    /// reading holds at most the child's output over those deadlines.
+    /// Subscribe to the live raw-byte stream. The receiver gets every chunk read from
+    /// now on; dropping the guard removes this subscriber, and the receiver then sees
+    /// disconnection. The channel is unbounded on purpose: the reader fans out under
+    /// the terminal lock and must never wait on a viewer.
     ///
     /// # Panics
     ///
@@ -1696,17 +1423,11 @@ impl PtyClient {
     pub fn subscribe(&self) -> (PtyViewerGuard, std::sync::mpsc::Receiver<Vec<u8>>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        // The reader sets `exited` and then does a ONE-SHOT `subs.clear()` under
-        // this lock on EOF/error (see `spawn_reader` above), and nothing clears
-        // the list again. A subscriber registered after that clear would never
-        // be disconnected: the forwarder's `recv_timeout` would only ever see
-        // `Timeout`, so its task (and the PTY socket, connection-cap permit and
-        // per-tab subscriber-quota slot it holds) would live until the browser
-        // itself disconnected. Reading `exited` under the same lock makes the
-        // check and the push one step against that clear: either this push lands
-        // first and the clear removes it, or the clear came first and `exited`
-        // reads true here. `tx` is then dropped without being stored, so `rx`
-        // observes `Disconnected` on its very next `recv`/`try_recv`.
+        // The reader clears the subscriber list once, on exit, and never again. A
+        // subscriber registered after that clear would never be disconnected, so
+        // reading `exited` under the same lock makes the check and the push one step
+        // against it: either this push lands first and the clear removes it, or the
+        // clear came first and `exited` reads true here.
         let mut subs = self.subscribers.lock().expect("subscribers mutex poisoned");
         if !self.is_exited() {
             subs.push((id, tx));
@@ -1719,25 +1440,11 @@ impl PtyClient {
         (guard, rx)
     }
 
-    /// Subscribe and also return a synthesized ANSI repaint of the current
-    /// screen, so a freshly-connected client can prime its terminal before the
-    /// live stream arrives.
-    ///
-    /// Registration and the snapshot happen under ONE hold of the terminal lock,
-    /// which the reader thread also holds across its fan-out plus ingest of each
-    /// chunk (see `spawn_reader`). That makes the handoff exact: every chunk is
-    /// either wholly before this subscriber existed (so it is in the repaint and
-    /// not in the channel) or wholly after (so it is in the channel and not in the
-    /// repaint). The client therefore sees each byte exactly once, in order, with
-    /// nothing lost.
-    ///
-    /// The repaint is the grid and only the grid, which is exact because the
-    /// reader parses every chunk as it arrives. There is no third place a byte
-    /// can be sitting: it is either already in the grid (so the repaint has it)
-    /// or it has not been read yet (so the channel will get it).
-    ///
-    /// Returns `(guard, repaint_bytes, receiver)`. Hold the guard for the
-    /// connection's lifetime; dropping it removes the subscriber immediately.
+    /// Subscribe and also return an ANSI repaint of the current screen, so a
+    /// freshly-connected client can prime its terminal before the live stream.
+    /// Registration and the snapshot share one hold of the terminal lock, which the
+    /// reader also holds across its fan-out and ingest, so each byte arrives exactly
+    /// once, from the repaint or the channel. Hold the guard for the connection.
     ///
     /// # Panics
     ///
@@ -1747,9 +1454,8 @@ impl PtyClient {
         &self,
     ) -> (PtyViewerGuard, Vec<u8>, std::sync::mpsc::Receiver<Vec<u8>>) {
         let terminal = self.terminal.lock().expect("terminal mutex poisoned");
-        // Order within the lock is immaterial (the reader cannot run either step
-        // while we hold it), so keep registering first: the receiver exists before
-        // anything is read off the grid.
+        // Order within the lock is immaterial; register first so the receiver exists
+        // before anything is read off the grid.
         let (guard, rx) = self.subscribe();
         let repaint = terminal.reconnect_repaint();
         drop(terminal);
@@ -1757,14 +1463,8 @@ impl PtyClient {
     }
 
     /// Fill `target` with the current terminal viewport, reusing its `cells`
-    /// allocation to avoid per-frame heap churn. Returns `true` if the
-    /// snapshot was rebuilt, `false` if the terminal was unchanged and
-    /// `target` still holds valid data from the previous call.
-    ///
-    /// `collect_links` controls whether OSC 8 hyperlinks are interned into
-    /// `target.links` (the TUI passes `config.capabilities.hyperlinks`): when
-    /// `false` no cell carries a `link` and the interning work is skipped
-    /// entirely, so a config that disables hyperlinks pays nothing.
+    /// allocation; returns whether it rebuilt, `false` when nothing changed. With
+    /// `links` off, no cell carries a `link` and interning is skipped.
     ///
     /// # Panics
     ///
@@ -1788,16 +1488,14 @@ impl PtyClient {
         terminal.scrollback_offset()
     }
 
-    /// Adjust the scrollback offset by the given amount in the given direction.
-    /// Scrolling only moves the VIEW: the reader keeps parsing the child's
-    /// output into the grid the whole time.
+    /// Adjust the scrollback offset. Scrolling only moves the VIEW: the reader keeps
+    /// parsing the child's output into the grid.
     pub fn scroll(&self, direction: ScrollDirection, amount: usize) {
         self.mutate_scroll(|t| t.scroll(direction, amount));
     }
 
-    /// The scrollback ring capacity this PTY actually has, in lines. Fixed at
-    /// spawn; a config reload does not reach a running PTY, so this is the only
-    /// honest answer to "is the ring saturated".
+    /// The scrollback ring capacity this PTY actually has, in lines; fixed at spawn,
+    /// so a config reload does not reach a running PTY.
     pub fn scrollback_capacity(&self) -> usize {
         self.scrollback_capacity
     }
@@ -1820,51 +1518,35 @@ impl PtyClient {
         self.dirty.store(true, Ordering::Release);
     }
 
-    /// Whether the child process has switched to the alternate screen buffer
-    /// (e.g. via `CSI ?1049h`). Providers that use the alt screen manage their
-    /// own redraws and do not populate scrollback, so the app can suppress
-    /// scrollback UI affordances when this is true.
+    /// Whether the child switched to the alternate screen buffer (e.g. `CSI ?1049h`),
+    /// which has no scrollback, so a surface can suppress scrollback affordances.
     pub fn is_alt_screen(&self) -> bool {
         self.terminal.lock().is_ok_and(|t| t.is_alt_screen())
     }
 
     /// The child's current grid as `(rows, cols)`, read under the terminal lock.
-    ///
-    /// One PTY has ONE authoritative grid, and every attached browser renders the
-    /// same byte stream into its own xterm. A viewer sized differently is
-    /// rendering wrapped, clamped garbage and has no way to know it, so the web
-    /// layer puts this on the wire (the PTY socket's `connected` handshake) and a
-    /// viewer compares it against its own grid. `None` only when the lock is
-    /// poisoned, which the caller reports as "this server does not know" rather
-    /// than inventing a size.
+    /// Every attached browser renders the same byte stream, so a viewer compares
+    /// this against its own grid; `None` only when the lock is poisoned, which a
+    /// caller reports as "this server does not know" rather than inventing a size.
     pub fn grid_size(&self) -> Option<(u16, u16)> {
         self.terminal.lock().ok().map(|t| (t.rows, t.cols))
     }
 
     /// Resize the PTY and the internal terminal parser.
     ///
-    /// The kernel resize and the emulator resize are ONE critical section. The
-    /// `TIOCSWINSZ` delivers `SIGWINCH`, and a child that repaints on that signal
-    /// races the reader thread, which parses every chunk under this same terminal
-    /// lock. Resizing the kernel first and then queueing for the lock lets the
-    /// repaint be parsed into the OLD geometry, and the lock is not fair, so the
-    /// window is not bounded by a scheduler quantum: a reconnect replay build
-    /// holding the lock stretches it to tens of milliseconds. Taking the lock
-    /// first closes it. `TIOCSWINSZ` does not block, so nothing long-running runs
-    /// under the lock here.
-    ///
-    /// A geometry outside the supported bounds is pulled into them, so no
-    /// caller can hand the emulator a grid it cannot hold.
+    /// The kernel resize and the emulator resize are ONE critical section:
+    /// `TIOCSWINSZ` delivers `SIGWINCH`, and taking the lock first stops a child's
+    /// repaint being parsed into the OLD geometry. A geometry outside the supported
+    /// bounds is pulled into them.
     ///
     /// # Errors
     ///
     /// Fails when the PTY cannot be resized.
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         let (rows, cols) = bounded_grid(rows, cols);
-        // A resize can move the scrollback offset (growing the viewport pulls
-        // history into the grid and resets the display offset to 0). That is
-        // purely a view change now, so there is nothing to synchronize beyond
-        // marking the grid dirty.
+        // A resize can move the scrollback offset (a taller viewport pulls history in
+        // and resets it); that is a view change only, so marking the grid dirty is
+        // all it needs.
         let guard = self.terminal.lock();
         self.master
             .resize(PtySize {
@@ -1897,21 +1579,9 @@ impl PtyClient {
     }
 
     /// Whether a RUNNING child still holds this PTY: neither end of input nor a
-    /// reaped exit status has arrived.
-    ///
-    /// The predicate every "may I launch over this tab" question asks, because
-    /// [`PtyClient::is_exited`] alone answers a narrower one. EOF and the reap
-    /// are independent facts that arrive in either order (see
-    /// [`crate::engine::REAPED_DRAIN_GRACE`]), so a child that has been reaped
-    /// while something else keeps the PTY read side open (a grandchild that
-    /// inherited it) reads as running to `is_exited` for as long as the prune
-    /// leaves it standing, which is up to `REAPED_DRAIN_GRACE`. Nothing is
-    /// running in that tab, and refusing a launch for it, or dropping a healthy
-    /// new client in its favour, is refusing on behalf of a process that is
-    /// already dead.
-    ///
-    /// Reads the memoized reap rather than polling, so it needs no `&mut self`
-    /// and cannot steal the status from the prune.
+    /// reaped exit status has arrived. [`PtyClient::is_exited`] alone is narrower: a
+    /// child reaped while something else holds the PTY open reads as running to it,
+    /// so every "may I launch over this tab" question asks this instead.
     pub fn is_live(&self) -> bool {
         !self.is_exited() && self.reaped_at().is_none()
     }
@@ -1921,25 +1591,17 @@ impl PtyClient {
         self.has_output.load(Ordering::Acquire)
     }
 
-    /// Whether the child left any READABLE TEXT behind: a non-whitespace
-    /// character in any cell of the ACTIVE screen or of the scrollback behind
-    /// it. A child sitting in the alternate screen has no scrollback to look
-    /// at, which is the right answer there: what it painted is all there is.
-    ///
-    /// This is the question a resume that exited at once is judged by, so it
-    /// asks about the characters rather than the rows they took: a one-line "no
-    /// conversation to continue" is the provider speaking just as much as a
-    /// paragraph is, while a run that only cleared the screen and quit said
-    /// nothing at all. A poisoned lock answers `false`, which is the safe way
-    /// round: it starts a fresh session rather than sitting on words nobody can
-    /// read.
+    /// Whether the child left any READABLE TEXT behind: a non-whitespace character in
+    /// a cell of the ACTIVE screen or its scrollback. A child on the alternate screen
+    /// has no scrollback, so its active screen is the whole answer; a poisoned lock
+    /// answers `false`, which starts a fresh session.
     pub(crate) fn has_readable_output(&self) -> bool {
         self.terminal.lock().is_ok_and(|t| t.has_readable_output())
     }
 
-    /// Returns `true` if the terminal has only minimal output (no scrollback
-    /// and at most `threshold` visible lines). Used to detect failed resume
-    /// attempts that print a short error and exit.
+    /// Returns `true` if the terminal has no scrollback and at most `threshold`
+    /// visible lines with content; used to detect a resume that printed a short error
+    /// and exited.
     pub(crate) fn has_minimal_output(&self, threshold: usize) -> bool {
         self.terminal
             .lock()
@@ -1954,20 +1616,15 @@ impl PtyClient {
     }
 
     /// Whether the grid has changes the next snapshot would pick up, WITHOUT
-    /// consuming the flag (`snapshot_into` is the consumer). A surface that
-    /// gates its redraws asks this; it is a superset of `take_received_data`,
-    /// which reports content changes only and deliberately swallows a resized
-    /// child's repaint burst.
+    /// consuming the flag; a superset of `take_received_data`, which reports content
+    /// changes only.
     pub fn has_pending_output(&self) -> bool {
         self.dirty.load(Ordering::Acquire)
     }
 
-    /// Returns `true` if the PTY received data since the last call, then
-    /// clears the flag. Used to detect streaming activity for UI indicators
-    /// without interfering with the snapshot dirty flag.
-    ///
-    /// Suppresses the signal briefly after a resize to avoid counting the
-    /// child process's redraw burst as streaming activity.
+    /// Returns `true` if the PTY received data since the last call, then clears the
+    /// flag, suppressing a redraw burst within 500ms of a resize so the child's
+    /// reaction to `SIGWINCH` does not read as streaming activity.
     pub(crate) fn take_received_data(&self) -> bool {
         if !self.received_data.swap(false, Ordering::AcqRel) {
             return false;
@@ -1982,93 +1639,72 @@ impl PtyClient {
         true
     }
 
-    /// Consume any pending attention signals, returning `true` if the agent
-    /// asked for attention since the last call. Both the bell and notification
-    /// flags are drained every call (so a suppressed signal never lingers);
-    /// `bells` gates whether a plain bell counts (the `attention_on_bell`
-    /// preference). Notifications always count when the feature is enabled.
+    /// Consume any pending attention signals, returning `true` if the agent asked for
+    /// attention since the last call. Both flags are drained every call, and `bells`
+    /// gates whether a plain bell counts.
     pub(crate) fn take_attention(&self, bells: BellPolicy) -> bool {
         let notify = self.attention_notify.swap(false, Ordering::AcqRel);
         let bell = self.attention_bell.swap(false, Ordering::AcqRel);
         notify || (bells == BellPolicy::Counts && bell)
     }
 
-    /// Drain and return every captured passthrough sequence, oldest first. Mirrors
-    /// [`PtyClient::take_attention`]: the caller (the engine) decides which kinds to
-    /// forward. Companion terminals never capture, so this is always empty for them.
+    /// Drain and return every captured passthrough sequence, oldest first; the caller
+    /// decides which kinds to forward.
     pub(crate) fn take_passthrough(&self) -> Vec<crate::attention::CapturedSeq> {
         self.passthrough
             .lock()
             .map_or_default(|mut ring| ring.drain(..).collect())
     }
 
-    /// How many captured passthrough sequences are currently buffered (not yet
-    /// drained). Test/diagnostic support: the ring push is the LAST step of a
-    /// reader-loop scan pass, so a non-zero count proves the reader has fully
-    /// processed a chunk that emitted a capture. Engine tests wait on this instead
-    /// of `progress_report()` (a separate mutex set earlier in the same pass) to
-    /// avoid observing a half-applied scan.
+    /// How many captured passthrough sequences are buffered. Test support: the ring
+    /// push is the LAST step of a reader scan pass, so a non-zero count proves the
+    /// reader fully processed the chunk.
     #[cfg(test)]
     pub(crate) fn passthrough_pending(&self) -> usize {
         self.passthrough.lock().map_or(0, |ring| ring.len())
     }
 
-    /// The most recent `OSC 9;4` progress report, if the agent emitted one. This
-    /// is a non-consuming read: the value persists until a newer report replaces
-    /// it. Staleness is the engine's concern.
+    /// The most recent `OSC 9;4` progress report, if the agent emitted one; a
+    /// non-consuming read, with staleness left to the engine.
     pub(crate) fn progress_report(&self) -> Option<ProgressReport> {
         self.progress.lock().ok().and_then(|slot| *slot)
     }
 
-    /// Whether the child process has enabled any mouse tracking mode
-    /// (e.g. via DECSET 1000/1002/1003). When true, non-scroll mouse
-    /// events should be forwarded to the PTY rather than dropped.
+    /// Whether the child enabled any mouse tracking mode (DECSET 1000/1002/1003), in
+    /// which case non-scroll mouse events are forwarded to the PTY rather than
+    /// dropped.
     pub fn has_mouse_mode(&self) -> bool {
         self.terminal.lock().is_ok_and(|t| t.has_mouse_mode())
     }
 
-    /// Whether the child asked for MOTION reports (DECSET 1002/1003). Callers
-    /// forwarding a mouse drag send motion reports only when this is true; a
-    /// 1000-only child receives presses and releases alone, matching what a
-    /// real terminal emulator would send it.
+    /// Whether the child asked for MOTION reports (DECSET 1002/1003); a 1000-only
+    /// child receives presses and releases alone, exactly as a real terminal would
+    /// send.
     pub fn has_mouse_drag_mode(&self) -> bool {
         self.terminal.lock().is_ok_and(|t| t.has_mouse_drag_mode())
     }
 
-    /// Whether the child process has enabled bracketed paste (DECSET 2004).
-    /// When true, pasted text should be delivered wrapped in `ESC[200~` /
-    /// `ESC[201~` so the child can tell it apart from typed keystrokes;
-    /// when false, it should be written raw.
+    /// Whether the child enabled bracketed paste (DECSET 2004); pasted text is then
+    /// wrapped in `ESC[200~` / `ESC[201~`, else written raw.
     pub fn has_bracketed_paste(&self) -> bool {
         self.terminal.lock().is_ok_and(|t| t.has_bracketed_paste())
     }
 
-    /// Whether the child process has enabled application cursor keys
-    /// (DECSET 1, DECCKM). When true, unmodified cursor keys should be
-    /// encoded in the SS3 form (`ESC O A..D`, `ESC O H`/`ESC O F`) so a
-    /// child expecting application-mode arrows recognizes them; when
-    /// false, the CSI form is what a legacy terminal would send.
+    /// Whether the child enabled application cursor keys (DECSET 1, DECCKM);
+    /// unmodified cursor keys are then sent in the SS3 form rather than CSI.
     pub fn has_app_cursor(&self) -> bool {
         self.terminal.lock().is_ok_and(|t| t.has_app_cursor())
     }
 
-    /// Non-blocking check of the child's exit status, memoized.
-    ///
-    /// The underlying `Child::try_wait` reaps the zombie and so yields the
-    /// status exactly once; every later call returns `None`. Several call sites
-    /// poll the same client (the exit prune, the shutdown sweep, the
-    /// terminating-PTY reaper, tests), so the raw behaviour means whichever one
-    /// polls first silently steals the status. This caches the first observed
-    /// status and replays it, making the call idempotent: once a child has been
-    /// reaped, `try_wait` keeps saying so.
+    /// Non-blocking check of the child's exit status, memoized: `Child::try_wait`
+    /// reaps the zombie and yields the status exactly once, so caching the first
+    /// observation keeps several pollers from stealing it from each other.
     pub fn try_wait(&mut self) -> Option<portable_pty::ExitStatus> {
         if let Some((status, _)) = &self.reaped {
             return Some(status.clone());
         }
-        // What the child left running is recorded from the moment it is seen
-        // to exit, BEFORE it is reaped: until then its session number still
-        // names its session, so a removal never looks in a window where the
-        // number proves nothing and nothing is recorded yet.
+        // What the child left running is recorded the moment it is seen to exit,
+        // BEFORE the reap: until then its session number still names its session.
         match self.child_exit_unreaped(ExitWait::NoHang) {
             Some(true) => self.fire_leader_exit_hook(),
             Some(false) => return None,
@@ -2082,46 +1718,35 @@ impl PtyClient {
         Some(status)
     }
 
-    /// When this client's child was first observed to have exited, or `None` if
-    /// it has not been reaped yet (i.e. no [`PtyClient::try_wait`] call has seen
-    /// a status). Note this is the REAP instant, which is not the same moment as
-    /// [`PtyClient::is_exited`] flipping: the child can die while the PTY read
-    /// side is still open, so callers that need the child's output fully
-    /// ingested must wait for `is_exited`, and use this only to bound that wait.
+    /// When this client's child was first observed to have exited, or `None` if it
+    /// has not been reaped yet. This is the REAP instant, not the moment
+    /// [`PtyClient::is_exited`] flips: a caller that needs the output fully ingested
+    /// waits for `is_exited` and uses this only to bound that wait.
     pub(crate) fn reaped_at(&self) -> Option<Instant> {
         self.reaped.as_ref().map(|(_, at)| *at)
     }
 
-    /// When the reader thread reached end of input, or `None` while the PTY read
-    /// side is still open. `Some` exactly when [`PtyClient::is_exited`] is true.
-    ///
-    /// This is the counterpart clock to [`PtyClient::reaped_at`], and the two
-    /// bound different waits. A caller that waits for the exit STATUS after EOF
-    /// cannot bound that wait on the reap, because the wait exists precisely for
-    /// the case where no reap has happened: a child that closes its descriptors
+    /// When the reader thread reached end of input, `Some` exactly when
+    /// [`PtyClient::is_exited`] is true. It is the counterpart clock to
+    /// [`PtyClient::reaped_at`]: a caller waiting for the exit STATUS after EOF
+    /// cannot bound that wait on the reap, since a child that closes its descriptors
     /// and keeps running reaches EOF and is never reapable at all.
     pub(crate) fn exited_at(&self) -> Option<Instant> {
         self.exited_at.get().copied()
     }
 
-    /// The error that ended this PTY's read side, or `None` when it ended at a
-    /// clean end of input (or has not ended at all). What tells "the child
-    /// closed its end" apart from "dux could not read it any more", which the
-    /// exit status cannot: after a read error there usually is none.
+    /// The error that ended this PTY's read side, or `None` for a clean end of
+    /// input; it tells a child that closed its end apart from one dux could no
+    /// longer read.
     pub fn read_error(&self) -> Option<&str> {
         self.read_error.get().map(String::as_str)
     }
 
-    /// How long this child ran, from the spawn to the FIRST end-of-run fact
-    /// observed, or `None` while it is still running (neither fact in yet).
-    ///
-    /// The earlier of the two clocks is the honest answer: EOF and the reap
-    /// arrive in either order and neither implies the other (see
-    /// [`crate::engine::REAPED_DRAIN_GRACE`]), so taking the later one would
-    /// charge the run for however long the missing half took to show up. A run
-    /// that has `EOFed` without ever being reaped still has a duration, which is
-    /// what lets a caller judge a launch that died instantly even when no exit
-    /// status was ever available for it.
+    /// How long this child ran, from spawn to the FIRST end-of-run fact, or `None`
+    /// while it still runs. The earlier of EOF and the reap is the honest answer:
+    /// they arrive in either order and neither implies the other (see
+    /// [`crate::engine::REAPED_DRAIN_GRACE`]), so a run that EOFed without ever being
+    /// reaped still has a duration.
     pub(crate) fn run_duration(&self) -> Option<std::time::Duration> {
         [self.exited_at(), self.reaped_at()]
             .into_iter()
@@ -2135,43 +1760,17 @@ impl PtyClient {
         self.child.process_id()
     }
 
-    /// Politely ask the child to exit (SIGTERM, then SIGHUP), so the CLI or the
-    /// app running in a terminal can flush state before the hard group `kill()`
-    /// in `Drop` (or process teardown) reaps stragglers. Signals the child's
-    /// whole process group (the child is a process-group leader -- portable-pty
-    /// calls `setsid` -- so a signal aimed at the lone PID would leave its
-    /// descendants running) AND the foreground process group when a
-    /// job-controlled app owns a different one: an interactive shell (a
-    /// terminal) puts each foreground command in its own pgroup, so signaling
-    /// only the shell's group would never reach the running app. See
-    /// [`Self::signal_process_groups`].
-    ///
-    /// SIGHUP rides along because SIGTERM alone can never end a companion
-    /// terminal: an interactive shell deliberately IGNORES SIGTERM, so even
-    /// with its foreground app dead the shell survived and every shutdown ate
-    /// the full force-kill timeout. SIGHUP is the signal that means "your
-    /// terminal went away" -- exactly what a real terminal emulator delivers on
-    /// close -- and shells answer it by resending HUP to their jobs and
-    /// exiting. Apps that handle SIGTERM exit on the first signal and never
-    /// observe the second.
+    /// Politely ask the child to exit (SIGTERM, then SIGHUP). Signals the child's whole
+    /// process group and, when a job-controlled app owns a different foreground group,
+    /// that group too; SIGHUP is what an interactive shell, which ignores SIGTERM, answers.
     pub fn terminate(&self) {
         let _ = self.signal_process_groups(rustix::process::Signal::TERM);
         let _ = self.signal_process_groups(rustix::process::Signal::HUP);
     }
 
-    /// Hard-kill the child's whole process group (SIGKILL), the forceful
-    /// counterpart to [`terminate`]. `shutdown_ptys` calls this for any child
-    /// that has not exited once the grace period elapses, so the "force-closing"
-    /// log line is truthful at the instant it prints rather than relying solely
-    /// on the SIGKILL in `Drop`. Signals the group (not just the lone PID) for
-    /// the same `setsid` reason `terminate` and `Drop` do. `Drop` remains the
-    /// backstop for any path that never calls this.
-    ///
-    /// A genuine failure (anything but `ESRCH`, which just means the group is
-    /// already gone) is logged at WARN: this is a deliberate, operator-visible
-    /// shutdown action, and a SIGKILL that did not land leaves a child running
-    /// while `shutdown_ptys` reports it force-closed, so it must leave a trace
-    /// (mirrors the `Drop` breadcrumb, louder because the context is explicit).
+    /// Hard-kill the child's whole process group (SIGKILL). A genuine failure
+    /// (anything but `ESRCH`) is logged at WARN, because `shutdown_ptys` would
+    /// otherwise report a child force-closed while it still runs.
     pub(crate) fn force_terminate(&self) {
         if let Err(err) = self.signal_process_groups(rustix::process::Signal::KILL)
             && err != rustix::io::Errno::SRCH
@@ -2182,31 +1781,16 @@ impl PtyClient {
         }
     }
 
-    /// Send `sig` to the child's own process group AND, when a job-controlled app
-    /// is running in a DIFFERENT foreground process group, to that group too.
-    ///
-    /// An interactive shell (which is what a companion terminal runs) enables job
-    /// control and places each foreground command in its own process group, then
-    /// hands it the terminal foreground. So a running app (an editor, a dev
-    /// server, a REPL) does NOT share the shell's process group, and signaling
-    /// only the shell's group -- which is what a plain `kill_process_group(child)`
-    /// does -- never reaches the app. On close/shutdown that left the app running
-    /// until the grace period's SIGKILL; here we also signal the foreground group
-    /// so the app itself is asked to exit (SIGTERM) or reaped (SIGKILL) directly.
-    /// When the shell owns the foreground (idle) the foreground pgid equals the
-    /// child pid and the extra signal is skipped. Returns the first error (ESRCH,
-    /// "group already gone", is benign).
+    /// Send `sig` to the child's own process group and, when a job-controlled app runs
+    /// in a DIFFERENT foreground group, to that group too: the shell's group alone never
+    /// reaches it. Returns the first error (`ESRCH` is benign).
     fn signal_process_groups(&self, sig: rustix::process::Signal) -> Result<(), rustix::io::Errno> {
         self.signal_targets().send(sig)
     }
 
-    /// The process groups [`Self::terminate`] and [`Self::force_terminate`]
-    /// signal, read now (the foreground group is a `tcgetpgrp` on the master)
-    /// so the signal itself can be sent later, from another thread. A worktree
-    /// removal uses that to look at what is running in the PTY's session BEFORE
-    /// anything is asked to exit, because a process that called `setsid` is
-    /// tied to the agent only by its parent, and that link is cut the moment
-    /// the parent exits.
+    /// The process groups [`Self::terminate`] and [`Self::force_terminate`] signal, read
+    /// now so the signal can be sent later from another thread; a worktree removal uses
+    /// that to look at what runs in the PTY's session before anything is asked to exit.
     pub(crate) fn signal_targets(&self) -> SignalTargets {
         // A reaped child's group id is signalled only while a recorded member
         // still holds it; an empty group's id may name somebody else by now.
@@ -2228,18 +1812,9 @@ impl PtyClient {
         &self.spawn_dir
     }
 
-    /// Where this terminal ACTUALLY is right now, as a plan that can be carried
-    /// off the engine thread and resolved on a blocking pool.
-    ///
-    /// This is the one place the policy lives, deliberately: the ordering and
-    /// the fallback are easy to re-invent slightly differently at a call site,
-    /// and half of them would then be wrong. See
-    /// [`crate::file_drop::WorkingDirectory`] for what the order means and for
-    /// the ways it is an approximation.
-    ///
-    /// The foreground group is only offered when it is NOT the shell's own
-    /// group, because at an idle prompt `tcgetpgrp` returns the shell and asking
-    /// twice about the same process buys nothing.
+    /// Where this terminal ACTUALLY is right now, as a plan carried off the engine
+    /// thread; see [`crate::file_drop::WorkingDirectory`] for the order and its
+    /// approximations. The foreground group is omitted when it is the shell's own.
     pub(crate) fn working_directory(&self) -> crate::file_drop::WorkingDirectory {
         let shell_pid = self.child_process_id();
         crate::file_drop::WorkingDirectory {
@@ -2250,28 +1825,21 @@ impl PtyClient {
     }
 
     /// The PTY's foreground process group id (via `tcgetpgrp` on the master), or
-    /// `None` if it cannot be read. Equals the child's own pid when the shell owns
-    /// the foreground (an idle prompt); differs when a job-controlled app runs in
-    /// its own group.
+    /// `None` if it cannot be read; it differs from the child's own pid when a
+    /// job-controlled app runs in its own group.
     fn foreground_pgid(&self) -> Option<u32> {
         let raw_fd = self.master.as_raw_fd()?;
         foreground_pgid_of_fd(raw_fd)
     }
 
-    /// Returns the name of the foreground process running in this PTY, or
-    /// `None` if the shell itself is in the foreground (idle).
-    ///
-    /// Uses `tcgetpgrp()` (see `foreground_pgid_of_fd` for why it is a direct
-    /// libc call) to get the foreground process group and compares it to the
-    /// shell PID. If they differ, a child command is running and its name is
-    /// resolved via platform-specific APIs.
+    /// The name of the foreground process running in this PTY, or `None` if the
+    /// shell itself is idle in the foreground.
     pub(crate) fn foreground_process_name(&self) -> Option<String> {
         let raw_fd = self.master.as_raw_fd()?;
         let fg_pid = foreground_pgid_of_fd(raw_fd)?;
 
         let shell_pid = self.child.process_id()?;
         if fg_pid == shell_pid {
-            // Shell itself is in the foreground: no command running.
             return None;
         }
 
@@ -2279,16 +1847,9 @@ impl PtyClient {
     }
 }
 
-/// The foreground process group of `fd` via a DIRECT `libc::tcgetpgrp` call,
-/// validated by `valid_pgid` before use. Deliberately not rustix's wrapper:
-/// on macOS a PTY whose foreground process group is gone returns 0, and
-/// rustix 1.1.4 guards that case only on Linux (`#[cfg(linux_kernel)]` in its
-/// termios syscalls) before feeding the raw value into
-/// `Pid::from_raw_unchecked`. That is an assertion failure on debug builds
-/// (it killed the engine thread in production the moment the foreground poll
-/// touched an orphaned PTY) and an invalid `NonZeroI32` on release builds.
-/// Here an invalid id is simply "no foreground process", which is also what
-/// it means.
+/// The foreground process group of `fd` via a DIRECT `libc::tcgetpgrp` call, validated
+/// by `valid_pgid`. Deliberately not rustix's wrapper: on macOS an orphaned PTY returns
+/// 0, which rustix 1.1.4 guards only on Linux before `Pid::from_raw_unchecked`.
 fn foreground_pgid_of_fd(raw_fd: std::os::unix::io::RawFd) -> Option<u32> {
     // SAFETY: `tcgetpgrp` only reads from the fd, which the caller owns for
     // the duration of the call; an invalid fd yields -1, which `valid_pgid`
@@ -2298,72 +1859,46 @@ fn foreground_pgid_of_fd(raw_fd: std::os::unix::io::RawFd) -> Option<u32> {
 }
 
 /// Whether a raw `tcgetpgrp` result is a usable process-group id: strictly
-/// positive. Zero (macOS's "no foreground process group" on an orphaned PTY)
-/// and negatives (error returns) are not, and must never reach a
-/// `Pid`/`NonZero` construction.
+/// positive, so zero (macOS's "no foreground process group") and negatives never
+/// reach a `Pid`/`NonZero` construction.
 fn valid_pgid(raw: libc::pid_t) -> Option<u32> {
     (raw > 0).then_some(raw.cast_unsigned())
 }
 
-/// What a batch of bytes written to a PTY represents, as far as the engine's
-/// two input-tracking windows are concerned. One classification, in core, so
-/// the TUI and the web never disagree about what a wheel report is.
-///
-/// The three kinds exist because the two windows have OPPOSITE membership
-/// rules for a pointer report: it must not light "Typing" (scrolling is not
-/// typing), but it DOES cause the child to repaint, so the repaint it provokes
-/// must not be read as the agent working.
+/// What a batch of bytes written to a PTY represents for the engine's two
+/// input-tracking windows: a pointer report is not "Typing", but the repaint it causes
+/// must not read as the agent working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PtyWriteKind {
-    /// A genuine keystroke or paste. Drives the Typing state and the echo
+    /// A genuine keystroke or paste; drives the Typing state and the echo
     /// suppression window ([`crate::engine::Engine::note_pty_input`]).
     Typing,
     /// A forwarded POINTER report the viewer sends because the child has mouse
-    /// reporting on. Never Typing, but it makes the child repaint, so it may
-    /// stamp the pointer window ([`crate::engine::Engine::note_pty_pointer`]).
-    /// WHICH gesture it was decides for how long, or whether at all: see
-    /// [`PointerReport`].
+    /// reporting on. Never Typing, but it makes the child repaint, so it may stamp
+    /// the pointer window; see [`PointerReport`] for how long.
     Pointer(PointerReport),
-    /// Neither: an empty frame (a no-op / keepalive write) or a FOCUS REPORT
-    /// (`CSI I` focus-in / `CSI O` focus-out), which xterm.js emits when the
-    /// viewer gains or loses focus while the child has focus tracking (DECSET
-    /// 1004) on. Selecting a terminal focuses it, so a plain focus change must
-    /// stamp nothing at all. A mouse report dux could not DECODE lands here
-    /// too: it is certainly not typing, and a report we cannot read is no basis
-    /// for suppressing anything.
+    /// Neither: an empty frame or a FOCUS REPORT (`CSI I` / `CSI O`), which must stamp
+    /// nothing, and so does a mouse report dux could not decode.
     Ignored,
 }
 
-/// Which pointer gesture a forwarded mouse report encodes. The three are kept
-/// apart because they suppress the working inference for very different lengths
-/// of time (see `dux_core::engine::pointer_suppression_window`), and lumping
-/// them together made a single click blank the Working cue for as long as a
-/// whole scroll does.
+/// Which pointer gesture a forwarded mouse report encodes; the three suppress the
+/// working inference for very different lengths of time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerReport {
-    /// One wheel notch (buttons 4..7). Scrolling is continuous by nature: the
-    /// notches keep arriving and the child keeps repainting, so this arms the
-    /// long window.
+    /// One wheel notch (buttons 4..7); the notches keep arriving and the child keeps
+    /// repainting, so this arms the long window.
     Wheel,
-    /// A button press or release: a click, a phone tap, the start or the end of
-    /// a selection drag. One discrete act producing one repaint, so this arms a
-    /// SHORT window.
+    /// A button press or release: one discrete act producing one repaint, so this
+    /// arms a SHORT window.
     Button,
     /// The pointer moved, with or without a button held (bit 32). Arms NOTHING.
     Motion,
 }
 
-/// Classify a batch of bytes written to a PTY. See [`PtyWriteKind`].
-///
-/// The bytes are still written to the PTY whatever this returns (the child
-/// receives its focus/mouse event); the classification only decides which
-/// engine window, if any, gets stamped. No printable key or cursor key encodes
-/// as a focus or mouse report, so genuine input is never misread.
-///
-/// A batch that STARTS with a mouse report is classified by that report and
-/// whatever follows it is not inspected. That matches how these bytes actually
-/// arrive (one report per write on both surfaces) and preserves the behavior
-/// the prefix test had before the button decoding was added.
+/// Classify a batch of bytes written to a PTY: the bytes are written whatever this
+/// returns, and only the engine window, if any, depends on it. A batch starting with a
+/// mouse report is classified by that report and the rest is not inspected.
 pub fn classify_pty_write(bytes: &[u8]) -> PtyWriteKind {
     if bytes.is_empty() || is_focus_report(bytes) {
         return PtyWriteKind::Ignored;
@@ -2373,9 +1908,8 @@ pub fn classify_pty_write(bytes: &[u8]) -> PtyWriteKind {
     }
     match decode_mouse_report(bytes) {
         Some(report) => PtyWriteKind::Pointer(report),
-        // Truncated or malformed. Never Typing (it is unmistakably a mouse
-        // report by its introducer), and it suppresses nothing, because we do
-        // not know what it was.
+        // Truncated or malformed: unmistakably a mouse report, so never Typing, and
+        // it suppresses nothing because we do not know what it was.
         None => PtyWriteKind::Ignored,
     }
 }
@@ -2384,9 +1918,8 @@ fn is_focus_report(bytes: &[u8]) -> bool {
     bytes == b"\x1b[I" || bytes == b"\x1b[O"
 }
 
-/// Whether the batch opens with a mouse-report introducer: SGR/1006
-/// (`CSI < …`) or the legacy X10 form (`CSI M …`). Cheap enough to run on every
-/// write; the full decode only happens when this says yes.
+/// Whether the batch opens with a mouse-report introducer: SGR/1006 (`CSI < …`) or
+/// the legacy X10 form (`CSI M …`); the full decode only runs when this says yes.
 fn looks_like_mouse_report(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x1b[<") || bytes.starts_with(b"\x1b[M")
 }
@@ -2410,9 +1943,8 @@ fn decode_sgr_mouse_report(bytes: &[u8]) -> Option<PointerReport> {
     }
 }
 
-/// Legacy X10 form: `CSI M` then exactly three bytes, each biased by 32 (the
-/// button byte and the two coordinates). A byte under 32 means the report was
-/// truncated or corrupted, since the bias makes 32 the smallest legal value.
+/// Legacy X10 form: `CSI M` then exactly three bytes, each biased by 32; a byte
+/// under 32 means the report was truncated or corrupted.
 fn decode_legacy_mouse_report(bytes: &[u8]) -> Option<PointerReport> {
     let rest = bytes.strip_prefix(b"\x1b[M")?;
     let fields = rest.get(..3)?;
@@ -2423,8 +1955,7 @@ fn decode_legacy_mouse_report(bytes: &[u8]) -> Option<PointerReport> {
 }
 
 /// Read an ASCII decimal number off the front of `bytes`, returning it and the
-/// remainder. Rejects an empty run and an absurdly long one, so no parse can
-/// overflow or wander.
+/// remainder; rejects an empty run and an absurdly long one.
 fn take_decimal(bytes: &[u8]) -> Option<(u32, &[u8])> {
     let end = bytes
         .iter()
@@ -2437,15 +1968,10 @@ fn take_decimal(bytes: &[u8]) -> Option<(u32, &[u8])> {
     Some((value, &bytes[end..]))
 }
 
-/// Interpret a mouse report's button field. The bit layout is shared by the SGR
-/// and legacy forms (the legacy byte is the same value biased by 32), which is
-/// why one function serves both.
-///
-/// Bits 0-1 hold the low button number, bit 2/3/4 are shift/meta/ctrl, bit 5
-/// (32) marks MOTION, bit 6 (64) lifts the button number into 4..7 (the wheel),
-/// and bit 7 (128) lifts it into 8..11 (ordinary extra buttons, not a wheel).
-/// Motion is tested first because bit 5 is definitionally "this event is a
-/// move", whatever button is held down with it.
+/// Interpret a report's button field; the bit layout is shared by the SGR and
+/// legacy forms (the legacy byte is the same value biased by 32). Bit 5 is MOTION,
+/// bit 6 lifts the number into 4..7 (the wheel) and bit 7 into 8..11 (extra
+/// buttons), so motion is tested first.
 fn pointer_from_button_bits(cb: u32) -> PointerReport {
     const MOTION: u32 = 0x20;
     const WHEEL_RANGE: u32 = 0x40;
@@ -2461,38 +1987,15 @@ fn pointer_from_button_bits(cb: u32) -> PointerReport {
 
 impl Drop for PtyClient {
     fn drop(&mut self) {
-        // Kill the child's whole process group, not just the direct child. The
-        // child is its own session/process-group leader (portable-pty calls
-        // `setsid` before exec, so its PGID equals its PID), and anything it
-        // spawned inherits both that group and the PTY slave fd. If we killed
-        // only the direct child, a surviving grandchild that ignores the
-        // kernel's SIGHUP (or escapes it) would keep the slave open, the master
-        // read would never see EOF, and the `join` below would block the
-        // dropping thread (the UI thread) indefinitely. SIGKILL to the group
-        // reaps those descendants so the slave is released. A job-control
-        // FOREGROUND app (in its own group under an interactive shell) is also
-        // reached, via the foreground-group signal in `signal_process_groups`.
-        // (A descendant that has left both groups, such as a double-forked daemon
-        // or a job-control BACKGROUND job, is still out of reach here. A well-behaved
-        // daemon redirects its inherited
-        // terminal fds away before detaching so it will not hold the slave
-        // open; a misbehaving one that keeps the slave open could still stall
-        // the join, though that has not been observed with the supported
-        // providers.)
-        // A reaped child's group is signalled only while a member dux recorded
-        // holds it. When that record is still being written (the exit prune
-        // and the terminating reap drop the client in the same pass as the
-        // reap), the judgement is DEFERRED to the shared reaper rather than
-        // skipped, so a job that ignores HUP and TERM in the group still gets
-        // its SIGKILL; this thread never waits for it.
+        // Kill the child's whole process group: descendants inherit the group and the PTY
+        // slave, so killing only the child could leave the reader without EOF. A reaped
+        // child's group is signalled only while a recorded member holds it.
         if let Some(job) = self.deferred_group_signal() {
             hand_to_reaper(ReaperJob::GroupSignal(job));
         }
-        // SIGKILL the child's group AND the foreground group when a job-controlled
-        // app owns a different one (see `signal_process_groups`). ESRCH just means
-        // a group already exited (benign). Anything else (e.g. EPERM) means a kill
-        // did not happen, so the reader join below could stall; leave a
-        // breadcrumb in the log.
+        // SIGKILL the child's group and, when a job-controlled app owns a different one,
+        // its foreground group too. `ESRCH` means a group already exited; anything else
+        // means a kill did not land and the reader join could stall, so it is logged.
         if let Err(err) = self.signal_process_groups(rustix::process::Signal::KILL)
             && err != rustix::io::Errno::SRCH
         {
@@ -2500,17 +2003,9 @@ impl Drop for PtyClient {
                 "PtyClient::drop: kill_process_group failed: {err}"
             ));
         }
-        // The order on every exit path: the child is signalled, seen to exit
-        // WITHOUT being reaped, what it left running is recorded, and only
-        // then is it reaped (see `try_wait` for why). portable-pty's
-        // `Child::kill` is never called while the pid is known: it reaps the
-        // child itself (its `kill` ends in a `try_wait`), which would put the
-        // reap before the record. The direct child is signalled here as well
-        // as its group, in case the group signal above did not reach it.
-        //
-        // A child already reaped (`try_wait` saw it exit) is never signalled
-        // or waited for again: its pid is free, and may name an unrelated
-        // process by now.
+        // The order on every exit path: signal the child, see it exit WITHOUT reaping,
+        // record what it left running, then reap. `Child::kill` is never called while the
+        // pid is known, because it reaps through its own `try_wait`.
         let reaped = self.reaped.is_some();
         match self.child_to_signal() {
             Some(pid) => {
@@ -2520,9 +2015,8 @@ impl Drop for PtyClient {
                 }
             }
             None if reaped => {}
-            // No pid to signal or wait on: the library's own kill is the only
-            // way to ask the child to exit, and nothing is recorded for a
-            // child dux cannot name.
+            // No pid to signal or wait on: the library's own kill is the only way to
+            // ask the child to exit, and nothing is recorded for an unnamed child.
             None => {
                 let _ = self.child.kill();
             }
@@ -2533,19 +2027,9 @@ impl Drop for PtyClient {
         {
             crate::process_sessions::note_reaped(session);
         }
-        // With the child group dead, the PTY slave is fully released (the slave
-        // fd itself was dropped at spawn time; the child group held the last
-        // references). The master read then returns EOF (on Linux, EIO, which
-        // portable-pty maps to Ok(0)) and the reader thread returns. It is
-        // joined so the thread does not outlive this client; otherwise detached
-        // reader threads accumulate across a long session and the test suite.
-        //
-        // Never here: the thread dropping a client is often the engine's (a
-        // reap, a close, a delete), and end of input needs EVERY holder of the
-        // PTY gone, which a background job outside both signalled groups is
-        // not. The join is handed to the one shared reaper thread, which waits
-        // a bounded time (see [`READER_JOIN_BOUND`]) and logs a reader it had
-        // to leave running.
+        // With the child group dead the slave is released, the master read returns EOF
+        // and the reader thread returns. Its join goes to the shared reaper, because end
+        // of input needs every holder of the PTY gone and this thread is often the engine.
         if let Some(handle) = self.reader_thread.take() {
             hand_reader_to_reaper(handle, self.process_session.map(|session| session.sid));
         }
@@ -2554,9 +2038,8 @@ impl Drop for PtyClient {
     }
 }
 
-/// The process groups a PTY's teardown signals: the child's own (it leads its
-/// session and group) and, when a job-controlled app owns the terminal, that
-/// app's foreground group. See [`PtyClient::signal_targets`].
+/// The process groups a PTY's teardown signals: the child's own, and a
+/// job-controlled foreground app's group when it owns the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SignalTargets {
     child: Option<u32>,
@@ -2631,10 +2114,9 @@ fn reaped_group_plan(recording: Recording) -> GroupPlan {
     }
 }
 
-/// Pure: whether a deferred group signal is sent, once its wait is over. A
-/// wait that timed out with the record still unwritten signals nothing,
-/// because nothing can vouch for the group id; otherwise the group is
-/// signalled only while a recorded member holds it.
+/// Pure: whether a deferred group signal is sent, once its wait is over. The
+/// record must have landed, since nothing else can vouch for the group id, and a
+/// recorded member must still hold the group.
 fn deferred_group_kill(recording: Recording, reserved: impl FnOnce() -> bool) -> bool {
     recording == Recording::Landed && reserved()
 }
@@ -2697,9 +2179,8 @@ fn hand_to_reaper(job: ReaperJob) {
     }
 }
 
-/// Hand a dropped client's reader thread to the reaper. Returns at once. If
-/// the reaper could not be started, the thread is left to finish on its own,
-/// which it does once the last holder of its terminal goes.
+/// Hand a dropped client's reader thread to the reaper. If the reaper could not
+/// start, the thread finishes on its own once the last holder of its terminal goes.
 fn hand_reader_to_reaper(handle: thread::JoinHandle<()>, sid: Option<u32>) {
     hand_to_reaper(ReaperJob::Reader(ReaderToJoin { handle, sid }));
 }
@@ -2723,23 +2204,14 @@ fn join_reader_bounded(reader: ReaderToJoin) {
     }
 }
 
-/// How long the reaper waits for a dropped [`PtyClient`]'s reader thread.
-///
-/// The reader ends at end of input, which arrives only once every process
-/// holding the PTY open has closed it. A background job the group kill cannot
-/// reach (a job-controlled job in a group of its own, a `nohup`ed or disowned
-/// command, a child that called `setsid`) keeps it open for as long as it
-/// runs, so an unbounded join hung whichever thread dropped the client: the
-/// engine actor or the terminal UI's loop. Past this bound the thread is
-/// detached and logged; it ends by itself when the last holder goes. Not a
-/// user setting: it bounds a wait that is normally microseconds.
+/// How long the reaper waits for a dropped [`PtyClient`]'s reader thread. A background
+/// job the group kill cannot reach keeps the PTY open while it runs, so past this bound
+/// the thread is detached and logged, and ends when the last holder goes.
 pub(crate) const READER_JOIN_BOUND: Duration = Duration::from_millis(250);
 
-/// Resolve a process name from its PID without starting a process: the
-/// engine thread asks this for every terminal on each foreground refresh, so
-/// it must stay a bounded read.
-///
-/// On Linux it reads `/proc/{pid}/comm`.
+/// Resolve a process name from its PID without starting a process; the engine asks
+/// this for every terminal on each foreground refresh, so it must stay bounded. On
+/// Linux it reads `/proc/{pid}/comm`.
 #[cfg(not(target_os = "macos"))]
 fn process_name(pid: u32) -> Option<String> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
@@ -2747,12 +2219,9 @@ fn process_name(pid: u32) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Resolve a process name from its PID without starting a process: the
-/// engine thread asks this for every terminal on each foreground refresh, so
-/// it must stay a bounded call.
-///
-/// On macOS (no `/proc`) it asks libproc for the name the kernel records at
-/// exec, the last component of the path the program was started by.
+/// Resolve a process name from its PID without starting a process; the engine asks
+/// this for every terminal on each foreground refresh, so it must stay bounded. On
+/// macOS (no `/proc`) it asks libproc for the name the kernel records at exec.
 #[cfg(target_os = "macos")]
 fn process_name(pid: u32) -> Option<String> {
     let pid = libc::c_int::try_from(pid).ok()?;
@@ -2774,23 +2243,13 @@ struct TerminalState {
     event_proxy: EventProxy,
     rows: u16,
     cols: u16,
-    /// Fingerprint of the ACTIVE AREA's content at the last
-    /// `take_content_change` call. Drives the streaming/"working" signal: only a
-    /// change in what the child actually rendered counts as it producing output,
-    /// so non-rendering bytes (OSC status sequences like OSC 9;4 progress, color
-    /// queries) never read as activity. `None` until the first check.
-    ///
-    /// The active area, deliberately, and not the displayed viewport: "did the
-    /// child produce output" is a property of the terminal, not of where the
-    /// human is looking. A user scrolled back further than one screen height
-    /// sees only immutable history, so a viewport fingerprint would never change
-    /// and the agent would read as idle while it was still working.
+    /// Fingerprint of the ACTIVE AREA's content at the last `take_content_change` call;
+    /// only what the child actually rendered counts as output, so status sequences and
+    /// colour queries never read as activity. `None` until the first check.
     last_content_hash: Option<u64>,
-    /// The child's scrolling region, tracked by a second parser over the same
-    /// bytes. `Term` keeps its own copy in a private field with no accessor, so
-    /// this is the only way to read the region back out for a reconnect repaint.
-    /// See [`crate::scroll_margins`] for why it is a mirror of the engine's
-    /// behaviour rather than an independent reading of the specification.
+    /// The child's scrolling region, tracked by a second parser over the same bytes;
+    /// `Term` keeps its copy in a private field, so this is the only way to read it
+    /// back out for a reconnect repaint.
     scroll_region: ScrollRegionTracker,
 }
 
@@ -2804,11 +2263,9 @@ impl TerminalState {
         let dimensions = TerminalDimensions::new(rows, cols);
         let config = Config {
             scrolling_history: scrollback,
-            // dux never offers Kitty keys to a child, which receives classic keys
-            // from every surface. With this off the emulator answers no Kitty
-            // query and ignores every push, pop and set before any stack logic,
-            // so the eviction at its maximum stack depth (which removes from the
-            // title stack and panics when that is empty) cannot be reached.
+            // dux never offers Kitty keys to a child, which receives classic keys from
+            // every surface; with this off the emulator ignores every push, pop and
+            // set, so its eviction panic at maximum stack depth is unreachable.
             kitty_keyboard: false,
             ..Config::default()
         };
@@ -2823,27 +2280,15 @@ impl TerminalState {
         }
     }
 
-    /// Whether the ACTIVE AREA's content changed since the last call (real
-    /// output), as opposed to only non-rendering bytes advancing the parser (OSC
-    /// status sequences, color queries, cursor-only moves). Fingerprints the
-    /// rendered characters, deliberately cursor-independent, so a bare cursor
-    /// blink/move or an OSC 9;4 progress report never reads as activity. Drives
-    /// the streaming/"working" signal; the raw snapshot dirty flag is separate.
-    ///
-    /// It hashes the active area rather than the DISPLAYED viewport on purpose.
-    /// The two are the same thing only while the display offset is zero. Scroll
-    /// back past one screen height and the viewport is nothing but immutable
-    /// history: its fingerprint can never change, so the agent would read as
-    /// idle, the spinner and the working cue would stop, the poll rate would drop, and
-    /// every browser watching that agent would turn its working badge off, all
-    /// while the child was still producing output.
+    /// Whether the ACTIVE AREA's content changed since the last call (real output), as
+    /// opposed to non-rendering bytes: it fingerprints the rendered characters,
+    /// cursor-independent. The active area rather than the DISPLAYED viewport, so
+    /// scrolling into history does not read as the agent going idle.
     fn take_content_change(&mut self) -> bool {
         use std::hash::{Hash, Hasher};
-        // Walking the active area's lines in a fixed order and hashing each
-        // cell's character captures both the content AND its layout: a spinner
-        // cycling a glyph, a new line of text, or a scroll all change the
-        // sequence, while a cursor-only move or an OSC status write leave it
-        // identical.
+        // Hashing the active area's lines in a fixed order captures content AND
+        // layout: a spinner glyph, a new line or a scroll changes the sequence,
+        // while a cursor-only move or a status write leaves it identical.
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let screen_lines = crate::numeric::grid_i32(self.term.screen_lines());
         for line in 0..screen_lines {
@@ -2861,20 +2306,13 @@ impl TerminalState {
         self.parser.advance(&mut self.term, data);
         self.clamp_display_offset_to_history();
         // The same bytes, through a second parser that watches only the scrolling
-        // region. The two cannot disagree about a synchronized update, even
-        // though each keeps its own buffer and its own 150ms timer. The timer is
-        // never what releases a batch here: the parser only consults
-        // `pending_timeout`, which reports whether a timeout was ever ARMED and
-        // not whether it has expired, and the one entry point that acts on expiry
-        // (`Processor::stop_sync`) is never called from dux. So a batch is
-        // released by exactly two things, the ESU sequence in the stream and the
-        // sync buffer filling, and both are pure functions of the bytes. Feed
-        // both parsers the same bytes and they buffer and release in lockstep.
+        // region. Both parsers keep their own sync buffer, but every release is a
+        // pure function of the bytes (the ESU sequence or a full buffer; dux never
+        // calls `Processor::stop_sync`), so they stay in lockstep.
         self.scroll_region.advance(data);
-        // Resolve every reply in the order its query arrived. A child that
-        // fences a color query with a cursor report (termenv's background
-        // probe, which `gh` runs) reads the first reply to decide whether the
-        // color query was understood at all, so the order is part of the answer.
+        // Resolve every reply in the order its query arrived: a child that fences a
+        // colour query with a cursor report reads the first reply to decide the query
+        // was understood, so the order is part of the answer.
         let mut replies = Vec::new();
         for reply in self.event_proxy.take_pending() {
             match reply {
@@ -2888,45 +2326,11 @@ impl TerminalState {
         replies
     }
 
-    /// Workaround for a bug in `alacritty_terminal` 0.26.0, not for one of ours.
-    ///
-    /// `Grid::scroll_up` (grid/mod.rs) bumps the display offset for every scroll
-    /// while the offset is non-zero, so that a scrolled-back view stays parked
-    /// on the same content. But it only pushes the scrolled-out line into
-    /// history when the scrolling region starts at row zero, and it clamps the
-    /// bumped offset to `max_scroll_limit` (the configured scrollback capacity)
-    /// rather than to the current history size. Every other clamp in that crate
-    /// uses the history size; that one line is the odd one out. So a child that
-    /// sets a scrolling region with a TOP margin and scrolls it, while the user
-    /// is scrolled back and the history ring is not yet full, walks the offset
-    /// past the history size.
-    ///
-    /// Measured on the pinned 0.26.0: a 5-row terminal with 3 lines of history,
-    /// scrolled to the top, given `CSI 2;5r` and eight line feeds, ends with a
-    /// display offset of 11 against a history size of 3, and the next render
-    /// panics inside the library:
-    ///
-    /// ```text
-    /// panicked at alacritty_terminal-0.26.0/src/grid/storage.rs:225:9:
-    /// assertion failed: positive < self.len
-    /// ```
-    ///
-    /// Debug builds panic, so this is reachable from `cargo test` and
-    /// `cargo run`; release builds did not panic in the range tested but render
-    /// wrapped ring rows, which is wrong content rather than a crash.
-    ///
-    /// The fix has to be on the WRITE side. The panic happens inside the library
-    /// while it builds its display iterator from its own private offset field,
-    /// and dux never indexes the grid by offset itself (every read goes through
-    /// `renderable_content`), so clamping a number dux reads back out would
-    /// change nothing. `Scroll::Delta(0)` re-clamps the offset to the history
-    /// size and is measured to fix it. This also keeps the scrollback badge
-    /// honest: the snapshot reads offset and total together, and an unclamped
-    /// grid yielded nonsense pairs like "57/16".
-    ///
-    /// The guard is what keeps the common path cheap: one comparison, and no
-    /// touching of damage tracking or the event proxy (both of which
-    /// `Term::scroll_display` does unconditionally) on every chunk.
+    /// Workaround for `alacritty_terminal` 0.26.0: `Grid::scroll_up` clamps the bumped
+    /// display offset to the scrollback capacity rather than the history size, so a
+    /// top-margin region scrolled while the user is scrolled back walks the offset past
+    /// history and the next render panics. `Scroll::Delta(0)` re-clamps it; drop this
+    /// once the crate clamps to history size.
     fn clamp_display_offset_to_history(&mut self) {
         if self.term.grid().display_offset() > self.term.grid().history_size() {
             self.term.scroll_display(Scroll::Delta(0));
@@ -2952,18 +2356,9 @@ impl TerminalState {
         seen_rows.len()
     }
 
-    /// Whether the grid holds any readable text: a non-whitespace character in
-    /// a cell of the ACTIVE screen or of the scrollback behind it. An escape
-    /// sequence is consumed as it is parsed and reaches no cell at all, so a
-    /// child that only cleared the screen and quit answers `false`, as does one
-    /// that painted nothing but blanks.
-    ///
-    /// While the child holds the alternate screen there is no scrollback to
-    /// walk, and the active screen is the whole answer.
-    ///
-    /// The `is_control` guard is a cheap belt: the emulator does not put a
-    /// control character in a cell, and nothing here depends on that staying
-    /// true.
+    /// Whether the grid holds any readable text: a non-whitespace character in a cell of
+    /// the ACTIVE screen or its scrollback, so a child that only cleared the screen and
+    /// quit answers `false`. On the alternate screen the active screen is the whole answer.
     fn has_readable_output(&self) -> bool {
         let grid = self.term.grid();
         (grid.topmost_line().0..=grid.bottommost_line().0).any(|line| {
@@ -2973,9 +2368,9 @@ impl TerminalState {
         })
     }
 
-    /// Returns `true` if the terminal contains only a small amount of output:
-    /// no scrollback history AND at most `threshold` visible lines with content.
-    /// Used to detect failed `--continue` exits that print a short error message.
+    /// Returns `true` if the terminal has no scrollback and at most `threshold`
+    /// visible lines with content; detects a failed `--continue` that printed a short
+    /// error.
     fn has_minimal_output(&self, threshold: usize) -> bool {
         self.term.grid().history_size() == 0 && self.visible_line_count() <= threshold
     }
@@ -3003,39 +2398,33 @@ impl TerminalState {
             .join("\n")
     }
 
-    /// Whether the child process has enabled any mouse tracking mode
-    /// (e.g. via DECSET 1000/1002/1003).
+    /// Whether the child enabled any mouse tracking mode (DECSET 1000/1002/1003).
     fn has_mouse_mode(&self) -> bool {
         self.term.mode().intersects(TermMode::MOUSE_MODE)
     }
 
-    /// Whether the child asked for MOTION reports (DECSET 1002 button-drag or
-    /// 1003 any-motion). A 1000-only child gets presses and releases but no
-    /// motion, exactly as a real terminal emulator would send.
+    /// Whether the child asked for MOTION reports (DECSET 1002 button-drag or 1003
+    /// any-motion); a 1000-only child gets presses and releases but no motion.
     fn has_mouse_drag_mode(&self) -> bool {
         self.term
             .mode()
             .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
     }
 
-    /// Whether the child process has switched to the alternate screen buffer
-    /// (e.g. via DECSET 1049). Full-screen TUI apps like opencode use the
-    /// alt screen; Claude and shells use the main screen.
+    /// Whether the child switched to the alternate screen buffer (DECSET 1049),
+    /// where full-screen TUIs draw and no scrollback accumulates.
     fn is_alt_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
-    /// Whether the child process has enabled bracketed paste (DECSET 2004).
-    /// When true, pasted text should be wrapped in `ESC[200~` / `ESC[201~`
-    /// so the child can tell a paste apart from typed keystrokes.
+    /// Whether the child enabled bracketed paste (DECSET 2004), in which case pasted
+    /// text is wrapped in `ESC[200~` / `ESC[201~`.
     fn has_bracketed_paste(&self) -> bool {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
     }
 
-    /// Whether the child process has enabled application cursor keys
-    /// (DECSET 1, DECCKM). When true, unmodified cursor keys should be
-    /// delivered in the SS3 form (`ESC O A..D`, `ESC O H`/`ESC O F`)
-    /// rather than the CSI form.
+    /// Whether the child enabled application cursor keys (DECSET 1, DECCKM), in which
+    /// case unmodified cursor keys go in the SS3 form rather than CSI.
     fn has_app_cursor(&self) -> bool {
         self.term.mode().contains(TermMode::APP_CURSOR)
     }
@@ -3046,10 +2435,8 @@ impl TerminalState {
         snap
     }
 
-    /// Fill `target` with the current terminal viewport, reusing its existing
-    /// `cells` allocation to avoid per-frame heap churn. When `collect_links` is
-    /// false, OSC 8 hyperlink interning is skipped and every cell's `link` is
-    /// `None`.
+    /// Fill `target` with the current terminal viewport, reusing its `cells`
+    /// allocation; with `links` off, no cell carries a hyperlink.
     fn snapshot_into(&self, target: &mut TerminalSnapshot, links: Hyperlinks) {
         let collect_links = links == Hyperlinks::Collect;
         let renderable = self.term.renderable_content();
@@ -3069,10 +2456,8 @@ impl TerminalState {
 
         target.cells.clear();
         target.links.clear();
-        // Per-call side index (URI -> index into `target.links`) so interning a
-        // link that spans many cells stays O(1) instead of a linear scan of
-        // `target.links` per cell (which was quadratic for a wide run of distinct
-        // links). Rebuilt every call alongside `target.links`.
+        // Per-call side index (URI -> index into `target.links`) so interning a wide
+        // run of links stays O(1) rather than quadratic; rebuilt with `target.links`.
         let mut link_index: std::collections::HashMap<String, u16> =
             std::collections::HashMap::new();
         for indexed in renderable.display_iter {
@@ -3096,15 +2481,9 @@ impl TerminalState {
                 }
             }
 
-            // Intern this cell's OSC 8 hyperlink URI (if any) into the per-snapshot
-            // table, deduplicating via `link_index` so a link spanning many cells
-            // stores its URI once. Gated three ways: only when `collect_links` is
-            // set (hyperlinks enabled); only for a forwardable scheme (http/https,
-            // no control bytes, mirroring the web link handler) so a `file://` or
-            // `javascript:` URI never wraps; and only up to `MAX_SNAPSHOT_LINKS`
-            // distinct URIs so a hostile flood of unique links cannot grow the
-            // table without bound. A cell whose URI fails any gate renders as plain
-            // text (`link = None`) and does not consume a table slot.
+            // Intern this cell's OSC 8 hyperlink, deduplicated so a link spanning many
+            // cells stores its URI once. Gates: hyperlinks on, a forwardable scheme, and
+            // the [`MAX_SNAPSHOT_LINKS`] cap; a cell failing any is plain text, no slot.
             let link = if collect_links {
                 cell.hyperlink().and_then(|hyperlink| {
                     let uri = hyperlink.uri();
@@ -3144,17 +2523,10 @@ impl TerminalState {
         target.cursor = cursor;
     }
 
-    /// Build an ANSI byte sequence that repaints the terminal onto a freshly
-    /// connected (or reconnected) client *including scrollback history*, so the
-    /// client's scroll buffer matches what the TUI renders from the same grid.
-    ///
-    /// On the alternate screen there is no scrollback, so this is identical to
-    /// the viewport-only `synthesize_repaint(.., true)`. On the main screen we
-    /// rebuild the client's primary buffer by printing the whole grid (history +
-    /// viewport) as a newline-separated line stream; natural scrolling pushes
-    /// the history into the client's scrollback. Printing is the only way to
-    /// populate a terminal's scrollback over a byte stream: absolute-positioned
-    /// repaints overwrite the viewport without ever scrolling.
+    /// Build an ANSI replay of the terminal including scrollback history, so a
+    /// (re)connecting client's scroll buffer matches the grid. On the alternate screen
+    /// there is no scrollback, so this is the viewport-only repaint; on the main screen
+    /// printing the grid as a line stream is the only way to fill a scrollback over bytes.
     fn reconnect_repaint(&self) -> Vec<u8> {
         if self.is_alt_screen() {
             self.reconnect_alt_screen_repaint()
@@ -3193,26 +2565,17 @@ impl TerminalState {
     fn reconnect_main_screen_repaint(&self) -> Vec<u8> {
         let renderable = self.term.renderable_content();
         let colors = renderable.colors;
-        // The replay always rebuilds the buffer ending at the live bottom, so the
-        // cursor must be mapped as if the grid were NOT scrolled back (display
-        // offset 0). Using the live `display_offset` here would add the scrollback
-        // distance and emit an out-of-range cursor position whenever a TUI
-        // operator is reading history at the moment a web client connects.
-        //
-        // Visibility is NOT a reason to skip this. A hidden cursor still has a
-        // position, and the region restore emitted just before the positioning
-        // homes the cursor, so leaving it out resumes the client at the origin
-        // rather than where the program's cursor is. Whether it is DRAWN is
-        // `?25`, which `mode_restore_sequence` restores separately.
+        // The replay rebuilds the buffer ending at the live bottom, so the cursor maps as
+        // if the grid were NOT scrolled back. A hidden cursor is still positioned;
+        // whether it is DRAWN is `?25`, restored separately.
         let cursor = term::point_to_viewport(0, renderable.cursor.point);
 
         let grid = self.term.grid();
         let cols = grid.columns();
         let full_top = grid.topmost_line().0;
         let bottom = grid.bottommost_line().0;
-        // Bound the replay so a very large configured scrollback can't make one
-        // connect build an enormous buffer under the terminal lock. The default
-        // (10_000) never trips this; when it does, the most recent lines are kept.
+        // Bound the replay so a large scrollback cannot build an enormous buffer under
+        // the terminal lock; when it trips, the most recent lines are kept.
         let top = clamp_replay_top(full_top, bottom);
         if top != full_top {
             logger::debug(&format!(
@@ -3227,49 +2590,22 @@ impl TerminalState {
         // repeatedly while we hold the terminal lock.
         let est_rows = usize::try_from(bottom - top + 1).unwrap_or(0);
         let mut out = String::with_capacity(est_rows * (cols + 2) + 32);
-        // Ensure the primary buffer and autowrap-on (so soft-wrapped rows can be
-        // rebuilt by the client), widen the scrolling region back to the whole
-        // screen, then clear the screen, clear the client's saved scrollback (3J),
-        // and home the cursor. Clearing scrollback makes a reconnect idempotent:
-        // we rebuild from the authoritative grid rather than appending a second
-        // copy of the history. The widening is load bearing rather than defensive:
-        // this replay rebuilds the buffer by printing lines and letting them
-        // scroll off the top, and a line only reaches the client's scrollback when
-        // the scrolling region starts at the FIRST row. A bottom margin alone is
-        // fine (a program pinning a status bar keeps its scrollback, which
-        // `scroll_region_with_bottom_margin_still_captures_scrollback` asserts on
-        // our own engine); a top margin is what would send every replayed line
-        // into a pinned band instead of the history. Widening covers both without
-        // having to ask which one the client has.
-        //
-        // Origin mode goes off in the same breath. The replay addresses the cursor
-        // absolutely, and origin mode would make those coordinates relative to the
-        // top margin the replay is about to set, landing the cursor one whole
-        // margin too low on a client that arrived with the flag already on.
-        // Clearing it is not the same as restoring it, which stays out of scope;
-        // it just guarantees the frame's own positioning means what it says.
+        // Autowrap on so soft-wrapped rows rebuild, the whole-screen region (a replayed
+        // line only reaches the client's scrollback when the region starts at the first
+        // row), a cleared screen and saved scrollback (3J), a homed cursor, origin off.
         out.push_str("\x1b[?1049l\x1b[?7h\x1b[?6l\x1b[r\x1b[2J\x1b[3J\x1b[H");
 
         let mut last_style: Option<(CellColor, CellColor, CellModifier)> = None;
-        // A soft-wrapped row carries `WRAPLINE` on its last cell. We replay such a
-        // row at full width with NO line break and let the client's autowrap
-        // re-create the soft wrap when the next row's first cell overflows; that
-        // preserves copy/paste and resize-reflow semantics. A `\r\n` is emitted
-        // only for genuine (hard) line breaks.
+        // A soft-wrapped row is replayed at full width with no line break, so the
+        // client's autowrap re-creates the wrap; `\r\n` is for genuine breaks only.
         let mut prev_wrapped = false;
         for line in top..=bottom {
             let row = &grid[Line(line)];
             let wrapped = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
             if line != top && !prev_wrapped {
-                // Reset SGR before a hard line break while a non-default
-                // background is still active. A `\r\n` at the bottom of the
-                // screen scrolls, and a scroll fills the newly-exposed row with
-                // the CURRENT background color (Background-Color-Erase). Without
-                // this reset the previous line's background bleeds onto the next
-                // line on the client: even though we re-emit SGR for the next
-                // line's first cell, the bleed has already happened during the
-                // scroll. Soft-wrapped rows intentionally skip this so a colored
-                // background continues across the wrap.
+                // Reset SGR before a hard line break with a non-default background
+                // active: the scroll a `\r\n` causes fills the new row with the CURRENT
+                // background. Soft-wrapped rows skip it so a background spans the wrap.
                 if matches!(last_style, Some((_, bg, _)) if bg != CellColor::Reset) {
                     out.push_str("\x1b[0m");
                     last_style = None;
@@ -3294,9 +2630,8 @@ impl TerminalState {
         if let Some(point) = cursor {
             let _ = write!(out, "\x1b[{};{}H", point.line + 1, point.column.0 + 1);
         }
-        // Last, so the `?7h` this replay forced on above (to rebuild soft-wrapped
-        // rows through the client's own autowrap) is put back to whatever the
-        // child actually has, alongside the rest of its private modes.
+        // Last, so the `?7h` this replay forced on is put back to whatever the child
+        // has, alongside its other private modes.
         out.push_str(&mode_restore_sequence(*self.term.mode()));
         out.push_str(&cursor_and_palette_restore_sequence(
             self.term.cursor_style(),
@@ -3329,9 +2664,8 @@ impl TerminalState {
         self.cols = cols;
         self.term.resize(TerminalDimensions::new(rows, cols));
         // A resize widens the engine's region back to the whole screen at the new
-        // height. Follow it, or the tracker keeps reporting margins the child no
-        // longer has. Both dimensions go across because the engine skips its own
-        // region reset when neither changed, and the tracker mirrors that skip.
+        // height; follow it, or the tracker reports margins the child no longer has.
+        // Both dimensions go across because the engine skips a no-change resize.
         self.scroll_region.resize(rows, cols);
     }
 }
@@ -3365,28 +2699,18 @@ impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         match event {
             Event::PtyWrite(text) => self.push(PendingReply::Bytes(text.into_bytes())),
-            // The terminal ding (`Event::Bell`) is deliberately NOT handled here.
-            // The raw-byte `AttentionScanner` in the reader loop is the single
-            // bell-detection path, because it is already the ONLY path for the
-            // notification and progress sequences this enum has no variant for.
-            // Taking the bell from both places would arm the flag twice for one
-            // ding and split one signal set across two mechanisms.
+            // The terminal ding is deliberately NOT handled here: the reader loop's
+            // raw-byte `AttentionScanner` is the single bell-detection path, and taking
+            // it from both places would arm the flag twice for one ding.
             Event::ColorRequest(index, formatter) => {
                 self.push(PendingReply::Color { index, formatter });
             }
-            // `Event::TextAreaSizeRequest` (the child's `CSI 14 t`, the text area
-            // measured in PIXELS) is deliberately NOT answered. This emulator is
-            // headless: there is no window, no font and no cell box, and the two
-            // surfaces that render the PTY measure different ones anyway. The
-            // formatter multiplies a cell size by the grid, so the only reply
-            // available here is `CSI 4 ; 0 ; 0 t`, which is not a polite
-            // "unknown" but a measurement of zero: a caller sizing an image
-            // divides the reported height by the row count and gets zero, or
-            // divides by it. Staying silent is what the emulator already does for
-            // the neighbouring cell-size query (`CSI 16 t`, which has no handler
-            // at all) and what xterm.js does by default, and it leaves the caller
-            // on its own fallback. The character-cell form (`CSI 18 t`) is a fact
-            // this emulator does hold and is still answered, through `PtyWrite`.
+            // `Event::TextAreaSizeRequest` (the child's `CSI 14 t`, in pixels) is
+            // deliberately NOT answered: this emulator is headless, and the reply the
+            // formatter can build (`CSI 4 ; 0 ; 0 t`) is a measurement of zero rather
+            // than "unknown". The cell-size query (`CSI 16 t`) is equally unanswered;
+            // the character-cell form (`CSI 18 t`) is held and answered through
+            // `PtyWrite`.
             _ => {}
         }
     }
@@ -3394,16 +2718,13 @@ impl EventListener for EventProxy {
 
 type ColorRequestFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
 
-/// One reply the emulator owes the child, queued in the order its query was
-/// parsed. Both kinds share one queue because a child may read the replies as a
-/// sequence: a color reply resolved after the fact must still leave in its
-/// query's place, not after every reply that was ready sooner.
+/// One reply the emulator owes the child, queued in the order its query was parsed:
+/// a colour reply resolved after the fact still leaves in its query's place.
 enum PendingReply {
-    /// A reply the emulator formatted itself (a cursor report, device
-    /// attributes, a status report).
+    /// A reply the emulator formatted itself (a cursor report, status report).
     Bytes(Vec<u8>),
-    /// A color query, answered from the palette once the chunk is parsed,
-    /// because the emulator cannot be read while it is still parsing.
+    /// A colour query, answered from the palette once the chunk is parsed, because
+    /// the emulator cannot be read while it is still parsing.
     Color {
         index: usize,
         formatter: ColorRequestFormatter,
@@ -3447,12 +2768,10 @@ enum RowEnd {
     Ends,
 }
 
-/// How many of a row's columns the reconnect replay prints. A soft-wrapped row
-/// keeps its full width, whose trailing cells are what make the client's
-/// autowrap fire at the right column; any other row is right-trimmed to its last
-/// non-empty cell so a blank screen does not cost a screenful of spaces.
-/// `Cell::is_empty` is false for a colored space, so visible trailing blocks
-/// survive the trim.
+/// How many of a row's columns the reconnect replay prints: a soft-wrapped row keeps
+/// its full width so the client's autowrap fires at the right column, any other row
+/// is right-trimmed to its last non-empty cell. A colored space is not empty, so a
+/// visible trailing block survives the trim.
 fn row_emit_width(cells: &[Cell], cols: usize, end: RowEnd) -> usize {
     if end == RowEnd::SoftWrapped {
         return cols;
@@ -3488,10 +2807,8 @@ fn push_replay_cell(
         out.push_str(&sgr_sequence(fg, bg, modifier));
         *last_style = Some(style);
     }
-    // A tab cell stores a literal '\t' as a one-column anchor (the span's fill
-    // spaces follow in later cells); emitting it raw would make the client
-    // interpret a tab control and jump columns. Map any C0 control to a space,
-    // only '\t' is reachable here, but this is defensively safe for all of them.
+    // A tab cell stores '\t' as a one-column anchor; emitting it raw would make the
+    // client jump columns, so every C0 control goes out as a space.
     out.push(if cell.c < ' ' { ' ' } else { cell.c });
     if let Some(zerowidth) = cell.zerowidth() {
         for ch in zerowidth {
@@ -3568,10 +2885,8 @@ fn named_color_to_tui(color: NamedColor) -> CellColor {
     }
 }
 
-/// The bundle of optional spawn inputs for [`PtyClient::spawn_with_env_opts`],
-/// folded into a struct so the argument list stays readable as it grows.
-/// Borrows so the common `spawn_with_env` path passes a temporary empty identity
-/// with no allocation.
+/// The optional spawn inputs for [`PtyClient::spawn_with_env_opts`], borrowed so the
+/// common `spawn_with_env` path can pass a temporary empty identity.
 #[derive(Clone, Copy)]
 pub(crate) struct PtySpawnOptions<'a> {
     /// The caller's `[env]` overrides, applied last so a user value always wins.
@@ -3583,21 +2898,18 @@ pub(crate) struct PtySpawnOptions<'a> {
     pub identity: &'a crate::term_identity::TerminalIdentity,
 }
 
-/// Apply a resolved terminal identity to a spawn command: remove first, then set.
-/// A `remove` entry ending in `*` scrubs every inherited variable whose name
-/// starts with the prefix, expanded against the real process environment (the one
-/// the child would otherwise inherit) since `env_remove` takes a concrete name.
+/// Apply a resolved terminal identity to a spawn command: remove first, then set. A
+/// `remove` entry ending in `*` scrubs every inherited variable with that prefix,
+/// expanded against the real environment since `env_remove` takes a concrete name.
 fn apply_identity_env(cmd: &mut CommandBuilder, identity: &crate::term_identity::TerminalIdentity) {
-    // Snapshot the ambient environment once per spawn and delegate to the pure
-    // helper. Passing the ambient set as a parameter keeps the prefix-scrub logic
-    // testable without mutating (and racing on) the process-wide environment.
+    // Snapshot the ambient environment and pass it to the pure helper, which keeps the
+    // prefix scrub testable without mutating the process-wide environment.
     let ambient: Vec<(std::ffi::OsString, std::ffi::OsString)> = env::vars_os().collect();
     apply_identity_env_with(cmd, identity, &ambient);
 }
 
 /// The pure core of [`apply_identity_env`]: apply `identity` against an explicit
-/// `ambient` environment snapshot rather than reading `std::env` directly, so a
-/// unit test can supply a fabricated ambient set and never touch the process env.
+/// `ambient` snapshot, so a test never touches the process environment.
 fn apply_identity_env_with(
     cmd: &mut CommandBuilder,
     identity: &crate::term_identity::TerminalIdentity,
@@ -3742,10 +3054,8 @@ fn pty_command(
     }
     cmd.cwd(cwd);
     apply_terminal_env(&mut cmd);
-    // Apply the resolved terminal identity between the baseline TERM/COLORTERM
-    // and the caller's `[env]`: remove first (a trailing `*` scrubs a whole
-    // prefix family against the real environment), then set, so the user's own
-    // `[env]` overrides below always win.
+    // Apply the resolved identity between the baseline TERM/COLORTERM and the
+    // caller's `[env]`, remove before set, so the user's own overrides always win.
     apply_identity_env(&mut cmd, identity);
     for (name, value) in env {
         cmd.env(name, value);
@@ -4155,7 +3465,6 @@ mod tests {
         let kinds: Vec<_> = caps.iter().map(|c| c.kind).collect();
         assert!(kinds.contains(&crate::attention::CapturedKind::ClipboardSet));
         assert!(kinds.contains(&crate::attention::CapturedKind::Notify));
-        // Draining consumed the ring.
         assert_eq!(
             client.take_passthrough(),
             Vec::<crate::attention::CapturedSeq>::new()
@@ -4258,7 +3567,6 @@ mod tests {
         .expect("spawn pty");
         wait_for_viewport(&client, "X");
 
-        // count_bell = false: the bell does not arm attention (and it is drained).
         assert!(
             !client.take_attention(crate::pty::BellPolicy::Ignored),
             "a bell must be ignored when bells are not counted"
@@ -4301,29 +3609,24 @@ mod tests {
     fn take_content_change_fires_on_text_not_on_osc_or_cursor() {
         let mut terminal = TerminalState::with_scrollback(4, 20, 100);
 
-        // Real printed text is a visible change.
         terminal.process(b"hello");
         assert!(
             terminal.take_content_change(),
             "printing text must register a visible change"
         );
 
-        // Processing bytes that don't alter the grid content is NOT a change:
-        // an OSC 9;4 progress report (the agent's own status signal)...
         terminal.process(b"\x1b]9;4;1;50\x1b\\");
         assert!(
             !terminal.take_content_change(),
             "an OSC 9;4 progress report changes no visible content"
         );
 
-        // ...and a bare cursor move (no cell content written).
         terminal.process(b"\x1b[2;3H");
         assert!(
             !terminal.take_content_change(),
             "a cursor move writes no visible content"
         );
 
-        // Printing more text is a change again.
         terminal.process(b" world");
         assert!(
             terminal.take_content_change(),
@@ -4562,14 +3865,12 @@ mod tests {
     /// rather than by how many rows they took.
     #[test]
     fn readable_output_is_decided_by_characters_not_rows() {
-        // Nothing written at all.
         let terminal = TerminalState::with_scrollback(6, 20, 100);
         assert!(
             !terminal.has_readable_output(),
             "a blank grid holds nothing to read"
         );
 
-        // Escape sequences and whitespace only: bytes arrived, no words did.
         let mut terminal = TerminalState::with_scrollback(6, 20, 100);
         terminal.process(b"\x1b[?1049h\x1b[2J\x1b[H   \t\r\n  \r\n\x1b[?25l");
         assert!(
@@ -4577,7 +3878,6 @@ mod tests {
             "escape sequences and blanks are not readable text"
         );
 
-        // One visible word is the whole bar.
         let mut terminal = TerminalState::with_scrollback(6, 20, 100);
         terminal.process(b"no\r\n");
         assert!(
@@ -4585,8 +3885,6 @@ mod tests {
             "a single visible word means the provider spoke"
         );
 
-        // A word that has scrolled out of the viewport is still on screen as far
-        // as this question goes: the scrollback is part of the grid.
         let mut terminal = TerminalState::with_scrollback(2, 20, 100);
         terminal.process(b"gone\r\n");
         for _ in 0..8 {
@@ -4601,7 +3899,6 @@ mod tests {
             "a word in the scrollback still counts"
         );
 
-        // Wide and non-ASCII characters are text like any other.
         let mut terminal = TerminalState::with_scrollback(6, 20, 100);
         terminal.process("日本語".as_bytes());
         assert!(
@@ -5288,7 +4585,6 @@ mod tests {
             .expect("cell Y");
         assert_eq!(y.link, None);
 
-        // empty() clears the links table.
         assert_eq!(TerminalSnapshot::empty().links, Vec::<String>::new());
     }
 
@@ -5311,8 +4607,6 @@ mod tests {
     #[test]
     fn snapshot_ignores_non_http_link_schemes() {
         let mut terminal = TerminalState::with_scrollback(3, 40, 100);
-        // A file:// scheme is not forwardable: the cell renders as plain text and
-        // no slot is consumed in the links table.
         terminal.process(b"\x1b]8;;file:///etc/passwd\x1b\\X\x1b]8;;\x1b\\Y");
         let snapshot = terminal.snapshot();
         assert!(
@@ -8032,7 +7326,6 @@ mod tests {
         terminal.process(b"\x1b[?1000h");
         assert!(terminal.has_mouse_mode());
 
-        // DECRST 1000: disable basic mouse reporting.
         terminal.process(b"\x1b[?1000l");
         assert!(
             !terminal.has_mouse_mode(),
@@ -8087,7 +7380,6 @@ mod tests {
             terminal.has_bracketed_paste(),
             "bracketed paste should be enabled after DECSET 2004"
         );
-        // DECRST 2004 turns it back off.
         terminal.process(b"\x1b[?2004l");
         assert!(
             !terminal.has_bracketed_paste(),
@@ -8113,7 +7405,6 @@ mod tests {
             terminal.has_app_cursor(),
             "application cursor keys should be enabled after DECSET 1"
         );
-        // DECRST 1 turns it back off.
         terminal.process(b"\x1b[?1l");
         assert!(
             !terminal.has_app_cursor(),
@@ -8131,7 +7422,6 @@ mod tests {
     /// grid content or cursor position that the child process last wrote.
     #[test]
     fn scroll_roundtrip_preserves_bottom_content() {
-        // 10-row viewport, 40 cols, generous scrollback.
         let mut terminal = TerminalState::with_scrollback(10, 40, 200);
 
         // Fill enough lines to create scrollback history (simulate the plan text).
@@ -8174,7 +7464,6 @@ mod tests {
             before_lines[9]
         );
 
-        // User scrolls up to read the plan (scroll up by 5 rows).
         terminal.scroll(crate::pty::ScrollDirection::Up, 5);
         assert_eq!(terminal.scrollback_offset(), 5);
 
@@ -8188,7 +7477,6 @@ mod tests {
             "bottom option should not be visible while scrolled up"
         );
 
-        // User scrolls back to bottom.
         terminal.scroll(crate::pty::ScrollDirection::Down, 5);
         assert_eq!(
             terminal.scrollback_offset(),
@@ -8196,7 +7484,6 @@ mod tests {
             "should be back at live bottom"
         );
 
-        // Take snapshot after the round-trip.
         let after = terminal.snapshot();
         let after_lines = viewport_lines(&after);
 
@@ -8238,7 +7525,6 @@ mod tests {
     fn scroll_up_by_one_preserves_visible_bottom_rows() {
         let mut terminal = TerminalState::with_scrollback(10, 40, 200);
 
-        // Fill scrollback.
         for i in 0..20 {
             terminal.process(format!("Plan line {i}\r\n").as_bytes());
         }
@@ -8250,16 +7536,13 @@ mod tests {
         terminal.process(b"\x1b[9;1H\x1b[2K  Change something");
         terminal.process(b"\x1b[10;1H\x1b[2K  Custom input");
 
-        // Scroll up by just 1 row.
         terminal.scroll(crate::pty::ScrollDirection::Up, 1);
         assert_eq!(terminal.scrollback_offset(), 1);
 
         let scrolled = terminal.snapshot();
         let lines = viewport_lines(&scrolled);
 
-        // The bottom row ("Custom input") scrolled off, but the other 3
-        // should now be at rows 7, 8, 9 (shifted up by 1 from 6, 7, 8).
-        // Rows are 0-indexed in viewport_lines.
+        // The bottom row scrolled off; the other three remain.
         let has_accept_all = lines.iter().any(|l| l.contains("Accept all edits"));
         let has_accept_prompt = lines.iter().any(|l| l.contains("Accept and prompt"));
         let has_change = lines.iter().any(|l| l.contains("Change something"));
@@ -8308,18 +7591,14 @@ mod tests {
             terminal.process(line.as_bytes());
         }
 
-        // Draw options at the bottom.
         terminal.process(b"\x1b[9;1H\x1b[2KOption A");
         terminal.process(b"\x1b[10;1H\x1b[2KOption B");
 
         let before = terminal.snapshot();
         let before_lines = viewport_lines(&before);
 
-        // Scroll all the way to the top of history.
         let history = terminal.term.grid().history_size();
         terminal.scroll(crate::pty::ScrollDirection::Up, history);
-
-        // Then scroll all the way back to bottom.
         terminal.scroll(crate::pty::ScrollDirection::Down, history);
         assert_eq!(terminal.scrollback_offset(), 0);
 
@@ -8346,7 +7625,6 @@ mod tests {
         let cap_after_first = buf.cells.capacity();
         assert!(!buf.cells.is_empty(), "first snapshot should have cells");
 
-        // Second call should reuse the Vec capacity.
         terminal.process(b"more\r\n");
         terminal.snapshot_into(&mut buf, crate::pty::Hyperlinks::Collect);
         assert_eq!(
@@ -8384,7 +7662,6 @@ mod tests {
     #[test]
     fn compact_string_symbol_handles_ascii_and_multibyte() {
         let mut terminal = TerminalState::with_scrollback(2, 8, 100);
-        // Write ASCII 'A' followed by a multi-byte character.
         terminal.process("Aé".as_bytes());
 
         let snapshot = terminal.snapshot();
@@ -8409,13 +7686,11 @@ mod tests {
         let mut terminal = TerminalState::with_scrollback(3, 12, 100);
         terminal.process(b"hello\r\n");
 
-        // Simulate first snapshot (dirty=true).
         assert!(dirty.swap(false, Ordering::AcqRel));
         let mut buf = TerminalSnapshot::empty();
         terminal.snapshot_into(&mut buf, crate::pty::Hyperlinks::Collect);
         assert!(!buf.cells.is_empty());
 
-        // Second check without new data: dirty should be false.
         assert!(
             !dirty.swap(false, Ordering::AcqRel),
             "dirty flag should be false when no new data arrived"
@@ -8426,10 +7701,8 @@ mod tests {
     fn dirty_flag_set_after_process() {
         let dirty = Arc::new(AtomicBool::new(true));
 
-        // Consume initial dirty.
         assert!(dirty.swap(false, Ordering::AcqRel));
 
-        // Simulate reader thread setting dirty after process.
         dirty.store(true, Ordering::Release);
         assert!(
             dirty.swap(false, Ordering::AcqRel),
@@ -8463,7 +7736,6 @@ mod tests {
         terminal.process(b"\x1b[?1049h");
         assert!(terminal.is_alt_screen());
 
-        // DECRST 1049: exit alternate screen buffer.
         terminal.process(b"\x1b[?1049l");
         assert!(
             !terminal.is_alt_screen(),
@@ -8601,8 +7873,6 @@ mod tests {
             PtyClient::spawn("/bin/sh", &args, Path::new("."), 5, 40, 100).expect("spawn pty");
         let (guard, rx) = client.subscribe();
         drop(guard);
-        // No PTY output is produced. The sender was removed by the guard's Drop,
-        // so the channel is now disconnected and recv() must return Err.
         assert!(
             rx.recv().is_err(),
             "receiver should observe disconnection after guard is dropped"
@@ -8618,12 +7888,10 @@ mod tests {
         let (g1, rx1) = client.subscribe();
         let (_g2, rx2) = client.subscribe();
         drop(g1);
-        // The first subscriber's channel is disconnected.
         assert!(
             rx1.recv().is_err(),
             "rx1 should observe disconnection after g1 is dropped"
         );
-        // The second subscriber is still alive: no output, so Empty.
         assert!(
             matches!(rx2.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "rx2 should still be live (Empty), not disconnected"

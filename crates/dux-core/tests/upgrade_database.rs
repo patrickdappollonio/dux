@@ -823,7 +823,7 @@ fn every_column_added_since_is_nullable_or_defaulted_so_an_older_binary_can_stil
     let store = SessionStore::open(&path).expect("open");
     drop(store);
 
-    // The columns the old binary named in its own INSERTs (i.e. [`OLD_SCHEMA`]).
+    // The columns the old binary named in its own INSERTs.
     // Only the columns OUTSIDE this set are the ones the property is about: an
     // original `not null` column with no default is fine, because the old binary
     // always supplied it.

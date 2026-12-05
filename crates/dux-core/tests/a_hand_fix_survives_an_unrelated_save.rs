@@ -1,5 +1,6 @@
-//! A value dux corrected at load is written back over the user's own hand
-//! fix of that same value, made while dux runs, on the next unrelated save.
+//! An unrelated save keeps the user's own hand fix of a value dux corrected at
+//! load, made while dux runs, rather than writing the in-memory correction back
+//! over it.
 use dux_core::config::Config;
 use dux_core::config_queue::ConfigWriteQueue;
 
@@ -28,7 +29,6 @@ fn a_hand_fix_of_a_value_dux_corrected_survives_an_unrelated_save() {
     )
     .unwrap();
 
-    // dux then saves an unrelated change (a preference toggled in the web UI).
     memory.ui.copy_on_select = false;
     q.save_eager(memory).unwrap();
 

@@ -1,17 +1,11 @@
 //! The flat list's ordering decision, core-owned and mirrored by hand in the
-//! web's `crates/dux-web/web/src/lib/flatList.ts` and `sortSessions.ts`. The rule
-//! lives here. The agent-only rules are pinned by shared test vectors
-//! duplicated in `flatList.test.ts` and `sortSessions.test.ts`, so an unmirrored
-//! comparator change fails a test. The rows with terminals among the agents are
-//! pinned by `tests/fixtures/flat_list_cross_language.json`, written for both
-//! languages to read; the browser does not order terminals among agents yet, and
-//! its twin of that ordering is to read the same file.
+//! web's `crates/dux-web/web/src/lib/flatList.ts` and `sortSessions.ts`.
 //!
-//! The list is a single globally-ordered list with no project grouping: active
-//! agents and project and standalone terminals form the main bucket, and
-//! detached or exited agents with no terminal of their own running form a
-//! collapsible tail. This module owns only the ordering; each surface wraps the
-//! result into its own list-item type.
+//! The list is one globally-ordered list with no project grouping: active agents
+//! and project and standalone terminals form the main bucket, and detached or
+//! exited agents with no terminal of their own running form a collapsible tail.
+//! Each surface wraps the result into its own list-item type. The mirrored
+//! comparators and the terminal ordering are held together by shared test vectors.
 
 use chrono::{DateTime, Utc};
 
@@ -79,8 +73,7 @@ pub struct TerminalRowFacts<'a> {
     /// A running terminal counts as busy, the way a working agent is hot.
     pub busy: bool,
     /// Its manual place: right after this agent in the stored agent order,
-    /// first when `None`, last when the agent is gone. Runtime only, so the
-    /// stored agent order never names a terminal.
+    /// first when `None`, last when the agent is gone.
     pub after_agent: Option<&'a str>,
 }
 
@@ -102,17 +95,8 @@ impl std::fmt::Debug for AgentRowFacts<'_> {
     }
 }
 
-/// Whether a session is inactive: detached or exited.
-///
-/// The pull-request poller puts exactly these agents on its slow clock. It
-/// judges the agent alone, which is the poller's question; the list's tail asks
-/// [`in_inactive_tail`], which also keeps an agent whose own terminals are
-/// still running out of the tail.
-///
-/// The web does NOT share this one. Its mirror is `isQuietSession` in
-/// `crates/dux-web/web/src/lib/flatList.ts`, hand-written like the rest of that
-/// module's twins of this one, and the two must stay in step: change the rule
-/// here and change it there in the same commit.
+/// Whether a session is inactive: detached or exited. The web's twin is
+/// `isQuietSession`, and both are held to the same answers by shared vectors.
 pub(crate) fn is_inactive(session: &AgentSession) -> bool {
     matches!(
         session.status,
@@ -120,16 +104,9 @@ pub(crate) fn is_inactive(session: &AgentSession) -> bool {
     )
 }
 
-/// Whether a session belongs in the list's INACTIVE tail: detached or exited,
-/// and with none of its own terminals running. An agent stopped with its
-/// terminals left going was stopped on purpose and is still in use, so it
-/// stays in the main list until its last terminal ends.
-///
-/// This is the list's question only. The pull-request poller asks
-/// [`is_inactive`], which judges the agent alone.
-///
-/// The browser still judges its tail by the agent alone; its twin of this rule
-/// is to be held to the same answers by `tests/fixtures/flat_list_cross_language.json`.
+/// Whether a session belongs in the list's inactive tail: inactive, with none of
+/// its own terminals running. The pull-request poller asks [`is_inactive`]
+/// instead, and the browser's tail is held to this by the shared fixture.
 pub fn in_inactive_tail(session: &AgentSession, own_terminals: OwnTerminals) -> bool {
     is_inactive(session) && own_terminals == OwnTerminals::NoneRunning
 }
@@ -144,7 +121,6 @@ pub enum OwnTerminals {
 }
 
 impl From<bool> for OwnTerminals {
-    /// The answer for whether one is running.
     fn from(running: bool) -> Self {
         if running {
             Self::Running
@@ -175,21 +151,12 @@ pub fn order_sessions(
     }
 }
 
-/// Order the agents and the project and standalone terminals for the flat
-/// list. `sessions` and `terminals` are never mutated.
+/// Order the agents and the project and standalone terminals for the flat list.
+/// `sessions` and `terminals` are never mutated.
 ///
-/// The partition always preserves incoming order first: agents in stored
-/// order, each terminal placed by its `after_agent`. Each bucket is then
-/// ordered by `mode`:
-/// - `Active`: the main bucket floats hot agents and busy terminals up, stably,
-///   keeping incoming order within each group; the inactive tail sorts by
-///   `Reverse(updated_at)`, most-recently-active first.
-/// - `Updated` / `Created` / `NameAsc` / `NameDesc`: the main bucket is sorted by
-///   that comparator over agents and terminals together, and the inactive tail
-///   stays verbatim, since only `Active` reorders the tail.
-/// - `Manual`: both buckets verbatim.
-///
-/// Terminals are never in the tail.
+/// The partition preserves incoming order first, each terminal placed by its
+/// `after_agent`; each bucket is then ordered by `mode`. Only `Active` reorders
+/// the inactive tail, and terminals are never in the tail.
 pub fn order_rows(
     sessions: &[AgentSession],
     terminals: &[TerminalRowFacts<'_>],
@@ -215,9 +182,8 @@ pub fn order_rows(
 
     let mut main = interleave_terminals(sessions, &active, terminals, terminal_visible);
 
-    // Case-insensitive name key: an agent's title-or-branch, a terminal's
-    // opened-with name, lowercased. Rust's `str::cmp` on this key matches the
-    // web's code-point comparison (UTF-8 byte order equals code-point order).
+    // Case-insensitive: an agent's title-or-branch or a terminal's opened-with
+    // name, lowercased, which matches the web's code-point comparison.
     let name_key = |row: &FlatRow| -> String {
         match *row {
             FlatRow::Agent(index) => sessions[index].display_label().to_lowercase(),
@@ -249,9 +215,8 @@ pub fn order_rows(
         }
         // Both buckets stay verbatim (incoming order).
         FlatSortMode::Manual => {}
-        // Only the MAIN bucket sorts by the comparator; the inactive tail stays
-        // verbatim (only Active reorders the tail). `sort_by_key` is stable, so
-        // equal keys keep incoming order.
+        // Only the main bucket sorts; the inactive tail stays verbatim, and the
+        // stable sort keeps equal keys in incoming order.
         FlatSortMode::Updated => main.sort_by_key(|row| std::cmp::Reverse(updated(row))),
         FlatSortMode::Created => main.sort_by_key(|row| std::cmp::Reverse(created(row))),
         FlatSortMode::NameAsc => main.sort_by_key(name_key),
@@ -262,16 +227,15 @@ pub fn order_rows(
 }
 
 /// Every agent and terminal row in stored order, the inactive agents left where
-/// the stored order has them: the order a hand-placement is made against.
+/// the stored order has them.
 pub fn manual_rows(sessions: &[AgentSession], terminals: &[TerminalRowFacts<'_>]) -> Vec<FlatRow> {
     let all: Vec<usize> = (0..sessions.len()).collect();
     interleave_terminals(sessions, &all, terminals, &|_| true)
 }
 
-/// The main bucket in incoming order: the active agents in stored order, each
-/// visible terminal right after the agent it names, terminals that name the
-/// same agent in their input order, a terminal naming no agent first, and one
-/// naming an agent that is gone last.
+/// The main bucket in incoming order: the active agents in stored order with
+/// each visible terminal right after the agent it names, terminals naming no
+/// agent first and ones naming a gone agent last.
 fn interleave_terminals(
     sessions: &[AgentSession],
     active: &[usize],

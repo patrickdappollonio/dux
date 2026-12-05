@@ -1,29 +1,19 @@
 //! HTTP endpoints for the web code editor: list the worktree's files, read and
 //! write a file's working copy, and open a file in a locally-installed GUI editor
-//! (a process spawned ON the server). Request/response so the editor gets real
-//! content + errors and can drive per-file loading/saving state.
+//! (a process spawned on the server). Request/response, so the editor gets real
+//! content and errors and can drive per-file loading and saving state.
 //!
 //! The editor may touch any path inside the root, tracked or not, and may create
-//! files, but nothing outside it. Containment is enforced by `dux_core`:
-//! `resolve_worktree_path` rejects absolute, `..` and `.git` paths and escaping
-//! symlinks, and `worktree_file::{read,write}_file` additionally refuse symlinks
-//! and validate a created file's parent stays inside the tree. There is
-//! deliberately no git-tracked gate: the editor works against the worktree itself.
+//! files, but nothing outside it. Containment is `dux_core`'s: `resolve_worktree_path`
+//! rejects absolute, `..` and `.git` paths and escaping symlinks, and
+//! `worktree_file::{read,write}_file` additionally refuse symlinks. There is no
+//! git-tracked gate: the editor works against the worktree itself.
 //!
-//! `tree` lazily lists exactly one directory per request and backs the file tree;
-//! `list` is a flat walk capped by `[server] search_index_max_files` backing only
-//! the search box. Neither bounds what is editable. `open-in-editor` only spawns an
-//! editor, is gated to local-access clients in the UI, and is a harmless failure on
-//! a headless server.
-//!
-//! A save may carry the freshness token the read handed out, as the pair
-//! `expected_modified`/`expected_size`; with it the write is refused with a 409
-//! when the file moved underneath the buffer, and without it the write is
-//! unconditional, so every other writer is unaffected.
-//!
-//! Every route runs its file I/O off the async reactor. After a write the
-//! changed-files cache is invalidated, so a `session.changes` event reaches
-//! subscribed clients.
+//! `tree` lists one directory per request, `list` is a flat walk capped by
+//! `[server] search_index_max_files`, and a save may carry the freshness token the
+//! read handed out, which turns a moved file into a 409 rather than an overwrite.
+//! Every route runs its file I/O off the async reactor, and a write invalidates the
+//! changed-files cache so a `session.changes` event reaches subscribed clients.
 
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
@@ -46,17 +36,15 @@ use crate::git_routes::resolve_editor_worktree;
 use crate::rest_common::{RouteRejection, id_within_bound, unknown_session};
 use crate::server::AppState;
 
-/// Largest raw asset the markdown-preview proxy will serve. Bigger than the
-/// editable-file cap (images/screenshots run larger than source files) but still
-/// bounded so a single request can't buffer an unbounded blob into memory.
+/// Largest raw asset the markdown-preview proxy will serve: bigger than the editable-file
+/// cap (images run larger than source), but bounded so one request cannot buffer a blob.
 const MAX_RAW_BYTES: u64 = 25 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct ReadOp {
     path: String,
-    /// Read in exactly this encoding (a WHATWG label) instead of by the
-    /// automatic rules: the person's answer to a fallback that read the file
-    /// wrong. Absent for an ordinary read, and from every older client.
+    /// Read in exactly this encoding (a WHATWG label) instead of by the automatic
+    /// rules; absent for an ordinary read, and from every older client.
     #[serde(default)]
     encoding: Option<String>,
 }
@@ -78,42 +66,30 @@ fn requested_encoding(
 struct WriteOp {
     path: String,
     content: String,
-    /// The freshness token `read` handed out, echoed back so the server can refuse
-    /// to overwrite a file that moved underneath the buffer.
-    ///
-    /// The guard is opt-in by presence of BOTH halves, so a client that sends
-    /// neither gets the unconditional write. Half a token counts as none, since
-    /// enforcing a size against an mtime nobody supplied compares against a value
-    /// the server invented. Both halves are needed because mtime granularity is
-    /// coarse enough for two writes in one tick to share a timestamp, which is the
-    /// race the guard exists for.
+    /// The freshness token `read` handed out; present only with `expected_size`,
+    /// since half a token counts as none. Refuses an overwrite of a moved file.
     #[serde(default)]
     expected_modified: Option<String>,
     #[serde(default)]
     expected_size: Option<u64>,
-    /// The encoding to write the text in (a WHATWG label): the one the read
-    /// reported, or a conversion the person chose. Absent means the text's own
-    /// UTF-8, which is what every older client and the upload route send, and
-    /// such a save is still refused over a file that is not UTF-8.
+    /// The encoding to write the text in (a WHATWG label); absent means the text's
+    /// own UTF-8, and such a save is still refused over a file that is not UTF-8.
     #[serde(default)]
     encoding: Option<String>,
     /// Start the file with the encoding's byte-order mark. Only meaningful with
     /// `encoding`, and refused for an encoding that has none.
     #[serde(default)]
     bom: bool,
-    /// The encoding (a WHATWG label) and mark the client read the file in. The
-    /// same as `encoding` and `bom` for an ordinary save, different for a
-    /// conversion, and absent from an older client, which is then judged the
-    /// conservative way (see `write_checked_existing`).
+    /// The encoding (a WHATWG label) and mark the client read the file in: the same
+    /// as `encoding` and `bom` for an ordinary save, different for a conversion.
     #[serde(default)]
     read_encoding: Option<String>,
     #[serde(default)]
     read_bom: bool,
 }
 
-/// A save refused (422) because the text holds a character the chosen encoding
-/// has no bytes for. Structured so the browser can name the character and
-/// where it is, and point at converting the file, in its own words.
+/// A save refused (422) because the text holds a character the chosen encoding has
+/// no bytes for; the browser names the character and where it is, in its own words.
 #[derive(Serialize)]
 struct UnmappableBody {
     error: &'static str,
@@ -124,17 +100,14 @@ struct UnmappableBody {
     encoding: &'static str,
 }
 
-/// A save's success body: the file's stamp AFTER the write. The client
-/// re-baselines on it so its own save is not mistaken for somebody else's edit
-/// the moment the changed-files broadcast moves.
+/// A save's success body: the file's stamp after the write, so the client can
+/// re-baseline and not mistake its own save for somebody else's edit.
 #[derive(Serialize)]
 struct WriteResult {
     modified: Option<String>,
     size: u64,
-    /// The verdict on what was written, judged the way a read would judge it,
-    /// so the editor takes a conversion's outcome from the server rather than
-    /// assuming it (see `WorktreeFile`). Absent for a save that stated no
-    /// encoding.
+    /// The verdict on what was written, judged the way a read would judge it, so the
+    /// editor takes a conversion's outcome from the server; absent with no encoding.
     #[serde(flatten)]
     verdict: Option<WriteVerdict>,
 }
@@ -149,10 +122,8 @@ struct WriteVerdict {
     eol: &'static str,
 }
 
-/// A 409's body. `deleted` is its own field rather than being inferred from a
-/// null `modified`, because a null mtime is a legitimate answer on a filesystem
-/// that reports none, and "changed" and "deleted" are different rungs with
-/// different offers in the UI (reload versus close-or-keep).
+/// A 409's body. `deleted` is its own field because a null `modified` is legitimate
+/// on a filesystem that reports no mtime; a change and a deletion offer different actions.
 #[derive(Serialize)]
 struct WriteConflictBody {
     modified: Option<String>,
@@ -174,16 +145,14 @@ struct RenameOp {
 #[derive(Deserialize)]
 struct OpenInEditorOp {
     path: String,
-    /// Which editor to open, as a dux-core editor config key/alias (e.g.
-    /// "vscode", "zed"). When absent, the configured/preferred editor is used,
-    /// which is the original auto-pick behavior.
+    /// Which editor to open, as a dux-core editor config key/alias (e.g. "vscode",
+    /// "zed"); absent means the configured/preferred editor.
     #[serde(default)]
     editor: Option<String>,
 }
 
-/// Query for the raw-asset proxy. A GET so it can back an `<img src>`; the
-/// session resolves the worktree (from the `:id` path segment), `path` is
-/// worktree-relative.
+/// Query for the raw-asset proxy: a GET so it can back an `<img src>`, with a
+/// worktree-relative `path` and the session resolved from the `:id` segment.
 #[derive(Deserialize)]
 struct RawQuery {
     path: String,
@@ -217,22 +186,9 @@ struct OpenedEditor {
     editor: String,
 }
 
-/// Largest request body the editor's save route accepts. It must cover anything
-/// the reader opens, so it is derived from `MAX_EDITABLE_BYTES` rather than left at
-/// the framework's default, which would let a file open and then refuse to save.
-///
-/// Not simply the read cap, because the content travels as decoded text in a JSON
-/// string, and both grow it. A byte of a single-byte code page can decode to a
-/// character three bytes long in UTF-8 (every € in windows-1252), and `serde_json`
-/// escapes a control character to six bytes (`\u0001`); six bytes per byte read is
-/// the worst any supported encoding reaches, so six times the read cap covers any
-/// file the reader opens, and the extra room is the envelope and the path.
-///
-/// This only bounds the request. The limit that means something to a person is the
-/// size of the file that would be written, [`MAX_SAVED_BYTES`], checked on the
-/// encoded bytes before anything is written.
-///
-/// [`MAX_SAVED_BYTES`]: dux_core::worktree_file::MAX_SAVED_BYTES
+/// Largest request body the editor's save route accepts: six times the read cap,
+/// since a byte can decode to a three-byte character and `serde_json` escapes a
+/// control character to six; a smaller default would open a file it refuses to save.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -241,35 +197,22 @@ struct OpenedEditor {
 const MAX_EDIT_WRITE_BYTES: usize =
     6 * dux_core::worktree_file::MAX_EDITABLE_BYTES as usize + 64 * 1024;
 
-/// What an editor request's paths resolve against, decided by the ADDRESS the
-/// request arrived at and never by the id alone. Each address is an extractor that
-/// answers the root or refuses with a 404, so a namespace's guard is written once
-/// and every handler is generic over which one ran. There is deliberately no
-/// session-nested terminal address: a session-owned terminal shares its agent's
-/// worktree, so its editor is the agent's editor.
-///
-/// Terminal roots are pinned at spawn, unlike a file drop,
-/// which follows the live shell so a dropped file lands where the user is typing.
-/// An editor root backs a tree, a set of buffers, their drafts and a bookmarkable
-/// URL, and a root that moved on a `cd` would invalidate all four at once.
+/// What an editor request's paths resolve against: the address decides, and each
+/// address is an extractor answering a root or a 404. Terminal roots are pinned at
+/// spawn, unlike a file drop that follows the shell, so a `cd` cannot move one.
 trait EditorRoot: Send + 'static {
     /// The absolute directory every path in the request resolves against.
     fn path(&self) -> &StdPath;
 
-    /// The agent whose changed-files broadcast a mutation here should refresh.
-    ///
-    /// A terminal root answers `None`, and the absence is the design: it has no
-    /// agent, no changes pane and no diff mode, so there is nothing for a
-    /// broadcast to update. Freshness in a terminal-rooted editor rides the
-    /// remaining two triggers, window focus and tab activation.
+    /// The agent whose changed-files broadcast a mutation here should refresh; a
+    /// terminal root answers `None`, having no agent, changes pane or diff mode.
     fn changes_session(&self) -> Option<String>;
 
     /// The row of the agents list a write under this root belongs to.
     fn row(&self) -> RowChange;
 
-    /// The flat walk backing the "Search files…" box. A worktree walks its own
-    /// dot directories (the editor opens `.git/config` through it); a terminal
-    /// root prunes them, for the reasons on [`dux_core::git::rooted_files`].
+    /// The flat walk backing the "Search files…" box: a worktree walks its own dot
+    /// directories (the editor opens `.git/config` through it), a terminal root prunes them.
     fn search_walk(
         root: &StdPath,
         max_files: usize,
@@ -397,11 +340,9 @@ impl FromRequestParts<AppState> for ProjectTerminalRoot {
     }
 }
 
-/// The one place a terminal id becomes an editor root, for every terminal address.
-/// It takes the route namespace, never just the id, and hands it to the exhaustive
-/// [`dux_core::model::TerminalOwner::is_at_route`], which is what makes a project
-/// terminal at the un-nested address, or one belonging to another project, a 404
-/// rather than a way to read a directory the address never named.
+/// The one place a terminal id becomes an editor root, for every terminal address: it
+/// takes the route namespace, so a project terminal at the un-nested address, or one
+/// from another project, is a 404 rather than a way to read a directory it did not name.
 async fn resolve_terminal_root(
     state: &AppState,
     route: TerminalRoute<'_>,
@@ -423,20 +364,16 @@ fn unknown_terminal() -> Response {
     (StatusCode::NOT_FOUND, "unknown terminal").into_response()
 }
 
-/// Tell an agent's changes pane that a file moved underneath it, when there is
-/// an agent to tell. A terminal root answers no session, so a write there emits
-/// nothing: there is no changes pane listing that directory, and inventing a
-/// broadcast would mean naming an agent whose worktree the file is not in.
+/// Tell an agent's changes pane that a file moved underneath it; a terminal root has
+/// no changes pane, so a write there emits nothing.
 fn refresh_root_changes<R: EditorRoot>(state: &AppState, root: &R, worktree: &StdPath) {
     if let Some(session_id) = root.changes_session() {
         crate::git_routes::refresh_changed_files_now(state, session_id, worktree);
     }
 }
 
-/// The editor file routes for one address, generic over what that address roots
-/// at. Registering the same handlers three times is the whole mechanism: the
-/// guards live in the extractor and nothing below this line knows which
-/// namespace it is serving.
+/// The editor file routes for one address: the same handlers are registered for each,
+/// and the guards live in the extractor, so nothing below knows which namespace it serves.
 fn editor_file_routes<R>(prefix: &str) -> Router<AppState>
 where
     R: EditorRoot + FromRequestParts<AppState, Rejection = RouteRejection>,
@@ -448,10 +385,8 @@ where
         .route(&format!("{prefix}/raw"), get(read_raw::<R>))
         .route(
             &format!("{prefix}/write"),
-            // Set EXPLICITLY, or the framework's 2 MB default applies and a file
-            // the editor was willing to OPEN cannot be saved. See
-            // [`MAX_EDIT_WRITE_BYTES`] for the size and why it is not simply the
-            // read cap.
+            // Set explicitly: the framework's 2 MB default would let the editor open a
+            // file it cannot save (see [`MAX_EDIT_WRITE_BYTES`]).
             post(write_file::<R>).layer(DefaultBodyLimit::max(MAX_EDIT_WRITE_BYTES)),
         )
         .route(&format!("{prefix}/writable"), post(writable::<R>))
@@ -466,9 +401,8 @@ where
         )
 }
 
-/// Whether a write under this root would be let through for whoever asks:
-/// `204`, or the same `423` and sentence the write itself would get while
-/// another device drives the root's row.
+/// Whether a write under this root would be let through for whoever asks: `204`, or
+/// the `423` and sentence the write itself would get while another device drives the row.
 async fn writable<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
@@ -477,18 +411,14 @@ async fn writable<R: EditorRoot>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The editor file routes. These are path-keyed: the id is a path segment,
-/// validated by `id_within_bound` and resolved to a root by the address's own
-/// extractor before any handler runs (mirroring the other resource-nested REST
-/// routes). The `raw` proxy is a GET with a root-relative `?path=` query.
+/// The editor file routes. Path-keyed: the id is a path segment, validated by
+/// `id_within_bound` and resolved to a root by the address's extractor before any handler.
 pub fn routes() -> Router<AppState> {
     let session = "/api/v1/sessions/{id}/files";
     Router::new()
         .merge(editor_file_routes::<SessionRoot>(session))
-        // `diff` is registered for the AGENT address only. A terminal-rooted
-        // editor has no diff mode, so the route it would call does not exist:
-        // the affordance is absent rather than disabled, and there is no
-        // half-working endpoint for a client to find.
+        // `diff` is registered for the agent address only: a terminal-rooted editor
+        // has no diff mode, so the route is absent rather than disabled.
         .route(&format!("{session}/diff"), post(diff_contents))
         .merge(editor_file_routes::<StandaloneTerminalRoot>(
             "/api/v1/terminals/{tid}/files",
@@ -498,10 +428,8 @@ pub fn routes() -> Router<AppState> {
         ))
 }
 
-/// The flat search walk. Bounded by `state.tree_list_semaphore`, the same permit
-/// `list_tree` takes: this is the more expensive of the two (a whole recursive
-/// walk against one `read_dir`), so leaving it unbounded while the cheap one was
-/// capped had the accounting backwards.
+/// The flat search walk, bounded by the same permit `list_tree` takes: it is the
+/// more expensive of the two, a whole recursive walk against one `read_dir`.
 async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Response {
     let _permit = match tree_list_permit(&state).await {
         Ok(permit) => permit,
@@ -524,15 +452,9 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
     }
 }
 
-/// A permit from `state.tree_list_semaphore` so a burst of directory work cannot
-/// exhaust the blocking-thread pool. A request beyond the limit waits rather than
-/// being rejected, because this is small, fast background work rather than a
-/// long-lived connection like the `ws_*_semaphore` classes, which 503 instead.
-/// `None` means the config value is 0, unlimited, and no permit is taken.
-///
-/// The permit also serializes `list_files`, whose walk is bounded by
-/// `[server] search_index_max_files`; with that cap disabled a `/`-rooted terminal
-/// editor can hold a permit for a very long walk.
+/// A permit from `state.tree_list_semaphore`, so a burst of directory work cannot
+/// exhaust the blocking-thread pool; a request past the limit waits rather than gets a
+/// 503. `None` means the config value is 0, unlimited. It also bounds `list_files`.
 async fn tree_list_permit(
     state: &AppState,
 ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, RouteRejection> {
@@ -550,9 +472,8 @@ async fn tree_list_permit(
     }
 }
 
-/// Lazy tree listing: one directory per request, no recursion, no cap. The
-/// blocking `read_dir` runs off the async reactor via `spawn_blocking`, bounded
-/// by [`tree_list_permit`].
+/// Lazy tree listing: one directory per request, no recursion, no cap; the blocking
+/// `read_dir` runs off the async reactor, bounded by [`tree_list_permit`].
 async fn list_tree<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
@@ -605,11 +526,8 @@ async fn read_file<R: EditorRoot>(root: R, Json(op): Json<ReadOp>) -> Response {
     }
 }
 
-/// What the diff endpoint answers with: the two sides for a file the editor can
-/// hold, or the head of git's own patch for one past the size ceiling.
-///
-/// Untagged, so the ordinary answer is the same object it has always been and a
-/// client tells the two apart by which key is there.
+/// What the diff endpoint answers with: the two sides, or the head of git's own patch
+/// for a file past the size ceiling. Untagged, so a client reads which key is present.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum DiffAnswer {
@@ -620,10 +538,8 @@ enum DiffAnswer {
     },
 }
 
-/// Return the two raw sides (HEAD vs working copy) of a changed file so the web
-/// editor can render a Monaco diff. Same worktree-relative path security as
-/// `read`; binary content is reported via the `binary` flag with empty sides.
-/// A version past the size ceiling answers with the diff head instead.
+/// Return the two raw sides (HEAD vs working copy) of a changed file for the editor's
+/// Monaco diff; a file past the size ceiling answers with the diff head instead.
 async fn diff_contents(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<String>,
@@ -649,19 +565,16 @@ async fn diff_contents(
     match tokio::task::spawn_blocking(move || {
         match dux_core::diff::file_diff_contents_as(&worktree, &path, requested) {
             Ok(contents) => Ok(DiffAnswer::Contents(contents)),
-            // A version past the editor's size ceiling is answered with the head
-            // of git's own patch rather than an error: the reader wanted to see
-            // the change, and there is one to show. Every other refusal is still
-            // a refusal.
+            // Past the size ceiling, answer with the head of git's own patch rather
+            // than an error: the reader wanted the change and there is one to show.
             Err(e) if e.downcast_ref::<dux_core::diff::DiffTooLarge>().is_some() => {
                 match dux_core::diff::diff_head_via_git_as(&worktree, &path, requested) {
                     Ok(head) => Ok(DiffAnswer::Head {
                         path: path.clone(),
                         head,
                     }),
-                    // The person asked for an encoding the patch is not valid
-                    // in: that is the whole answer, and the size story would
-                    // bury it.
+                    // The person asked for an encoding the patch is not valid in:
+                    // that is the whole answer, and the size story would bury it.
                     Err(fallback)
                         if fallback
                             .downcast_ref::<dux_core::diff::PatchNotInEncoding>()
@@ -669,9 +582,8 @@ async fn diff_contents(
                     {
                         Err(fallback)
                     }
-                    // The fallback failing does not make the file smaller. The
-                    // refusal leads and git's words follow it, so the browser
-                    // still learns the first and more useful fact.
+                    // The fallback failing does not make the file smaller: keep the
+                    // refusal first, with git's words after it.
                     Err(fallback) => Err(anyhow::anyhow!(
                         "{e}; the git fallback could not answer either: {fallback:#}"
                     )),
@@ -683,9 +595,8 @@ async fn diff_contents(
     .await
     {
         Ok(Ok(answer)) => Json(answer).into_response(),
-        // file_diff_contents errors are mostly client conditions (path/containment,
-        // symlink); a git/IO failure also lands here as 400, matching
-        // read_file (both wrap dux_core errors without classifying them).
+        // Mostly client conditions (path/containment, symlink); a git or IO failure
+        // also lands here as 400, matching `read_file`.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -695,26 +606,9 @@ async fn diff_contents(
     }
 }
 
-/// Serve a file's raw bytes for the markdown preview's relative-image proxy. Uses
-/// the same read-permissive resolver as `read_file`, so `.git/` assets and symlinked
-/// images reach it; `canonicalize()` resolves a leaf symlink and `read_nofollow`
-/// re-opens the target with `O_NOFOLLOW` to close the TOCTOU window between them.
-/// Content-Type is guessed from the extension.
-///
-/// Containment is enforced in two stages, and unlike `read_file`, which allows an
-/// outside-resolving symlink as read-only so the editor can display it, this proxy
-/// must serve nothing outside the root:
-///
-/// 1. `resolve_worktree_path_for_read` flags an outside-resolving symlink as
-///    `is_outside`, which is rejected immediately.
-/// 2. After `canonicalize()` the resolved target is re-verified inside the
-///    canonical root, closing the gap in which a symlink could be replaced.
-///
-/// A markdown preview asks for every image it shows at once, so reads share the
-/// [`tree_list_permit`] bound with the editor's other small filesystem work. The
-/// permit bounds how many reads hold a blocking thread at once; it is released
-/// when the read is done, so a file's bytes, up to `MAX_RAW_BYTES`, stay in memory
-/// past it until the response has been sent.
+/// Serve a file's raw bytes for the markdown preview's relative-image proxy, bounded
+/// by the tree-list permit; containment is checked twice so nothing outside the root
+/// is served, and the Content-Type is guessed from the extension.
 async fn read_raw<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
@@ -727,16 +621,13 @@ async fn read_raw<R: EditorRoot>(
         Err(resp) => return resp.into_response(),
     };
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(&'static str, Vec<u8>)> {
-        // Use the read-permissive resolver so symlinked images inside the
-        // worktree reach this proxy. The image proxy intentionally does NOT
-        // serve .git/ internals: those never contain renderable assets and
-        // exposing them (e.g. .git/config, pack files) is unnecessary risk.
+        // Use the read-permissive resolver so symlinked images reach this proxy, but
+        // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
         let (abs, is_git, is_outside) =
             dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)?;
 
-        // Stage 1: reject immediately when the resolver determined the path
-        // escapes the worktree via a symlink. The image proxy must not serve
-        // host files outside the worktree.
+        // Stage 1: reject straight away a path the resolver found escaping the worktree
+        // through a symlink; the image proxy serves nothing outside the worktree.
         if is_outside {
             anyhow::bail!("refusing to serve path outside the worktree");
         }
@@ -754,11 +645,8 @@ async fn read_raw<R: EditorRoot>(
             abs.clone()
         };
 
-        // Stage 2: re-verify containment after following a leaf symlink.
-        // The resolver canonicalizes the joined path (worktree + rel_path);
-        // if a leaf symlink was swapped between the resolver call and here,
-        // the canonicalize above reflects the NEW target. Re-check it against
-        // the canonical worktree root to guarantee the target is still inside.
+        // Stage 2: re-check containment after following a leaf symlink, in case the
+        // link was swapped between the resolver call and the canonicalize above.
         if meta.file_type().is_symlink() {
             let wt_real = std::fs::canonicalize(&worktree)
                 .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
@@ -774,9 +662,8 @@ async fn read_raw<R: EditorRoot>(
                 real_meta.len()
             );
         }
-        // Use read_nofollow (O_NOFOLLOW) to close the TOCTOU window between
-        // canonicalize() above and the actual read. If `real` was swapped to a
-        // symlink in the interim, the open fails safely rather than following it.
+        // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
+        // above and the read: a swap to a symlink fails the open instead of following it.
         let bytes = dux_core::worktree_file::read_nofollow(&real)?;
         Ok((mime_for_path(&path), bytes))
     })
@@ -785,13 +672,12 @@ async fn read_raw<R: EditorRoot>(
         Ok(Ok((mime, bytes))) => (
             [
                 (header::CONTENT_TYPE, mime),
-                // Working-copy content can change between views; don't let a stale
-                // image stick in the browser cache.
+                // Working-copy content can change between views, so this response is not
+                // cached.
                 (header::CACHE_CONTROL, "no-cache"),
-                // An `<img src>` runs no scripts, but navigating directly to this URL
-                // renders a top-level document in dux's origin, and an SVG document
-                // can carry <script>. None of these three affect subresource
-                // rendering, so markdown images still display.
+                // An `<img src>` runs no scripts, but a direct navigation renders an SVG
+                // in dux's origin, which can carry `<script>`; these headers leave
+                // subresource rendering alone, so markdown images still display.
                 (header::CONTENT_SECURITY_POLICY, "sandbox"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (header::CONTENT_DISPOSITION, "attachment"),
@@ -830,9 +716,8 @@ fn mime_for_path(path: &str) -> &'static str {
     }
 }
 
-/// The answer to a save the write itself refused: a freshness conflict carrying
-/// the file's current stamp, a file too large to save, text the chosen encoding
-/// cannot hold, or a path or containment problem.
+/// The answer to a save the write itself refused: a freshness conflict, a file too
+/// large, text the chosen encoding cannot hold, or a path or containment problem.
 fn write_refusal(e: &anyhow::Error) -> Response {
     if let Some(conflict) = e.downcast_ref::<dux_core::worktree_file::WriteConflict>() {
         return (
@@ -865,19 +750,15 @@ fn write_refusal(e: &anyhow::Error) -> Response {
     (StatusCode::BAD_REQUEST, e.to_string()).into_response()
 }
 
-/// The root extractor runs before the body is read, so an address problem (an
-/// unknown or malformed id) answers 404 before any body diagnostic, oversize
-/// included; that extractor-first ordering is deliberate and pinned by
-/// `a_bad_id_beats_the_body_diagnostic` below.
+/// The root extractor runs before the body is read, so a bad address answers 404 before
+/// any body diagnostic, oversize included; pinned by `a_bad_id_beats_the_body_diagnostic`.
 async fn write_file<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
     op: Result<Json<WriteOp>, JsonRejection>,
 ) -> Response {
-    // Taken as a Result so the OVER-SIZE case can say what happened. Left to the
-    // framework it is a bare "length limit exceeded" with no number in it and no
-    // hint that the file is simply too big to save, which is the one rejection a
-    // user can actually provoke by opening a large file and typing in it.
+    // Taken as a Result so the oversize case can say what happened; the framework's
+    // own rejection is a bare "length limit exceeded" with no number or hint.
     let Json(op) = match op {
         Ok(op) => op,
         Err(rejection) => return write_rejection(&rejection),
@@ -886,7 +767,6 @@ async fn write_file<R: EditorRoot>(
     let wt = worktree.clone();
     let path = op.path;
     let content = op.content;
-    // Both halves or nothing; see `WriteOp::expected_modified`.
     let expected = op
         .expected_size
         .zip(op.expected_modified)
@@ -906,10 +786,8 @@ async fn write_file<R: EditorRoot>(
         }),
         Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
     };
-    // write_file's errors are path/containment validation, all client conditions, so
-    // map them to 400. The one exception is a freshness conflict, which is a
-    // 409 carrying the file's CURRENT stamp so the browser can offer a choice
-    // (overwrite, reload, cancel) without another round trip.
+    // Path/containment errors are client conditions, so 400; a freshness conflict is
+    // a 409 carrying the file's current stamp, so the browser can offer a choice.
     let hold = match crate::git_routes::hold_targets_for_write(
         &state,
         &root.row(),
@@ -977,9 +855,9 @@ async fn write_file<R: EditorRoot>(
     .into_response()
 }
 
-/// Turn a save-route body rejection into a response the user can act on. Only the
-/// size case is reworded, reporting the cap in MB and saying the file can still be
-/// edited outside dux; everything else keeps the framework's own accurate wording.
+/// Turn a save-route body rejection into a response the user can act on: the size case
+/// names the cap in MB and says the file can still be edited outside dux, the rest keep
+/// the framework's wording.
 fn write_rejection(rejection: &JsonRejection) -> Response {
     let too_large = matches!(rejection, JsonRejection::BytesRejection(_))
         || rejection.status() == StatusCode::PAYLOAD_TOO_LARGE;
@@ -998,10 +876,8 @@ fn write_rejection(rejection: &JsonRejection) -> Response {
 }
 
 /// Describe one entry for the editor's read-only file-info panel: path, kind, size,
-/// modified time, permissions, and what git says. Side-effect free, so unlike the
-/// mutating routes below it does not touch the changed-files cache. Containment is
-/// the write path's own boundary, and the git lookup shells out, so this runs off
-/// the async reactor.
+/// modified time, permissions, and what git says. It is side-effect free, so unlike the
+/// mutating routes it does not touch the changed-files cache.
 async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
@@ -1009,9 +885,8 @@ async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response 
         .await
     {
         Ok(Ok(info)) => Json(info).into_response(),
-        // A path that resolved cleanly but is GONE answers 404, while a path
-        // that was refused (traversal, `.git`, an escaping symlink) answers
-        // 400. The browser's info panel self-dismisses on the 404 only.
+        // A path that resolved cleanly but is GONE answers 404, while a refused path
+        // (traversal, `.git`, an escaping symlink) answers 400; the info panel dismisses on 404 only.
         Ok(Err(e)) => {
             let status = if e
                 .downcast_ref::<dux_core::worktree_file::EntryMissing>()
@@ -1031,9 +906,8 @@ async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response 
     }
 }
 
-/// Create a new empty file at `op.path`. Refuses an already-existing entry and
-/// a missing parent, same as `write_file`'s create arm. See
-/// `dux_core::worktree_file::create_file` for the containment guards.
+/// Create a new empty file at `op.path`; refuses an existing entry or a missing parent,
+/// same as `write_file`'s create arm, with containment in `worktree_file::create_file`.
 async fn create_file<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
@@ -1173,21 +1047,9 @@ async fn delete_entry<R: EditorRoot>(
     StatusCode::OK.into_response()
 }
 
-/// Run an editor delete or move of `targets` (relative to `root`) behind the
-/// one gate every destructive file operation passes, refused first while
-/// another device drives `row`, or drives an agent whose folder a target is,
-/// is inside or contains. Removing or moving a
-/// folder removes or moves everything under it (an agent's worktree inside a
-/// terminal's root, a standalone agent's folder, a project's repository,
-/// something dux started there), so:
-///
-/// 1. every target that is a folder is CLAIMED, so nothing new can start
-///    inside it from here on;
-/// 2. the engine is asked the one occupancy question for every target;
-/// 3. the targets that are not folders are held;
-/// 4. the operation runs off the async runtime, and gets its clearance from
-///    the check right before it touches anything. A refusal is a 409 with
-///    the sentence, a request the operation itself rejects a 400.
+/// Run an editor delete or move of `targets` behind the one gate every destructive file
+/// operation passes: removing a folder takes everything under it, so folders are claimed
+/// first. A refusal is a 409 with the sentence; a rejection by the operation is a 400.
 async fn destructive_editor_op(
     state: &AppState,
     row: &RowChange,
@@ -1277,13 +1139,9 @@ async fn destructive_editor_op(
     }
 }
 
-/// Open a file in a locally-installed GUI editor, reusing the TUI's detection and
-/// launch path. `op.editor` names a dux-core editor config key, which the web picker
-/// always sends, and an editor not on PATH is reported by name; with no pick this
-/// falls back to `config.editor.default`. The editor is spawned on the SERVER
-/// machine, so the UI gates the picker to local-access URLs and a headless server
-/// simply returns the spawn error. Containment is `resolve_worktree_path`'s, as for
-/// read and write.
+/// Open a file in a locally-installed GUI editor, reusing the TUI's detection and launch
+/// path. `op.editor` names a dux-core editor config key, falling back to
+/// `config.editor.default`; the editor is spawned on the server machine.
 async fn open_in_editor<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
@@ -1305,9 +1163,8 @@ async fn open_in_editor<R: EditorRoot>(
             // An explicit pick from the web editor menu: launch THAT editor, or
             // report it isn't installed (naming it even when absent from PATH).
             Some(name) => {
-                // The key comes from the fixed editor menu. Bound the length by
-                // CHARS (never byte-slice user-facing input) and don't echo the raw
-                // value back in the error: it could carry control characters.
+                // The key comes from the fixed editor menu: its length is bounded by
+                // chars, and the error names no raw value, which could carry controls.
                 if name.chars().count() > 64 {
                     anyhow::bail!("unrecognized editor key");
                 }

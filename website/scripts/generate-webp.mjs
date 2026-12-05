@@ -1,13 +1,7 @@
 #!/usr/bin/env node
-// Build step: write a `.webp` sibling next to every raster image (png/jpg/jpeg)
-// under `public/`, so the <picture> sources emitted by rehype-prose-images can
-// always resolve. Run before `astro build` (which copies `public/` into the
-// final output). Converting the handful of chrome images (favicons, og.png)
-// alongside content images is harmless: those are referenced by extension in
-// <link>/<meta>, so their unused .webp siblings just sit unreferenced.
-//
-// Kept separate from copy-install.mjs so it can run after it: copy-install
-// drops the canonical logo/screenshot into `public/`, then this converts them.
+// Build step: writes a `.webp` sibling next to every raster image under `public/`,
+// so the `<picture>` sources rehype-prose-images emits always resolve. Runs after
+// copy-install.mjs, which drops the canonical logo/screenshot it converts.
 
 import sharp from "sharp";
 import { readdirSync, statSync, existsSync } from "node:fs";

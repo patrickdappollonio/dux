@@ -1,12 +1,6 @@
-//! Centring measured lines with the odd column on the right.
-//!
-//! Ratatui's `Alignment::Center` halves the area width and the line width
-//! separately (`area / 2 - line / 2`), so a line one column narrower than an
-//! even area lands one cell right of centre, with the spare column on the
-//! LEFT. Text that nearly fills a card shows it on every wrapped row. Every
-//! centred surface in the app goes through this module instead, which splits
-//! the slack once and leaves the odd column on the right, where a centred
-//! button label already puts it.
+//! Centring measured lines with the odd column on the right. Ratatui's
+//! `Alignment::Center` halves the area and the line separately, so a narrow line
+//! lands right of centre; this module splits the slack once, on the right.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Rect};
@@ -15,19 +9,15 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Widget};
 
 /// The column a line `line_width` cells wide starts at when centred in `area`,
-/// with the odd column of slack on the right. A line wider than the area
-/// starts at its left edge.
+/// the odd column of slack on the right; a wider line starts at the left edge.
 pub(crate) fn centered_x(area: Rect, line_width: u16) -> u16 {
     area.x
         .saturating_add(area.width.saturating_sub(line_width) / 2)
 }
 
-/// Paint `lines` one per row from the top of `area`, each centred by
-/// [`centered_x`] and cut at the area's right edge, over `base` (the style a
-/// `Paragraph::style` would have painted the whole area with). Rows past the
-/// area's height are dropped, as a `Paragraph` drops them. Callers wrap first
-/// (see [`super::wrap_styled_lines`]); a line is never wrapped here, and a
-/// line's own `alignment` is not consulted: every row is centred.
+/// Paints `lines` one per row from the top of `area`, each centred by
+/// [`centered_x`], cut at the right edge and over `base`; rows past the height
+/// drop, and callers wrap first: a line's own `alignment` is never consulted.
 pub(crate) fn render_centered_lines(buf: &mut Buffer, area: Rect, lines: &[Line<'_>], base: Style) {
     if area.width == 0 || area.height == 0 {
         return;

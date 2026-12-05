@@ -1,9 +1,7 @@
-// Render the web-UI figure to a file: a `prep` step producing an artifact the
-// site reads, run before `astro dev` and `astro build` alike.
-//
-// It renders here rather than inside the Astro page because the components and
-// the store seed have to share one module graph: from inside a page they land in
-// different instances and the tree renders without its workspace.
+// Renders the web-UI figure to `src/figure/figure.html`, a prep step run before
+// `astro dev` and `astro build`. It runs outside the Astro page so the components
+// and the store seed share one module graph; as separate instances the tree renders
+// without its workspace.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -15,11 +13,8 @@ import { webUiAlias, webUiReactBridge } from "../src/lib/web-ui-alias.mjs";
 const APP = fileURLToPath(new URL("../../crates/dux-web/web/", import.meta.url));
 const OUT = fileURLToPath(new URL("../src/figure/figure.html", import.meta.url));
 
-// A fresh clone has this repository's source but not the sibling app's
-// dependencies, so they are installed here rather than in a setup step a workflow
-// file or a contributing guide can forget. `npm ci` is idempotent, so the common
-// case costs a spawn. Install only, never `npm run build`: the figure renders
-// from source, so building the app would produce output nothing reads.
+// A fresh clone lacks the sibling app's dependencies; `npm ci` is idempotent, so
+// install here. Install only, never `npm run build`: the figure renders from source.
 if (!existsSync(APP + "node_modules/react/index.js")) {
   if (!existsSync(APP + "package.json")) {
     console.error(

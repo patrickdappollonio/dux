@@ -28,9 +28,8 @@ pub(crate) fn ensure_config(paths: &DuxPaths) -> Result<Config> {
     ensure_config_with(paths, ConfigRead::Start)
 }
 
-/// [`ensure_config`] for a reload: never creates the file, and refuses one
-/// that is gone or empty (judged on the text that is parsed, so a file
-/// truncated mid-read cannot load as the defaults, which have no password).
+/// [`ensure_config`] for a reload: creates nothing and refuses a file that is
+/// gone or empty.
 pub(crate) fn ensure_config_for_reload(paths: &DuxPaths) -> Result<Config> {
     ensure_config_with(paths, ConfigRead::Reload)
 }
@@ -40,8 +39,7 @@ pub(crate) fn ensure_config_for_reload(paths: &DuxPaths) -> Result<Config> {
     reason = "blessed sync-direct: the boot and first-creation path runs before the queue exists"
 )]
 fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
-    // Any core-side write that CREATES config.toml (bootstrap project-sync) must
-    // emit the commented template, not a bare one.
+    // Every path that creates config.toml emits the commented template.
     install_canonical_renderer();
     paths.ensure_dirs()?;
     // A config.toml symlink to a file that is gone is not a first start: it
@@ -61,10 +59,8 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
         .with_context(|| format!("failed to write {}", paths.config_path.display()))?;
     }
 
-    // Fails closed BEFORE anything else, migrations included (they write the
-    // file): a config whose [server.auth] cannot be read stops the start, and
-    // stops a reload from changing the running config, rather than reading as
-    // "no password".
+    // An unreadable [server.auth] stops the start before migrations, which write
+    // the file, and stops a reload rather than load as "no password".
     let load_error = |problem| dux_core::config::ConfigLoadError {
         path: paths.config_path.clone(),
         problem,
@@ -94,12 +90,8 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
                     dux_core::config::describe_toml_edit_error(&raw, &e)
                 )
             })?;
-            // The deprecated-key + retired-provider migrations are the
-            // core-owned `dux_core::config_migrate::apply_load_migrations`
-            // (also applied in memory by `load_config`, so `dux serve` honors
-            // them); the TUI ADDITIONALLY persists the migrated document.
-            // Retired KEYBINDING actions are pruned only here (they matter
-            // only to the TUI's `validate_keys`).
+            // The core migrations also run in memory for `dux server`; the TUI
+            // persists them and prunes retired keybindings for its own key check.
             let migrations_changed = dux_core::config_migrate::apply_load_migrations(&mut doc)?;
             let retired_keys_changed = prune_retired_key_actions(&mut doc);
             let folded_keys_changed = fold_legacy_key_actions(&mut doc);
@@ -107,11 +99,8 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
             let migrated = migrations_changed || retired_keys_changed || folded_keys_changed;
             Ok((migrated.then(|| text.clone()), (raw, text, migrated)))
         };
-    // Most starts migrate nothing, and those never take the write lock, so a
-    // lock file this user cannot open does not stop them. One that does
-    // migrate reads, migrates and writes again under the lock, so a `dux
-    // config set` (or any other writer) landing meanwhile is part of what is
-    // migrated rather than overwritten by the copy read before it.
+    // Only a migration takes the write lock, and it re-reads under it so a
+    // concurrent `dux config set` is migrated rather than overwritten.
     let (_, unlocked) = migrate(std::fs::read_to_string(&paths.config_path))?;
     let (raw, text, migrated) = if unlocked.2 {
         dux_core::config_write::migrate_config_file(&paths.config_path, migrate)?
@@ -119,10 +108,8 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
         unlocked
     };
 
-    // The error gives a position and the kind of problem, never the file's
-    // text, which may hold a token. The position is in the user's own text
-    // whenever the problem is there too (it almost always is: migrations
-    // only rename and remove keys).
+    // The parse error names a position and kind, never the file text, which may
+    // hold a token; the position is in the user's own text where the problem is.
     let mut config: Config = toml::from_str(&text).map_err(|e| {
         let position = match toml::from_str::<Config>(&raw) {
             Err(original) => dux_core::config::describe_toml_error(&raw, &original),
@@ -137,68 +124,42 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
     // The text the file holds now: what the config writer compares saves with.
     config.source_text = dux_core::config::SourceText::of(if migrated { &text } else { &raw });
     config.providers.ensure_defaults();
-    // The one list of start checks, the same `dux config get`/`set` and `dux
-    // server` ask: anything that stops the terminal UI stops it here, its
-    // own `[keys]` check included (installed above).
+    // The one list of start checks every surface asks, the TUI's own `[keys]`
+    // check included.
     if let Some(refusal) =
         dux_core::config::start_refusal(&raw, dux_core::config::Surface::TerminalUi)
             .or_else(|| dux_core::config::log_path_refusal(&config, paths))
     {
         anyhow::bail!("{}: {refusal}", paths.config_path.display());
     }
-    // A binding that loads but never runs is said once per read, like the
-    // load corrections below.
+    // A binding that loads but never runs is warned about once per read.
     let extended_keys =
         dux_core::config::ExtendedKeysMode::parse(&config.ui.extended_keys).unwrap_or_default();
     for warning in key_binding_warnings(&config.keys, extended_keys) {
         dux_core::logger::warn(&format!("{}: {warning}", paths.config_path.display()));
     }
-    // The load's in-memory corrections, the same every surface makes (an
-    // out-of-range `gh` re-check interval among them, whose read path is the
-    // engine tick, run tens of times a second on the thread that draws), each
-    // warned about once. Memory then starts as the config writer's base does,
-    // so a correction is never written over what the file says.
+    // Load corrections run in memory so each warning is said once, and a
+    // correction is never written over what the file says.
     let source_text = config.source_text.clone();
     let mut config = dux_core::config::correct_loaded(config);
     config.source_text = source_text;
     Ok(config)
 }
 
-// ---------------------------------------------------------------------------
-// Retired keybinding actions
-//
-// An action that was once bindable in `[keys]` but is gone from the app.
-// `validate_keys` rejects any `[keys]` entry whose action is not in
-// `BINDING_DEFS`, so a binding for a retired action is pruned from the document
-// on load and the pruned config rewritten, exactly like a retired provider
-// block.
-// ---------------------------------------------------------------------------
-
-/// Actions that were removed from dux but may still appear in an older user's
-/// `[keys]` section. A binding for any of these is silently dropped on load so
-/// the stale key cannot fail `validate_keys`.
+/// Actions dux no longer has but an older `[keys]` may still bind; their entries
+/// are dropped on load so a stale key cannot fail validation.
 const RETIRED_KEY_ACTIONS: &[&str] = &[
-    // Removed together with the AI-generated commit-message feature.
     "generate_commit_message",
-    // The three per-mode sort actions are retired rather than folded into the
-    // `sort_agents` cycling action that replaced them: three names collapsing
-    // onto one would bind the same action three times, which is a conflict
-    // rather than a migration.
     "sort_agents_by_updated",
     "sort_agents_by_created",
     "sort_agents_by_name",
-    // An agent's pull requests are hidden one at a time now; there is no
-    // whole-agent detection switch to resume.
     "resume_pull_request_autodetection",
-    // Attaching and detaching moved into the one Pull requests modal, whose
-    // keys are bindable on their own.
     "attach_pull_request",
     "detach_pull_request",
 ];
 
-/// Remove `[keys]` entries for retired actions so an old config that still binds
-/// them does not fail `validate_keys` with "unknown action". Returns whether the
-/// document changed.
+/// Removes `[keys]` entries for retired actions so an old config that still binds
+/// them does not fail `validate_keys`. Returns whether the document changed.
 fn prune_retired_key_actions(doc: &mut DocumentMut) -> bool {
     let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_mut) else {
         return false;
@@ -212,28 +173,8 @@ fn prune_retired_key_actions(doc: &mut DocumentMut) -> bool {
     changed
 }
 
-// ---------------------------------------------------------------------------
-// Folded keybinding actions
-//
-// A retired action is gone from the app, so its binding is dropped. A folded
-// action was merged into an action that still does its job, so its binding
-// survives under the new name instead of being thrown away.
-//
-// `delete_terminal` folds into `close_terminal`, its new name: the command
-// closes a terminal rather than deleting anything.
-//
-// `exit_interactive` folds into `toggle_fullscreen`, which now minimizes as
-// well as maximizes. Configs written by an older dux carry it as an active row
-// (dux stores resolved defaults as real values) with the same default ctrl-g
-// `toggle_fullscreen` inherited, so leaving it in place aborts startup with a
-// conflict. The fold upgrades a custom exit key too: it now toggles fullscreen
-// in both directions.
-// ---------------------------------------------------------------------------
-
-/// `[keys]` action names that were merged into another action. The binding is
-/// moved to the new name on load (and the migrated document is persisted, like
-/// every other load migration) so the file converges and never has to be
-/// understood twice.
+/// `[keys]` names merged into another action: the binding moves to the new name
+/// on load and is persisted, so the file converges.
 const FOLDED_KEY_ACTIONS: &[FoldedKeyAction] = &[
     FoldedKeyAction {
         legacy: "exit_interactive",
@@ -285,14 +226,8 @@ fn key_string_list(item: &Item) -> Option<Vec<String>> {
         .collect()
 }
 
-/// Move `[keys]` entries for folded actions onto the action that absorbed them,
-/// unioning with any bindings already there. Returns whether the document
-/// changed.
-///
-/// A comment written directly above the legacy row is that row's TOML decor and
-/// leaves with it. That is deliberate: such a comment describes the row being
-/// folded away, and the generated template already documents the surviving
-/// action in its own words.
+/// Moves `[keys]` entries for folded actions onto the action that absorbed them,
+/// unioning with any bindings already there. Returns whether the document changed.
 fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
     let Some(keys) = doc.get_mut("keys").and_then(Item::as_table_mut) else {
         return false;
@@ -312,10 +247,8 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
 
         let legacy_keys = key_string_list(&legacy_item);
         let existing_keys = keys.get(current).and_then(key_string_list);
-        // An EMPTY legacy row says "I unbound the old action", which says
-        // nothing about the action that absorbed it. Renaming it would quietly
-        // strip the surviving action's own default key, so it is dropped and
-        // nothing else happens.
+        // An empty legacy row says "I unbound the old action", so renaming it
+        // would strip the surviving action's default key; drop it instead.
         if legacy_keys.as_ref().is_some_and(Vec::is_empty) {
             dux_core::logger::info(&format!(
                 "[keys] \"{legacy}\" {relation} \"{current}\"; dropped the empty legacy row \
@@ -324,9 +257,8 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
             continue;
         }
         match (legacy_keys, existing_keys) {
-            // Both sides are ordinary key lists: union them, destination first,
-            // so a user who already rebound the surviving action keeps their
-            // order and gains only what the legacy row added.
+            // Union destination first, so an existing binding keeps its order
+            // and gains only the legacy keys.
             (Some(legacy_keys), Some(existing_keys)) => {
                 let mut merged = existing_keys.clone();
                 for key in legacy_keys {
@@ -347,9 +279,8 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
                      leaving {current} = {merged:?}"
                 ));
             }
-            // Nothing under the new name yet: a plain rename, value verbatim, so
-            // an unparseable value still reaches `validate_keys` and is reported
-            // rather than silently vanishing here.
+            // Nothing under the new name: a plain rename, value verbatim, so an
+            // unreadable value still reaches `validate_keys` and is reported.
             (_, None) if !keys.contains_key(current) => {
                 keys.insert(current, legacy_item);
                 dux_core::logger::info(
@@ -359,10 +290,8 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
                         .map_or_default(FoldedKeyAction::rename_sentence),
                 );
             }
-            // The new name is present but is not a key list (or the legacy value
-            // is not one). Keep what the user wrote under the surviving name and
-            // drop the legacy row; merging two shapes we cannot read would only
-            // invent a binding nobody asked for.
+            // The new name is present but not a key list: keep the user's value
+            // there and drop the legacy row rather than invent a merge.
             _ => {
                 dux_core::logger::warn(&format!(
                     "[keys] \"{legacy}\" {relation} \"{current}\"; dropped the legacy row \
@@ -374,11 +303,8 @@ fn fold_legacy_key_actions(doc: &mut DocumentMut) -> bool {
     changed
 }
 
-// ---------------------------------------------------------------------------
-// Config schema: defines the layout, comments, and value accessors for the
-// TOML config file. Adding a new setting means adding a struct field, its
-// Default value, and one entry here: comments live in exactly one place.
-// ---------------------------------------------------------------------------
+// The layout of config.toml: one entry per setting, in the order the file
+// prints them, and each setting's documentation lives in this table.
 
 /// A value extracted from [`Config`] for rendering into TOML.
 enum FieldValue {
@@ -392,7 +318,6 @@ enum FieldValue {
     StrList(Vec<String>),
 }
 
-/// A comment source.
 enum CommentSource {
     Static(&'static str),
 }
@@ -401,7 +326,6 @@ enum CommentSource {
 enum ConfigEntry {
     /// A comment line (must include the leading `#`).
     Comment(&'static str),
-    /// A blank line for spacing.
     Blank,
     /// A TOML section header, e.g. `[defaults]`.
     Section(&'static str),
@@ -417,22 +341,14 @@ enum ConfigEntry {
     Projects,
     /// Renders the top-level `[env]` table.
     Env,
-    /// Renders the `[terminal]` section.
     Terminal,
-    /// Renders the `[startup_command_terminal]` section.
     StartupCommandTerminal,
-    /// Renders the `[keys]` section with all keybindings.
     Keys,
-    /// Renders the `[macros]` section with text macros.
     Macros,
 }
 
-/// KEEP IN SYNC WITH `crates/dux-web/web/src/lib/settingsDescriptors.ts`: the
-/// web Preferences dialog renders a subset of these `[ui]`/`[capabilities]`
-/// fields (plus `server.title`/`server.favicon`) with descriptions adapted from
-/// this table's `comment` text. A field's default, zero-value meaning or comment
-/// changing here needs the matching entry there checked, and vice versa; there
-/// is no codegen linking the two.
+/// Mirrors `crates/dux-web/web/src/lib/settingsDescriptors.ts`, which adapts
+/// these descriptions into the web Preferences dialog; no codegen links them.
 #[expect(
     clippy::too_many_lines,
     reason = "the config schema: one entry per setting, in the order the file prints them"
@@ -2044,16 +1960,13 @@ fn config_schema() -> Vec<ConfigEntry> {
             )),
             value_fn: |c| FieldValue::U32(c.server.auth.max_blocked_addresses),
         },
-        // The file ends in `[server.auth]`, never in a map of names
-        // (`[keys]`, `[macros]`): a line added at the end lands in the last
-        // table, and in a map of names a setting would silently become an
-        // entry, while here a misplaced one stops the start and names itself.
+        // The file ends in `[server.auth]`, not a map of names, so an appended
+        // setting lands in a table where a misplaced one is refused and named.
     ]
 }
 
-/// The canonical, fully commented config, written on first creation and by `dux
-/// config regenerate --yes`; later saves patch the file through `toml_edit`
-/// ([`dux_core::config_write`]) and keep the user's edits.
+/// The canonical, fully commented config written on first creation; later saves
+/// patch the file through `toml_edit` and keep the user's edits.
 fn render_config(config: &Config, bindings: &crate::keybindings::RuntimeBindings) -> String {
     let mut out = String::new();
     for entry in config_schema() {
@@ -2156,28 +2069,18 @@ pub(crate) fn render_config_with(
     render_config(config, bindings)
 }
 
-/// Render a config through the canonical commented renderer, deriving the
-/// keybinding labels from the config's own `[keys]` so the documented bindings
-/// match what the file actually binds.
-///
-/// This is the function handed to `dux_core::config_write::set_canonical_renderer`,
-/// which is how `dux serve`, a surface with no access to `RuntimeBindings`,
-/// still creates a fully-commented config on first run.
+/// Renders the canonical commented config, deriving keybinding labels from
+/// `config.keys`; the core installs it as the canonical renderer.
 pub(crate) fn render_config_documented(config: &Config) -> String {
     let bindings = crate::keybindings::RuntimeBindings::from_keys_config(&config.keys);
     render_config(config, &bindings)
 }
 
-/// Install [`render_config_documented`] as the process-wide canonical renderer.
-///
-/// Call this before any code path that can CREATE `config.toml`. Both entry
-/// points do: the TUI through `ensure_config`, and `dux server` through its
-/// bootstrap project-sync. Idempotent.
+/// Installs the documented renderer and the terminal UI's start checks with the
+/// core; call it before any path that can create `config.toml`. Idempotent.
 pub fn install_canonical_renderer() {
     dux_core::config_write::set_canonical_renderer(render_config_documented);
-    // The terminal UI's own start check joins the one list of start checks
-    // (`dux_core::config::check_start`), so every surface and `dux config
-    // get`/`set` judge `[keys]` the same way.
+    // The TUI's `[keys]` check joins the one list of start checks.
     dux_core::config::install_terminal_ui_check(keys_start_problems);
     dux_core::config::install_terminal_ui_migration(|doc| {
         prune_retired_key_actions(doc);
@@ -2199,9 +2102,8 @@ pub fn install_canonical_renderer() {
     });
 }
 
-/// Whether `name` is an action `[keys]` may bind: one the binding parser
-/// knows (`BINDING_DEFS`, the list `validate_keys` checks), or a retired or
-/// folded name its load still takes.
+/// Whether `name` is an action `[keys]` may bind: a known one, or a retired or
+/// folded name the load still takes.
 fn is_key_action(name: &str) -> bool {
     keybindings::BINDING_DEFS
         .iter()
@@ -2210,10 +2112,8 @@ fn is_key_action(name: &str) -> bool {
         || FOLDED_KEY_ACTIONS.iter().any(|fold| fold.legacy == name)
 }
 
-/// The `[keys]` the terminal UI runs with for a whole config file, by its
-/// own resolution: its key migrations, then each action's binding from the
-/// file or, where the file has none, the action's default, written as the
-/// config writes keys. `None` for a `[keys]` it cannot read.
+/// The `[keys]` the terminal UI runs with: its migrations applied, then each
+/// action's configured or default binding. `None` if the `[keys]` cannot be read.
 fn terminal_ui_keys(raw: &str) -> Option<toml::Table> {
     let mut doc = raw.parse::<DocumentMut>().ok()?;
     prune_retired_key_actions(&mut doc);
@@ -2243,20 +2143,16 @@ fn terminal_ui_keys(raw: &str) -> Option<toml::Table> {
     Some(table)
 }
 
-/// What the terminal UI's start refuses in a whole config file's `[keys]`:
-/// the key migrations its start applies first (retired actions pruned,
-/// legacy ones folded), then [`validate_keys`]. A `[keys]` that does not
-/// read at all is a wrong-typed setting, which the start checks list on
-/// their own.
+/// What the terminal UI's start refuses in a file's `[keys]`: its key migrations
+/// applied first, then validation; an unreadable `[keys]` is a wrong-typed setting.
 fn keys_start_problems(raw: &str) -> Vec<String> {
     let Ok(mut doc) = raw.parse::<DocumentMut>() else {
         return Vec::new();
     };
     prune_retired_key_actions(&mut doc);
     fold_legacy_key_actions(&mut doc);
-    // A name that is no action name at all may be a token pasted in the
-    // wrong place: it is placed by its line through the one formatter and
-    // never reaches `validate_keys`, whose message would repeat it.
+    // A name that is no action at all may be a pasted token, so it is placed by
+    // its line and kept from `validate_keys`, whose message would repeat it.
     let mut problems = Vec::new();
     if let Some(keys) = doc
         .get_mut("keys")
@@ -2274,9 +2170,8 @@ fn keys_start_problems(raw: &str) -> Vec<String> {
             problems.push(format!("[keys] {shown}: unknown action"));
             keys.remove(&name);
         }
-        // A binding that is not a key dux understands is placed by its line
-        // and named by its action, never repeated (see
-        // `not_a_key_sentence`), and taken out so nothing below repeats it.
+        // A binding that is not a key is placed by its line and named by its
+        // action, never repeated, then removed so nothing below repeats it.
         let invalid: Vec<String> = keys
             .iter()
             .filter(|(_, item)| {
@@ -2310,10 +2205,6 @@ fn keys_start_problems(raw: &str) -> Vec<String> {
     problems
 }
 
-// ---------------------------------------------------------------------------
-// dux config restore-docs
-// ---------------------------------------------------------------------------
-
 /// The result of re-applying the commented template to an existing config.
 #[derive(Debug)]
 pub(crate) struct RestoredConfig {
@@ -2323,9 +2214,8 @@ pub(crate) struct RestoredConfig {
     pub dropped: Vec<String>,
     /// Unknown keys carried over verbatim, as dotted paths.
     pub preserved: Vec<String>,
-    /// Unknown keys the merge could not place anywhere, as dotted paths. These
-    /// are absent from `text`; naming them is what keeps the loss from being
-    /// silent. Empty for every config the canonical renderer can produce.
+    /// Unknown keys the merge could not place, absent from `text`; named so the
+    /// loss is not silent.
     pub unplaceable: Vec<String>,
 }
 
@@ -2336,23 +2226,8 @@ impl RestoredConfig {
     }
 }
 
-/// Re-apply the fully-commented canonical template to an EXISTING config's raw
-/// text, keeping every value the file carries.
-///
-/// The read-only half of `dux config restore-docs`: it returns the text to
-/// write and what changed, and never touches the filesystem, so the CLI can
-/// preview it and the tests can exercise it without a temp directory.
-///
-/// # Safety contract
-///
-/// * An unparseable file is refused with an error naming the parse failure, and
-///   never falls through to a defaults-based regeneration.
-/// * Unknown keys are preserved verbatim unless they sit under
-///   [`dux_core::config_write::ORPHANED_CONFIG_SECTIONS`], which are reported as
-///   dropped.
-/// * The result is re-parsed and compared against the config parsed from the
-///   input. A mismatch aborts with an error rather than writing, so a renderer
-///   bug can never silently rewrite a user's settings.
+/// Re-applies the commented template to an existing config's raw text, keeping
+/// every value; an unparseable file or a changed round trip is refused.
 pub(crate) fn restore_documentation(raw: &str) -> Result<RestoredConfig> {
     let original: DocumentMut = raw.parse().map_err(|e: toml_edit::TomlError| {
         anyhow::anyhow!(
@@ -2368,9 +2243,8 @@ pub(crate) fn restore_documentation(raw: &str) -> Result<RestoredConfig> {
             dux_core::config::describe_toml_error(raw, &e)
         )
     })?;
-    // A password in a place dux does not read is refused, never cleaned up:
-    // a top-level `[auth]` is an orphaned section, and dropping it would
-    // lose the hash the user meant to set.
+    // A password in a section dux does not read is refused, not cleaned up:
+    // dropping the orphaned `[auth]` would lose the hash the user meant to set.
     if let Some(problem) = dux_core::config::misplaced_auth_problems(raw)
         .into_iter()
         .next()
@@ -2379,9 +2253,8 @@ pub(crate) fn restore_documentation(raw: &str) -> Result<RestoredConfig> {
     }
 
     let rendered_text = render_config_documented(&config);
-    // The rendered text carries every value, `[env]` secrets included, and a
-    // raw parser error quotes the offending line, so only the described form
-    // (position and kind of problem) may reach the message.
+    // The rendered text carries secrets, and a raw parser error quotes the line,
+    // so only the described position and kind may reach the message.
     let mut rendered: DocumentMut = rendered_text.parse().map_err(|e: toml_edit::TomlError| {
         anyhow::anyhow!(
             "the canonical config template did not render valid TOML (this is a dux bug): {}",
@@ -2392,16 +2265,8 @@ pub(crate) fn restore_documentation(raw: &str) -> Result<RestoredConfig> {
     let report = dux_core::config_write::merge_unmanaged_keys(&mut rendered, &original);
     let text = rendered.to_string();
 
-    // Self-check: the restore must be a fixed point of the renderer. Rendering
-    // the config just written has to reproduce the same text, which happens
-    // only if every value survived the round trip.
-    //
-    // Deliberately not a `reparsed == config` equality check: the canonical
-    // template materializes defaults a bare file leaves implicit, most visibly
-    // `[keys]`, which gains every default binding, so struct equality would
-    // flag those and refuse every real restore. The fixed-point check tolerates
-    // them and still catches an altered or lost value, which renders
-    // differently.
+    // The restore must be a fixed point of the renderer. Comparing parsed structs
+    // would flag defaults the template materializes, so compare rendered text.
     let reparsed: Config = toml::from_str(&text).map_err(|e| {
         anyhow::anyhow!(
             "the restored config did not parse back as a dux config; refusing to write it: {}",
@@ -2423,15 +2288,8 @@ pub(crate) fn restore_documentation(raw: &str) -> Result<RestoredConfig> {
     })
 }
 
-/// Persist the in-memory `Config` to disk using surgical edits via `toml_edit`.
-///
-/// An existing file is parsed as a TOML document and only the keys that differ
-/// from the on-disk version are updated, preserving user comments, formatting
-/// and unknown keys; a missing file gets a fresh canonical config.
-///
-/// Test-only now: the TUI bootstrap helpers that used it write three-way
-/// through `dux_core::config_write::save_config_three_way`, so only the
-/// tests that pin the first-creation render and the patch shape call it.
+/// Persists `Config` with surgical `toml_edit` edits that keep user comments and
+/// unknown keys; a missing file gets the canonical template.
 #[cfg(test)]
 #[deprecated(
     note = "route config writes through ConfigWriteQueue; sync-direct callers must #[expect(deprecated)] with a reason"
@@ -2450,15 +2308,11 @@ pub(crate) fn save_config(
         dux_core::config_write::patch_config_file(config_path, config)?;
         Ok(())
     } else {
-        // First creation: the fully-commented canonical template (TUI-only,
-        // needs bindings for two dynamic comment strings). Render from the
-        // config's own keys so the documented [keys] section matches what is
-        // written, exactly as before.
+        // First creation renders the canonical template from the config's own
+        // keys, so the documented `[keys]` matches what is written.
         let bindings = crate::keybindings::RuntimeBindings::from_keys_config(&config.keys);
         let body = render_config(config, &bindings);
-        // 0600 perms: this file may hold secrets such as [env] tokens, so it must
-        // not be group/world readable (shared with the config writer's patch path
-        // so first-creation and later saves agree).
+        // 0600: the file may hold `[env]` secrets, and later saves set the same mode.
         dux_core::config_write::write_config_secure(config_path, &body)?;
         Ok(())
     }
@@ -2486,10 +2340,8 @@ fn render_keys_config(
     let mut last_section: Option<&str> = None;
     for def in keybindings::BINDING_DEFS {
         let config_name = def.action.config_name();
-        // Palette-only actions (no key scopes) are configured through the
-        // palette and stay out of the template. A key-scoped action that ships
-        // unbound is a commented-out row rather than an omission: the config
-        // file is the documentation. A user who bound it gets a real row.
+        // Palette-only actions stay out of the template; a key-scoped action that
+        // ships unbound is a commented-out row, and a user who binds it gets a real one.
         let user_bound =
             keybindings::configured_keys(keys, def.action).is_some_and(|combos| !combos.is_empty());
         if def.default_keys.is_empty() && !user_bound {
@@ -2508,7 +2360,6 @@ fn render_keys_config(
             continue;
         }
 
-        // Section header based on help section.
         let section = def.action.help_section().unwrap_or("Other");
         if last_section != Some(section) {
             if last_section.is_some() {
@@ -2532,7 +2383,6 @@ fn render_keys_config(
         };
         let _ = writeln!(out, "# {desc}");
 
-        // Value from config (or defaults if missing).
         let key_strs = keybindings::configured_keys(keys, def.action)
             .cloned()
             .unwrap_or_else(|| {
@@ -2761,9 +2611,8 @@ fn render_startup_command_terminal_config(
 }
 
 fn render_provider_config(out: &mut String, name: &str, config: &ProviderCommandConfig) {
-    // A provider name is free text: the key form quotes it wherever a bare
-    // key would not parse, and it keeps a newline in the name out of the
-    // comment line too.
+    // A provider name is free text: `Key::new` quotes it where a bare key would
+    // not parse and keeps a newline out of the comment line.
     let key = toml_edit::Key::new(name);
     let _ = writeln!(out, "[providers.{key}]");
     let _ = writeln!(out, "# CLI command for {key} sessions.");
@@ -2867,10 +2716,8 @@ pub(crate) fn binding_is_understood(binding: &str) -> bool {
     crokey::parse(&keybindings::normalize_key_string(binding)).is_ok()
 }
 
-/// The sentence for a binding of `action` that is not a key dux understands.
-/// It never repeats the binding: a value pasted in the wrong place (a token)
-/// may be what is there. `at` places it, by its line where the file's text
-/// is at hand.
+/// The sentence for a binding `action` does not understand, placed by its line
+/// when `at` is known; it never repeats the binding, which may be a pasted token.
 fn not_a_key_sentence(action: &str, at: Option<usize>) -> String {
     match at {
         Some(line) => {
@@ -2882,16 +2729,8 @@ fn not_a_key_sentence(action: &str, at: Option<usize>) -> String {
     }
 }
 
-/// Validate all key bindings in the config. Returns a descriptive error on failure.
-///
-/// Checks:
-/// 1. Every action name is known (present in `BINDING_DEFS`).
-/// 2. Every key string parses successfully after normalization
-///    (bare uppercase letters like `"P"` are rewritten to `"shift-p"`); a
-///    binding that does not is named by its action, never repeated.
-/// 3. No two actions bind the same normalized key in one lookup (a global
-///    binding shadowing a pane's is a warning instead, see
-///    [`key_binding_warnings`]).
+/// Validates the `[keys]` section, returning the problems joined; a global
+/// binding that shadows a pane's is only a warning.
 pub(crate) fn validate_keys(keys: &KeysConfig) -> Result<(), String> {
     let problems = key_binding_problems(keys, &|_| None);
     if problems.is_empty() {
@@ -2901,18 +2740,8 @@ pub(crate) fn validate_keys(keys: &KeysConfig) -> Result<(), String> {
     }
 }
 
-/// Every binding in `keys` that loads but never runs on its key: a pane
-/// action whose key a global action also holds, which the main key handler
-/// answers first, and an interactive-mode key the terminal sends no bytes of
-/// its own for. Each is named by its actions and never by the user's key.
-/// Also every newer default that starts unbound because the file already
-/// binds its key elsewhere, which names that default key, dux's own. These
-/// warn rather than refuse, because a file holding one is a config an older
-/// dux loads, and refusing it would break a working config on upgrade.
-///
-/// The interactive warning is worded by `extended_keys`: the config is read
-/// before dux knows what the host terminal sends, so with extended keys
-/// possible the chord may yet arrive, and with them off it never will.
+/// Every binding that loads but never runs, named by its actions: shadowed pane
+/// actions, unsendable chords, and defaults left unbound by a taken key; all warn.
 pub(crate) fn key_binding_warnings(
     keys: &KeysConfig,
     extended_keys: dux_core::config::ExtendedKeysMode,
@@ -2958,12 +2787,8 @@ pub(crate) fn key_binding_warnings(
         .collect()
 }
 
-/// Every problem with the bindings in `keys`, none of them repeating a
-/// binding (a value pasted in the wrong place, a token, may be what is
-/// there): an action dux does not have, a binding that is not a key, and two
-/// actions binding the same key in a shared scope, each named by its action.
-/// `line_of` places an action's binding by its line where the file's text is
-/// at hand; an action the file leaves out binds its default key.
+/// Every problem with the bindings, each named by its action and never repeating
+/// a binding, which may be a pasted token; `line_of` places one by its line.
 fn key_binding_problems(keys: &KeysConfig, line_of: &dyn Fn(&str) -> Option<usize>) -> Vec<String> {
     let mut problems = Vec::new();
     for (name, key_strs) in &keys.bindings {
@@ -3029,11 +2854,10 @@ mod tests {
     // -----------------------------------------------------------------------
     // dux config restore-docs
     //
-    // The fixture is a COPY of a real user's config.toml (209 lines, 64
-    // settings, zero comments) taken from a cold review. It is the exact shape
-    // this feature exists for: a file born through the plain writer, which the
-    // comment-preserving patch path then carried forward forever without ever
-    // adding the documentation back.
+    // The fixture is a copy of a real user's config.toml (209 lines, 64
+    // settings, zero comments), the exact shape this feature exists for: a file
+    // born through the plain writer, which the comment-preserving patch path
+    // then carried forward forever without ever adding the documentation back.
     // -----------------------------------------------------------------------
 
     fn bare_user_config() -> String {
@@ -3179,8 +3003,8 @@ mod tests {
             "a real, non-default timeout must be carried through unchanged"
         );
 
-        // And spelled out for the categories the brief calls out as real user
-        // data, so a failure says WHICH kind of data was lost.
+        // And spelled out for the categories of real user data, so a failure says
+        // WHICH kind of data was lost.
         assert_eq!(after.projects.len(), 6);
         assert_eq!(
             after.projects[0].id, "f4f758b6-daf9-4116-bc55-025fddbe1822",
@@ -5132,15 +4956,8 @@ args = [\"-l\"]
         );
     }
 
-    /// The terminal UI never goes through `load_config`, so the correction that
-    /// keeps the engine tick from re-warning has to happen here too. Without it
-    /// the surface with the fastest tick is the one that floods.
-    /// The three ways `[server.auth]` can be unreadable each stop the start,
-    /// name the file and the section, and leave the file exactly as it was
-    /// (no migration rewrites it first).
     /// The load-time migration rewrites the file under the config write lock,
-    /// re-reading it there: it waits for another writer instead of writing
-    /// over it.
+    /// re-reading it there: it waits for another writer instead of writing over it.
     #[test]
     fn the_load_time_migration_waits_for_the_config_write_lock() {
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -5575,8 +5392,8 @@ mod legacy_exit_interactive_tests {
         (dir, paths, config)
     }
 
-    /// THE HEADLINE. Every config generated before the fullscreen-toggle merge
-    /// carries `exit_interactive = ["ctrl-g"]`, which now collides with
+    /// Every config generated before the fullscreen-toggle merge carries
+    /// `exit_interactive = ["ctrl-g"]`, which now collides with
     /// `toggle_fullscreen`'s own ctrl-g default and aborts startup.
     #[test]
     fn an_old_generated_config_binding_ctrl_g_to_exit_interactive_still_starts() {
@@ -5778,7 +5595,7 @@ mod web_dragdrop_paste_render_tests {
                 "the comment must list the {form} form"
             );
         }
-        // The WORKED EXAMPLE, which is the part that does most of the explaining.
+        // The worked example, which is the part that does most of the explaining.
         // Pinned verbatim, because a worked example that is subtly wrong is worse
         // than none: these four strings are what the web's `pastePayload` actually
         // produces for that sample path, and the same four appear on the docs
@@ -5863,7 +5680,7 @@ mod port_zero_and_deprecated_key_start_tests {
             "[server]\nport = 0\nserve_while_tui = true\n",
         )
         .unwrap();
-        // Before the branch the terminal UI started, and only its background
+        // The terminal UI used to start with this file; only its background
         // server reported that it could not bind.
         let result = ensure_config(&paths)
             .map(|_| ())
@@ -5908,8 +5725,8 @@ mod entries_named_password_hash_start_tests {
     use super::*;
 
     /// An environment variable or a provider that happens to be named
-    /// `password_hash` is not a password hash; the terminal UI started with
-    /// such a file before the branch.
+    /// `password_hash` is not a password hash; the terminal UI used to start
+    /// with such a file.
     #[test]
     fn the_terminal_ui_starts_with_an_env_variable_or_provider_named_password_hash() {
         for body in [

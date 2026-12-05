@@ -1,11 +1,5 @@
-//! Who a destructive change would cut off, in the words both surfaces print.
-//!
-//! A delete, stop, tab or terminal close, project removal or quit that somebody
-//! else is in the way of lists them in its dialog, one line each, under an
-//! opening line for those typing in it and one for those that lost their
-//! connection while using it, before offering to go ahead anyway. The terminal UI renders
-//! these, and the browser's `lib/attached.ts` builds the same segments;
-//! `tests/fixtures/prose_cross_language.json` pins the two together.
+//! Who a destructive change would cut off, in the words both surfaces print: a delete,
+//! stop, close or quit lists them in its dialog before offering to go ahead.
 
 use crate::attachments::{Surface, TargetKind};
 use crate::prose::Prose;

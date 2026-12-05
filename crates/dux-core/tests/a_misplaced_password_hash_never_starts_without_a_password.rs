@@ -1,7 +1,7 @@
 //! A password hash written where dux does not read it must stop the start
-//! (fail closed), never let dux serve with no password. The branch already
-//! refuses `[server.Auth]`, `[auht]` and a bare `password_hash` under
-//! `[server]`, but not these equally plausible misspellings of the header.
+//! (fail closed), never let dux serve with no password. `[server.Auth]`,
+//! `[auht]` and a bare `password_hash` under `[server]` are refused; these
+//! equally plausible misspellings of the header must be too.
 
 const HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";

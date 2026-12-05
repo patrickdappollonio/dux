@@ -1,7 +1,6 @@
 ---
-// Build-time download counters, sized to sit under the install widget. A counter
-// whose lookup failed is dropped and an all-failed strip renders nothing. The
-// hero states the same totals as one line; this is the breakdown.
+// Build-time download counters under the install widget; a failed lookup is dropped
+// and an all-failed strip renders nothing.
 import { getReleaseDownloads, getNpmTotal, formatCount } from "../lib/stats";
 
 const repo = "patrickdappollonio/dux";
@@ -33,8 +32,8 @@ if (npm !== null) {
     note: "all time",
   });
 }
-// Combined total, shown only when both sources are present. The "=" beside it
-// acts as the separator. formatCount keeps it friendly (e.g. 1.2k).
+// Combined total, shown only when both sources are present; the "=" beside it is
+// the separator. formatCount keeps it friendly (e.g. 1.2k).
 if (downloads !== null && npm !== null) {
   stats.push({
     value: formatCount(downloads + npm),
@@ -45,11 +44,10 @@ if (downloads !== null && npm !== null) {
 }
 ---
 
-{/* Rendered unconditionally, unlike the counters below it, which disappear when
-    the stats fetch fails: how to START dux must not depend on whether GitHub
-    answered. No keybinding is printed: every binding in dux is user-configurable,
-    so the in-app help overlay is the authority and the palette command name is
-    the stable thing to name. */}
+{/* Rendered unconditionally, unlike the counters below, which disappear when the
+    stats fetch fails: how to START dux must not depend on whether GitHub answered.
+    The palette command names are named rather than keys, because every binding is
+    user-configurable and the in-app help overlay is the authority. */}
 <p
   class="mt-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel)]/40 px-4 py-3 text-center text-sm leading-relaxed text-[color:var(--color-muted)] backdrop-blur"
 >

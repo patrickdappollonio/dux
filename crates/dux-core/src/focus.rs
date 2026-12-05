@@ -1,35 +1,25 @@
 //! Terminal-window focus tracking for attention "viewed" gating.
 //!
-//! The TUI stamps the focused agent tab as "viewed" once per tick, which clears
-//! its needs-attention flag and suppresses new ones for a short engaged window.
-//! That is correct only while the user is actually looking at the terminal. When
-//! the terminal window sits in another workspace we must stop stamping so a new
-//! attention request can rise, and on return we hold a short grace so the user
-//! has time to see which agent(s) wanted them before the indicator clears.
+//! The TUI stamps the focused agent tab as viewed once per tick, which clears its
+//! needs-attention flag and suppresses new ones for a short engaged window. That
+//! is correct only while the user is looking at the terminal, so focus loss stops
+//! the stamp, and a refocus holds a short grace before the indicator clears.
 //!
-//! This module is a pure state machine over the host's DEC mode 1004 focus
-//! reports (`ESC [ I` / `ESC [ O`). It is deliberately free of I/O so the exact
-//! grace semantics can be unit tested with explicit `Instant`/`Duration`
-//! arithmetic; it runs on wall-clock time, not tick counts.
+//! A pure state machine over the host's DEC mode 1004 focus reports (`ESC [ I` /
+//! `ESC [ O`), free of I/O so the grace semantics can be tested with explicit
+//! `Instant`/`Duration` arithmetic. It runs on wall-clock time, not tick counts.
 //!
-//! Core-owned: the TUI drives this from crossterm focus events, and the pure
-//! [`within_attention_grace`] predicate is the cross-language twin of the web's
-//! `withinAttentionGrace` (`crates/dux-web/web/src/lib/viewedPing.ts`), pinned by
-//! shared test vectors so the two surfaces' grace math cannot drift.
+//! Core-owned: the TUI drives it from crossterm focus events, and
+//! [`within_attention_grace`] is the cross-language twin of the web's
+//! `withinAttentionGrace`, pinned by shared test vectors.
 
 use std::time::{Duration, Instant};
 
-/// Whether `elapsed` since a genuine refocus/hidden->visible transition is still
-/// within the attention grace window. `None` elapsed means no transition has been
-/// observed (fail open, no grace); a `grace` of zero disables the delay. The
-/// boundary is exclusive (`elapsed < grace`): at or past the boundary the grace
-/// has expired.
+/// Whether `elapsed` since a genuine refocus is still within the attention grace
+/// window. `None` is no transition (fail open, no grace), and a zero grace
+/// disables the delay; the boundary is exclusive (`elapsed < grace`).
 ///
-/// This is the core-owned DECISION shared, by rule, with the web's
-/// `withinAttentionGrace` in `crates/dux-web/web/src/lib/viewedPing.ts` (a
-/// cross-language twin pinned by shared test vectors). The web works in raw
-/// milliseconds; the semantics (undefined-since -> false, grace<=0 -> false,
-/// elapsed<grace -> true) are identical.
+/// The web's `withinAttentionGrace` uses the same semantics, in milliseconds.
 pub(crate) fn within_attention_grace(elapsed: Option<Duration>, grace: Duration) -> bool {
     match elapsed {
         Some(elapsed) => grace > Duration::ZERO && elapsed < grace,
@@ -39,12 +29,10 @@ pub(crate) fn within_attention_grace(elapsed: Option<Duration>, grace: Duration)
 
 /// Terminal-window focus as reported by the host via DEC mode 1004.
 ///
-/// Fail-open: until the first focus event of this run is observed we assume
-/// focused, so terminals (or tmux setups without `focus-events on`) that never
-/// report focus behave exactly as before this feature existed.
+/// Fail-open: until the first focus event is seen, dux assumes focused.
 #[derive(Debug, Clone)]
 pub struct TerminalFocus {
-    /// Assumed `true` until proven otherwise by a `FocusLost` event.
+    /// Assumed focused until a `FocusLost` event.
     focused: bool,
     /// Fail-open guard: stays `false` until the first focus event is observed.
     ever_saw_focus_event: bool,
@@ -68,21 +56,10 @@ impl TerminalFocus {
         }
     }
 
-    /// Record a `FocusGained` report.
-    ///
-    /// A genuine unfocused->focused transition starts the grace window from
-    /// `now`. The first-ever event being a `FocusGained` (some terminals report
-    /// the current state the moment mode 1004 is enabled) simply confirms the
-    /// fail-open assumption with no grace, so startup does not blip. A duplicate
-    /// `FocusGained` while already focused is a no-op and never restarts a
-    /// running grace.
+    /// Record a `FocusGained` report. A genuine unfocused->focused transition
+    /// starts the grace window from `now`; a duplicate while already focused is a
+    /// no-op, and a first-ever gain just confirms the fail-open assumption.
     pub fn on_focus_gained(&mut self, now: Instant) {
-        // `!self.focused` alone already implies `ever_saw_focus_event`: the
-        // only setter of `focused = false` is `on_focus_lost`, which always
-        // sets `ever_saw_focus_event = true` in the same call. The explicit
-        // `ever_saw_focus_event &&` guard is kept only to document that
-        // invariant; the assertion below catches a future setter of
-        // `focused = false` that forgets to also set `ever_saw_focus_event`.
         debug_assert!(self.focused || self.ever_saw_focus_event);
         if self.ever_saw_focus_event && !self.focused {
             self.regained_at = Some(now);
@@ -99,15 +76,10 @@ impl TerminalFocus {
         self.regained_at = None;
     }
 
-    /// Whether the per-tick viewed stamp should fire right now.
-    ///
-    /// - Before any focus event is seen: `true` (fail open).
-    /// - While unfocused: `false`.
-    /// - Within `grace` of a genuine refocus: `false`; at or after the boundary
-    ///   (`elapsed >= grace`): `true`. A `grace` of zero disables the delay, so
-    ///   a refocus resumes stamping immediately.
-    ///
-    /// Pure `&self`: an expired `regained_at` is ignored, never mutated.
+    /// Whether the per-tick viewed stamp should fire now: true before any focus
+    /// event (fail open) and at or past the grace boundary, false while unfocused
+    /// or inside the grace. A zero grace resumes stamping immediately; this is
+    /// pure `&self`.
     pub fn should_stamp_viewed(&self, now: Instant, grace: Duration) -> bool {
         if !self.ever_saw_focus_event {
             return true;

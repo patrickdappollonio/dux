@@ -1,11 +1,5 @@
 //! The bytes dux has read from its own terminal and not yet given to a reader.
-//!
-//! Every reader of the terminal (the windowed interface, the maximized pane,
-//! the input debugger, the start-web-server status screen) takes its input from
-//! here and gives back what it did not consume, so a key that hands input from
-//! one reader to another leaves what followed it for the next reader, whole and
-//! in order. The windowed interface and the status screen read these bytes as
-//! the events crossterm's own reader would make of them.
+//! Each reader takes its input here and gives back what it did not consume, in order.
 
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
@@ -190,9 +184,8 @@ fn select_readable<const N: usize>(
     }
 }
 
-/// What one surface of the terminal UI left unread when it handed the terminal
-/// to the next: the windowed interface to the status screen on the flip, and
-/// the status screen back to a new interface on the resume.
+/// What the surface before left unread when it handed the terminal on, so the
+/// next surface starts where it stopped.
 static BETWEEN_SURFACES: Mutex<TerminalInput> = Mutex::new(TerminalInput::new());
 
 /// Leave `bytes` for the next surface to read, after anything an earlier

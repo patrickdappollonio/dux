@@ -1,16 +1,10 @@
 //! The git children a changed-files listing runs, each held to a deadline.
 //!
-//! A listing runs in its worktree's lane (see [`crate::changes_lane`]), so a
-//! `git status` that never finishes (a wedged fsmonitor hook, a stalled
-//! network mount) would keep every change behind it waiting. Each child gets
-//! [`DEADLINE`]; past it the child's process group is sent `SIGTERM`, which
-//! git answers by removing its lock files, then `SIGKILL` after [`GRACE`] if it
-//! is still there, and the call returns only once the child has exited, so the
-//! turn the caller holds is never given back while git still runs.
-//!
-//! A stop is remembered for the listing that ran it ([`stopped_within`]), so a
-//! child whose failure the listing would otherwise absorb (a numstat costs the
-//! rows their line counts and nothing else) still fails the whole read.
+//! A listing runs in its worktree's lane, so a `git status` that never finishes
+//! would keep every change behind it waiting. Each child gets [`DEADLINE`],
+//! then `SIGTERM` and `SIGKILL` after [`GRACE`], and the call returns only once
+//! the child has exited, so the turn the caller holds is never given back while
+//! git still runs. A stop is remembered for the listing that ran it.
 
 use std::cell::RefCell;
 use std::io::{self, Read};
@@ -99,9 +93,8 @@ pub(crate) fn stopped_within<T>(read: impl FnOnce() -> T) -> (T, Option<String>)
     (value, stopped)
 }
 
-/// Run `read` for `purpose`, so a child stopped inside it says what that
-/// stop meant. The outermost read decides: a folder expansion that lists the
-/// whole worktree on a cold cache is still a folder expansion.
+/// Run `read` for `purpose`, so a child stopped inside it says what that stop
+/// meant; the outermost read decides.
 pub(crate) fn with_purpose<T>(purpose: Purpose, read: impl FnOnce() -> T) -> T {
     let outer = PURPOSE.with(|current| current.replace(current.get().or(Some(purpose))));
     let _restore = Restore(Some(move || PURPOSE.with(|current| current.set(outer))));
@@ -258,11 +251,9 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>, limit: Option<u64>) -> mpsc:
     rx
 }
 
-/// `SIGTERM` to the child's group, then, once the child has exited or after
-/// `grace`, `SIGKILL` to whatever is left of the group (git if it still runs, a
-/// hook that outlived it), and reap the child. The child is reaped last, so its
-/// id, which is the group's, cannot have been handed to another process while
-/// the group is signalled.
+/// `SIGTERM` to the child's group, then `SIGKILL` to whatever is left after
+/// `grace`, and reap the child last, so its id, which is the group's, cannot be
+/// handed to another process while the group is signalled.
 fn stop(child: &mut Child, grace: Duration) {
     let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) else {
         let _ = child.kill();

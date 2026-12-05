@@ -1,29 +1,16 @@
-//! The two first-load screens (first-run welcome, post-upgrade what's-new) on the
+//! The first-load screens (first-run welcome, post-upgrade what's-new) on the
 //! server side: the startup gate, the pending screen held in memory, dismissal,
-//! and the on-demand release-notes read.
-//!
-//! The gate here is the FIRST-LOAD gate, a per-launch decision about which welcome
-//! screen to show. It has nothing to do with access control.
+//! and the on-demand release-notes read. This is the per-launch gate, not access
+//! control.
 //!
 //! `dux_core::first_load::plan` runs once, in a task spawned at
-//! [`crate::server::build_app`] time, and the result is parked in
-//! [`FirstLoadState`]. Deliberately not per request:
+//! [`crate::server::build_app`] time, so every browser sees one decision, and the
+//! blocking what's-new fetch stays off the request path. The version is stamped as
+//! seen on dismissal, not when the plan is computed, so a browser connecting later
+//! still finds its screen.
 //!
-//! - The gate is a decision about this LAUNCH, so two browsers connecting to one
-//!   server must see the same answer.
-//! - The what's-new path needs release notes, and that fetch blocks, so it must
-//!   never sit on a request path.
-//! - The version is stamped as seen on DISMISSAL, never when the plan is computed.
-//!   The server is long-lived, so stamping at startup would leave a browser
-//!   connecting a minute later with nothing to show.
-//!
-//! A `Nothing` plan carrying `mark_seen` is the one case that stamps immediately:
-//! there is no screen to dismiss, so there is nothing to wait for.
-//!
-//! Resolving the plan emits a `config.changed` so an already-connected client
-//! refetches its bootstrap and finds the screen; later clients read it out of their
-//! first bootstrap. Dismissal emits the same event, or a second browser's dialog
-//! would stay up after the screen was settled everywhere else.
+//! Resolving the plan or dismissing it emits `config.changed`, which is what
+//! refetches an already-connected client's bootstrap.
 
 use std::sync::{Arc, Mutex};
 
@@ -45,20 +32,16 @@ use crate::event_bus::EventBus;
 use crate::rest_common::scope_from_headers;
 use crate::server::AppState;
 
-/// The correlation key for the on-demand release-notes fetch. One key per
-/// operation kind, so a `Busy` and its eventual success/error replace the same
-/// toast instead of stacking.
+/// The status key for the on-demand release-notes fetch; its `Busy` and final share
+/// the key, so the toast is replaced rather than stacked.
 const RELEASE_NOTES_STATUS_KEY: &str = "release-notes-fetch";
 
-/// The pending first-load screen for this launch, plus the release-notes API base
-/// the on-demand read talks to. Held in [`crate::server::AppState`] as an `Arc` so
-/// every request sees one decision. The screen is `None` until the resolver task
-/// finishes, and again once a client dismisses it.
+/// The pending first-load screen for this launch and the release-notes API base the
+/// on-demand read uses; `None` until the resolver finishes and after a dismissal.
 pub(crate) struct FirstLoadState {
     pending: Mutex<Option<PendingFirstLoadView>>,
-    /// Where release-notes fetches point. Production passes
-    /// `dux_core::urls::GITHUB_API_BASE`; tests point it at a local server so no
-    /// test ever contacts the real GitHub API.
+    /// Where release-notes fetches point: [`dux_core::urls::GITHUB_API_BASE`] in
+    /// production, a local server in tests.
     api_base: String,
 }
 
@@ -71,7 +54,7 @@ impl FirstLoadState {
     }
 
     /// The screen to show, for injection into the bootstrap document. A cheap
-    /// clone under a short lock; the guard never crosses an `.await`.
+    /// clone under a short lock that does not cross an `.await`.
     pub(crate) fn pending(&self) -> Option<PendingFirstLoadView> {
         self.pending
             .lock()
@@ -94,19 +77,15 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/release-notes", get(get_release_notes))
 }
 
-/// Run the first-load gate for this launch, off the request path.
-///
-/// Spawned once from `build_app`. Requires a tokio runtime context, which every
-/// `build_app` caller provides (the CLI serve paths build inside `block_on`; the
-/// flip enters the runtime).
+/// Run the first-load gate for this launch, off the request path; spawned once from
+/// `build_app`. Requires a tokio runtime context, which every `build_app` caller provides.
 pub(crate) fn spawn_first_load_resolver(
     engine: EngineHandle,
     bus: Arc<EventBus>,
     state: Arc<FirstLoadState>,
 ) {
     tokio::spawn(async move {
-        // No engine means no stored version and no config: show nothing and,
-        // critically, stamp nothing.
+        // No engine means no stored version and no config: show nothing and stamp nothing.
         let Some(inputs) = engine.first_load_inputs().await else {
             return;
         };
@@ -160,10 +139,9 @@ pub(crate) fn spawn_first_load_resolver(
                     }
                     (_, result) => {
                         if let Err(err) = &result {
-                            // A log line rather than a toast: nobody asked for this,
-                            // it happened at startup. The severity branches on the
-                            // same `is_definitive()` the response code uses, so only
-                            // a transient failure reaches the warn stream.
+                            // A log line, not a toast: nobody asked for this. Severity
+                            // follows `is_definitive()`, so only a transient failure
+                            // reaches the warn stream.
                             let message =
                                 format!("[server] no what's-new screen this launch: {err}");
                             if resolver_failure_is_actionable(err) {
@@ -183,10 +161,8 @@ pub(crate) fn spawn_first_load_resolver(
 }
 
 /// Whether a startup-resolver fetch failure is worth an operator's attention as a
-/// `warn` rather than an `info`. A definitive failure means GitHub has no release
-/// for this tag, the normal shape of a locally built tagged binary, and nothing an
-/// operator does changes it; only a transient failure is actionable. Same
-/// `is_definitive()` split the on-demand handler uses to choose 404 or 502.
+/// `warn`: a definitive failure (GitHub has no release for this tag) is routine, and
+/// only a transient one is actionable.
 fn resolver_failure_is_actionable(err: &release_notes::FetchError) -> bool {
     !err.is_definitive()
 }
@@ -203,20 +179,16 @@ async fn mark_seen_logging_failure(engine: &EngineHandle, version: &str) {
 }
 
 /// `POST /api/v1/first-load/dismiss`. Records the running version as seen and drops
-/// the pending screen. The write is what makes dismissal SHARED: `last_seen_version`
-/// is one SQLite row the TUI reads too.
-///
-/// `500` with a message when the store write fails, and the screen then stays
-/// pending, so the next bootstrap still carries it and disk and memory cannot
-/// disagree.
+/// the pending screen. The write makes dismissal shared: `last_seen_version` is one
+/// SQLite row the TUI reads too. On failure the screen stays pending and the answer
+/// is `500`, so disk and memory cannot disagree.
 async fn dismiss_first_load(State(state): State<AppState>) -> Response {
     let version = dux_core::display_version().to_string();
     match state.engine.mark_version_seen(version).await {
         Ok(()) => {
             state.first_load.set_pending(None);
-            // `config.changed` is the only event that drives a bootstrap refetch,
-            // so without this a second tab keeps its dialog open after the first
-            // one dismissed.
+            // `config.changed` is the only event that refetches a bootstrap; without
+            // it a second tab keeps its dialog open.
             state.event_bus.emit(crate::server::config_changed_event());
             StatusCode::OK.into_response()
         }
@@ -224,13 +196,9 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
     }
 }
 
-/// `GET /api/v1/release-notes`. Independent of the gate: it works even under
-/// `ui.disable_release_notes`, which suppresses only the automatic screen, and it
-/// stamps no version, because looking at the notes is not a dismissal.
-///
-/// May fetch, cache first, so it runs on a blocking task and reports a `Busy` and
-/// then its final on the same key, so the toast is replaced rather than stranded.
-/// `404` when GitHub has no release for this tag, `502` for anything retryable.
+/// `GET /api/v1/release-notes`. Independent of the gate: it works under
+/// `ui.disable_release_notes` and stamps no version, since viewing is not dismissal.
+/// Answers `404` when GitHub has no release for this tag, `502` for anything retryable.
 async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let scope = scope_from_headers(&headers, &state.connections);
     let Some(inputs) = state.engine.first_load_inputs().await else {
@@ -258,10 +226,9 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
         );
     };
 
-    // The fetch below runs on a blocking thread and every tab can trigger it, so a
-    // burst must not exhaust the pool. A request beyond the limit waits rather than
-    // being rejected, and usually answers from cache once it gets in. `None` means
-    // the config value is 0, unlimited.
+    // Every tab can trigger the blocking fetch, so the semaphore caps a burst. A
+    // request past the limit waits rather than being rejected. `None` means the
+    // config value is 0, unlimited.
     let _permit = match &state.release_notes_semaphore {
         Some(sem) => {
             if let Ok(permit) = Arc::clone(sem).acquire_owned().await {
@@ -286,11 +253,8 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
 
     match fetched {
         Ok(Ok(notes)) => {
-            // The final for the success path is a CLEAR, not an info: the
-            // rendered notes ARE the success signal, and a toast narrating
-            // what is already on screen is noise. The keyed contract is
-            // still honored (the Busy never strands); only the error paths
-            // below post a message-carrying final.
+            // Clear, not an info: the rendered notes are the success signal, and a
+            // toast narrating what is already on screen is noise.
             state.engine.clear_status(RELEASE_NOTES_STATUS_KEY);
             Json(notes).into_response()
         }

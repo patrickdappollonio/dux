@@ -1,24 +1,14 @@
-//! The recency ordering of the project lists, core-owned and mirrored by hand in
-//! the web's `crates/dux-web/web/src/lib/projectOrder.ts`. The rule lives here
-//! and the mirror is kept in step by hand: both test files carry the same cases,
-//! and nothing links the two suites, so a change to the rule is made in both
-//! places.
+//! The recency ordering of the project lists.
 //!
-//! Both screens that list every project (the web's New-agent picker and the
-//! TUI's project chooser) ask the same question: what did the user touch most
-//! recently? A project's instant is the later of when it was added and when its
-//! newest agent was created; a standalone agent belongs to no project and counts
-//! for none.
+//! The web's `crates/dux-web/web/src/lib/projectOrder.ts` mirrors this rule by
+//! hand; no test links the two implementations.
 
 use chrono::{DateTime, Utc};
 
 use crate::model::{AgentSession, Project};
 
 /// Order the projects newest-touched first, returning indices into `projects`.
-///
-/// A project with no instant at all (no stored `created_at` and no agents) has
-/// nothing to rank on, so it goes last in incoming order. The sort is stable, so
-/// ties keep the stored order.
+/// Projects with no instant go last; ties keep the incoming order.
 pub fn order_projects_by_recency(projects: &[Project], sessions: &[AgentSession]) -> Vec<usize> {
     let instants: Vec<Option<DateTime<Utc>>> = projects
         .iter()
@@ -31,8 +21,6 @@ pub fn order_projects_by_recency(projects: &[Project], sessions: &[AgentSession]
     order
 }
 
-/// The later of when the project was added and when its newest agent was
-/// created, or `None` when neither exists.
 fn last_touched(project: &Project, sessions: &[AgentSession]) -> Option<DateTime<Utc>> {
     let newest_agent = sessions
         .iter()
@@ -69,7 +57,7 @@ mod tests {
         s
     }
 
-    // ── SHARED VECTORS with projectOrder.test.ts ──────────────────────────────
+    // The same cases are tested in the web's projectOrder.test.ts.
 
     #[test]
     fn the_newest_agent_carries_its_project_to_the_top() {

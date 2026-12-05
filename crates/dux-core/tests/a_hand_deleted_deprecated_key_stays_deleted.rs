@@ -1,5 +1,5 @@
-//! A deprecated key the user deletes by hand while dux runs comes back, as
-//! its carried-over replacement, on the next unrelated save.
+//! A deprecated key the user deletes by hand while dux runs stays deleted: the
+//! next unrelated save does not write it back as its carried-over replacement.
 use dux_core::config_queue::ConfigWriteQueue;
 
 fn read(p: &std::path::Path) -> String {
@@ -22,7 +22,6 @@ fn a_hand_deleted_public_bind_is_not_written_back_as_host_and_port() {
     // The user removes the public bind by hand, back to the loopback default.
     std::fs::write(&path, "[ui]\ncopy_on_select = true\n").unwrap();
 
-    // dux saves an unrelated preference.
     memory.ui.copy_on_select = false;
     q.save_eager(memory).unwrap();
 

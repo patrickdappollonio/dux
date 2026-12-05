@@ -1,9 +1,7 @@
-// The one stylised piece of the figure, and permanently so: the real terminal
-// pane is xterm.js, which needs a live DOM to measure a character cell against
-// and a live WebSocket streaming PTY bytes, and a build-time render has neither.
-// Do not close the gap by pulling xterm in or hydrating the figure, which ships
-// zero JavaScript. The transcript is invented and matches the fabricated
-// workspace in `workspace.ts`.
+// The one stylised piece of the figure, permanently: xterm.js needs a live DOM to
+// measure a character cell and a live WebSocket streaming PTY bytes, and a build-time
+// render has neither. The invented transcript matches `workspace.ts`; verify-figure.mjs
+// pins the figure's zero scripts, so hydrating it would fail the build.
 
 interface Line {
   /** Rendered dim, as a shell/agent prompt or chrome. */

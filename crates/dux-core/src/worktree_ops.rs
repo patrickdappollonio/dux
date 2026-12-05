@@ -1,29 +1,5 @@
-//! The one registry of operations in flight on a working copy, keyed by its
-//! path, and the removals that wait for them.
-//!
-//! Every operation that writes into a worktree registers the worktree's path
-//! here for as long as it runs: a pull, a commit, a push, a branch rename, a
-//! recreate, an agent being created there, a startup-command rerun, an editor
-//! save or a file upload. Every removal consults it. The two rules:
-//!
-//! * A removal that finds an operation holding its path WAITS for it, bounded,
-//!   on the removal's own worker thread, never on the engine thread. It is never
-//!   refused silently: a removal that gives up says what it was waiting for.
-//! * Once a removal has been announced for a path, a new operation on that path
-//!   is REFUSED out loud ([`HoldRefused`]). The operations already holding it
-//!   finish first; nothing new can start writing into a directory that is about
-//!   to go, and nothing can recreate it.
-//!
-//! A second removal of a path that is already being removed JOINS the first
-//! ([`RemovalClaim::Join`]) and reports its outcome instead of running git twice.
-//!
-//! A branch rename that lands while a removal of its worktree is pending is
-//! recorded here, so the removal deletes the branch by its CURRENT name rather
-//! than the name it captured when the delete began ([`RemovalLease::renamed`]).
-//!
-//! Shared by handle (`Clone` is an `Arc` clone) between the engine, the workers
-//! it spawns and the web routes, because the web's editor and git routes run
-//! outside the engine thread and still have to register.
+//! The one registry of operations in flight on a working copy, keyed by its path:
+//! a removal waits for the operations in its folder, refuses new ones, and a second joins it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -119,9 +95,8 @@ pub struct HoldRefused {
 }
 
 impl HoldRefused {
-    /// "dux is removing the worktree at X, so it did not {what}.", or, for a
-    /// delete or move running there, "{that} of X is running, so dux did not
-    /// {what}.". Each caller says what it was asked to do.
+    /// The refusal sentence, naming the folder and what dux did not do; each
+    /// caller says what it was asked to do.
     pub fn sentence(&self, what: &str) -> crate::status_text::StatusText {
         match self.by {
             None => crate::status_text![
@@ -188,9 +163,8 @@ struct Removal {
     renames: Vec<(String, String)>,
 }
 
-/// A path as the registry compares it: both of its spellings (see
-/// [`spellings`]), or, for a destructive claim on a symbolic link, the
-/// lexical one only (deleting or moving a link leaves its target alone).
+/// A path as the registry compares it: both spellings (see [`spellings`]), or
+/// the lexical one only for a destructive claim on a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Spelled {
     lexical: PathBuf,
@@ -233,10 +207,8 @@ struct PathEntry {
     guarded: HashMap<u64, WorktreeOpKind>,
     owned: HashMap<HoldOwner, WorktreeOpKind>,
     removal: Option<Removal>,
-    /// A destructive file operation's claim (an editor or changes-pane delete
-    /// or move): its id, what it is, and what it covers (a link's claim
-    /// covers the link alone). A different kind from a removal: a removal
-    /// never joins one, it waits for it.
+    /// A destructive file operation's claim: its id, what it is, and what it
+    /// covers (a link's claim covers the link alone); a removal waits for it.
     destructive: Option<(u64, &'static str, Spelled)>,
 }
 
@@ -279,9 +251,8 @@ struct State {
 }
 
 impl State {
-    /// A removal, or a destructive file operation, claimed on `path` or on
-    /// any folder containing it, under any spelling: the refusal for
-    /// anything new there.
+    /// A removal or destructive claim on `path` or any folder containing it,
+    /// under any spelling: the refusal for anything new there.
     fn removal_covering(&self, path: &Spelled) -> Option<HoldRefused> {
         self.paths.values().find_map(|entry| {
             if entry.removal.is_some() && entry.spelled.contains(path) {
@@ -330,11 +301,8 @@ impl State {
         })
     }
 
-    /// Whether a removal or destructive claim older than `id` is on a folder
-    /// that contains `path` or that `path` contains, under any spelling:
-    /// two of them on nested folders never run at the same time, the later
-    /// one waits. A removal of the SAME folder is not counted (it is joined
-    /// instead), but a destructive claim on the same folder is.
+    /// Whether an older removal or destructive claim overlaps `path` (a claim on
+    /// the same folder counts); nested removals never run git at once.
     fn overlapping_older(&self, path: &Spelled, id: u64) -> bool {
         self.overlapping_older_described(path, id).is_some()
     }
@@ -387,12 +355,8 @@ impl std::fmt::Debug for WorktreeOps {
     }
 }
 
-/// The key a path is registered under: the nearest ancestor that exists,
-/// canonicalized, with the rest of the path appended as spelled. So a key built
-/// before a folder exists (an agent create holding the path of a worktree it is
-/// about to make) is the key built after it exists and after it is gone, even
-/// when the path reaches it through a symlink (a dotfiles-managed config
-/// folder, say). The ONE key builder: every occupancy question compares these.
+/// The key a path is registered under: the nearest existing ancestor
+/// canonicalized plus the rest as spelled, so it matches before and after the folder exists.
 pub(crate) fn path_key(path: &Path) -> PathBuf {
     let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
     let mut existing = path;
@@ -414,12 +378,8 @@ pub(crate) fn path_key(path: &Path) -> PathBuf {
     }
 }
 
-/// The LEXICAL key of a path: as written, normalized, with its parent
-/// resolved (like [`path_key`]) and its own last component kept, never
-/// followed. For a path whose last component is not a symbolic link it is
-/// the same as [`path_key`]; for a link it names the link itself, not where
-/// it leads. The registry keys holds and claims by this, so a delete or move
-/// of a link claims the link, never its target.
+/// The lexical key: as written, its parent resolved (like [`path_key`]) and its
+/// own last component kept and never followed, so a link names itself, not its target.
 pub fn lexical_key(path: &Path) -> PathBuf {
     let normalized: PathBuf = path.components().collect();
     match (normalized.parent(), normalized.file_name()) {
@@ -428,9 +388,8 @@ pub fn lexical_key(path: &Path) -> PathBuf {
     }
 }
 
-/// Every spelling a recorded path stands for: LEXICAL (as recorded, its
-/// parent resolved, its last component kept) and CANONICAL (fully
-/// resolved). They differ only for a symbolic link.
+/// Every spelling a recorded path stands for: lexical and canonical, which
+/// differ only for a symbolic link.
 pub fn spellings(path: &Path) -> Vec<PathBuf> {
     let lexical = lexical_key(path);
     let canonical = path_key(path);
@@ -441,15 +400,8 @@ pub fn spellings(path: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Whether `inner` is the folder `outer` or anywhere inside it, under every
-/// spelling of both (see [`spellings`]): an occupant recorded at a link
-/// inside the folder is inside it however far the link points, and one
-/// recorded at a link outside it whose target is inside is inside it too.
-/// Compared by path COMPONENTS, never by string prefix, so `/w/agent` does
-/// not contain `/w/agent-two`. The ONE containment test: a removal of a
-/// folder deletes everything inside it, so every question about what
-/// occupies a folder (a hold, a claim, a create, a process, a working
-/// directory, the manager's busy state, the last look before git) asks this.
+/// Whether `inner` is `outer` or inside it, under every spelling of both and by
+/// components, so `/w/agent` does not contain `/w/agent-two`.
 pub fn folder_contains(outer: &Path, inner: &Path) -> bool {
     let outers = spellings(outer);
     spellings(inner)
@@ -457,12 +409,8 @@ pub fn folder_contains(outer: &Path, inner: &Path) -> bool {
         .any(|inner| outers.iter().any(|outer| spelled_under(inner, outer)))
 }
 
-/// Whether `inner` is `outer` or under it, component by component. On macOS
-/// the comparison ignores case, because APFS (and HFS+) are case-insensitive
-/// by default: `/Users/me/Work` and `/users/me/work` name one folder there,
-/// and a lexical spelling (never resolved by the filesystem) keeps whatever
-/// case it was recorded in. On Linux the filesystem is case-sensitive and
-/// so is the comparison.
+/// Whether `inner` is `outer` or under it, component by component; on macOS
+/// the comparison ignores case, on Linux it is exact.
 pub(crate) fn spelled_under(inner: &Path, outer: &Path) -> bool {
     under_with_case(inner, outer, CaseRule::of_this_platform())
 }
@@ -493,9 +441,8 @@ impl CaseRule {
     }
 }
 
-/// A key two spellings of one relative path share under the same comparison
-/// as [`spelled_same`]: case folded on macOS, as written elsewhere. For
-/// comparing many names read from disk against paths git reports.
+/// A key two spellings of one relative path share under [`spelled_same`]'s
+/// comparison, for names read from disk against paths git reports.
 pub fn case_key(path: &Path) -> PathBuf {
     case_key_with(path, CaseRule::of_this_platform())
 }
@@ -567,8 +514,7 @@ impl WorktreeOps {
     }
 
     /// Register an operation on `path` that `owner` releases later with
-    /// [`Self::release_owner`]. Taking a second hold for an owner that already
-    /// holds one replaces it.
+    /// [`Self::release_owner`]; a second hold for the same owner replaces the first.
     #[must_use = "a refused hold or claim must be answered, never dropped"]
     pub(crate) fn hold_as(
         &self,
@@ -611,9 +557,8 @@ impl WorktreeOps {
         self.lock().owners.get(owner).cloned()
     }
 
-    /// Record that `old` was renamed to `new` in the worktree `owner` holds.
-    /// Kept only while a removal of that worktree is pending, because that
-    /// removal captured the old name and is the only reader.
+    /// Record that `old` was renamed to `new` for the worktree `owner` holds;
+    /// kept only while a removal of that worktree is pending.
     pub(crate) fn record_branch_rename(&self, owner: &HoldOwner, old: &str, new: &str) {
         let mut state = self.lock();
         let Some(key) = state.owners.get(owner).cloned() else {
@@ -648,9 +593,8 @@ impl WorktreeOps {
             .collect()
     }
 
-    /// The refusal for starting something in `path` because a removal of it,
-    /// or of a folder containing it, is under way; names the folder being
-    /// removed. `None` when nothing covers it.
+    /// The refusal for starting something in `path` while a removal of it or
+    /// of a folder containing it is under way; `None` when nothing covers it.
     pub(crate) fn removal_refusal(&self, path: impl AsRef<Path>) -> Option<HoldRefused> {
         self.lock().removal_covering(&Spelled::of(path.as_ref()))
     }
@@ -663,14 +607,12 @@ impl WorktreeOps {
             .is_some()
     }
 
-    /// Announce a removal of `path`. From now on new holds on it are refused.
-    /// The first announcement leads; one made while another is unfinished joins
-    /// it.
+    /// Announce a removal of `path`; from now on new holds on it are refused.
+    /// The first announcement leads, and one made while another is unfinished joins it.
     #[must_use = "a refused hold or claim must be answered, never dropped"]
     pub fn announce_removal(&self, path: impl AsRef<Path>) -> RemovalClaim {
         let spelled = Spelled::of(path.as_ref());
         let mut state = self.lock();
-        // A removal of the same folder, under either spelling, is joined.
         if let Some((key, removal)) = state.paths.iter().find_map(|(key, entry)| {
             entry
                 .removal
@@ -702,17 +644,12 @@ impl WorktreeOps {
 }
 
 impl WorktreeOps {
-    /// Claim `path` for a destructive file operation (an editor delete or
-    /// move of a folder), the same claim a removal takes: from now on nothing
-    /// new can start in it or anywhere inside it, so nothing lands there
-    /// between the occupancy check and the operation. Refused, with the
-    /// reason, when a removal already covers it or an operation is already
-    /// running inside it. Dropping the lease lets the folder go.
+    /// Claim `path` for a destructive file operation, the same claim a removal
+    /// takes: nothing new can start in it or inside it until the lease drops.
     ///
     /// # Errors
     ///
-    /// Fails with the reason when a removal already covers the path or an operation is running
-    /// inside it.
+    /// When a removal already covers the path or an operation is running inside it.
     #[must_use = "a refused hold or claim must be answered, never dropped"]
     pub fn claim_for_destructive(
         &self,
@@ -721,13 +658,12 @@ impl WorktreeOps {
         self.claim_for_destructive_within(path, DESTRUCTIVE_CLAIM_WAIT)
     }
 
-    /// [`Self::claim_for_destructive_within`], saying what the operation is
-    /// ("an editor delete or move", "a changes-pane delete"), so anything it
-    /// refuses meanwhile names it truthfully.
+    /// Claim like [`Self::claim_for_destructive`], saying what the operation is
+    /// so anything it refuses meanwhile names it truthfully.
     ///
     /// # Errors
     ///
-    /// Fails with the reason when a removal still covers the path or an operation is still running
+    /// When a removal still covers the path or an operation is still running
     /// inside it after `wait`.
     #[must_use = "a refused hold or claim must be answered, never dropped"]
     pub fn claim_for_destructive_as(
@@ -739,11 +675,8 @@ impl WorktreeOps {
         self.claim_destructive(path.as_ref(), wait, by)
     }
 
-    /// [`Self::claim_for_destructive`], waiting at most `wait` for a removal
-    /// running in or under the folder: the same ordering two removals of
-    /// nested folders keep, so a delete or move of a folder never runs while
-    /// dux is removing a worktree inside it. Refused with a sentence when the
-    /// wait runs out. Blocking: never on the engine thread or an async task.
+    /// Claim like [`Self::claim_for_destructive`], waiting at most `wait` for a
+    /// removal in or under the folder; blocking, so not on the engine thread.
     #[must_use = "a refused hold or claim must be answered, never dropped"]
     pub(crate) fn claim_for_destructive_within(
         &self,
@@ -834,10 +767,7 @@ impl WorktreeOps {
 pub const DESTRUCTIVE_CLAIM_WAIT: Duration = Duration::from_secs(5);
 
 /// A destructive file operation's claim on a folder (see
-/// [`WorktreeOps::claim_for_destructive`]). While it lives nothing new starts
-/// in the folder; dropping it lets the folder go. Only this registry makes
-/// one, and only a claim lets a delete or move be cleared
-/// ([`crate::destructive::DestructiveCheck::clear`]).
+/// [`WorktreeOps::claim_for_destructive`]): nothing new starts in it until it drops.
 pub struct DestructiveClaim {
     ops: WorktreeOps,
     key: PathBuf,
@@ -938,9 +868,8 @@ impl std::fmt::Debug for RemovalClaim {
     }
 }
 
-/// The right to remove a path. Dropping it unfinished (a panic, a removal that
-/// decided to keep the worktree) withdraws the announcement, so the path is
-/// usable again and any joiner is told nothing was removed.
+/// The right to remove a path; dropping it unfinished withdraws the
+/// announcement, so the path is usable again and any joiner learns nothing was removed.
 pub struct RemovalLease {
     ops: WorktreeOps,
     key: PathBuf,
@@ -1000,12 +929,8 @@ impl RemovalLease {
         }
     }
 
-    /// Block until no OTHER removal of a folder that contains this one, or
-    /// that this one contains, is running, or `timeout` passes (`false`). Two
-    /// such removals must never run git at the same time: the outer one
-    /// deletes the inner folder too. The later one waits; afterwards its own
-    /// folder may already be gone, which its git step answers by forgetting
-    /// the registration and nothing more. Run it on a worker thread only.
+    /// Block until no other overlapping removal is running, or `timeout` passes
+    /// (`false`); nested removals never run git at once. Run on a worker thread only.
     pub(crate) fn wait_for_overlapping_removals(&self, timeout: Duration) -> bool {
         self.ops
             .wait_for_older_overlapping(&self.spelled, self.id, timeout)
@@ -1120,9 +1045,8 @@ impl RemovalJoin {
 mod tests {
     use super::*;
 
-    /// macOS compares spellings without case (APFS is case-insensitive by
-    /// default); Linux compares them exactly. Both rules are pinned here, on
-    /// every platform, through the helper the containment rule uses.
+    /// macOS compares spellings without case and Linux exactly; both rules are
+    /// pinned here, on every platform, through the helper the containment rule uses.
     #[test]
     fn spellings_compare_without_case_where_the_filesystem_does() {
         let outer = Path::new("/Users/Me/Work");
@@ -1142,9 +1066,8 @@ mod tests {
         assert_eq!(spelled_under(inner, outer), cfg!(target_os = "macos"));
     }
 
-    /// A link inside a folder that points outside it is inside the folder
-    /// (its lexical spelling), and a link outside it that points inside is
-    /// inside too (its canonical spelling).
+    /// A link inside a folder that points outside is inside it (lexical
+    /// spelling), and a link outside that points inside is inside too (canonical).
     #[test]
     fn containment_holds_under_either_spelling_of_a_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -1466,11 +1389,8 @@ mod tests {
         assert_eq!(lease.renamed("old"), "old");
     }
 
-    /// Nested ordering for a destructive claim. A worktree removal of
-    /// `/p/x` is running (its agent's processes are gone; git is about to run
-    /// or running). An editor delete or move of `/p`, which deletes or moves
-    /// `/p/x` with it, must not be granted while that removal runs: two
-    /// removals of nested folders never run at the same time.
+    /// Nested ordering for a destructive claim: an editor delete or move of a
+    /// folder around a worktree being removed waits, like two nested removals.
     #[test]
     fn a_destructive_claim_waits_for_or_refuses_a_removal_inside_it() {
         let ops = WorktreeOps::new();

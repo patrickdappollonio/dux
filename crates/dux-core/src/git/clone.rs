@@ -40,10 +40,9 @@ impl CloneProcesses {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Start a clone with `start` and record its process group, under the
-    /// lock [`Self::stop_all`] takes: a quit that begins while a clone starts
-    /// waits for it to be recorded (as long as starting a process takes) and
-    /// kills it, and once a quit has begun nothing starts.
+    /// Start a clone with `start` and record its process group under the lock
+    /// [`Self::stop_all`] takes, so a quit waits for a clone that is starting
+    /// and kills it, and nothing starts after a quit has begun.
     pub(crate) fn spawn(
         &self,
         start: impl FnOnce() -> std::io::Result<std::process::Child>,
@@ -92,13 +91,7 @@ fn kill_group(group: i32) {
 }
 
 /// Who started a network git call, which decides whether a password program
-/// the user configured may run while it does. Every network git call names one:
-///
-/// - [`StartedBy::User`]: a clone, a push, a pull (an agent's, a project's,
-///   and the one before creating an agent, with its "does origin have the
-///   leading branch" check), and the pull request fetches behind a new agent.
-/// - [`StartedBy::Background`]: the base branch list's fetch, and the lookup of
-///   a cloned folder's default branch when the clone did not record it.
+/// the user configured may run while it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartedBy {
     /// The user pressed something and is waiting on this call, so their
@@ -110,20 +103,11 @@ pub enum StartedBy {
 }
 
 /// A `git` command that can never ask for an answer on dux's terminal: no
-/// terminal prompt, no interactive Git Credential Manager, and a session of its
-/// own, so with no controlling terminal ssh cannot open `/dev/tty` to ask for a
-/// passphrase or a host key. It is a process group of its own too, so a clone
-/// can be stopped at once. Null stdin; the caller sets the rest.
-///
-/// For [`StartedBy::User`] a password program configured in `GIT_ASKPASS`,
-/// `SSH_ASKPASS` or `core.askPass` still runs; where none is, ssh gets one
-/// that fails at once. For [`StartedBy::Background`] none runs: an empty
-/// `GIT_ASKPASS` outranks `core.askPass` and `SSH_ASKPASS` for git, and ssh
-/// gets the one that fails at once, which OpenSSH before 8.4 runs whatever
-/// `SSH_ASKPASS_REQUIRE` says.
-///
-/// `env` is extra variables for git's environment, set first (a test hands git
-/// a stand-in transport or askpass this way).
+/// terminal prompt, no interactive credential manager, null stdin, and a session
+/// and process group of its own so ssh cannot open `/dev/tty` and a clone can be
+/// stopped at once. For [`StartedBy::User`] a configured `GIT_ASKPASS`,
+/// `SSH_ASKPASS` or `core.askPass` still runs; for [`StartedBy::Background`] none
+/// does. `env` is set first, so a test can hand git a stand-in.
 pub(crate) fn network_git_command(
     started_by: StartedBy,
     env: &[(&str, &str)],
@@ -246,8 +230,7 @@ impl SignInRefusal {
 }
 
 /// A [`StartedBy::Background`] fetch of origin that origin did not let in,
-/// with the lines of git's and ssh's output that say why. It displays as the
-/// whole note a surface shows.
+/// with the lines of git's and ssh's output that say why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SignInRefused {
     pub refusal: SignInRefusal,
@@ -294,10 +277,9 @@ impl std::fmt::Display for SignInRefused {
 impl std::error::Error for SignInRefused {}
 
 /// The branch the remote `origin` of the repository at `path` calls its
-/// default, asked of the remote itself, for a folder that does not record it.
-/// `None` when the remote cannot say: unreachable, slow past the bound, or an
-/// answer that names no branch. `env` is extra variables for git's
-/// environment, so a test can hand git a stand-in transport.
+/// default, asked of the remote itself; `None` when it cannot say. `env` is
+/// extra variables for git's environment, so a test can hand git a stand-in
+/// transport.
 pub(crate) fn remote_default_branch_from_remote(
     path: &Path,
     started_by: StartedBy,
@@ -334,12 +316,9 @@ pub(crate) fn remote_default_branch_from_remote(
 }
 
 /// Clone `url` into `dest` with the user's own git configuration and
-/// credentials, never asking on dux's terminal: git runs in a session of its
-/// own with no terminal, and only an askpass the user configured can ask for
-/// a credential ([`StartedBy::User`]). There is no
-/// time limit, because a big repository is slow rather than stuck; a clone
-/// that prints nothing for `stall` (its progress keeps stderr moving) is
-/// stopped. `processes` records it, so quitting dux stops it too.
+/// credentials, never asking on dux's terminal. A clone that prints nothing for
+/// `stall` is stopped; there is no overall time limit, because a big repository
+/// is slow rather than stuck.
 ///
 /// # Errors
 ///
@@ -370,8 +349,8 @@ pub(crate) fn clone_repository_with_env(
 
     let mut command = network_git_command(started_by, env);
     // `--origin origin` pins the remote's name against a user's
-    // `clone.defaultRemoteName`, and `--progress` keeps stderr moving while
-    // the clone works, which is what the stall clock watches.
+    // `clone.defaultRemoteName`; `--progress` keeps stderr moving so the stall
+    // clock sees work.
     command
         .args(["clone", "--progress", "--origin", "origin", "--"])
         .arg(url)

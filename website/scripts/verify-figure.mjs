@@ -1,13 +1,8 @@
 #!/usr/bin/env node
-// Post-build guard for the web-UI figure, run from `npm run build` rather than
-// from the test suite, because the deploy workflow does not run `npm test`.
-//
-// `astro build` already fails when a component throws, but not on the two silent
-// failures: a figure that renders EMPTY because the seeded store stopped reaching
-// the components, and a figure given a `client:*` directive, which ships a
-// runtime the figure's whole claim denies. So this asserts the built artifacts on
-// disk: the page exists, the fabricated workspace is visibly in it, it carries
-// the app's stylesheet, it ships no script at all, and the homepage embeds it.
+// Post-build guard for the web-UI figure, run from `npm run build` because the
+// deploy workflow does not run `npm test`. It asserts what `astro build` will not:
+// the page exists and carries the fabricated workspace, the app's stylesheet, no
+// script at all, and the homepage embeds it.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -32,10 +27,8 @@ if (!existsSync(figurePage)) {
 
 const figure = readFileSync(figurePage, "utf8");
 
-// Content from the fabricated workspace, each piece owned by a different real
-// component. If the store seed stops reaching the tree these vanish while the
-// wrapper markup stays, so naming them individually says which component
-// went quiet.
+// Workspace content, each piece owned by a different real component; if the seed
+// stops reaching the tree these vanish while the wrapper markup stays.
 const EXPECTED = [
   ["the focused agent (sidebar + header)", "checkout-retry"],
   ["a sibling agent (sidebar flat list)", "webhook-replay"],

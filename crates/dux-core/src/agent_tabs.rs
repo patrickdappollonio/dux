@@ -1,22 +1,12 @@
 //! Pure agent-tab derivations, core-owned and mirrored by hand in the web's
-//! `crates/dux-web/web/src/lib/agentTabs.ts`. The cases in this module's tests
-//! are duplicated verbatim in `agentTabs.test.ts`, so an unmirrored rule change
-//! fails a test.
-//!
-//! Keep these functions small and pure; anything needing engine state belongs on
-//! `Engine`, not here.
+//! `crates/dux-web/web/src/lib/agentTabs.ts`; the shared test vectors pin them together.
 
-/// The one sentence dux says when closing a tab would leave an agent with no
-/// tab at all. Owned here so the engine's refusal, the terminal UI's status
-/// line and the browser's disabled menu item are the same words in the same
-/// casing; the browser mirrors it in `agentTabs.ts` and a test in each language
-/// pins the literal.
+/// The one sentence dux says when closing a tab would leave an agent with no tab,
+/// shared by the engine's refusal, the terminal UI and the browser's menu item.
 pub const ONLY_TAB_CLOSE_REFUSAL: &str = "This is the agent's only tab, so closing it would leave the agent with no tab at all. Detach the agent instead to stop everything it is running, or add another tab first.";
 
 /// The way prose names a tab: the strip's label with its first character
-/// upper-cased. Pills stay lower-case because they are chrome, and the
-/// disambiguating suffix rides along, so "Codex 2" in a confirmation is the pill
-/// the user is looking at. Mirrors the web's `tabProseLabel`.
+/// upper-cased, its disambiguating suffix included. Mirrors the web's `tabProseLabel`.
 pub(crate) fn prose_tab_label(strip_label: &str) -> String {
     let mut chars = strip_label.chars();
     match chars.next() {
@@ -25,13 +15,8 @@ pub(crate) fn prose_tab_label(strip_label: &str) -> String {
     }
 }
 
-/// Disambiguated tab labels: each provider name is bare on its oldest tab and
-/// suffixed " 2", " 3", … on the later ones of the same provider, numbered by
-/// CREATION order (`created_ms`, then the strip position for a tie), never by
-/// where a tab happens to sit. A name is how a tab is told apart from its
-/// siblings in a confirmation and on the command line, so dragging a pill must
-/// not rename it. `tabs` is in strip order, as is the answer. Mirrors the web's
-/// `tabLabels`.
+/// Disambiguated tab labels: each provider name is bare on its oldest tab and suffixed
+/// " 2", " 3", … later, numbered by creation order (`created_ms`, then strip position).
 pub fn tab_labels(tabs: &[(&str, i64)]) -> Vec<String> {
     tabs.iter()
         .enumerate()
@@ -52,20 +37,14 @@ pub fn tab_labels(tabs: &[(&str, i64)]) -> Vec<String> {
         .collect()
 }
 
-/// True when an agent's `current` branch has drifted from the `initial` branch it
-/// was created on. Guards against an empty `initial` (a legacy row that predates
-/// the `initial_branch` column and was never backfilled, or a transient
-/// pre-persist state) so an empty original never shows a phantom `(orig: )`
-/// drift. Route every drift check through this rather than recomputing
-/// `current != initial` inline. Mirrors the web's `branchDrift`.
+/// True when an agent's `current` branch has drifted from the `initial` one it was
+/// created on; an empty `initial` never counts. Mirrors the web's `branchDrift`.
 pub fn branch_drifted(current: &str, initial: &str) -> bool {
     !initial.is_empty() && current != initial
 }
 
-/// The tab the view lands on when the one on screen closes, like a browser tab:
-/// the tab to its right, or the one to its left when it was the last. `strip` is
-/// the strip as it stood BEFORE the close. `None` when the closed tab was the
-/// only one, or is not in the strip. Mirrors the web's `tabAfterClose`.
+/// The tab the view lands on when the one on screen closes: its right neighbour, or
+/// its left when it was last; `strip` is before the close; `None` if only one or absent.
 pub fn tab_after_close<'a>(strip: &'a [String], closed: &str) -> Option<&'a str> {
     let index = strip.iter().position(|id| id == closed)?;
     strip
@@ -74,12 +53,8 @@ pub fn tab_after_close<'a>(strip: &'a [String], closed: &str) -> Option<&'a str>
         .map(String::as_str)
 }
 
-/// Whether an agent's two strips show: its provider tabs' and its terminal
-/// dock's, which always show and hide together. Both show while the agent has
-/// two or more tabs, or two or more terminals, or the user asked to always see
-/// them; otherwise neither does, and a lone tab and a lone terminal stand
-/// without one. The browser's `shouldShowTabStrip` still counts tabs alone;
-/// this is the rule it is to match.
+/// Whether an agent's two strips show: both while it has two or more tabs or
+/// terminals, or the setting says always; otherwise neither. Mirrors `shouldShowTabStrip`.
 pub fn strips_shown(tab_count: usize, terminal_count: usize, setting: StripSetting) -> bool {
     setting == StripSetting::Always || tab_count >= 2 || terminal_count >= 2
 }
@@ -173,9 +148,8 @@ mod tests {
         assert_eq!(prose_tab_label(""), "");
     }
 
-    /// The refusal is one sentence in one casing, mirrored verbatim in
-    /// `agentTabs.ts`. Pinned as a literal so a reword in one language that is
-    /// not mirrored in the other fails here.
+    /// The refusal is one sentence in one casing, mirrored verbatim in `agentTabs.ts`
+    /// and pinned as a literal here, so a reword in one language alone fails.
     #[test]
     fn only_tab_close_refusal_is_a_proper_sentence() {
         assert_eq!(
@@ -193,7 +167,7 @@ mod tests {
         assert!(branch_drifted("agent-tabs", "server-mode"));
         // No drift when equal.
         assert!(!branch_drifted("main", "main"));
-        // Empty initial (legacy/never-backfilled row) is NEVER drift, even though
+        // Empty initial (a legacy, never-backfilled row) is not drift, even though
         // current != "". This is the phantom "(orig: )" guard.
         assert!(!branch_drifted("main", ""));
         assert!(!branch_drifted("", ""));

@@ -1,53 +1,14 @@
 //! Saving a file dropped onto an agent pane or a terminal pane in the web UI.
 //!
-//! # Why this saves a file instead of sending its bytes
+//! An agent CLI takes a path, not bytes, so dux saves the file and the browser
+//! pastes its path; the pasting half lives in the browser over its own PTY
+//! socket, never through the upload route.
 //!
-//! No agent CLI reads a file from its input stream: they take a PATH, or they read
-//! the clipboard of the machine they run on, which for a browser user is the wrong
-//! computer. Every terminal emulator whose source was read (Alacritty, kitty,
-//! `WezTerm`, Ghostty, GNOME Terminal, Konsole, iTerm2) answers a drop by inserting
-//! the path as text, so dux saves the file and lets the browser paste its path.
-//!
-//! This module owns the saving half. The pasting half is the browser's, over its
-//! own already-gated PTY socket, and deliberately never happens here: routing it
-//! through the upload handler would walk past the server's input-ownership gate
-//! (see `dux_web::file_drop_routes`).
-//!
-//! # What this module guarantees
-//!
-//! - **A dropped name is validated, never rewritten, except in an agent's upload
-//!   folder.** Rewriting names to "safe" characters destroys them, can collapse
-//!   two distinct names into one, and can even produce `.` or `..`, so a drop on
-//!   a terminal or on the editor's file tree keeps its exact name. A file saved
-//!   into an agent's upload folder is the one exception: it is slugified (see
-//!   [`slugify_drop_name`]), because agent CLIs misread quotes and backslashes in
-//!   the path pasted to them, and nobody browses that folder by name. The name
-//!   as dropped is validated first either way, so a refusal means the same thing
-//!   on every destination.
-//! - **Creation is atomic and never overwrites.** The file is created relative to
-//!   a pinned directory handle, exclusively, refusing to follow a symlink. On a
-//!   name clash the next candidate is tried.
-//! - **A symlink at any candidate fails the request.** A probe that fails is never
-//!   read as "not a symlink"; it fails the request too.
-//! - **A failed or abandoned write removes what it partly wrote.**
-//! - **The whole path is checked, not just the name.** The directory is held to
-//!   the same standard as the name: absolute, valid UTF-8, free of control
-//!   characters, and verified to still name the pinned directory. A folder holding
-//!   a line feed or an escape byte would arrive at the line editor as something
-//!   other than a path, and no way of writing the path protects that layer; a
-//!   folder that is not valid UTF-8 would arrive full of replacement characters.
-//!   How the browser quotes the path it pastes is a per-provider setting; see
-//!   [`crate::config::WebDragDropPaste`].
-//! - **An unreadable process is a refusal, not a licence to write elsewhere.**
-//!   Asking a live process where it is can fail because the process has gone, or
-//!   because dux may not look (a shell running as another user) or cannot make
-//!   sense of what it sees. Only the first falls through to the next candidate
-//!   directory; the rest refuse, because writing to the suspended parent's
-//!   directory and then naming it in a toast is worse than saying no. A process
-//!   that has exited but not been reaped counts as gone, as does a member that
-//!   vanished mid-scan; a process dux could not inspect never does, and a group
-//!   scan carries that difference rather than returning a short list as if it were
-//!   the whole truth.
+//! A saved name is validated, never rewritten, except in an agent's upload
+//! folder, which is slugified. Creation is atomic and never overwrites, a
+//! symlink at any candidate refuses the request, an abandoned write removes what
+//! it wrote, and a path that cannot be sent to a terminal is refused before
+//! anything is written.
 
 use std::io::Read;
 use std::io::Write;
@@ -62,20 +23,17 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{AtFlags, Mode, OFlags};
 
 /// How many suffixed candidates are tried after the dropped name itself before
-/// the request is refused. Each candidate carries a counter, so this is only
-/// reached when 64 distinct names are all taken within the same second.
+/// the request is refused.
 pub(crate) const MAX_COLLISION_ATTEMPTS: u32 = 64;
 
 /// Byte limit assumed for a single path component when the filesystem will not
-/// answer `pathconf(_PC_NAME_MAX)`. 255 is the value on ext4, APFS, XFS, btrfs
-/// and every other filesystem dux is realistically dropped onto.
+/// answer `pathconf(_PC_NAME_MAX)`.
 pub(crate) const FALLBACK_NAME_MAX_BYTES: usize = 255;
 
 /// Why a dropped filename is unusable.
 ///
-/// These are all REFUSALS, not repairs: the name the user dropped is the name
-/// they get (slugified only in an agent's upload folder), or they are told why
-/// they cannot have it.
+/// Every variant is a refusal: the name is kept as dropped or the drop is
+/// refused with a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropNameError {
     /// No name at all.
@@ -85,15 +43,12 @@ pub enum DropNameError {
     /// Contains a path separator, so it is a path and not a name. This is also
     /// what refuses a traversing name like `../../etc/passwd`.
     Separator,
-    /// Contains a NUL, which no filesystem can store and which truncates the
-    /// name at the syscall boundary.
+    /// Contains a NUL, which no filesystem can store.
     NullByte,
-    /// Contains an ASCII or Unicode control character. These are legal on most
-    /// filesystems and are uniformly a bad idea: they cannot be typed back and
-    /// they scramble any terminal that prints the path.
+    /// Contains an ASCII or Unicode control character: it cannot be typed back
+    /// and it scrambles any terminal that prints the path.
     Control,
-    /// Longer than this filesystem allows. The limit is in BYTES, which is what
-    /// the kernel counts.
+    /// Longer than this filesystem allows, in bytes as the kernel counts.
     TooLong {
         /// The filesystem's limit, in bytes.
         limit: usize,
@@ -116,23 +71,18 @@ impl std::fmt::Display for DropNameError {
     }
 }
 
-/// Why a folder's own path cannot be handed to a terminal.
-///
-/// The path is what gets SENT, and the terminal library rewrites, re-encodes or
-/// simply obeys parts of it long before any shell tokenisation happens. So a
-/// path that cannot survive that trip is refused rather than saved against.
+/// Why a folder's own path cannot be handed to a terminal: the path is what gets
+/// sent, and one the terminal would rewrite or obey is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnreportablePath {
-    /// Not absolute. A relative path can be read as an option by whatever is
+    /// Not absolute: a relative path can be read as an option by whatever is
     /// listening, and it names a different file from a different directory.
     NotAbsolute,
     /// Not valid UTF-8. Converting it lossily produces replacement characters,
     /// and the result names nothing at all.
     NotUtf8,
-    /// Holds a control character. A line feed becomes a CARRIAGE RETURN on the
-    /// way through the terminal, which submits rather than typing; an escape
-    /// byte is obeyed by the line editor or by whatever full-screen program is
-    /// running. Neither is something any way of writing the path can fix.
+    /// Holds a control character: a line feed submits rather than typing, and an
+    /// escape byte is obeyed by the line editor.
     Control,
     /// The path no longer names the directory that was pinned. The folder was
     /// removed, or it is only reachable under this name from somewhere else.
@@ -152,24 +102,16 @@ impl std::fmt::Display for UnreportablePath {
     }
 }
 
-/// Why a directory named by the editor's file tree cannot receive a drop.
-///
-/// The two refusals are the SAME boundary the editor's own create, rename and
-/// delete already enforce (`worktree_file::resolve_worktree_path` and
-/// `entry_literal_path`), restated here because this destination is reached
-/// through the upload route and never touches those functions. Keeping the two
-/// wordings apart from the guards themselves is deliberate: this is a
-/// destination directory, not a file path, so it is checked before a handle is
-/// opened rather than after a path is resolved.
+/// Why a directory named by the editor's file tree cannot receive a drop: the
+/// same traversal and `.git` boundary the editor's own create, rename and delete
+/// enforce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeDirError {
-    /// Absolute, or carrying a `..` or `.` segment. Either one names somewhere
-    /// other than the row the user dropped on, and `..` is how a drop leaves
-    /// the worktree entirely.
+    /// Absolute, or carrying a `..` or `.` segment, which names somewhere other
+    /// than the row the user dropped on.
     Traversal,
-    /// Holds a `.git` component. Matched case-insensitively, exactly as
-    /// `entry_literal_path` does, because a case-insensitive filesystem
-    /// resolves `.GIT` to the same directory.
+    /// Holds a `.git` component, matched case-insensitively because a
+    /// case-insensitive filesystem resolves `.GIT` to the same directory.
     GitDirectory,
 }
 
@@ -189,15 +131,9 @@ impl std::fmt::Display for TreeDirError {
     }
 }
 
-/// Whether `relative` names a directory the editor's tree may drop into.
-///
-/// Pure and checked on the RAW string rather than on `Path::components`,
-/// because that normalizer silently drops a non-leading `.` segment, so
-/// `src/./x` would pass a component walk while naming something the caller did
-/// not write. The same trap is documented on `worktree_file::entry_literal_path`.
-///
-/// The empty string is the worktree ROOT and is allowed: it is what the browser
-/// sends for a drop on empty tree space.
+/// Whether `relative` names a directory the editor's tree may drop into. Checked
+/// on the raw string because `Path::components` drops a non-leading `.`; the
+/// empty string is the worktree root.
 pub(crate) fn validate_tree_drop_dir(relative: &str) -> Result<(), TreeDirError> {
     if relative.is_empty() {
         return Ok(());
@@ -218,9 +154,7 @@ pub(crate) fn validate_tree_drop_dir(relative: &str) -> Result<(), TreeDirError>
 
 /// Why a destination folder cannot be used.
 ///
-/// Every variant is a REFUSAL. None of them may be quietly downgraded into
-/// "write somewhere else instead": the toast names a folder, and naming the
-/// wrong one is the failure this type exists to prevent.
+/// Every variant is a refusal; none is downgraded into writing elsewhere.
 #[derive(Debug)]
 pub enum DropDirError {
     /// The folder could not be opened, or a live process could not be asked
@@ -234,11 +168,8 @@ pub enum DropDirError {
     /// The folder was pinned, but its path cannot be sent to a terminal without
     /// changing what it names. See [`UnreportablePath`].
     Unreportable(UnreportablePath),
-    /// A component of the agent's upload directory is a symlink, or is a file
-    /// rather than a directory. Refused instead of followed: a symlink is the
-    /// one way a relative, traversal-free `ui.upload_directory` could still
-    /// land outside the worktree, and a file in the way means the path names
-    /// something dux did not create and must not disturb.
+    /// A component of the agent's upload directory is a symlink or a file
+    /// rather than a directory; refused instead of followed.
     UploadPathBlocked {
         /// The path component that is in the way.
         component: String,
@@ -246,44 +177,25 @@ pub enum DropDirError {
     /// The directory the editor's file tree named is not a place a file may be
     /// put. See [`TreeDirError`].
     TreeDirRefused(TreeDirError),
-    /// A component of the editor tree directory is a symlink, or is a file
-    /// rather than a directory. Refused rather than followed, for the same
-    /// reason as [`Self::UploadPathBlocked`]: a symlink is the one way a
-    /// relative, traversal-free directory still lands outside the worktree.
+    /// A component of the editor tree directory is a symlink or a file rather
+    /// than a directory; refused for the same reason as [`Self::UploadPathBlocked`].
     TreePathBlocked {
         /// The path component that is a symlink.
         component: String,
     },
-    /// A component of the editor tree directory is not there. The browser's
-    /// tree is a lazy client-side cache, so the ordinary way to reach this is
-    /// a folder deleted elsewhere since the tree last listed it.
-    ///
-    /// It is its OWN variant rather than an [`Self::Io`] carrying `ENOENT`
-    /// because the message is shown to a person: an errno is not a sentence,
-    /// and every other refusal on this path is written in the user's words.
+    /// A component of the editor tree directory is not there, usually because
+    /// the tree's client-side cache is stale.
     TreeDirMissing {
         /// The path component that is missing.
         component: String,
     },
-    /// The editor tree directory was opened, and the path it answers to no
-    /// longer names it (it was removed while the handle was held).
-    ///
-    /// This is the ONE half of [`UnreportablePath`] a tree drop keeps, because
-    /// it is about correctness rather than about a terminal. The other three
-    /// (not absolute, not UTF-8, holding a control character) exist because a
-    /// pane drop SENDS the path into a PTY, and a tree drop sends it nowhere.
+    /// The editor tree directory was removed while its handle was held.
     TreeDirVanished,
-    /// The process runs in a different MOUNT NAMESPACE, so the file would be
-    /// saved in the right place under a name that means something else (or
-    /// nothing) in the terminal's own view. Refused until a name that is
-    /// verifiably correct in that view can be produced.
+    /// The process runs in a different mount namespace, so the file's name
+    /// would mean something else in the terminal's own view.
     ForeignMountNamespace,
-    /// The foreground process group still owns the terminal, its leader has
-    /// exited, and dux could not establish where the surviving members are:
-    /// either this platform cannot enumerate a process group at all, or the
-    /// enumeration could not inspect every process and so its emptiness proves
-    /// nothing. Guessing the shell's directory instead would be wrong exactly
-    /// when a job is running.
+    /// The foreground process group's leader exited and dux could not establish
+    /// where the surviving members are.
     ForegroundGroupUnreadable,
 }
 
@@ -371,11 +283,8 @@ impl DropDirError {
 }
 
 /// The path of a destination folder, checked for everything that would stop it
-/// naming that folder once it reaches a terminal.
-///
-/// Pure, so the cases that cannot be constructed on a filesystem (a relative
-/// answer from a lookup that should only ever produce absolute ones) are still
-/// pinned by a test.
+/// naming that folder once it reaches a terminal. Pure, so unconstructible cases
+/// are still pinned by a test.
 pub(crate) fn check_reportable_dir_path(path: &Path) -> Result<&str, UnreportablePath> {
     if !path.is_absolute() {
         return Err(UnreportablePath::NotAbsolute);
@@ -392,15 +301,14 @@ pub(crate) fn check_reportable_dir_path(path: &Path) -> Result<&str, Unreportabl
 pub enum DropSaveError {
     /// The dropped name is unusable. See [`DropNameError`].
     Name(DropNameError),
-    /// Something already at this name is a SYMLINK. The request fails rather
-    /// than being renamed around, for ANY candidate name and not only the first.
+    /// Something already at this name is a symlink; the request fails rather
+    /// than being renamed around, for any candidate name.
     Symlink {
         /// The name the symlink is at.
         name: String,
     },
-    /// Every candidate name was taken, or the name is so long that no suffixed
-    /// candidate fits within the filesystem's limit. Fails deterministically
-    /// rather than looping.
+    /// Every candidate name was taken, or the name is too long for a suffixed
+    /// candidate to fit; fails deterministically rather than looping.
     NoUsableName,
     /// The destination directory could not be opened or written.
     Io(std::io::Error),
@@ -438,16 +346,14 @@ pub struct SavedDrop {
     /// The name it was actually saved under.
     pub saved_name: String,
     /// True when the saved name differs from the dropped one, because the
-    /// destination slugifies names or because a collision forced a suffix. The
-    /// browser reports the pair (original, saved) rather than a count, because a
-    /// count says something changed without saying what the file is now called.
+    /// destination slugified it or a collision forced a suffix.
     pub renamed: bool,
 }
 
 /// Whether `name` is usable as a single filename on a filesystem whose
 /// per-component limit is `name_max` bytes.
 ///
-/// Validation, never repair. See [`DropNameError`] for each refusal.
+/// Validation, never repair; see [`DropNameError`] for each refusal.
 pub(crate) fn validate_drop_name(name: &str, name_max: usize) -> Result<(), DropNameError> {
     if name.is_empty() {
         return Err(DropNameError::Empty);
@@ -470,12 +376,8 @@ pub(crate) fn validate_drop_name(name: &str, name_max: usize) -> Result<(), Drop
     Ok(())
 }
 
-/// Split a filename into its stem and its extension (including the dot).
-///
-/// A LEADING dot is not an extension separator: `.env` is a hidden file whose
-/// whole name is the stem, not an empty stem with an `.env` extension. Anything
-/// else splits at the LAST dot, so `archive.tar.gz` keeps `.gz`, which is what a
-/// viewer uses to decide the file is a gzip.
+/// Split a filename into its stem and its extension, including the dot. A
+/// leading dot is part of the stem; anything else splits at the last dot.
 fn split_extension(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(0) | None => (name, ""),
@@ -484,10 +386,7 @@ fn split_extension(name: &str) -> (&str, &str) {
 }
 
 /// The longest prefix of `s` that fits in `max_bytes` and ends on a character
-/// boundary.
-///
-/// Byte truncation is what would panic (or produce mojibake) on an accented or
-/// CJK name, and those are exactly the names this module promises to preserve.
+/// boundary; a byte cut would panic or garble a name.
 fn truncate_at_char_boundary(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -502,16 +401,8 @@ fn truncate_at_char_boundary(s: &str, max_bytes: usize) -> &str {
 /// The `counter`th collision candidate for `name`, or `None` when no candidate
 /// can fit within `name_max` bytes.
 ///
-/// The suffix carries BOTH a timestamp and a counter: a timestamp alone is not
-/// enough, because two uploads can land in the same second.
-///
-/// The limit is in bytes, and a name can pass validation and then exceed the
-/// limit once a suffix is appended, so room for the suffix is reserved UP FRONT
-/// and the original is truncated at a character boundary, keeping the extension
-/// so the file is still recognized for what it is. When even that cannot fit,
-/// the extension is shortened too, and if there is still no room for a single
-/// character of stem this returns `None` and the request fails deterministically
-/// rather than looping or producing something unusable.
+/// The suffix carries a timestamp and a counter; room for it is reserved before
+/// the stem is truncated at a character boundary.
 pub(crate) fn collision_candidate(
     name: &str,
     stamp: &str,
@@ -550,13 +441,8 @@ pub enum DropNaming {
 
 /// The slugified form of a dropped name, fitted within `name_max` bytes.
 ///
-/// The stem and the last extension are slugified separately so the file keeps
-/// a type a viewer recognizes: `Report Q3 (draft).PDF` becomes
-/// `report-q3-draft.pdf`. A leading dot survives, so `.env` stays a hidden
-/// file. A stem with nothing left after slugifying becomes `file`, and an
-/// extension with nothing left is dropped. Slugifying can lengthen a name
-/// (transliteration spells a glyph out in letters), so the stem is shortened to
-/// fit, keeping the extension.
+/// The stem and last extension are slugified separately so the file keeps a
+/// recognized type; a leading dot survives, and the stem is shortened to fit.
 pub fn slugify_drop_name(name: &str, name_max: usize) -> String {
     let (dot, rest) = match name.strip_prefix('.') {
         Some(rest) => (".", rest),
@@ -596,14 +482,10 @@ pub(crate) enum UploadGitignore {
     Skip,
 }
 
-/// A PINNED handle to the directory a dropped file will be written into.
+/// A pinned handle to the directory a dropped file will be written into.
 ///
-/// The handle, not the path, is the thing that matters. Resolving a directory to
-/// text and then reopening it by that text leaves a window in which the name can
-/// be pointed somewhere else; holding the open handle and creating relative to it
-/// closes that window. It also makes the live working directory of a shell
-/// reachable at all: on Linux `/proc/<pid>/cwd` IS the directory, and opening it
-/// as a directory is what pins it.
+/// Creating relative to the open handle closes the window in which the path
+/// could be repointed, and makes a shell's live working directory reachable.
 pub struct DropDir {
     fd: OwnedFd,
     path: PathBuf,
@@ -618,18 +500,13 @@ impl std::fmt::Debug for DropDir {
 }
 
 impl DropDir {
-    /// Pin `dir` by opening it as a directory, and refuse it outright unless its
-    /// own path can be sent to a terminal unchanged.
-    ///
-    /// The check happens HERE, before a single byte is written, because the path
-    /// is the deliverable: a file saved into a folder dux cannot name is a file
-    /// the user cannot reference, and it is better to refuse than to leave one
-    /// behind and report a path that names something else.
+    /// Pin `dir` by opening it as a directory, and refuse it unless its own path
+    /// can be sent to a terminal unchanged.
     ///
     /// # Errors
     ///
-    /// Fails when the directory cannot be opened, or its path cannot be sent to a terminal
-    /// unchanged.
+    /// Fails when the directory cannot be opened, or its path cannot be sent to a
+    /// terminal unchanged.
     pub fn open(dir: &Path) -> Result<Self, DropDirError> {
         let fd = rustix::fs::open(
             dir,
@@ -641,26 +518,13 @@ impl DropDir {
         Ok(Self { fd, path })
     }
 
-    /// Pin the AGENT UPLOAD DIRECTORY inside `worktree`, creating it (and every
-    /// missing parent) if it is not there yet, and seeding its self-ignoring
-    /// `.gitignore` when `gitignore` says to and the directory, new or not,
-    /// has none (see [`seed_uploads_gitignore`]).
-    ///
-    /// This is the ONE place the upload directory comes into existence.
+    /// Pin the agent upload directory inside `worktree`, creating it and any
+    /// missing parent, and seeding its self-ignoring `.gitignore` when asked.
     ///
     /// `relative` must already have been through
-    /// [`crate::config::effective_upload_directory`], which guarantees it is
-    /// relative and made of named components only. That check is about the SHAPE
-    /// of the path; the enforcement is here: the walk opens one component at a time
-    /// from the pinned worktree handle with `O_NOFOLLOW`, so a symlink at ANY
-    /// component fails the request rather than being followed out of the worktree.
-    /// Nothing is resolved back to text and reopened, so there is no window in
-    /// which a component can be swapped for a link.
-    ///
-    /// Idempotent and safe to race with a concurrent upload: `mkdirat` may report
-    /// `EEXIST` and the walk simply opens what is there, and the `.gitignore` is
-    /// created with `O_CREAT | O_EXCL`, so exactly one writer creates it and an
-    /// existing one is left untouched whatever it holds, symlink included.
+    /// [`crate::config::effective_upload_directory`]. The walk opens one
+    /// component at a time with `O_NOFOLLOW`, so a symlink anywhere fails the
+    /// request rather than being followed.
     pub(crate) fn open_uploads(
         worktree: &Path,
         relative: &str,
@@ -676,11 +540,9 @@ impl DropDir {
         let mut opened_as = worktree.to_path_buf();
         for component in Path::new(relative).components() {
             let name = component.as_os_str();
-            // `mkdirat` applies the process umask, exactly as `create_dir_all`
-            // does, so the directory ends up with the same permissions a user
-            // creating it by hand would get. It is NOT one of the files dux
-            // keeps for itself, so `file_modes`'s owner-only rule does not
-            // apply: this lives in the user's own worktree.
+            // `mkdirat` applies the process umask, so the directory gets the
+            // permissions a user creating it by hand would get, and it is user
+            // data rather than one of the files dux keeps for itself.
             match rustix::fs::mkdirat(&fd, name, Mode::from_bits_truncate(0o777)) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                 Err(e) => return Err(DropDirError::io(&opened_as.join(name), e)),
@@ -692,17 +554,9 @@ impl DropDir {
                 Mode::empty(),
             ) {
                 Ok(fd) => fd,
-                // Which errno a symlink produces depends on the platform AND on
-                // `O_DIRECTORY`, which this open also sets. MEASURED on Linux
-                // 7.1: with `O_DIRECTORY | O_NOFOLLOW` a symlink reports
-                // ENOTDIR, exactly like a plain file in the way, and ELOOP is
-                // what comes back only when `O_DIRECTORY` is absent (which is
-                // the shape `save_drop`'s create uses further down). macOS
-                // documents ELOOP for `O_NOFOLLOW`, and some BSDs answer
-                // EMLINK; neither is measurable here, so all three stay in the
-                // arm. They are one refusal anyway: something that is not the
-                // directory dux expected is sitting on the path, and following
-                // it or writing next to it would be worse than saying so.
+                // With `O_DIRECTORY | O_NOFOLLOW`, a symlink reports ENOTDIR on
+                // Linux, ELOOP on macOS and EMLINK on some BSDs; they are the
+                // same refusal.
                 Err(
                     rustix::io::Errno::LOOP | rustix::io::Errno::MLINK | rustix::io::Errno::NOTDIR,
                 ) => {
@@ -723,25 +577,12 @@ impl DropDir {
         Ok(Self { fd, path })
     }
 
-    /// Pin an EXISTING, ordinary directory inside `worktree`, named by the
-    /// editor's file tree.
+    /// Pin an existing directory inside `worktree` named by the editor's file
+    /// tree, as the destination for a file that belongs in the project.
     ///
-    /// This is the durable half of the two drop intents. A file dropped on an
-    /// agent means "look at this for me" and goes to the invisible upload
-    /// directory ([`Self::open_uploads`]); a file dropped on the editor's tree
-    /// means "add this to my project", so it lands where the user pointed, as an
-    /// ordinary visible file git can see. Nothing here creates a directory and
-    /// nothing here writes a `.gitignore`: the tree only offers directories that
-    /// exist, and hiding the file from git would defeat the intent. That
-    /// difference in what each is allowed to do to the user's project is why this
-    /// is a separate function from `open_uploads` rather than a flag on it.
-    ///
-    /// The guards are the ones the rest of the editor already applies, in two
-    /// layers. [`validate_tree_drop_dir`] refuses the SHAPE (absolute, `..`, `.`,
-    /// a `.git` component). The walk then enforces it: one component at a time
-    /// from the pinned worktree handle with `O_NOFOLLOW`, so a symlink at any
-    /// component fails the request instead of being followed out of the tree, and
-    /// nothing is resolved back to text and reopened.
+    /// [`validate_tree_drop_dir`] refuses the shape, and the walk then opens one
+    /// component at a time with `O_NOFOLLOW`, so a symlink anywhere fails the
+    /// request instead of being followed out of the tree.
     pub(crate) fn open_tree_dir(worktree: &Path, relative: &str) -> Result<Self, DropDirError> {
         validate_tree_drop_dir(relative).map_err(DropDirError::TreeDirRefused)?;
 
@@ -761,11 +602,9 @@ impl DropDir {
                 Mode::empty(),
             ) {
                 Ok(fd) => fd,
-                // The same three errnos `open_uploads` folds together, and for
-                // the same measured reason: with `O_DIRECTORY | O_NOFOLLOW` a
-                // symlink reports ENOTDIR on Linux, exactly like a plain file
-                // in the way, while macOS documents ELOOP and some BSDs answer
-                // EMLINK.
+                // The same errnos `open_uploads` folds together: with
+                // `O_DIRECTORY | O_NOFOLLOW`, a symlink reports ENOTDIR on
+                // Linux, ELOOP on macOS and EMLINK on some BSDs.
                 Err(
                     rustix::io::Errno::LOOP | rustix::io::Errno::MLINK | rustix::io::Errno::NOTDIR,
                 ) => {
@@ -788,15 +627,8 @@ impl DropDir {
             opened_as.push(segment);
         }
 
-        // `verified_path_of`, not `reportable_path_of`, and the difference is
-        // the whole point. The reportable checks (absolute, UTF-8, no control
-        // character) exist because a PANE drop hands the path to a PTY, where a
-        // line feed submits and an escape byte is obeyed. Nothing is sent
-        // anywhere here, and a folder named with a control character is legal
-        // on both supported platforms and is shown by the file tree, so holding
-        // a durable save to that bar refused a legitimate drop and explained it
-        // with a sentence about a terminal that was never involved. What IS
-        // kept is the identity check, which is about correctness.
+        // `verified_path_of`, not `reportable_path_of`: a tree drop sends the
+        // path nowhere, so only the identity check applies.
         let path = verified_path_of(&fd, &opened_as).map_err(|e| match e {
             DropDirError::Unreportable(UnreportablePath::Unverifiable) => {
                 DropDirError::TreeDirVanished
@@ -806,19 +638,14 @@ impl DropDir {
         Ok(Self { fd, path })
     }
 
-    /// The absolute path of the pinned directory.
-    ///
-    /// On Linux this is read back from the HANDLE (`/proc/self/fd/<n>`), so it
-    /// names the directory actually pinned rather than whatever the caller
-    /// passed. That is what makes `/proc/<pid>/cwd` report the shell's real
-    /// directory instead of the literal `/proc` path.
+    /// The absolute path of the pinned directory, read back from the handle on
+    /// Linux so it names what was actually pinned.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The filesystem's byte limit for a single name in this directory, asked of
-    /// the filesystem rather than assumed. Falls back to
-    /// [`FALLBACK_NAME_MAX_BYTES`] when it will not answer.
+    /// the filesystem and falling back to [`FALLBACK_NAME_MAX_BYTES`].
     pub(crate) fn name_max(&self) -> usize {
         // SAFETY: `fpathconf` only reads properties of the fd, which we own for
         // the duration of the call.
@@ -830,13 +657,8 @@ impl DropDir {
         }
     }
 
-    /// Create `name` in this directory, exclusively and without following a
-    /// symlink.
-    ///
-    /// `O_CREAT | O_EXCL` is the whole point: testing whether a name is free and
-    /// then creating it is racy against a second upload and against a symlink
-    /// being swapped in between the two steps. `O_NOFOLLOW` is belt and braces
-    /// (`O_EXCL` already refuses an existing symlink) and documents the intent.
+    /// Create `name` exclusively and without following a symlink. `O_CREAT |
+    /// O_EXCL` closes the race between checking whether a name is free and using it.
     fn create_exclusive(&self, name: &str) -> rustix::io::Result<std::fs::File> {
         let fd = rustix::fs::openat(
             &self.fd,
@@ -847,15 +669,8 @@ impl DropDir {
         Ok(std::fs::File::from(fd))
     }
 
-    /// Whether `name` in this directory is a symlink. Asked only after an
-    /// `EEXIST`, to tell "something is in the way, try the next name" apart from
-    /// "a symlink is in the way, refuse the request".
-    ///
-    /// The failure is PROPAGATED rather than folded into `false`. Reading a
-    /// failed probe as "not a symlink" turns an I/O or permission problem into
-    /// an ordinary collision and quietly advances to the next name, which
-    /// contradicts the promise that a symlink at ANY candidate fails the whole
-    /// request: the one probe that could have seen it is the one that failed.
+    /// Whether `name` is a symlink. A failed probe is propagated, never read as
+    /// `false`, because that would turn an I/O error into a silent rename.
     fn entry_is_symlink(&self, name: &str) -> rustix::io::Result<bool> {
         let stat = rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
         Ok(
@@ -871,35 +686,12 @@ impl DropDir {
     }
 }
 
-/// The whole content of the `.gitignore` dux seeds into the upload directory.
-///
-/// A single `*` ignores everything in the directory INCLUDING ITSELF, so git
-/// reports nothing at all: not the uploads, not the `.gitignore`, and not the
-/// directory. MEASURED on git 2.55 with `git status --porcelain`, which prints
-/// nothing.
-///
-/// The alternative, appending to `.git/info/exclude`, is FORBIDDEN and this is
-/// the reason: also MEASURED on git 2.55, in a linked worktree
-/// `git rev-parse --git-path info/exclude` resolves to the COMMON directory,
-/// which is the MAIN checkout's `.git/info/exclude`. Writing it from inside an
-/// agent worktree would edit the user's main repository and affect every other
-/// worktree, which is precisely the pollution the upload directory exists to
-/// remove.
+/// The whole content of the `.gitignore` dux seeds into the upload directory. A
+/// single `*` ignores everything there, including the file and the directory.
 pub(crate) const UPLOADS_GITIGNORE: &str = "*\n";
 
-/// Create the self-ignoring `.gitignore` in the pinned upload directory, unless
-/// something is already there.
-///
-/// `O_CREAT | O_EXCL | O_NOFOLLOW`, so an existing file is never opened, never
-/// truncated and never followed: whatever the user has put there wins, and two
-/// concurrent uploads cannot both write it. Attempted on every upload rather
-/// than only on the mkdir that created the directory, because that costs one
-/// syscall and also repairs a directory created while the setting was off; it
-/// can never rewrite an existing file, which is the property that matters.
-///
-/// BEST EFFORT. A directory dux can write files into but cannot create this one
-/// file in is a strange state, and refusing the upload over it would lose the
-/// user's file to protect a convenience. So it warns and the upload proceeds.
+/// Create the self-ignoring `.gitignore` unless something is already there,
+/// exclusively and best effort: a failure warns and the upload proceeds.
 fn seed_uploads_gitignore(dir: &OwnedFd) {
     let created = rustix::fs::openat(
         dir,
@@ -928,44 +720,19 @@ fn seed_uploads_gitignore(dir: &OwnedFd) {
 
 /// The path a pinned directory can be reported under, or why it has none.
 ///
-/// Linux reads it back from the HANDLE (`/proc/self/fd`), which is what makes
-/// `/proc/<pid>/cwd` report the shell's real directory rather than the literal
-/// `/proc` path. There is deliberately NO fallback to `opened_as` there: that
-/// value IS the opaque `/proc/<pid>/cwd` handle path for a terminal, and handing
-/// it out would name a directory that stops existing the moment the process
-/// does. Elsewhere there is no way to ask a handle, and `opened_as` is always a
-/// real path (a worktree, a spawn directory, or the kernel's answer), so it is used.
-///
-/// Whichever path comes out is then held to [`check_reportable_dir_path`] AND
-/// checked to still name the pinned directory, so a folder that was removed
-/// under us (Linux answers `"/gone (deleted)"`) or that is only reachable under
-/// this name from another view is refused rather than reported.
-///
-/// The two halves are separable, and [`verified_path_of`] is the second one on
-/// its own, for the destination that never sends the path anywhere.
+/// The path is checked for the terminal and for still naming the pinned
+/// directory; [`verified_path_of`] is the second check on its own.
 fn reportable_path_of(fd: &OwnedFd, opened_as: &Path) -> Result<PathBuf, DropDirError> {
     let path = verified_path_of(fd, opened_as)?;
     check_reportable_dir_path(&path).map_err(DropDirError::Unreportable)?;
     Ok(path)
 }
 
-/// The path a pinned directory answers to, checked only to still NAME that
-/// directory.
+/// The path a pinned directory answers to, checked only to still name it.
 ///
-/// This is [`reportable_path_of`] without the terminal-facing half. Those checks
-/// (absolute, valid UTF-8, no control character) are all about what survives being
-/// typed into a PTY, and the editor's tree drop types nothing anywhere: it saves a
-/// file and reports a name. A directory called `"we\nird"` is legal on Linux and
-/// macOS and the file tree shows it, so saving into it must not be refused with a
-/// sentence about a terminal.
-///
-/// The identity check stays for BOTH callers, because it answers a different
-/// question: whether the handle still refers to something reachable under this
-/// path at all.
-///
-/// The only errors it can produce are [`DropDirError::Io`] and
-/// [`DropDirError::Unreportable`] carrying [`UnreportablePath::Unverifiable`];
-/// `open_tree_dir` relies on that when it rewords the second one.
+/// The terminal-facing checks belong to [`reportable_path_of`]; the identity
+/// check here applies to both callers, because it answers whether the handle
+/// still refers to something reachable under this path.
 fn verified_path_of(fd: &OwnedFd, opened_as: &Path) -> Result<PathBuf, DropDirError> {
     #[cfg(target_os = "linux")]
     let path = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd()))
@@ -980,11 +747,8 @@ fn verified_path_of(fd: &OwnedFd, opened_as: &Path) -> Result<PathBuf, DropDirEr
 }
 
 /// Whether resolving `path` from dux's own view lands on exactly the directory
-/// `fd` is holding open, compared by device and inode.
-///
-/// This is the check that makes the reported path a FACT rather than a hope. It
-/// is also what catches a directory removed while it was pinned: the handle
-/// still writes, and Linux still answers a path, but that path names nothing.
+/// `fd` is holding open, compared by device and inode; it catches a directory
+/// removed while it was pinned.
 fn path_names_the_pinned_directory(fd: &OwnedFd, path: &Path) -> bool {
     let (Ok(pinned), Ok(named)) = (rustix::fs::fstat(fd), rustix::fs::stat(path)) else {
         return false;
@@ -995,22 +759,18 @@ fn path_names_the_pinned_directory(fd: &OwnedFd, path: &Path) -> bool {
 /// What to do after an exclusive create reported `EEXIST` and the entry sitting
 /// there was probed.
 ///
-/// Pure, and split out because the interesting branches cannot be built on a
-/// real filesystem without privileges: the same directory permission that would
-/// make `statat` fail also makes the `openat` that produces `EEXIST` fail, so
-/// the failing probe can only be reached by handing this function the failure.
+/// Pure, because the failing branches cannot be built on a real filesystem
+/// without privileges.
 #[derive(Debug, PartialEq, Eq)]
 enum CollisionStep {
     /// A symlink is sitting there. The whole request fails, at any candidate.
     RefuseSymlink,
     /// An ordinary entry is in the way. Try the next candidate name.
     NextCandidate,
-    /// The entry vanished between the create and the probe, so this candidate is
-    /// free again. Retry the SAME one rather than advancing past a name nothing
-    /// is using.
+    /// The entry vanished between the create and the probe, so retry the same
+    /// candidate rather than skipping a name nothing is using.
     RetrySameCandidate,
-    /// The probe itself failed. Never read as "not a symlink": that would turn
-    /// an I/O or permission failure into a silent rename.
+    /// The probe itself failed; never read as "not a symlink".
     Failed(rustix::io::Errno),
 }
 
@@ -1031,7 +791,8 @@ fn collision_step(probe: rustix::io::Result<bool>) -> CollisionStep {
 ///
 /// # Errors
 ///
-/// Fails when the name is not usable, a symlink is in the way, or the file cannot be written.
+/// Fails when the name is not usable, a symlink is in the way, or the file
+/// cannot be written.
 pub fn save_drop(
     dir: &DropDir,
     requested_name: &str,
@@ -1044,9 +805,8 @@ pub fn save_drop(
 
 /// Save whatever `source` yields into `dir`. See [`save_drop`].
 ///
-/// A read or write failure part-way through REMOVES the partial file: an
-/// abandoned upload must leave nothing behind, or the folder fills with
-/// zero-length rubble that the user did not put there and was never told about.
+/// A read or write failure part-way through removes the partial file, so an
+/// abandoned upload leaves nothing behind.
 pub(crate) fn save_drop_from<R: Read>(
     dir: &DropDir,
     requested_name: &str,
@@ -1091,9 +851,8 @@ pub(crate) fn save_drop_from<R: Read>(
                 });
             }
             Err(rustix::io::Errno::EXIST) => {
-                // A symlink in the way fails the WHOLE request, at any
-                // candidate. Renaming around it would quietly write next to
-                // something unexpected instead of saying so.
+                // A symlink in the way fails the whole request at any
+                // candidate, rather than renaming around it.
                 match collision_step(dir.entry_is_symlink(&candidate)) {
                     CollisionStep::RefuseSymlink => {
                         return Err(DropSaveError::Symlink { name: candidate });
@@ -1105,11 +864,8 @@ pub(crate) fn save_drop_from<R: Read>(
                         }
                     }
                     CollisionStep::RetrySameCandidate => {
-                        // The entry went away between the create and the probe,
-                        // so this name is free again. Advancing would leave a
-                        // gap in the numbering for no reason. Bounded by the
-                        // same budget so a name being churned by something else
-                        // cannot spin here forever.
+                        // The entry went away, so this name is free again;
+                        // retry it, bounded by the same budget.
                         retries += 1;
                         if retries > MAX_COLLISION_ATTEMPTS {
                             return Err(DropSaveError::NoUsableName);
@@ -1128,29 +884,12 @@ pub(crate) fn save_drop_from<R: Read>(
     }
 }
 
-/// Where a file dropped onto a pane will land, resolved from the pane's PTY.
-///
-/// The two cases really are different questions, which is why this is a choice
-/// rather than one path: an agent's answer is a fixed directory the engine
-/// already knows, while a terminal's has to be asked of a live process every
-/// time.
+/// Where a file dropped onto a pane will land: an agent's upload directory, a
+/// directory in the editor's tree, or the terminal's live working directory.
 #[derive(Debug, Clone)]
 pub enum FileDropDestination {
-    /// An AGENT pane: the agent's upload directory inside its worktree, created
-    /// on first use.
-    ///
-    /// A file handed to an agent is "look at this for me", not "add this to my
-    /// project", so it goes somewhere git ignores rather than to the worktree
-    /// root, and it dies with the agent because it lives in the agent's own
-    /// worktree. It is INSIDE the worktree rather than beside it because the
-    /// path is handed to a CLI to read, and some CLIs will not read outside
-    /// their workspace.
-    ///
-    /// Only an agent can name one, and that is structural rather than a
-    /// convention: this variant carries the worktree it was resolved from, and
-    /// the only thing that resolves one is a pane with an agent session behind
-    /// it. A standalone terminal has no worktree at all and can only ever be a
-    /// [`Self::Terminal`].
+    /// An agent pane: the agent's upload directory inside its worktree,
+    /// invisible to git and created on first use.
     AgentUploads {
         /// The agent's worktree, the root the walk starts from.
         worktree: PathBuf,
@@ -1161,39 +900,22 @@ pub enum FileDropDestination {
         /// (`ui.upload_write_gitignore`).
         write_gitignore: bool,
     },
-    /// The EDITOR's FILE TREE: an ordinary, visible directory inside the
-    /// agent's worktree, chosen by the user by dropping on a row.
-    ///
-    /// This is the second of the two intents. `AgentUploads` above is "look at
-    /// this for me": invisible to git, gone with the agent. This one is "add
-    /// this file to my project", and the editor is where it belongs because
-    /// the editor is the only surface where the user picks the destination.
-    /// So nothing here goes near the upload directory and nothing here writes
-    /// a `.gitignore`.
+    /// The editor's file tree: an ordinary, visible directory inside the agent's
+    /// worktree, chosen by dropping on a row.
     WorktreeDirectory {
         /// The agent's worktree.
         worktree: PathBuf,
         /// The directory relative to it, as the tree names it. The empty
-        /// string is the worktree root, which is what a drop on empty tree
-        /// space sends.
+        /// string is the worktree root.
         relative: String,
     },
-    /// A TERMINAL pane: wherever that terminal actually is right now.
-    ///
-    /// Deliberately UNCHANGED by the upload directory. A shell that has been
-    /// `cd`'d somewhere is showing the user where they are working, and a file
-    /// dropped on it is being put THERE, which is what every terminal emulator
-    /// does. This is every terminal, whoever owns it: an agent's companion
-    /// terminal is not that agent's pane.
+    /// A terminal pane: wherever that terminal actually is right now.
     Terminal(WorkingDirectory),
 }
 
 impl FileDropDestination {
-    /// How a file saved here is named. Only the agent's upload folder rewrites:
-    /// its path is pasted to an agent CLI, which misreads quotes and
-    /// backslashes, and nobody browses that folder by name. A terminal's folder
-    /// and the editor's tree are where the user keeps the file, under the name
-    /// they gave it.
+    /// How a file saved here is named: only the agent's upload folder rewrites
+    /// the name, into its slugified form.
     pub fn naming(&self) -> DropNaming {
         match self {
             Self::AgentUploads { .. } => DropNaming::Slugified,
@@ -1201,15 +923,14 @@ impl FileDropDestination {
         }
     }
 
-    /// Pin the destination directory, creating the agent's upload directory if
-    /// this is the first file to land in it. Blocking: this creates
-    /// directories, and for a terminal reads `/proc` (Linux) or asks the kernel
-    /// (macOS), so it belongs on a blocking pool.
+    /// Pin the destination directory, creating the agent's upload directory on
+    /// first use. Blocking, because it creates directories or reads a live
+    /// process's working directory.
     ///
     /// # Errors
     ///
-    /// Fails when a component of the upload directory is a symlink or a file, or the directory
-    /// cannot be created or opened.
+    /// Fails when a component of the upload directory is a symlink or a file, or
+    /// the directory cannot be created or opened.
     pub fn open(&self) -> Result<DropDir, DropDirError> {
         match self {
             Self::AgentUploads {
@@ -1233,29 +954,20 @@ impl FileDropDestination {
     }
 }
 
-/// Is `path` the directory `root` itself, or something inside it, with BOTH
+/// Is `path` the directory `root` itself, or something inside it, with both
 /// sides taken as already resolved?
 ///
-/// Component-wise, never as text. A string prefix is not containment:
-/// `/w/agent2` starts with `/w/agent` and is a different directory entirely,
-/// and answering yes there refreshes an agent whose worktree never changed.
-/// `Path::starts_with` compares whole components, so it says no.
+/// Component-wise, never as text: `/w/agent2` starts with `/w/agent` and is a
+/// different directory, and `Path::starts_with` compares whole components.
 pub(crate) fn resolved_path_is_within(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
 
 /// Did a dropped file land inside `root`?
 ///
-/// Both sides are resolved first, because neither one arrives trustworthy: a
-/// worktree path is whatever was stored for the session, and a terminal's
-/// directory is discovered from a live process that may be sitting behind a
-/// symlink. Comparing the strings dux happens to hold would answer a different
-/// question than "is this file in that tree".
-///
-/// Blocking (two `realpath` calls), so it belongs on the same blocking pool as
-/// the write itself. A side that cannot be resolved is NOT containment: the
-/// caller's next step is telling a pane its files changed, and a guess is worse
-/// than not saying anything.
+/// Both sides are resolved first, because a worktree path is whatever was stored
+/// for the session and a terminal's directory may sit behind a symlink. Blocking,
+/// and a side that cannot be resolved is not containment.
 pub fn saved_file_is_within(root: &Path, saved: &Path) -> bool {
     match (
         std::fs::canonicalize(root),
@@ -1268,21 +980,11 @@ pub fn saved_file_is_within(root: &Path, saved: &Path) -> bool {
     }
 }
 
-/// The plan for finding the directory a terminal is ACTUALLY in.
+/// The plan for finding the directory a terminal is actually in: the foreground
+/// process group first, then the shell, then the directory it was opened in.
 ///
-/// Built by [`crate::pty::PtyClient::working_directory`], which owns the policy;
-/// this carries it off the engine thread so the probing (a `/proc` read on
-/// Linux, a `proc_pidinfo` call on macOS) happens on a blocking pool like every
-/// other filesystem call in the server.
-///
-/// The order is deliberate: the FOREGROUND process group first, then the shell,
-/// then the directory the terminal was opened in. If a file is being handed to
-/// whatever is reading the terminal right now, the right directory is that
-/// program's, not its suspended parent's.
-///
-/// This is the best available representation and not a perfect answer: a
-/// pipeline's leader can exit while its group lives on, and members of one group
-/// can technically hold different directories.
+/// Built by [`crate::pty::PtyClient::working_directory`], which owns the policy,
+/// and carried off the engine thread so the probing blocks nothing.
 #[derive(Debug, Clone)]
 pub struct WorkingDirectory {
     /// The foreground process group leader, when one is running that is not the
@@ -1296,31 +998,22 @@ pub struct WorkingDirectory {
     pub spawn_dir: PathBuf,
 }
 
-/// What one process could tell us about its working directory.
-///
-/// The distinction between the last two is the whole point. Discarding it, and
-/// then opening the spawn directory unconditionally, is what turned "dux is not
-/// allowed to read that process" into "dux writes somewhere else and the toast
-/// confidently names it".
+/// What one process could tell us about its working directory. The distinction
+/// between gone and unreadable is what keeps a refusal from becoming a wrong path.
 #[derive(Debug)]
 enum CwdProbe {
     /// The directory, pinned.
     Pinned(DropDir),
-    /// The process is not there any more. The next candidate in the chain is
-    /// the honest answer, so this is the ONLY case that falls through.
+    /// The process is not there any more; the next candidate in the chain is
+    /// the honest answer, so this is the only case that falls through.
     Gone,
     /// The process is alive and could not be read. A refusal.
     Failed(DropDirError),
 }
 
-/// Ask one live process where it is, and classify the failure.
-///
-/// A permission failure is taken at its word without a second syscall. Anything
-/// else is disambiguated by asking whether the process still exists at all
-/// (signal 0, which reports `ESRCH` for a process that is gone and `EPERM` for
-/// one that is alive but not ours). That is what tells a vanished process apart
-/// from a namespace or I/O problem on both platforms, including macOS, where
-/// the kernel's answer fails the same way for both reasons.
+/// Ask one live process where it is, and classify the failure. A permission
+/// failure is taken at its word; anything else is disambiguated by asking
+/// whether the process still exists.
 fn probe_process_cwd(pid: u32) -> CwdProbe {
     match open_process_cwd(pid) {
         Ok(dir) => CwdProbe::Pinned(dir),
@@ -1341,19 +1034,8 @@ fn probe_process_cwd(pid: u32) -> CwdProbe {
     }
 }
 
-/// Whether `pid` names a process that can still answer for itself.
-///
-/// Signal 0 alone is not enough. It reports `ESRCH` for a pid nobody is using and
-/// `EPERM` for one that is there and belongs to someone else, which is still
-/// THERE. But a process that has EXITED and not yet been reaped, a ZOMBIE, answers
-/// signal 0 too: its pid stays allocated while it holds an exit status for its
-/// parent, and a shell does not reap a finished job the instant it ends.
-///
-/// A zombie has nothing left to ask. Verified against the kernel: for a real
-/// unreaped child, `/proc/<pid>/cwd` and `/proc/<pid>/ns/mnt` both answer `ENOENT`
-/// while `kill(pid, 0)` succeeds. Treating it as alive turns "this job finished"
-/// into a REFUSAL, where a surviving group member or the shell should be asked
-/// instead.
+/// Whether `pid` names a process that can still answer for itself. Signal 0
+/// also succeeds for a zombie, which has nothing left to ask.
 pub(crate) fn process_can_answer(pid: u32) -> bool {
     signal_zero_finds(pid) && !process_is_zombie(pid)
 }
@@ -1372,14 +1054,8 @@ fn signal_zero_finds(pid: u32) -> bool {
     )
 }
 
-/// Whether `pid` has exited without being reaped.
-///
-/// Linux keeps `/proc/<pid>/stat` readable for a zombie (it is one of the few
-/// things that survives), and its state field is `Z`. An unreadable stat is NOT
-/// read as a zombie: that is a different failure, and the signal-0 answer
-/// stands.
-///
-/// Read as BYTES, because a process name is bytes. See [`stat_process_state`].
+/// Whether `pid` has exited without being reaped, from the `Z` state field in
+/// `/proc/<pid>/stat`. An unreadable stat is not read as a zombie.
 #[cfg(target_os = "linux")]
 fn process_is_zombie(pid: u32) -> bool {
     let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
@@ -1388,11 +1064,8 @@ fn process_is_zombie(pid: u32) -> bool {
     stat_process_state(&stat) == Some(b'Z')
 }
 
-/// The same question where there is no `/proc`.
-///
-/// `state` is a POSIX `ps -o` keyword and macOS prints `Z` for a zombie.
-/// Anything other than a leading `Z`, including `ps` failing to run at all,
-/// leaves the signal-0 answer standing.
+/// The same question where there is no `/proc`: `ps -o state=` prints `Z` for a
+/// zombie, and anything else leaves the signal-0 answer standing.
 #[cfg(not(target_os = "linux"))]
 fn process_is_zombie(pid: u32) -> bool {
     let Ok(out) = std::process::Command::new("ps")
@@ -1410,12 +1083,10 @@ fn process_is_zombie(pid: u32) -> bool {
 #[derive(Debug)]
 enum ProcessGroup {
     /// The members, from a scan that saw everything there was to see. An empty
-    /// one is a FACT: the group has gone.
+    /// one is a fact: the group has gone.
     Members(Vec<u32>),
     /// The members that could be identified, from a scan that could not inspect
-    /// at least one process. Deliberately not the same case as `Members`: an
-    /// empty one says only that dux does not know, and reading that as "the
-    /// group has gone" is what sent a file to the shell's folder instead.
+    /// at least one process; an empty one says only that dux does not know.
     #[cfg_attr(
         not(any(target_os = "linux", test)),
         expect(
@@ -1428,11 +1099,8 @@ enum ProcessGroup {
     Unknown,
 }
 
-/// What one process contributed to a group scan.
-///
-/// Gated to Linux plus tests: the scan that produces these runs only on
-/// Linux, but the classification is pure byte-parsing, so the tests that pin
-/// it compile and run on every platform.
+/// What one process contributed to a group scan. Gated to Linux plus tests: the
+/// scan runs only on Linux, but the classification is pure byte parsing.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, PartialEq, Eq)]
 enum ScanEntry {
@@ -1443,12 +1111,8 @@ enum ScanEntry {
     Unreadable,
 }
 
-/// Classify one process from its `/proc/<pid>/stat`, read as BYTES.
-///
-/// Pure, because a genuinely unreadable stat cannot be built on this machine:
-/// the file is world-readable, and the kernel's own way of hiding a process
-/// (the `hidepid` mount option) removes the whole directory from the listing
-/// instead, which is a different thing entirely.
+/// Classify one process from its `/proc/<pid>/stat`, read as bytes. Pure,
+/// because a genuinely unreadable stat cannot be built on this machine.
 #[cfg(any(target_os = "linux", test))]
 fn group_scan_step(stat: std::io::Result<Vec<u8>>, pgid: u32) -> ScanEntry {
     match stat {
@@ -1458,18 +1122,10 @@ fn group_scan_step(stat: std::io::Result<Vec<u8>>, pgid: u32) -> ScanEntry {
             // Present, readable, and not something this code can make sense of.
             None => ScanEntry::Unreadable,
         },
-        // It exited between the listing and the read: ordinary churn, and a fact
-        // that it is not in the group any more.
-        //
-        // TWO errnos say that. ENOENT is the pid directory being gone before the
-        // open. ESRCH is the subtler one, measured: `std::fs::read` opens and then
-        // reads, and procfs resolves the task at READ time, so a process reaped in
-        // between opens perfectly and then fails with "no such process". Rust has
-        // no `ErrorKind` for it, so it arrives as `Uncategorized`; reading that as
-        // "dux could not look" would mark the whole scan INCOMPLETE and refuse an
-        // ordinary drop because an unrelated program happened to exit at the wrong
-        // moment. An inability to look and a fact about the world must never
-        // collapse into one answer.
+        // It exited between the listing and the read. ENOENT is the pid
+        // directory gone before the open; ESRCH is procfs resolving the task at
+        // read time, so a reaped process fails after a successful open. Both are
+        // a fact that it is not a member, not an inability to look.
         Err(e)
             if e.kind() == std::io::ErrorKind::NotFound
                 || e.raw_os_error() == Some(libc::ESRCH) =>
@@ -1480,17 +1136,12 @@ fn group_scan_step(stat: std::io::Result<Vec<u8>>, pgid: u32) -> ScanEntry {
     }
 }
 
-/// Every live process in group `pgid`, leader excluded.
-///
-/// Linux answers from `/proc`, which is a directory read and no subprocess. On
-/// every other platform this is [`ProcessGroup::Unknown`], and the caller
-/// refuses rather than guessing; see [`WorkingDirectory::open`].
+/// Every live process in group `pgid`, leader excluded. Linux answers from
+/// `/proc`; elsewhere this is [`ProcessGroup::Unknown`] and the caller refuses.
 ///
 /// A scan that could not inspect some process comes back as
-/// [`ProcessGroup::Incomplete`] rather than as whatever it happened to collect.
-/// The two are read differently by the caller, because "the group has gone" and
-/// "dux could not look properly" are different facts and only the first may
-/// fall through to the shell.
+/// [`ProcessGroup::Incomplete`], never as a short list that reads like the
+/// whole group has gone.
 #[cfg_attr(
     target_os = "linux",
     expect(
@@ -1540,40 +1191,19 @@ fn process_group_members(pgid: u32) -> ProcessGroup {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // macOS answers UNKNOWN deliberately: Linux enumerates a process group
-        // by reading `/proc`, and the macOS equivalents (libproc's
-        // `proc_listpids`, or a parse of `ps -eo pid,pgid`) are a guess until
-        // they have been RUN on a Mac. An unverified enumeration would not fail
-        // loudly; it would report a confident empty group, which falls through to
-        // the SHELL's directory, which is the wrong-destination defect this whole
-        // chain exists to prevent.
-        //
-        // The caller turns Unknown into a refusal. The window is narrow: it opens
-        // only when the foreground leader has already exited while its group still
-        // owns the terminal (`open_with` only asks for members in the `Gone` arm),
-        // and the user is told to run the drop again.
-        // `website/docs/dropping-files.md` says so rather than promising the Linux
-        // behaviour everywhere.
+        // macOS answers Unknown deliberately: Linux enumerates a process group
+        // from `/proc`, and the macOS equivalents are unverified here. A guessed
+        // empty group would fall through to the shell's directory.
         let _ = pgid;
         ProcessGroup::Unknown
     }
 }
 
 /// The whitespace-separated fields of a `/proc/<pid>/stat` line that follow the
-/// executable name, as BYTES.
+/// executable name, as bytes.
 ///
-/// Split at the LAST `)` rather than by splitting on whitespace from the start,
-/// because field two is the executable name in parentheses and can contain both
-/// spaces and parentheses. After it come state, ppid and then the process group.
-///
-/// Bytes and not text, because a process name is a filename and a filename is a
-/// byte string: nothing stops it holding bytes that are not valid UTF-8, and that
-/// is an ordinary legal name rather than an attack. A text decode fails the whole
-/// read for such a process, which reads as "not a zombie" (a finished process
-/// looks alive and REFUSES the drop) and as "could not inspect" during a group
-/// scan (one unrelated oddly named process anywhere on the machine refuses an
-/// ordinary drop). Everything this parser reads is ASCII; only the name it steps
-/// over is not.
+/// Split at the last `)`, because the name in parentheses can contain spaces and
+/// parentheses; a process name is bytes, so the read must not assume UTF-8.
 #[cfg(any(target_os = "linux", test))]
 fn stat_fields_after_comm(stat: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
     let after_comm = &stat[stat.iter().rposition(|&b| b == b')')? + 1..];
@@ -1593,34 +1223,20 @@ fn stat_process_group(stat: &[u8]) -> Option<u32> {
 
 /// The state letter out of a `/proc/<pid>/stat` line: the first field after the
 /// executable name, so `Z` for an exited-but-unreaped process.
-///
-/// Linux only, unlike its two neighbours here. They stay reachable under `test`
-/// on every platform because `group_scan_step`'s parsing test is not gated and
-/// calls into them; nothing outside Linux reaches this one, so on macOS it was
-/// a dead item in the test build and clippy said so.
 #[cfg(target_os = "linux")]
 fn stat_process_state(stat: &[u8]) -> Option<u8> {
     stat_fields_after_comm(stat)?.next()?.first().copied()
 }
 
 impl WorkingDirectory {
-    /// Walk the chain and pin the first directory that answers.
-    ///
-    /// Falling through is not free: it happens ONLY when a process is genuinely
-    /// gone. Any other failure refuses the drop, because the alternative is
-    /// writing into the suspended parent's directory (or the spawn directory)
-    /// and telling the user that is where their file is.
-    ///
-    /// When the foreground group's LEADER has exited, a surviving member of that
-    /// group is asked before the shell is: the group still owns the terminal, so
-    /// the shell's directory is not the answer, and a pipeline whose first stage
-    /// finished is an ordinary thing rather than an error. Only when every
-    /// member is gone too does the shell get its turn. A platform that cannot
-    /// enumerate the group refuses instead of guessing.
+    /// Walk the chain and pin the first directory that answers: the foreground
+    /// group (and its surviving members), then the shell, then the spawn
+    /// directory. Falling through happens only when a process is genuinely gone.
     ///
     /// # Errors
     ///
-    /// Fails when the terminal's working directory cannot be learned, or it cannot be opened.
+    /// Fails when the terminal's working directory cannot be learned, or it
+    /// cannot be opened.
     pub fn open(&self) -> Result<DropDir, DropDirError> {
         self.open_with(probe_process_cwd, process_group_members)
     }
@@ -1635,11 +1251,9 @@ impl WorkingDirectory {
                 CwdProbe::Pinned(dir) => return Ok(dir),
                 CwdProbe::Failed(e) => return Err(e),
                 CwdProbe::Gone => {
-                    // An INCOMPLETE scan is not an empty one. Whatever it found
-                    // is still worth asking (any member of the group is an
-                    // acceptable answer), but if none of them answers, the
-                    // emptiness proves nothing and the drop is refused rather
-                    // than falling through to the shell.
+                    // An incomplete scan is not an empty one: ask whatever it
+                    // found, and refuse rather than fall through to the shell
+                    // if none of them answers.
                     let (pids, complete) = match members(foreground) {
                         ProcessGroup::Members(pids) => (pids, true),
                         ProcessGroup::Incomplete(pids) => (pids, false),
@@ -1658,8 +1272,7 @@ impl WorkingDirectory {
                         return Err(DropDirError::ForegroundGroupUnreadable);
                     }
                     // Every member was seen and every member is gone, so the
-                    // foreground job really did end and the shell is the honest
-                    // next answer.
+                    // foreground job really did end and the shell is next.
                 }
             }
         }
@@ -1674,21 +1287,16 @@ impl WorkingDirectory {
     }
 }
 
-/// Whether `pid` sees the same filesystem tree dux does.
-///
-/// `/proc/<pid>/ns/mnt` is a magic link whose text (`mnt:[4026531840]`) is the
-/// namespace's identity, so comparing the two links compares the namespaces
-/// without needing to enter either. A kernel built without namespace support has
-/// no such entry at all, and then nobody has a namespace to differ in, so an
-/// unreadable link on OUR side reads as "the same".
+/// Whether `pid` sees the same filesystem tree dux does, by comparing the two
+/// `/proc/<pid>/ns/mnt` links. An unreadable link on dux's own side reads as
+/// "the same", because a kernel without namespaces has none to differ in.
 #[cfg(target_os = "linux")]
 fn shares_our_mount_namespace(pid: u32) -> Result<bool, DropDirError> {
     let Ok(ours) = std::fs::read_link("/proc/self/ns/mnt") else {
         return Ok(true);
     };
-    // Theirs is NOT forgiven: an error here is the process being gone or dux not
-    // being allowed to look, and both must reach the caller's classifier rather
-    // than being read as agreement.
+    // Theirs is not forgiven: an error here is the process being gone or dux
+    // not being allowed to look, and both must reach the caller's classifier.
     let theirs =
         std::fs::read_link(format!("/proc/{pid}/ns/mnt")).map_err(DropDirError::io_unnamed)?;
     Ok(ours == theirs)
@@ -1696,23 +1304,13 @@ fn shares_our_mount_namespace(pid: u32) -> Result<bool, DropDirError> {
 
 /// Pin the current working directory of a live process.
 ///
-/// On Linux `/proc/<pid>/cwd` is the directory, so opening it with `O_DIRECTORY`
-/// yields the handle in one step, with nothing to swap in between.
-///
-/// On macOS there is no such entry. The kernel reports the path
-/// (`proc_pidinfo` with `PROC_PIDVNODEPATHINFO`, the exact bytes), and the
-/// answer is then opened by path. **That reopen-by-path gap cannot be closed
-/// by this mechanism**, and is stated rather than glossed: on macOS the
-/// directory named could in principle be replaced before the open. Linux has
-/// no such gap.
+/// Linux opens `/proc/<pid>/cwd` directly. macOS asks the kernel for the path and
+/// opens it by path, so that reopen-by-path gap cannot be closed here.
 pub(crate) fn open_process_cwd(pid: u32) -> Result<DropDir, DropDirError> {
     #[cfg(target_os = "linux")]
     {
-        // Before anything is saved. The handle would be opened correctly through
-        // the process's own view, but the path is read back in DUX's view, so a
-        // process in another mount namespace can be given a file that really did
-        // land in the right place under a name that names something else there.
-        // There is no way to render a correct name for it from here, so refuse.
+        // Before anything is saved: a process in another mount namespace would
+        // get a file whose path is read back in dux's own view, so refuse.
         if !shares_our_mount_namespace(pid)? {
             return Err(DropDirError::ForeignMountNamespace);
         }
@@ -1729,10 +1327,9 @@ pub(crate) fn open_process_cwd(pid: u32) -> Result<DropDir, DropDirError> {
     }
 }
 
-/// Where each of a set of processes is working, as far as dux could find
-/// out. A process that is gone is in neither list; one that is still there but
-/// whose folder could not be read is in `unknown`, and a caller deciding
-/// whether a folder is free must treat it as possibly standing there.
+/// Where each of a set of processes is working. A process that is gone is in
+/// neither list; one that is still there but unreadable is in `unknown`, and a
+/// caller deciding whether a folder is free must treat it as possibly there.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct CwdReport {
     pub found: std::collections::HashMap<u32, PathBuf>,
@@ -1742,11 +1339,9 @@ pub(crate) struct CwdReport {
     pub failure: Option<String>,
 }
 
-/// The current working directory of each of `pids`, as the exact path bytes
-/// the kernel reports: `/proc/<pid>/cwd` on Linux, `proc_pidinfo` with
-/// `PROC_PIDVNODEPATHINFO` on macOS (no external tool, so nothing escapes or
-/// re-encodes a name). Fails closed: a process that is still there and could
-/// not be asked is reported as unknown, never left out. Blocking.
+/// The current working directory of each of `pids`, as the exact path bytes the
+/// kernel reports. Fails closed: a process that is still there and could not be
+/// asked is reported as unknown, never left out. Blocking.
 pub(crate) fn process_cwds(pids: &[u32]) -> CwdReport {
     process_cwds_with(pids, read_process_cwd)
 }

@@ -1,23 +1,6 @@
-//! Cutting user-visible text to a column budget, and marking the cut.
-//!
-//! Every function here walks the text in extended grapheme clusters, the unit
-//! ratatui draws in, and measures each with the wrapper's own
-//! [`cluster_width`], so a CJK glyph or an emoji sequence counts as the columns
-//! it is drawn in and the result never overflows the budget it was cut for. A
-//! byte count or a character count against a column budget is exactly the bug
-//! these exist to prevent: a byte slice panics inside a multi-byte character,
-//! and a character count lets a row of wide glyphs come back twice as wide as
-//! its column, or an emoji presentation selector one column wider than
-//! measured.
-//!
-//! Walking clusters also means a combining mark stays on its letter and an
-//! emoji sequence (a ZWJ family, a flag, a keycap, a skin tone) is kept or
-//! dropped whole, never cut into a dangling joiner.
-//!
-//! The cut mark is always the single-cell `…`. When a wide glyph does not fit the
-//! last cell before the mark, the mark follows the kept text directly and the
-//! result is one column narrower than the budget, rather than splitting the
-//! glyph.
+//! Cutting user-visible text to a column budget and marking the cut with the
+//! single-cell `…`, walking extended grapheme clusters so a wide glyph or emoji
+//! counts its drawn columns, is kept whole, and never overflows the budget.
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -78,12 +61,9 @@ pub(crate) fn ellipsize_end(text: &str, max: usize) -> String {
     out
 }
 
-/// The fewest columns [`ellipsize_end`] can cut `text` to and still show some
-/// of it: its first grapheme cluster whole plus the `…`, or the whole text when
-/// that is no wider. Below this a cut shows the mark alone, which names
-/// nothing, so a caller that would rather drop the field asks this first.
-/// Measured by clusters, so a CJK glyph or an emoji sequence counts its full
-/// width. Zero for empty text.
+/// The fewest columns [`ellipsize_end`] can cut `text` to and still show some of
+/// it: its first grapheme cluster whole plus the `…`, or the whole text when that
+/// is no wider. Zero for empty text.
 pub(crate) fn min_end_cut_width(text: &str) -> usize {
     let Some((_, first)) = clusters(text).into_iter().next() else {
         return 0;
@@ -92,10 +72,8 @@ pub(crate) fn min_end_cut_width(text: &str) -> usize {
 }
 
 /// The fewest columns [`ellipsize_start`] can cut a path to and still name
-/// something: the `…` and the last whole grapheme cluster of its last
-/// component, or the whole path when that is no wider. Measured on
-/// [`path_tail`], so a trailing slash is never the cluster kept. Zero for empty
-/// text.
+/// something: the `…` and the last whole grapheme cluster of [`path_tail`], or
+/// the whole path when that is no wider. Zero for empty text.
 pub(crate) fn min_start_cut_width(text: &str) -> usize {
     let tail = path_tail(text);
     let Some((_, last)) = clusters(tail).into_iter().next_back() else {
@@ -125,9 +103,9 @@ pub(crate) fn ellipsize_start(text: &str, max: usize) -> String {
     format!("{ELLIPSIS}{}", tail_within_width(text, max - 1))
 }
 
-/// `text` cut in its MIDDLE to at most `max` columns, keeping both ends around
-/// one `…`. The head gets the smaller half; any column a wide glyph leaves
-/// unused at the head is given to the tail.
+/// Cuts `text` in its middle to at most `max` columns, keeping both ends around
+/// one `…`; the head gets the smaller half, and columns a wide glyph leaves
+/// unused at the head go to the tail.
 pub(crate) fn ellipsize_middle(text: &str, max: usize) -> String {
     if display_width(text) <= max {
         return text.to_string();
@@ -142,9 +120,7 @@ pub(crate) fn ellipsize_middle(text: &str, max: usize) -> String {
 }
 
 /// `text` followed by enough spaces to fill `width` columns, for a column in a
-/// row of columns. Padding with `format!("{:width$}")` counts characters, which
-/// leaves a wide-glyph name short and pushes every column after it out of line.
-/// Text already at least `width` wide is returned unchanged.
+/// row of columns; text already at least that wide is returned unchanged.
 pub(crate) fn pad_to_width(text: &str, width: usize) -> String {
     let used = display_width(text);
     let mut out = String::with_capacity(text.len() + width.saturating_sub(used));
@@ -159,10 +135,9 @@ pub(crate) fn fit_to_width(text: &str, width: usize) -> String {
     pad_to_width(&ellipsize_end(text, width), width)
 }
 
-/// Truncate a line of styled spans to `max_w` columns, appending a single `…`
-/// when anything is dropped. Each surviving span keeps its own style, and the
-/// mark takes the style of the span it cut into, so it matches the text it
-/// replaced. Returns the spans unchanged when they already fit.
+/// Truncates a line of styled spans to `max_w` columns, appending a single `…`
+/// in the style of the span it cut into; each surviving span keeps its own style,
+/// and spans already within the budget are returned unchanged.
 pub(crate) fn ellipsize_spans(spans: Vec<Span<'static>>, max_w: u16) -> Vec<Span<'static>> {
     let total: usize = spans
         .iter()
@@ -175,10 +150,8 @@ pub(crate) fn ellipsize_spans(spans: Vec<Span<'static>>, max_w: u16) -> Vec<Span
 }
 
 /// The last row a cut kept, marked as cut: its spans are kept up to one column
-/// short of `width` and the `…` follows them, so the mark lands after the text
-/// when the row has room and replaces its end when it is full. For a block of
-/// rows cut to fit, where the text that did not fit is on rows that are gone
-/// rather than on this one. A width of zero yields nothing.
+/// short of `width` and the `…` follows them, so the mark lands after short text
+/// and replaces the end of a full row. A width of zero yields nothing.
 pub(crate) fn mark_cut_row(spans: Vec<Span<'static>>, width: u16) -> Vec<Span<'static>> {
     if width == 0 {
         return Vec::new();

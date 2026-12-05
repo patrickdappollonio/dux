@@ -23,9 +23,8 @@ const nav = [
       </span>
     </a>
 
-    {/* Opens the global search modal, which Cmd/Ctrl-K and "/" also reach.
-        `lg:mx-auto` centres it in the free space between the logo and the nav
-        without forcing either to a fixed width and squeezing the links. */}
+    {/* Opens the global search modal, which Cmd/Ctrl-K and "/" also reach;
+        `lg:mx-auto` centres it in the free space without forcing a fixed width. */}
     <button
       type="button"
       data-open-search
@@ -151,9 +150,8 @@ const nav = [
 </header>
 
 <script>
-  // Hamburger menu toggle for small/medium screens. The panel is plain markup
-  // (works without JS for crawlers); this only manages open/close state,
-  // accessibility, and dismissal.
+  // Hamburger toggle: the panel is plain markup that works without JS; this manages
+  // open/close state, accessibility, and dismissal.
   const toggle = document.querySelector<HTMLButtonElement>("[data-menu-toggle]");
   const panel = document.getElementById("mobile-nav");
   const iconOpen = document.querySelector<SVGElement>("[data-menu-icon-open]");

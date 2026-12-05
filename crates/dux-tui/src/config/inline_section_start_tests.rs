@@ -29,9 +29,8 @@ fn terminal_ui_starts(paths: &DuxPaths) -> bool {
     }
 }
 
-/// The terminal UI refuses this file (it did at 7437238c too), but the one
-/// list of start checks, which `dux config get`/`set` report from, says the
-/// terminal UI starts with it.
+/// The terminal UI's start and the one list of start checks agree on a `[keys]`
+/// written as an inline table.
 #[test]
 fn the_list_agrees_with_the_terminal_ui_on_an_inline_keys_table() {
     install_canonical_renderer();
@@ -46,10 +45,9 @@ fn the_list_agrees_with_the_terminal_ui_on_an_inline_keys_table() {
     );
 }
 
-/// 7437238c's terminal UI started with each of these files (its migrations
-/// never read a deprecated key inside an inline table, and nothing else
-/// reads it: `dux server` uses its defaults), and nothing about auth
-/// changed. Now the terminal UI refuses them.
+/// An inline deprecated key that nothing reads still lets the terminal UI start,
+/// as it did at 7437238c: its migrations never read a deprecated key inside an
+/// inline table, `dux server` uses its defaults, and nothing about auth changed.
 #[test]
 fn an_inline_deprecated_key_nothing_reads_still_lets_the_terminal_ui_start() {
     install_canonical_renderer();

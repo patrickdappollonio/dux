@@ -1,8 +1,8 @@
 /**
- * The parts of the homepage hero that hold still: its palette, pane contents,
- * background arithmetic and spawn rules. Apart from `heroScene.ts` because the
- * canvas crossfades in over the CSS fallback layer, so both are generated from
- * these values rather than written down twice and left to diverge.
+ * The parts of the homepage hero that hold still: its palette, pane contents, background
+ * arithmetic and spawn rules. Apart from `heroScene.ts` because the canvas crossfades in
+ * over the CSS fallback layer, so both are generated from these values rather than
+ * written down twice and left to diverge.
  */
 
 /** Site `--color-ink`, as the shader's sRGB byte triple. */
@@ -78,9 +78,9 @@ export interface PaneDef {
   tui?: boolean;
   /** Wide layout, as (x, y, z, scale). */
   wide: readonly [number, number, number, number];
-  /** Narrow layout. Authored separately rather than scaled from the wide one:
-      a fleet that reads as composed at 1440 collapses into overlap once the
-      frustum narrows to a phone's. */
+  /** Narrow layout, authored separately rather than scaled from the wide one: a fleet
+      that reads as composed at 1440 collapses into overlap once the frustum narrows to
+      a phone's. */
   narrow: readonly [number, number, number, number];
 }
 
@@ -169,8 +169,8 @@ export const PANES: readonly PaneDef[] = [
 export const NARROW_WIDTH_PX = 760;
 
 /**
- * Depth grading baked into the palette rather than left to fog, which only pulls
- * colours toward the ink and dims without desaturating.
+ * Depth grading baked into the palette rather than left to fog, which only pulls colours
+ * toward the ink and dims without desaturating.
  */
 export function grade(hex: string, depth: number): string {
   const n = parseInt(hex.slice(1), 16);
@@ -195,10 +195,9 @@ export function clip(chars: number): (s: string) => string {
 // -- Background ambience ---------------------------------------------------
 
 export interface AmbienceField {
-  /** Anchor, as a fraction of the frame's full width and height, measured
-      from its centre: 0.5 is the right edge or the top one. The shader
-      corrects for aspect, so the composition survives the frustum narrowing to
-      a phone's. */
+  /** Anchor, as a fraction of the frame's width and height from its centre: 0.5 is the
+      right edge or the top one. The shader corrects for aspect, so the composition
+      survives a phone's narrower frustum. */
   x: number;
   y: number;
   /** Gaussian radius, as a fraction of the frame's HEIGHT. */
@@ -271,9 +270,8 @@ export const LATTICE = {
   /** sRGB bytes, the CSS layer's units. */
   tint: [143, 161, 214] as const,
   amp: 0.055,
-  /** The shader feathers the dot between these two radii; the CSS layer, which
-      has no smoothstep, approximates the same footprint with a hard-ish stop
-      partway up the ramp. */
+  /** The shader feathers the dot between these radii; the CSS layer, which has no
+      smoothstep, approximates the footprint with a hard-ish stop partway up the ramp. */
   shaderCoreRadiusPx: 0.7,
   cssCoreRadiusPx: 1.1,
   edgeRadiusPx: 1.7,
@@ -284,9 +282,8 @@ const LATTICE_ANCHOR_PCT = 50;
 
 export const RIPPLE = {
   slots: 8,
-  /** One impulse per this many milliseconds of sustained motion. A fast drag
-      across the hero would otherwise overwrite the whole array in a frame or
-      two and leave a smear instead of separated rings. */
+  /** One impulse per this many milliseconds of sustained motion: a fast drag would
+      otherwise overwrite the whole array in a frame or two and leave a smear. */
   throttleMs: 120,
   speedPxPerSec: 210,
   bandPx: 34,
@@ -297,9 +294,8 @@ export const RIPPLE = {
 };
 
 /**
- * Round-robin allocator for the shader's fixed ripple array. At the throttled
- * spawn rate the oldest slot is already dead of old age when the newest
- * overwrites it, so the array never truncates a ring the eye can still see.
+ * Round-robin allocator for the shader's fixed ripple array: at the throttled spawn rate
+ * the oldest slot is already dead when the newest overwrites it, so no visible ring truncates.
  */
 export class RippleRing {
   private slot = 0;
@@ -333,9 +329,8 @@ export interface Rect {
 }
 
 /**
- * Pointer position in the shader's coordinates: CSS pixels from the canvas's
- * bottom-left corner, which is where `gl_FragCoord` counts from once the device
- * pixel ratio is divided out. `null` for a pointer outside the frame.
+ * Pointer position in the shader's coordinates: CSS pixels from the canvas's bottom-left
+ * corner, where `gl_FragCoord` counts from; null for a pointer outside the frame.
  */
 export function rippleOrigin(
   rect: Rect,
@@ -354,8 +349,8 @@ export function rippleOrigin(
 export const SWAY_IDLE_MS = 3000;
 
 /**
- * `pointermove` never fires on a touch screen, so the camera takes over whenever
- * no mouse has been seen lately: a touch device or an abandoned desktop tab.
+ * `pointermove` never fires on a touch screen, so the camera takes over whenever no mouse
+ * has been seen lately: a touch device or an abandoned desktop tab.
  */
 export function swayTarget(nowMs: number, lastFineMs: number): number {
   return nowMs - lastFineMs > SWAY_IDLE_MS ? 1 : 0;
@@ -367,16 +362,16 @@ export function swayOffset(t: number): { x: number; y: number } {
 }
 
 /**
- * The frame clock's largest step, in seconds. A longer gap is a pause the scene
- * slept through rather than motion anybody watched.
+ * The frame clock's largest step, in seconds: a longer gap is a pause the scene slept
+ * through rather than motion anybody watched.
  */
 export const MAX_STEP_SEC = 0.05;
 
 /**
- * The seconds a frame may advance the scene by. Elapsed time accumulates from
- * these rather than off a `THREE.Clock`, which cannot be held across a pause:
- * letting it run hands the frame after a hidden tab the whole pause at once, and
- * `Clock.start()` resets elapsed time to zero. Either way the panes teleport.
+ * The seconds a frame may advance the scene by. Elapsed time accumulates from these rather
+ * than a `THREE.Clock`, which cannot be held across a pause: letting it run hands the frame
+ * after a hidden tab the whole pause at once, and `Clock.start()` resets elapsed time to
+ * zero; either way the panes teleport.
  */
 export function clampStep(deltaSec: number): number {
   if (!(deltaSec > 0)) return 0;
@@ -384,9 +379,8 @@ export function clampStep(deltaSec: number): number {
 }
 
 /**
- * Frame-rate independent easing: `retention` is the fraction of the remaining
- * distance still left after one second, so the drift reads the same on a 60Hz
- * and a 144Hz display.
+ * Frame-rate independent easing: `retention` is the fraction of the remaining distance left
+ * after one second, so the drift reads the same on a 60Hz and a 144Hz display.
  */
 export function approach(
   current: number,
@@ -404,8 +398,8 @@ function round(n: number, places: number): string {
 }
 
 /**
- * A CSS radial gradient has no gaussian, so the fallback layer traces the
- * shader's curve through stops sampled where the gaussian reaches nothing.
+ * A CSS radial gradient has no gaussian, so the fallback layer traces the shader's curve
+ * through stops sampled where the gaussian reaches nothing.
  */
 const FALLBACK_STOPS: ReadonlyArray<[number, number]> = [
   [0, 1],
@@ -418,10 +412,9 @@ const FALLBACK_STOPS: ReadonlyArray<[number, number]> = [
 const FALLBACK_EXTENT = 2.2;
 
 /**
- * `background-image` for the pure-CSS layer under the canvas: what the hero shows
- * before the first WebGL frame, when WebGL never comes up, and with scripts off.
- * The fields are circles in the shader's aspect-corrected space, so their radii
- * are fractions of the hero's HEIGHT, written against `foldVar` rather than as
+ * `background-image` for the pure-CSS layer under the canvas: what the hero shows before
+ * the first WebGL frame, when WebGL never comes up, and with scripts off. The fields'
+ * radii are fractions of the hero's HEIGHT, written against `foldVar` rather than as
  * percentages, which would resolve against the box and squash them into ellipses.
  */
 export function fallbackBackgroundImage(foldVar: string): string {
@@ -457,12 +450,10 @@ export function fallbackBackgroundSize(): string {
 }
 
 /**
- * `background-position` for the same layers, which puts the CSS lattice on the
- * shader's grid rather than half a cell off it, where the lattice would visibly
- * slide during the canvas crossfade. The shader's dots sit at whole multiples of
- * the cell from the canvas's BOTTOM-LEFT corner, where `gl_FragCoord` counts
- * from, so the top-left CSS tiling is shifted by half a cell in x and by the
- * frame's height less half a cell in y. Both shifts wrap modulo the cell.
+ * `background-position` for the same layers: the shader's dots sit at whole multiples of
+ * the cell from the canvas's bottom-left corner, where `gl_FragCoord` counts from, so the
+ * top-left CSS tiling shifts by half a cell in x and by the frame height less half a cell
+ * in y. Both shifts wrap modulo the cell; without this the lattice slides during the crossfade.
  */
 export function fallbackBackgroundPosition(foldVar: string): string {
   const half = LATTICE.cellPx * (LATTICE_ANCHOR_PCT / 100);
@@ -477,8 +468,8 @@ export function inkCss(): string {
 }
 
 /** GLSL ES 1.00 has no implicit int-to-float conversion, so every generated
-    literal carries a decimal point. Refuses anything JavaScript would print in
-    exponential notation, because `1e-7.0` is not a GLSL literal. */
+    literal carries a decimal point; exponential notation is refused because
+    `1e-7.0` is not a GLSL literal. */
 export function glslFloat(n: number, places = 5): string {
   const s = round(n, places);
   if (!Number.isFinite(n) || /[eE]/.test(s)) {

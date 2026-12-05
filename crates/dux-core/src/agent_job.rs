@@ -1,7 +1,5 @@
 //! Standalone background-job functions that spawn a CLI provider PTY for a
-//! new or relaunching agent. Called from the App's
-//! `dispatch_create_agent_request` and `dispatch_agent_launch` worker
-//! threads; both functions post results back via `worker_tx`.
+//! new or relaunching agent; results go back to the App's worker threads via `worker_tx`.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -21,9 +19,8 @@ use crate::worker::{
 };
 use crate::{gh, git, logger};
 
-/// What to do when the copy's HEAD-equality guard fails (the source checkout
-/// and the new worktree are on different commits, so the status delta would
-/// not describe the same base tree).
+/// What to do when the copy's HEAD-equality guard fails: the source checkout and
+/// the new worktree are on different commits, so the delta has a different base.
 enum HeadMismatch {
     /// Skip the copy and append a visible note to the create status (fresh
     /// agents: the project checkout simply is not on that branch's commit).
@@ -33,20 +30,8 @@ enum HeadMismatch {
     Fail,
 }
 
-/// Roll back a create that failed after its worktree existed.
-///
-/// The worktree goes whenever dux made the directory (`owns_worktree`), but the
-/// branch goes only when dux also minted it: attaching to `develop` makes dux the
-/// owner of the directory and of nothing else. The provenance is read from the
-/// session rather than carried a second time, so the rollback and the delete
-/// cannot disagree about who owns the branch.
-///
-/// No drifted birth branch is ever passed: the agent was born moments ago and
-/// cannot have moved.
-///
-/// It takes a [`ManagedWorkspace`], not a session, so a standalone agent's folder
-/// cannot be handed to it: the user's folder must survive a failed create
-/// untouched, and a caller holding a folder workspace cannot name the argument.
+/// Roll back a create that failed after its worktree existed: the worktree goes
+/// when dux made the folder, and the branch only when dux also minted it.
 fn rollback_created_worktree(
     repo_path: &Path,
     managed: &ManagedWorkspace,
@@ -66,20 +51,14 @@ fn rollback_created_worktree(
     };
     let registry = &rollback.registries.processes;
     let ops = &rollback.registries.worktrees;
-    // Everything the agent's create started (its startup command, and
-    // whatever that left running), and every other session started in the
-    // folder, ended first, exactly as an agent delete's removal ends them.
+    // Everything the create started, and every other session started in the folder,
+    // ends first, exactly as an agent delete's removal ends them.
     let mut sessions = registry.sessions_of(session_id);
     sessions.extend(registry.sessions_in(worktree));
     sessions.sort_by_key(|session| (session.sid, session.started_at));
     sessions.dedup();
-    // The branch was moved for this agent, and the agent is not coming, so it
-    // goes back where the user had it. Done inside the worktree that holds the
-    // branch, while it still does, so no other worktree can check the branch
-    // out between the move and the undo, and refused if the branch has moved
-    // on since. Only when nothing runs in the folder: the create's startup
-    // command may be writing there, and the removal below ends it first, so
-    // with anything running the branch is put back after the removal instead.
+    // The branch is put back where the user had it, inside the worktree that holds it
+    // and before the removal, so no other worktree checks it out between move and undo.
     let mut rewind_failed = !sessions.is_empty() && rollback.moved_forward.is_some();
     if !sessions.is_empty() {
         // Left to the guarded fallback after the removal.
@@ -99,9 +78,8 @@ fn rollback_created_worktree(
         snapshot: std::sync::Arc::new(snapshot),
         grace: rollback.grace,
     };
-    // The same claim every removal takes, then the create's own hold on the
-    // folder is let go: the removal waits for every hold, and this one is the
-    // create's, which is ending here.
+    // The same claim every removal takes, then the create's own hold on the folder
+    // is let go: the removal waits for every hold, and this one is the create's.
     let claim = ops.announce_removal(worktree);
     ops.release_owner(&crate::worktree_ops::HoldOwner::CreateOp(
         rollback.create_key.clone(),
@@ -174,9 +152,8 @@ struct Rollback {
     db_path: PathBuf,
 }
 
-/// A copy of uncommitted changes planned by a per-request arm and executed in
-/// the common tail, after the provider availability check (so a missing
-/// provider does not throw away completed copy work with the worktree).
+/// A copy of uncommitted changes planned by a per-request arm and executed in the
+/// common tail, after the provider availability check.
 struct PendingCopy {
     /// The project checkout, or the fork's source worktree.
     source: PathBuf,
@@ -190,10 +167,8 @@ struct ManagedCreatePlan {
     resolved_provider: crate::config::ResolvedProvider,
     source_branch: String,
     status_message: crate::status_text::StatusText,
-    /// Which surfaces withhold `status_message`. A create whose whole answer is
-    /// "a row appeared and its pane launched" confirms nothing; one whose
-    /// sentence carries a fact the screen never shows (what was copied, that a
-    /// branch was attached rather than minted) stays loud.
+    /// Which surfaces withhold `status_message`: the web only for a create whose
+    /// answer the new row and pane already show, none otherwise.
     status_quiet: crate::statusline::QuietSurfaces,
     branch_name: String,
     worktree_path: PathBuf,
@@ -201,9 +176,8 @@ struct ManagedCreatePlan {
     title: Option<String>,
     launch_with_resume: bool,
     pending_copy: Option<PendingCopy>,
-    /// A warning sentence that leads the final, ahead of the success line, and
-    /// makes it a warning rather than an info: something the user must act on
-    /// (a fresh copy that lacks commits the busy branch has).
+    /// A warning sentence that leads the final and makes it a warning, for
+    /// something the user must act on, such as a fresh copy lacking commits.
     status_lead: Option<crate::status_text::StatusText>,
     /// The pull request to pin the agent to once it is committed; see
     /// [`crate::worker::PullRequestPin`].
@@ -222,33 +196,13 @@ struct MovedForward {
     commit: String,
 }
 
-/// Who withholds the final of a create whose whole answer is "a row appeared
-/// and its pane launched": the web only.
-///
-/// The browser can vouch for it: the new row appears in a sidebar that is
-/// always on screen and the page navigates to the new agent's pane. The
-/// terminal UI cannot: the new row can sit outside the visible scroll area,
-/// which is the small-indicator case of the confirmation rule. Quieting it
-/// there anyway left the line blank, because the terminal UI answers a quiet
-/// keyed info by retiring the create's spinner and showing nothing in its
-/// place. Nothing on screen then said the create had happened, and a fast
-/// create can land its busy, its progress and its final in one poll of the
-/// run loop, so the spinner may never have been drawn either.
-///
-/// The sentence is the engine's shared one, deliberately without the terminal
-/// UI's landing note (where the pane landed, the fullscreen key): that note
-/// belongs to launches the user asked to open, and a create says what it made.
-///
-/// The resumed reconnect launch stays quiet on both surfaces on purpose. A
-/// resume relaunches the pane the user is already looking at in place, and
-/// that pane streaming again is something the terminal UI's screen does vouch
-/// for.
+/// Who withholds a create's final when the new row and its pane already show it:
+/// the web only; the terminal UI's row can sit outside the visible scroll area.
 const ROW_AND_PANE_CREATE_QUIET: crate::statusline::QuietSurfaces =
     crate::statusline::QuietSurfaces::WEB;
 
-/// How many review names a fresh copy of a pull request tries before giving
-/// up: `<branch>-review`, then `<branch>-review-2` up to this number. The limit
-/// bounds the git calls the worker makes.
+/// How many review names a fresh copy of a pull request tries before giving up:
+/// `<branch>-review`, then `<branch>-review-2` up to this number, which bounds the git calls.
 const REVIEW_NAME_LIMIT: u32 = 20;
 
 /// The `n`th review name for `busy`: `<busy>-review`, `<busy>-review-2`, ...
@@ -293,9 +247,8 @@ enum FreshCopyReason {
     /// Git could not say whether it contains the head commit (carries git's
     /// reason), so it is left alone as well.
     Unknown(String),
-    /// Git could not say whether another worktree has it checked out (carries
-    /// git's reason). A branch that may be checked out is never moved or
-    /// reused.
+    /// Git could not say whether another worktree has it checked out (carries git's
+    /// reason); a branch that may be checked out is never moved or reused.
     HolderUnknown(String),
     /// The user typed a name in the form of a review copy of the pull request's
     /// branch, which makes the agent a review copy all the same.
@@ -320,10 +273,8 @@ impl FreshCopyReason {
 const BUSY_KIND: &str = "busy";
 
 impl FreshCopy {
-    /// What the user is agreeing to by agreeing to this copy: the pull
-    /// request, why the branch was left alone with the detail the warning
-    /// shows, and the name the copy gets. Consent given for one such answer
-    /// does not cover another.
+    /// What the user agrees to by agreeing to this copy: the pull request, why the
+    /// branch was left alone with the warning's detail, and the copy's name.
     fn warned(&self, number: u64) -> String {
         let detail = match &self.reason {
             FreshCopyReason::Busy(holder) => {
@@ -350,9 +301,8 @@ impl FreshCopy {
         )
     }
 
-    /// Where the busy branch is held, finishing a sentence that has just named
-    /// it: a listed worktree whose folder is gone still reserves the branch
-    /// until git prunes it, and the project folder is named as such.
+    /// Where the busy branch is held, finishing a sentence that has just named it: a
+    /// listed worktree whose folder is gone still reserves the branch until git prunes it.
     fn busy_clause(holder: &git::BranchHolder) -> crate::status_text::StatusText {
         let label = crate::home_path::shorten_home(&holder.worktree.path);
         if std::fs::symlink_metadata(&holder.worktree.path).is_err() {
@@ -386,8 +336,8 @@ enum HeadContainment {
 
 /// What the busy-branch check decided for a pull-request create.
 enum BusyBranchCheck {
-    /// Nothing holds the chosen name (or the check could not run): today's
-    /// attach-or-fetch path runs unchanged.
+    /// Nothing holds the chosen name (or the check could not run): the attach-or-fetch
+    /// path runs unchanged.
     Free,
     /// The pull request's own branch is held elsewhere: make a fresh copy.
     FreshCopy(FreshCopy),
@@ -398,9 +348,8 @@ enum BusyBranchCheck {
     Refused,
 }
 
-/// What a create in `project` says once its worktree is ready, on the branch
-/// `branch_name`, as `attach` made it: attached to the branch that existed, or
-/// a new agent.
+/// What a create in `project` says once its worktree is ready on the branch
+/// `branch_name`, attached to an existing branch or created as a new agent.
 fn new_project_agent_status(
     project: &crate::model::Project,
     provider: &crate::model::ProviderKind,
@@ -531,9 +480,8 @@ fn forked_status(
     ]
 }
 
-/// Who has branch `name` checked out, and the reason git could not say. A
-/// lookup that failed is not an answer: a branch that may be checked out is
-/// never moved or reused.
+/// Who has branch `name` checked out, and the reason git could not say: a failed
+/// lookup is not an answer, so the branch is treated as possibly checked out.
 fn branch_holder(repo_path: &Path, name: &str) -> (Option<git::BranchHolder>, Option<String>) {
     match git::worktree_holding_branch(repo_path, name) {
         Ok(holder) => (holder, None),
@@ -548,8 +496,7 @@ fn branch_holder(repo_path: &Path, name: &str) -> (Option<git::BranchHolder>, Op
 }
 
 /// Whether no branch has the name `candidate`, locally or on `origin`, and no
-/// branch lives below it (git stores refs as paths, so `<candidate>/x` blocks
-/// `<candidate>`). A question that cannot be answered counts as taken.
+/// branch lives below it; a question that cannot be answered counts as taken.
 fn branch_name_is_free(repo_path: &Path, candidate: &str) -> bool {
     if git::branch_exists(repo_path, candidate).is_some() {
         return false;
@@ -566,9 +513,8 @@ fn branch_name_is_free(repo_path: &Path, candidate: &str) -> bool {
     }
 }
 
-/// What the pull request's own branch needs, given who holds it and whether it
-/// has the pull request's head commit. The one rule for a branch the agent
-/// would take as its own name, which the create and the up-front answers share.
+/// What the pull request's own branch needs, given who holds it and whether it has
+/// the head commit; the one rule the create and the up-front answers share.
 enum HeadBranchVerdict {
     /// The branch is used as it is.
     Free,
@@ -700,9 +646,8 @@ pub(crate) enum AgreementChannel {
     DialogBox,
 }
 
-/// How a refusal made before the project exists says to give the agreement:
-/// the command line's flag, or a dialog's box and then its button again,
-/// which is Clone and create or Add this folder as a project by `mode`.
+/// How a refusal made before the project exists says to give the agreement: the
+/// command line's flag, or a dialog's box and then Clone and create (or Add this folder).
 pub(crate) fn review_copy_how_before(
     channel: AgreementChannel,
     mode: crate::clone_project::CloneMode,
@@ -768,9 +713,8 @@ pub(crate) fn worktree_folder_is_free(
     }
 }
 
-/// The refusal for a pull request whose branch needs a copy when every name
-/// `<branch>-review` up to the limit is taken; `taken` finishes the clause that
-/// says why the branch itself cannot be used.
+/// The refusal for a pull request whose branch needs a copy when every name up to
+/// the limit is taken; `taken` finishes the clause on why the branch cannot be used.
 fn no_free_review_name(
     taken: crate::status_text::StatusText,
     branch: &str,
@@ -820,15 +764,8 @@ fn no_free_name(
     }
 }
 
-/// Whether a clone of a repository will need a review copy for pull request
-/// `number`, whose head branch is `head_branch`, told before anything is
-/// cloned. A clone checks out the repository's default branch in the project
-/// folder and has no other local branch, so the agent on the pull request's
-/// own branch needs a copy exactly when that branch is the default one: it is
-/// then checked out in another folder, the case a copy exists for. `None` for
-/// the default branch means it could not be learned. `name_free` says whether
-/// a copy may take a name; before the project folder is known it can say
-/// nothing but yes.
+/// Whether a clone will need a review copy for a pull request: exactly when its
+/// head branch is the default one the clone checks out; `name_free` answers for a copy name.
 pub(crate) fn clone_review_copy_outlook(
     head_branch: &str,
     default_branch: Option<&str>,
@@ -862,11 +799,8 @@ pub(crate) fn clone_review_copy_outlook(
     needed(BUSY_KIND, head_branch, copy_branch, &warning)
 }
 
-/// Whether the agent will need a review copy when the user types `typed` as
-/// its name for pull request `number` with head branch `head_branch`: a name
-/// spelled like a review copy of the branch is one, whatever the branch's own
-/// state. `None` for any other name. The caller says whether a branch of that
-/// name already exists, which is a different question the create answers.
+/// Whether a typed name for a pull request is a review copy of its head branch:
+/// a name spelled like one is, whatever the branch's state; `None` for any other name.
 pub fn typed_copy_review_outlook(
     head_branch: &str,
     typed: &str,
@@ -888,10 +822,8 @@ pub fn typed_copy_review_outlook(
     ))
 }
 
-/// [`typed_copy_review_outlook`] as the create decides it for a typed name that
-/// is not the pull request's own branch: a branch of that name already in the
-/// checkout at `folder` (when there is one) is reused as it is, and a name
-/// spelled like no review copy needs nothing.
+/// [`typed_copy_review_outlook`] as the create applies it: a branch of the typed
+/// name already in the checkout is reused as it is; otherwise the typed name decides.
 pub(crate) fn typed_name_review_copy_outlook(
     folder: Option<&Path>,
     head_branch: &str,
@@ -905,14 +837,8 @@ pub(crate) fn typed_name_review_copy_outlook(
         .unwrap_or(crate::status_text::ReviewCopyOutlook::NotNeeded)
 }
 
-/// Whether adding the checkout at `repo_path` as a project will need a review
-/// copy for pull request `number`, whose head branch is `head_branch` and head
-/// commit `head_commit`, told before anything is added. The same rule the
-/// create follows, applied to what the folder holds now: nothing is fetched or
-/// written, so a head commit the folder does not have cannot be compared, and
-/// the answer is unknown unless the branch is held elsewhere, which needs no
-/// comparison. The copy's name is the one the create would pick, so the
-/// project's managed worktree folders under `worktrees_root` count as taken.
+/// Whether adding the checkout at `repo_path` as a project will need a review copy,
+/// judged from what the folder holds now; managed worktree folders count as taken.
 pub(crate) fn folder_review_copy_outlook(
     repo_path: &Path,
     worktrees_root: &Path,
@@ -1027,9 +953,8 @@ enum UncommittedCopy {
 /// that is not a branch yet.
 const GENERATED_NAME_ATTEMPTS: usize = 16;
 
-/// A name from `generate` that `taken` does not refuse (a branch already, a
-/// folder already there), tried at most [`GENERATED_NAME_ATTEMPTS`] times;
-/// `None` when every one was taken.
+/// A name from `generate` that `taken` does not refuse, tried at most
+/// [`GENERATED_NAME_ATTEMPTS`] times; `None` when every one was taken.
 fn free_generated_name(
     mut generate: impl FnMut() -> String,
     taken: impl Fn(&str) -> bool,
@@ -1097,9 +1022,8 @@ enum FreshBranch {
 }
 
 impl CreatePlanContext<'_> {
-    /// Hold `path` for this create, from before `git worktree add` until the
-    /// create ends (released by the engine when its launch lands or fails).
-    /// Refused once a removal has claimed the path.
+    /// Hold `path` for this create, from before `git worktree add` until the create
+    /// ends; refused once a removal has claimed the path.
     fn claim_worktree_path(&self, path: &Path) -> anyhow::Result<()> {
         self.worktrees
             .hold_as(
@@ -1235,13 +1159,8 @@ impl CreatePlanContext<'_> {
         });
     }
 
-    /// Refuse the create, before any branch is made or fetched, when the
-    /// folder a new worktree named `name` would get is being removed or is
-    /// already there. The hold comes first, so a folder dux is still removing
-    /// is refused as that rather than as somebody's folder. Two names can
-    /// flatten to one folder ([`git::agent_folder_name`]), and that folder
-    /// belongs to whoever has it. A folder dux cannot stat is left to the add
-    /// itself, which refuses an occupied path on its own.
+    /// Refuse the create, before any branch is made or fetched, when the folder a
+    /// new worktree named `name` would get is being removed or is already there.
     fn refuse_occupied_folder(&self, project_name: &str, name: &str) -> bool {
         let folder = git::managed_worktree_path(&self.paths.worktrees_root, project_name, name);
         if let Err(refused) = self.worktrees.hold_as(
@@ -1297,10 +1216,8 @@ impl CreatePlanContext<'_> {
             return;
         }
         match git::has_origin_remote(repo_path) {
-            // A base origin does not have (a project added on a local branch)
-            // has nothing to pull; that is steady state, not a failure. Only
-            // origin's own "no" skips: if origin cannot be asked, the pull
-            // runs and reports the failure itself.
+            // A base origin does not have (a project added on a local branch) has nothing
+            // to pull: steady state, not a failure; a failure to ask origin still pulls.
             Ok(true)
                 if matches!(
                     git::origin_has_branch(
@@ -1409,10 +1326,8 @@ impl CreatePlanContext<'_> {
         }
     }
 
-    /// The name a new agent gets: the one typed, or a made-up one. A name
-    /// dux makes up is the user's only in that they asked for one, so one that
-    /// is already a branch is replaced, not refused; `None` (the failure sent)
-    /// when no made-up name was free.
+    /// The name a new agent gets: the typed one, or a made-up one that is replaced if
+    /// it is already a branch; `None` (the failure sent) when no made-up name was free.
     fn agent_name_for(
         &self,
         repo_path: &Path,
@@ -1454,11 +1369,8 @@ impl CreatePlanContext<'_> {
             );
             return true;
         }
-        // Attaching to a branch's history is the user's to agree to: a branch
-        // of this name that appeared after the name was checked (another
-        // create, a fetch) is refused rather than attached to silently. A
-        // made-up name that became a branch since it was picked (the pull
-        // fetched one) is refused too: its folder is already held.
+        // Attaching to a branch's history is the user's to agree to, so a branch of
+        // this name that appeared after the check is refused rather than attached to.
         if branch == BranchAttach::CreateNew {
             self.send_failure(match origin {
                 NameOrigin::Typed => existing_branch_refusal(name),
@@ -1553,10 +1465,8 @@ impl CreatePlanContext<'_> {
             },
             project,
             status_message,
-            // Attaching to a branch that already existed is nowhere on screen,
-            // so that arm stays loud. A plain create says only what the new row
-            // and its streaming pane already say, which only the web can vouch
-            // for.
+            // Attaching to an existing branch is nowhere on screen, so that arm
+            // stays loud; a plain create says only what the new row and pane say.
             status_quiet: if attach_existing {
                 crate::statusline::QuietSurfaces::LOUD
             } else {
@@ -1579,9 +1489,8 @@ impl CreatePlanContext<'_> {
         })
     }
 
-    /// Refuse a new branch for `project` (whose repository is at `repo_path`)
-    /// when the repository has no commits yet, or its `leading_branch` no longer
-    /// exists locally. `true` when it was refused.
+    /// Refuse a new branch for `project` when its repository has no commits yet, or
+    /// its `leading_branch` no longer exists locally; `true` when it was refused.
     fn refuse_unbranchable_project(
         &self,
         project: &crate::model::Project,
@@ -1605,10 +1514,8 @@ impl CreatePlanContext<'_> {
         false
     }
 
-    /// Refuse a typed name for the agent from PR `number` (one other than the
-    /// pull request's own branch) that may be checked out elsewhere: `holder`
-    /// holds it, or `holder_failed` says why nobody could tell. `true` when it
-    /// was refused.
+    /// Refuse a typed name for the agent from PR `number` that may be checked out
+    /// elsewhere: `holder` holds it, or `holder_failed` says why nobody could tell.
     fn refuse_held_typed_branch(
         &self,
         resolved_name: &str,
@@ -1646,9 +1553,8 @@ impl CreatePlanContext<'_> {
         false
     }
 
-    /// Refuse a typed name for the agent from PR `number` whose local branch
-    /// lacks the pull request's head commit, or could not be checked for it, by
-    /// its `containment`. `true` when it was refused.
+    /// Refuse a typed name for the agent from PR `number` whose local branch lacks
+    /// the head commit, or could not be checked for it, by its `containment`.
     fn refuse_typed_branch_without_head(
         &self,
         resolved_name: &str,
@@ -1687,35 +1593,8 @@ impl CreatePlanContext<'_> {
         }
     }
 
-    /// Decide what to do with the chosen branch name before today's
-    /// attach-or-fetch path would hand it to `git worktree add`: a name that is
-    /// checked out somewhere, and a local branch that is not the pull
-    /// request's code.
-    ///
-    /// Git reserves a branch for the worktree that has it checked out (the
-    /// project folder included), for one in the middle of a rebase or a bisect
-    /// that started from it, and for a listed worktree whose folder is gone. A
-    /// pull request's own branch that is held, or is a local branch without the
-    /// head commit (a check that errored counts as without), gets a fresh copy
-    /// of the pull request on the first free review name. The exception is a
-    /// branch an agent of the project holds that does contain the head commit:
-    /// that agent already has the code, so nothing is created and the agent is
-    /// named. Any other name is one the user typed, and filling `main-review`
-    /// with the pull request's code would be wrong, so a held name or one
-    /// without the head commit is refused.
-    ///
-    /// A free branch the pull request has only moved past (its tip is an
-    /// ancestor of the head commit, so it has no commits of its own) is moved
-    /// forward to the head commit and reused, with no copy.
-    ///
-    /// A copy is made only for a user who agreed to it. Without that agreement
-    /// the create makes nothing and refuses with the question, and an
-    /// agreement given for a different reason or copy name than the one now
-    /// needed is refused the same way, so a branch that changed since the
-    /// warning cannot be answered by a yes to something else.
-    ///
-    /// A holder check that cannot run is logged and treated as "free": the
-    /// check is an improvement on a path that works, never a new way to fail.
+    /// Decide the chosen branch name before `git worktree add`: a held branch or one
+    /// without the head commit gets an agreed fresh copy, never a silent reuse.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate fact about the pull request create, gathered by the planning step that calls it"
@@ -1733,13 +1612,11 @@ impl CreatePlanContext<'_> {
         consent: &crate::worker::ReviewCopyConsent,
         ask_id: Option<&str>,
     ) -> BusyBranchCheck {
-        // A lookup that failed is not an answer: a branch that may be checked
-        // out is never moved or reused, so on the copy path it counts as
-        // unknown, and the user is asked about a copy.
+        // A lookup that failed is not an answer: a branch that may be checked out is
+        // never moved or reused, so on the copy path it counts as unknown.
         let (holder, holder_failed) = branch_holder(repo_path, resolved_name);
-        // Whatever name the agent gets, an agent of the project that already
-        // has the pull request's code is the one to point to. A typed name is
-        // no way around it.
+        // An agent of the project that already has the pull request's code is the one
+        // to point to, whatever name this agent would get.
         if let Some(commit) = head_commit
             && let Some((agent, branch, folder)) =
                 Self::agent_with_head_commit(repo_path, agents, head_branch, commit)
@@ -1767,9 +1644,8 @@ impl CreatePlanContext<'_> {
             {
                 return BusyBranchCheck::Refused;
             }
-            // A name nobody has, spelled like a review copy of the pull
-            // request's branch, is one: a push from it lands there and not on
-            // the pull request, so it is asked about like the copy dux names.
+            // A name nobody has, spelled like a review copy of the pull request's
+            // branch, is one: a push from it lands there, not on the pull request.
             if matches!(containment, HeadContainment::NotLocal)
                 && is_copy_of(resolved_name, head_branch)
             {
@@ -1817,9 +1693,8 @@ impl CreatePlanContext<'_> {
             reason,
             new_branch,
         };
-        // A copy is a branch of dux's own, and a push from the agent lands on
-        // it and not on the pull request, so it is made only for a user who
-        // agreed to this one.
+        // A copy is a branch of dux's own whose pushes land there, not on the pull
+        // request, so it is made only for a user who agreed to this one.
         if !consent.covers(&copy.warned(number)) {
             self.ask_for_review_copy(&copy, number, consent, ask_id);
             return BusyBranchCheck::Refused;
@@ -1831,16 +1706,8 @@ impl CreatePlanContext<'_> {
         BusyBranchCheck::FreshCopy(copy)
     }
 
-    /// Check, inside the worktree that now holds the reused branch `name`, that
-    /// it is the branch that was judged, and move it forward when it was
-    /// judged to be behind. `Err` carries the sentence that refuses the
-    /// create; the caller removes the worktree, so nothing is left behind.
-    ///
-    /// The branch is read from the worktree's own checkout, not from the ref,
-    /// so a branch another program moved after the judgement is caught and a
-    /// branch that appeared after the "no such branch" answer is held to the
-    /// same test as one that was there first: it must contain the pull
-    /// request's head.
+    /// Check, inside the worktree that now holds the reused branch `name`, that it is
+    /// the branch judged, moving it forward if it was behind; `Err` refuses the create.
     #[expect(
         clippy::too_many_arguments,
         reason = "the reuse check's every input, handed over once by its one caller"
@@ -1914,18 +1781,8 @@ impl CreatePlanContext<'_> {
         }
     }
 
-    /// Refuse the create because it needs a review copy nobody agreed to,
-    /// saying what the copy costs and putting the question to the surface.
-    ///
-    /// The status carries the warning in parts for a dialog to show beside its
-    /// checkbox. Its own sentence, which the operation record and the log
-    /// keep and which a page that did not ask shows as a toast, adds how to
-    /// agree where the request came from: the command line is told its flag
-    /// and a dialog its box, never the other's.
-    ///
-    /// Not sticky, decided on the one test for it: nothing is lost or left
-    /// half-done by a create that did nothing, and the sentence says how to go
-    /// ahead.
+    /// Refuse the create because it needs a review copy nobody agreed to, saying what
+    /// the copy costs and putting the question to the surface that made the request.
     fn ask_for_review_copy(
         &self,
         copy: &FreshCopy,
@@ -1953,16 +1810,8 @@ impl CreatePlanContext<'_> {
         self.send_failure(crate::status_text![warning, review_copy_how(channel)].with_ask(ask));
     }
 
-    /// The first agent of the request's project that has the pull request's
-    /// code, as its name, its branch and its folder: its branch is the pull
-    /// request's own (or a review copy of it) and contains the head commit, or
-    /// its tip is the head commit itself. A branch that merely contains the
-    /// commit does not count on its own: a pull request stacked on this one,
-    /// or one already merged into a base an agent works on, contains it too
-    /// and is not this pull request's work.
-    ///
-    /// An agent whose folder is gone is skipped: it is not one to point the
-    /// user to. Answers `None` when git cannot list the worktrees (logged).
+    /// The first agent of the request's project whose branch is the pull request's own
+    /// or a review copy of it and holds the head commit, as name, branch and folder.
     fn agent_with_head_commit(
         repo_path: &Path,
         agents: &[crate::worker::AgentAtWorktree],
@@ -1994,13 +1843,8 @@ impl CreatePlanContext<'_> {
         })
     }
 
-    /// Whether a fresh copy can be made on branch `candidate`: no branch has
-    /// the name, locally or on `origin`; no branch lives below it (git stores
-    /// refs as paths, so `<candidate>/x` blocks `<candidate>`); and nothing is
-    /// at the folder its worktree would get. Only a folder that is certainly
-    /// absent is free, and a question that cannot be answered counts as
-    /// taken: passing a free name over costs a `-2`, while using a name that
-    /// was not free fails the create part-way.
+    /// Whether a fresh copy can be made on branch `candidate`: no branch has the name,
+    /// none lives below it, and nothing is at the folder its worktree would get.
     fn review_name_is_free(
         &self,
         project: &crate::model::Project,
@@ -2013,17 +1857,8 @@ impl CreatePlanContext<'_> {
         worktree_folder_is_free(&self.paths.worktrees_root, &project.name, candidate)
     }
 
-    /// Say what a fresh copy is, once its worktree exists. Returns the
-    /// warning sentence that leads the final, when there is one.
-    ///
-    /// The user agreed to the copy after being told why it was needed, so the
-    /// note is the one sentence the screen cannot show: the agent is on its own
-    /// branch and its pushes go there. It rides as a creation note, which also
-    /// makes the create speak on both surfaces. When the copy is behind the
-    /// busy branch, the count of commits it lacks is the returned lead, which
-    /// the job puts FIRST and which makes the final a warning. That the copy
-    /// is linked to its pull request is said by the engine, which makes the
-    /// link, and only once it is made.
+    /// Say what a fresh copy is, once its worktree exists; returns the warning sentence
+    /// that leads the final when the copy is behind the busy branch and lacks commits.
     fn announce_fresh_copy(
         &mut self,
         repo_path: &Path,
@@ -2052,14 +1887,8 @@ impl CreatePlanContext<'_> {
         ])
     }
 
-    /// How many commits the busy branch has that its fresh copy lacks, counted
-    /// only when the copy is BEHIND the busy branch (the copy's tip is an
-    /// ancestor of it). Otherwise the two are different lines of work that
-    /// share a name, such as a fork's pull request whose branch is called
-    /// `main`, or a pull request that was force-pushed or rebased, and the
-    /// commits one has and the other lacks are not "missing" from anything.
-    /// Zero stands for "nothing to warn about", including when git cannot
-    /// answer (logged).
+    /// How many commits the busy branch has that its fresh copy lacks, counted only
+    /// when the copy is behind it; zero means nothing to warn about, git errors included.
     fn commits_the_copy_lacks(repo_path: &Path, copy: &FreshCopy) -> u32 {
         match git::branch_is_ancestor(repo_path, &copy.new_branch, &copy.busy_branch) {
             Ok(true) => {}
@@ -2090,12 +1919,8 @@ impl CreatePlanContext<'_> {
         }
     }
 
-    /// What the pull request `fetch` names makes of a local branch
-    /// `resolved_name`. A local branch is reused only when it holds the pull
-    /// request's own code, so the pull request's head is fetched first. Without
-    /// a local branch there is nothing to compare, but the head is still
-    /// fetched when the project has `agents`, because one of them may already
-    /// have the code. `None` when the fetch failed, with the failure sent.
+    /// What the pull request `fetch` names makes of local branch `resolved_name`: the
+    /// head is fetched first, and `None` means the fetch failed, with the failure sent.
     fn judge_local_branch(
         &self,
         fetch: PrFetch<'_>,
@@ -2103,9 +1928,8 @@ impl CreatePlanContext<'_> {
         agents: &[crate::worker::AgentAtWorktree],
     ) -> Option<LocalBranchJudgement> {
         let local = git::local_branch_exists(fetch.repo_path, resolved_name);
-        // What the branch pointed at when it was judged, so the judgement
-        // is only used for that branch: it is checked again when the
-        // branch is used.
+        // What the branch pointed at when it was judged, so the judgement is only used
+        // for that branch: it is checked again when the branch is used.
         let validated_tip = if local {
             git::branch_tip(fetch.repo_path, resolved_name).ok()
         } else {
@@ -2127,9 +1951,8 @@ impl CreatePlanContext<'_> {
         })
     }
 
-    /// Fetch the head commit of the pull request `fetch` names, and say whether
-    /// the local branch `local_name` (when there is one) contains it. `None`
-    /// when the fetch failed, with the failure sent.
+    /// Fetch the head commit of the pull request `fetch` names, and say whether the
+    /// local branch `local_name` contains it; `None` means the fetch failed.
     fn fetch_head_containment(
         &self,
         fetch: PrFetch<'_>,
@@ -2177,10 +2000,8 @@ impl CreatePlanContext<'_> {
         Some((commit, containment))
     }
 
-    /// Say that the create attaches to the existing branch `resolved_name` of
-    /// the project `project_name`, or fetch the pull request `fetch` names into
-    /// it, as `attach` says. `false` when the fetch failed, with the failure
-    /// sent.
+    /// Say that the create attaches to the existing branch `resolved_name`, or fetch
+    /// the pull request `fetch` names into it, as `attach` says; `false` means the fetch failed.
     fn announce_or_fetch_pr_branch(
         &self,
         fetch: PrFetch<'_>,
@@ -2246,10 +2067,8 @@ impl CreatePlanContext<'_> {
         true
     }
 
-    /// The worktree for the agent from the pull request `fetch` names, on the
-    /// branch `resolved_name` of the project `project_name`, and its branch.
-    /// `None` when it could not be made, with the failure sent and a branch dux
-    /// minted (by `provenance`) deleted again.
+    /// The worktree for the agent from the pull request `fetch` names, on `resolved_name`;
+    /// `None` when it could not be made, with the failure sent and a dux-minted branch deleted.
     fn create_pr_worktree(
         &self,
         fetch: PrFetch<'_>,
@@ -2275,13 +2094,8 @@ impl CreatePlanContext<'_> {
                 logger::error(&format!(
                     "PR worktree creation failed for {owner_repo} #{number}: {err}"
                 ));
-                // The responsibility boundary: no worktree exists, so the
-                // provenance-driven rollback will not run and nothing else
-                // would remove the ref the fetch minted. Past this point the
-                // rollback owns the branch and this cleanup must not run.
-                //
-                // Only when dux minted it: a local branch that was there
-                // first is the user's and survives the failure.
+                // No worktree exists, so the provenance-driven rollback will not run;
+                // only a branch dux minted is deleted here, never one that was there first.
                 if provenance == BranchProvenance::CreatedByDux {
                     git::delete_created_branch_best_effort(repo_path, resolved_name);
                 }
@@ -2301,10 +2115,8 @@ impl CreatePlanContext<'_> {
         }
     }
 
-    /// Confirm the branch `resolved_name` the agent reuses in `worktree_path`
-    /// (see [`Self::confirm_reused_branch`]), moving it forward when it was
-    /// judged to be behind, and leaving a note that it did. [`FailureSent`]
-    /// refuses the create: the worktree is removed again and the failure sent.
+    /// Confirm the branch `resolved_name` the agent reuses, moving it forward when it
+    /// was judged behind and noting it; [`FailureSent`] refuses the create and removes the worktree.
     fn reuse_branch_or_undo(
         &mut self,
         fetch: PrFetch<'_>,
@@ -2364,9 +2176,8 @@ impl CreatePlanContext<'_> {
         agents: &[crate::worker::AgentAtWorktree],
     ) -> Option<ManagedCreatePlan> {
         let repo_path = PathBuf::from(&project.path);
-        // A typed name is the agent's durable title; falling back to the PR
-        // head branch means no user-authored name, so leave title empty.
-        // (Named `agent_title` to avoid shadowing the PR `title` above.)
+        // A typed name is the agent's durable title; falling back to the PR head
+        // branch means no user-authored name, so the title stays empty.
         let mut agent_title = custom_name.clone();
         let mut resolved_name = custom_name.unwrap_or_else(|| head_branch.to_string());
         // From here on a failure names the agent that was being made.
@@ -2402,18 +2213,8 @@ impl CreatePlanContext<'_> {
                 (Some(copy), None)
             }
         };
-        // Two separate questions. `attach_existing` decides how the worktree
-        // is made: only a LOCAL branch that contains the pull request's head
-        // commit is checked out as it is. Anything else, a remote-tracking
-        // copy included, is fetched from the pull request's own head ref,
-        // because a fork's pull request often shares its branch name with
-        // an unrelated upstream branch.
-        //
-        // `local_branch_existed` decides whose branch it is: only a local
-        // branch that was there first is the user's, and the ref on origin
-        // is never touched either way. A fresh copy's name was chosen
-        // because no branch has it, so the copy always takes the fetch path
-        // and its branch is always dux's.
+        // Only a local branch holding the pull request's head commit is checked out as
+        // it is; anything else is fetched from the pull request's head ref, never origin's branch.
         if self.refuse_occupied_folder(&project.name, &resolved_name) {
             return None;
         }
@@ -2452,9 +2253,8 @@ impl CreatePlanContext<'_> {
             resolved_provider,
             source_branch: project.current_branch.clone(),
             status_message,
-            // Quiet on the web: the new row carries the pull-request chip
-            // and its pane launches and streams. A fresh copy's note makes
-            // it loud when the job folds the notes in.
+            // Quiet on the web: the new row carries the pull-request chip and its pane
+            // launches; a fresh copy's note makes it loud when the job folds the notes in.
             status_quiet: ROW_AND_PANE_CREATE_QUIET,
             branch_name,
             worktree_path,
@@ -2488,10 +2288,8 @@ impl CreatePlanContext<'_> {
         if !self.announce_or_fetch_pr_branch(fetch, project_name, resolved_name, attach) {
             return None;
         }
-        // Whether the fetch minted `refs/heads/<name>` or the worktree
-        // add DWIMed it out of `origin/<name>`, dux made the local branch
-        // and it is dux's to clean up. Only a local branch that was
-        // already there is the user's and stays.
+        // Whether the fetch minted the local branch or the worktree add did, dux made
+        // it and it is dux's to clean up; only a branch already there is the user's.
         let branch_provenance = if local_branch_existed {
             BranchProvenance::AttachedExisting
         } else {
@@ -2499,11 +2297,8 @@ impl CreatePlanContext<'_> {
         };
         let (branch_name, worktree_path) =
             self.create_pr_worktree(fetch, project_name, resolved_name, branch_provenance)?;
-        // A branch the user had is used only as it was judged, and only
-        // from inside the worktree that now holds it: git lets no other
-        // worktree check it out meanwhile, so what is read here is what the
-        // agent gets. A branch to move forward is moved here too, with its
-        // files, for the same reason.
+        // A branch the user had is used only as it was judged, inside the worktree that
+        // now holds it, so what is read there is what the agent gets.
         let moved_forward = if attach == BranchAttach::AttachExisting && branch_for_reuse.is_some()
         {
             self.reuse_branch_or_undo(
@@ -2535,11 +2330,8 @@ impl CreatePlanContext<'_> {
                 );
                 return None;
             };
-            // Forking copies a managed worktree onto a new branch, so a
-            // standalone agent has nothing to fork. The wire's ForkSession arm
-            // already refuses one with a purposeful message; this is the
-            // structural restatement, so no folder path can reach the branch
-            // machinery below even if a future caller forgets that gate.
+            // Forking copies a managed worktree onto a new branch, so a standalone agent has
+            // nothing to fork; this keeps a folder path out of the branch machinery below.
             let (Some(source_worktree), Some(source_branch_name)) = (
                 source_session.managed_worktree().map(PathBuf::from),
                 source_session.branch_name().map(str::to_string),
@@ -2903,11 +2695,8 @@ fn handle_copy_mismatch(
 /// How many skipped paths the creation note names before it counts the rest.
 const SKIPPED_PATHS_NAMED: usize = 3;
 
-/// The creation note for paths the uncommitted-changes copy left behind. A
-/// checkout full of nested repositories (agent worktrees under an unignored
-/// folder, say) skips dozens, and naming every one turned a toast into a wall
-/// of paths, so it names a few and counts the rest. The caller logs the full
-/// list to `dux.log`, which the note points at.
+/// The creation note for paths the uncommitted-changes copy left behind: it names
+/// a few and counts the rest, and `dux.log` lists every one.
 fn skipped_paths_note(paths: &[String]) -> crate::status_text::StatusText {
     let mut note = crate::status_text![
         "Some paths were not copied (submodules, embedded repositories, or special files): "
@@ -3055,9 +2844,8 @@ fn run_create_standalone_agent_job(
         AgentWorkspace::Folder(FolderWorkspace::chosen(
             folder.to_string_lossy().to_string(),
         )),
-        // Always set. Every row label falls back through the branch name when
-        // there is no title, and this agent has no branch, so a title-less
-        // standalone agent would render as a nameless row.
+        // Always set: every row label falls back through the branch name, and a
+        // standalone agent has none, so a title-less row would be nameless.
         Some(title.to_string()),
         Vec::new(),
     );
@@ -3085,9 +2873,8 @@ fn run_create_standalone_agent_job(
     );
 }
 
-/// Whether nothing works in the folder at `path` and no operation holds it
-/// but the `own_holds` the asker took, which is what lets a create take over
-/// a folder an earlier create left.
+/// Whether nothing works in the folder at `path` and no operation holds it but the
+/// `own_holds` the asker took, which lets a create take over an abandoned folder.
 fn left_folder_unused(
     worktrees: &crate::worktree_ops::WorktreeOps,
     path: &Path,
@@ -3371,10 +3158,8 @@ fn launch_standalone_session(
             status_warns: status.warns,
             status_notes: status.notes.map(Box::new),
             pull_request_pin: None,
-            // There is no repository behind this agent. The field is only read
-            // by the worktree rollback, which `owns_worktree: false` switches
-            // off; a folder dux created is taken back by
-            // `roll_back_failed_create` on its own record.
+            // There is no repository behind this agent; only the worktree rollback
+            // reads this, and `owns_worktree: false` switches it off.
             repo_path: String::new(),
             owns_worktree: false,
             startup_result: None,
@@ -3474,9 +3259,8 @@ fn launch_managed_create(
         failed.report(&session, hint.into());
         return;
     }
-    // The planned copy of uncommitted changes runs here, after the provider
-    // availability check (so a missing provider does not discard completed
-    // copy work) and before the startup command (which must see the files).
+    // The planned copy runs here, after the provider check and before the startup
+    // command, so a missing provider keeps the work and the command sees the files.
     if let Some(copy) = pending_copy
         && !apply_pending_copy(
             copy,
@@ -3572,9 +3356,8 @@ struct ProvisionedCreate {
     registry: crate::process_sessions::AgentProcessRegistry,
 }
 
-/// A new agent's birth branch as git has it right after the create: which ref
-/// dux made (only for a branch dux created) and where it points, so a later
-/// delete can tell it from a different branch that comes to carry the name.
+/// A new agent's birth branch as git has it right after the create: the ref dux made
+/// (when it made one) and where it points, so a later delete can tell it from another.
 fn birth_identity_of(
     session: &AgentSession,
     repo_path: &Path,
@@ -3597,9 +3380,8 @@ fn birth_identity_of(
 }
 
 impl ProvisionedCreate {
-    /// Resolve the agent's environment, run the project's startup command, and
-    /// launch the provider, reporting each step to `worker_tx` under
-    /// `create_key`.
+    /// Resolve the agent's environment, run the project's startup command, and launch
+    /// the provider, reporting each step to `worker_tx` under `create_key`.
     fn launch(
         self,
         paths: &DuxPaths,
@@ -3636,10 +3418,8 @@ impl ProvisionedCreate {
         let env = match crate::config::resolve_agent_env(&config.env, &project.env) {
             Ok(env) => env,
             Err(err) => {
-                // The worktree exists by now, so a failed create removes it like
-                // every other failure past this point: left behind, it (and a
-                // branch dux made) would push the next attempt onto another name
-                // for no visible reason.
+                // The worktree exists by now, so a failed create removes it like every other
+                // failure past this point; left behind, it would push the next attempt onto a name.
                 failed.report(
                     &session,
                     crate::status_text![
@@ -3804,12 +3584,8 @@ struct CreateStatus {
 }
 
 impl CreateStatus {
-    /// Notes ride the keyed create-op final so they surface as the visible
-    /// status/toast, never log-only. A note is a fact the screen does not show,
-    /// so it makes even an otherwise quiet create speak. A leading warning
-    /// (`lead`) goes ahead of the success line (`message`), so the terminal
-    /// UI's two-row status footer cannot cut the one part the user must act on,
-    /// and it makes the final a warning so it stays on screen longer.
+    /// Notes ride the keyed create-op final so they surface as the visible status, and
+    /// make even a quiet create speak; a warning leads the success line and keeps it on screen.
     fn compose(
         message: crate::status_text::StatusText,
         lead: Option<crate::status_text::StatusText>,
@@ -3880,9 +3656,8 @@ fn run_create_startup_command(
     result
 }
 
-/// The shared registries an agent create reports into: the process sessions
-/// its startup command runs in, and the per-worktree registry its folder is
-/// held in from before `git worktree add` until its launch lands.
+/// The shared registries an agent create reports into: the process sessions its
+/// startup command runs in, and the per-worktree registry its folder is held in.
 #[derive(Clone, Default, Debug)]
 pub struct CreateJobRegistries {
     /// The process sessions the startup command runs in.
@@ -3894,9 +3669,8 @@ pub struct CreateJobRegistries {
     pub moves: crate::checkout_move::CheckoutMoveGuard,
 }
 
-/// Creates an agent on the calling worker thread: provisions its worktree (or takes its folder, for
-/// a standalone agent), runs the startup command and launches the provider, reporting each step and
-/// the outcome to `worker_tx` under `status_op_id`.
+/// Creates an agent on the calling worker thread: provisions its worktree (or takes
+/// its folder), runs the startup command and launches the provider, reporting to `worker_tx`.
 #[expect(
     clippy::too_many_arguments,
     reason = "every input of the create job, handed over once by the worker that starts it"
@@ -3916,13 +3690,11 @@ pub fn run_create_agent_job(
         worktrees,
         moves,
     } = registries;
-    // The opaque id of the shared create-agent `HandlerStatusOp` keys every
-    // progress/failure event and is carried in `AgentLaunchKind::Create` so the
-    // launch-ready/failed handler can resolve the op's final on the same id.
+    // The opaque create-agent op id keys every progress and failure event and rides
+    // in `AgentLaunchKind::Create`, so the launch handler resolves the final on the same id.
     let create_key = status_op_id;
-    // Non-fatal notes (best-effort pull problems, skipped copies) accumulated
-    // across the job and appended to the create status message, so they ride
-    // the keyed create-op final and stay visible.
+    // Non-fatal notes accumulated across the job, appended to the create status so
+    // they ride the keyed final and stay visible.
     let mut creation_notes: Vec<crate::status_text::StatusText> = Vec::new();
     // Standalone agents bypass worktree provisioning and its disk rollbacks.
     if let CreateAgentRequest::Standalone {
@@ -4053,9 +3825,8 @@ fn run_agent_launch_job_with(
         return;
     }
 
-    // Announced before the last check and kept until the engine registers the
-    // session, so a removal claiming the folder meanwhile either refuses this
-    // spawn here or waits to see its session.
+    // Announced before the last check and kept until the engine registers the session:
+    // a removal claiming the folder either refuses this spawn or waits to see its session.
     let spawn_ticket = match gate.enter(Path::new(request.session.directory())) {
         Ok(ticket) => ticket,
         Err(refused) => {
@@ -4213,9 +3984,8 @@ mod tests {
         drive_create_job_run_with_setup(repo, request, |_| {})
     }
 
-    /// Same, with a hook that runs against the job's `DuxPaths` before the job
-    /// starts, so a test can sabotage the worktree destination and force a
-    /// deterministic `git worktree add` failure.
+    /// Same, with a hook that runs against the job's `DuxPaths` before it starts, so a
+    /// test can sabotage the worktree destination and force a deterministic failure.
     fn drive_create_job_run_with_setup(
         repo: &Path,
         request: CreateAgentRequest,
@@ -4316,9 +4086,8 @@ mod tests {
         run
     }
 
-    /// Drive `run_create_agent_job` and return the `AgentSession` it
-    /// constructed. Panics with the failure message if the job emits
-    /// `CreateAgentFailed` instead.
+    /// Drive `run_create_agent_job` and return the `AgentSession` it constructed;
+    /// panics with the failure message when the job emits `CreateAgentFailed`.
     fn drive_create_job(repo: &Path, request: CreateAgentRequest) -> AgentSession {
         let run = drive_create_job_run(repo, request);
         if let Some(message) = run.failure {
@@ -4328,9 +4097,8 @@ mod tests {
             .expect("the job should emit an AgentLaunchReady with the session")
     }
 
-    /// A second name that flattens to a folder already there is refused with
-    /// the occupied-folder sentence before any branch is made, and the folder
-    /// is left as it was.
+    /// A second name that flattens to a folder already there is refused with the
+    /// occupied-folder sentence before any branch is made, and the folder is left as it was.
     #[test]
     fn a_name_whose_folder_is_already_there_is_refused_before_anything_is_made() {
         let repo = init_test_repo();
@@ -4501,13 +4269,8 @@ mod tests {
         );
     }
 
-    /// THE RECORD-ONLY ROLLBACK PIN. A standalone create that fails must leave
-    /// the user's folder exactly as it found it: nothing removed, nothing
-    /// added, not even the hidden housekeeping dux writes elsewhere.
-    ///
-    /// The failure injected is a provider that does not exist, which is the
-    /// real failure mode (a misconfigured `command`) and the one that reaches
-    /// the rollback in the managed path.
+    /// A standalone create that fails must leave the user's folder exactly as it found
+    /// it: nothing removed, nothing added; the injected failure is a provider that does not exist.
     #[test]
     fn a_failed_standalone_create_leaves_the_users_folder_exactly_as_it_was() {
         let folder = tempfile::tempdir().unwrap();
@@ -4539,10 +4302,8 @@ mod tests {
         );
     }
 
-    /// A standalone agent gets the GLOBAL environment, with no project overlay.
-    /// The failure this pins is the quiet one: the project-lookup code paths
-    /// fall through `unwrap_or_default` on a miss, which for a project-less
-    /// agent yields an EMPTY environment rather than the global one.
+    /// A standalone agent gets the GLOBAL environment, with no project overlay: the
+    /// project-lookup paths fall through `unwrap_or_default` on a miss, yielding an empty environment.
     #[test]
     fn a_standalone_agent_launches_with_the_global_environment() {
         let folder = tempfile::tempdir().unwrap();
@@ -4917,10 +4678,9 @@ mod tests {
     }
 
     // ── branch provenance ────────────────────────────────────────
-    //
-    // Every create arm decides, once, whether the agent's branch is dux's to
-    // delete later. Getting this wrong destroys a user's branch on delete, so
-    // all of the reachable outcomes are pinned here.
+
+    // Every create arm decides once whether the agent's branch is dux's to delete
+    // later; getting it wrong destroys a user's branch, so every reachable outcome is pinned.
 
     #[test]
     fn a_fresh_agent_owns_the_branch_dux_minted_for_it() {
@@ -4951,10 +4711,8 @@ mod tests {
         );
     }
 
-    /// A made-up name that is already a branch is replaced by another one,
-    /// not refused; only when every attempt is taken does the create give up.
-    /// A made-up name whose worktree folder is already there is taken too,
-    /// so another name is tried rather than the create refused.
+    /// A made-up name that is already a branch is replaced by another one, not refused;
+    /// only when every attempt is taken does the create give up, as for an occupied folder.
     #[test]
     fn a_generated_name_whose_folder_is_there_is_taken() {
         let repo = init_test_repo();
@@ -5013,16 +4771,14 @@ mod tests {
 
     #[test]
     fn a_create_whose_name_became_a_branch_unasked_is_refused() {
-        // A branch of the agent's name that nobody agreed to attach to (made
-        // after the name was checked, by another create or a fetch) refuses
-        // the create with the sentence the name check gives, rather than
-        // handing that branch's history to the agent silently.
+        // A branch of the agent's name that nobody agreed to attach to refuses the create
+        // rather than handing that branch's history to the agent silently.
         let repo = init_test_repo();
         create_branch(repo.path(), "already-here");
         let request = CreateAgentRequest::NewProject {
             project: test_project(repo.path()),
             custom_name: Some("already-here".to_string()),
-            // NOT confirmed by the dialog.
+            // The dialog did not confirm attaching.
             use_existing_branch: false,
             pull_before_create: false,
             copy_uncommitted_changes: false,
@@ -5065,9 +4821,8 @@ mod tests {
 
     #[test]
     fn a_pull_request_agent_owns_a_branch_it_fetched() {
-        // The fetch arm mints `refs/heads/<name>` itself, so that ref is dux's
-        // to clean up (and leaving it behind is what makes recreating the agent
-        // collide). Simulated with a local "remote" so no network is needed.
+        // The fetch arm mints the local branch itself, so it is dux's to clean up;
+        // leaving it behind is what makes recreating the agent collide.
         let (_origin, repo) = pr_repo_with_fake_origin();
         let session = drive_create_job(repo.path(), pull_request_request(repo.path(), None));
         assert_eq!(session.branch_name().unwrap(), "pr-head");
@@ -5080,11 +4835,8 @@ mod tests {
 
     #[test]
     fn a_pull_request_agent_fetches_the_pull_request_head_when_origin_has_a_branch_of_that_name() {
-        // `refs/remotes/origin/pr-head` is there, `refs/heads/pr-head` is not,
-        // and the pull request's own head is a different commit: a fork's pull
-        // request that shares its branch name with an unrelated upstream
-        // branch. The agent must run on the pull request, and the local branch
-        // dux makes for it is dux's to delete.
+        // `refs/remotes/origin/pr-head` is there, `refs/heads/pr-head` is not, and the
+        // pull request's head is a different commit: the agent must run on the pull request.
         let (origin, repo) = pr_repo_with_fake_origin();
         git_in(repo.path(), &["fetch", "origin"]);
         let upstream_branch = pr_commit(origin.path());
@@ -5147,9 +4899,8 @@ mod tests {
 
     #[test]
     fn a_pull_request_agent_keeps_a_local_branch_the_user_already_had() {
-        // The user had checked the PR branch out by hand and added a commit on
-        // top. The arm discovers it (no dialog consent involved), finds the
-        // pull request's head inside it, and the branch stays the user's.
+        // The user had checked the PR branch out by hand and added a commit on top; the
+        // arm finds the head inside it and the branch stays the user's.
         let (_origin, repo) = pr_repo_with_fake_origin();
         git_in(repo.path(), &["fetch", "origin"]);
         git_in(
@@ -5578,9 +5329,8 @@ mod tests {
 
     #[test]
     fn a_fork_pull_request_owns_the_branch_the_fetch_minted() {
-        // A FORK pull request: the head branch lives on someone else's repo, so
-        // origin has `refs/pull/42/head` and no branch of that name at all. The
-        // arm fetches, and the branch it mints is dux's.
+        // A FORK pull request: the head branch lives on someone else's repo, so origin
+        // has `refs/pull/42/head` and no branch of that name; the branch the fetch mints is dux's.
         let (_origin, repo) = pr_repo_with_fake_origin_fork();
         git_in(repo.path(), &["fetch", "origin"]);
         assert!(
@@ -5644,9 +5394,8 @@ mod tests {
         (origin, repo)
     }
 
-    /// The same fake origin with the head branch REMOVED from it, which is what
-    /// a fork's pull request looks like from the base repo: the commits are
-    /// reachable through `refs/pull/42/head` and through no branch of origin's.
+    /// The same fake origin with the head branch REMOVED: a fork's pull request from
+    /// the base repo's view, reachable through `refs/pull/42/head` and no origin branch.
     fn pr_repo_with_fake_origin_fork() -> (tempfile::TempDir, tempfile::TempDir) {
         let (origin, repo) = pr_repo_with_fake_origin();
         git_in(origin.path(), &["checkout", "--detach"]);
@@ -5703,10 +5452,8 @@ mod tests {
         request
     }
 
-    /// Put a plain FILE where the project's worktree folder wants to go: the
-    /// worktree's own folder then reads as absent, so the create gets past
-    /// the occupied-folder check and its branch work, and making the folder
-    /// fails deterministically, with no network, no timing, and no load.
+    /// Put a plain file where the project's worktree folder wants to go, so the folder
+    /// reads as absent and the worktree add fails deterministically, with no network or timing.
     fn block_worktree_path(paths: &DuxPaths) {
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(paths.worktrees_root.join("repo"), b"in the way").unwrap();
@@ -5714,10 +5461,8 @@ mod tests {
 
     #[test]
     fn a_failed_pr_worktree_deletes_the_branch_the_fetch_minted() {
-        // The fetch mints `refs/heads/pr-head` BEFORE the worktree exists, so
-        // no session (and no provenance-driven rollback) covers this window.
-        // Left behind, the ref makes the next create under the same name hit
-        // the "branch already exists" attach prompt.
+        // The fetch mints `refs/heads/pr-head` before the worktree exists, so no session
+        // and no provenance-driven rollback covers this window; left behind, the next create collides.
         let (_origin, repo) = pr_repo_with_fake_origin();
         let run = drive_create_job_run_with_setup(
             repo.path(),
@@ -5760,9 +5505,8 @@ mod tests {
 
     // ── a pull request whose branch is checked out elsewhere ─────
 
-    /// Check the pull request's branch out in a second worktree, the way a
-    /// first agent on the pull request holds it. Returns the folder that keeps
-    /// the worktree alive and the worktree's path.
+    /// Check the pull request's branch out in a second worktree, the way a first agent
+    /// on the pull request holds it; returns the folder keeping it alive and the worktree path.
     fn hold_pr_branch_in_another_worktree(repo: &Path) -> (tempfile::TempDir, PathBuf) {
         git_in(repo, &["fetch", "origin"]);
         let holder_root = tempfile::tempdir().unwrap();
@@ -6122,10 +5866,8 @@ mod tests {
         );
     }
 
-    /// Only a folder that is certainly absent is free. When the question
-    /// cannot be answered (here, the project's worktree folder is a plain
-    /// file, so asking about anything inside it fails with "not a directory"),
-    /// the name counts as taken, and nothing is fetched into a branch.
+    /// Only a folder certainly absent is free: when the question cannot be answered (the
+    /// project's worktree folder is a file), the name counts as taken and nothing is fetched.
     #[test]
     fn a_fresh_copy_counts_a_review_folder_it_cannot_inspect_as_taken() {
         let (_origin, repo) = pr_repo_with_fake_origin();
@@ -6152,10 +5894,8 @@ mod tests {
         );
     }
 
-    /// A pull request from a fork whose head branch is called `main`, while
-    /// the project folder's own `main` has moved on past the pull request's
-    /// base. The copy is not behind `main`: they are different lines of work
-    /// that share a name, so no commit is "missing" and nothing warns.
+    /// A pull request from a fork whose head branch is called `main`, while the project's
+    /// own `main` has moved on: the copy is not behind it, so nothing is missing or warns.
     #[test]
     fn a_fork_pull_request_named_like_the_project_folders_branch_gets_no_missing_count() {
         let origin = init_test_repo();
@@ -6216,9 +5956,8 @@ mod tests {
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
     }
 
-    /// A project added from a LINKED worktree: its folder is that worktree,
-    /// so the repository's own folder holding the branch is named by its
-    /// path, never as "the project folder".
+    /// A project added from a LINKED worktree: its folder is that worktree, so the
+    /// repository's own folder holding the branch is named by its path, never as the project folder.
     #[test]
     fn a_fresh_copy_in_a_project_on_a_linked_worktree_names_the_repository_folder_by_path() {
         let (_origin, repo) = pr_repo_with_fake_origin();
@@ -6325,13 +6064,8 @@ mod tests {
 
     #[test]
     fn a_failed_fresh_copy_worktree_deletes_the_review_branch_the_fetch_minted() {
-        // The busy-branch variant of
-        // `a_failed_pr_worktree_deletes_the_branch_the_fetch_minted`. Anything
-        // in the way of the copy's own folder only moves it to another name, so
-        // the REPOSITORY's worktree bookkeeping is made a file instead: the name
-        // is free, the fetch mints the branch, and only then does git refuse to
-        // record the new worktree. The project folder holds the branch, so no
-        // linked worktree needs that bookkeeping to exist.
+        // The busy-branch variant of `a_failed_pr_worktree_deletes_the_branch_the_fetch_minted`:
+        // the name is free, the fetch mints the branch, and then git refuses to record the worktree.
         let (_origin, repo) = pr_repo_with_fake_origin();
         git_in(repo.path(), &["fetch", "origin"]);
         git_in(
@@ -6458,11 +6192,8 @@ mod tests {
 
     #[test]
     fn pull_request_arm_titles_a_fresh_copy_after_its_new_branch() {
-        // The busy-branch variant of
-        // `pull_request_arm_sets_title_and_initial_branch_from_typed_name`: the
-        // terminal UI sends the head branch as the typed name, and the copy is
-        // titled after the branch it actually got, so two sidebar rows do not
-        // both read `pr-head`.
+        // The busy-branch variant of `pull_request_arm_sets_title_and_initial_branch_from_typed_name`:
+        // the copy is titled after the branch it got, so two sidebar rows do not both read `pr-head`.
         let (_origin, repo) = pr_repo_with_fake_origin();
         let (_holder_root, _holder) = hold_pr_branch_in_another_worktree(repo.path());
 
@@ -6524,9 +6255,8 @@ mod tests {
                 command: "cat".to_string(),
                 ..Default::default()
             });
-        // A surface only creates an agent in a project it lists, and a launch
-        // landing for a project the engine does not list is taken for one
-        // deleted mid-create and stopped.
+        // A surface only creates an agent in a project it lists, and a launch landing
+        // for an unlisted project is taken for one deleted mid-create and stopped.
         let project = match &request {
             CreateAgentRequest::NewProject { project, .. }
             | CreateAgentRequest::PullRequest { project, .. }
@@ -6612,9 +6342,8 @@ mod tests {
             "an ordinary create finds its pull request by branch name, as before"
         );
 
-        // The ordinary agent now holds `pr-head`, with work of its own on top
-        // of the pull request. A second create from the same pull request is
-        // pointed at it: the engine hands the job the project's agents.
+        // The ordinary agent now holds `pr-head` with work of its own on top; a second
+        // create from the same pull request is pointed at it, with the project's agents handed over.
         let first_worktree = PathBuf::from(
             engine
                 .sessions
@@ -6641,9 +6370,8 @@ mod tests {
             "the refused create made no second agent"
         );
 
-        // The same working copy, once no agent of the project holds it, is
-        // just a working copy somebody has: the pull request gets a copy,
-        // which lacks the two commits the holder added.
+        // The same working copy, once no agent of the project holds it, is just somebody's:
+        // the pull request gets a copy, which lacks the two commits the holder added.
         engine.sessions.clear();
         let reactions =
             drive_create_through_engine(&mut engine, pull_request_request(repo.path(), None));
@@ -6698,9 +6426,8 @@ mod tests {
         );
     }
 
-    /// The link is made in the engine, after the worker said its piece, so a
-    /// link that cannot be made must never be announced. A state dux cannot
-    /// track makes the attach fail deterministically.
+    /// The link is made in the engine after the worker says its piece, so a link that
+    /// cannot be made must never be announced; an unparseable state makes it fail.
     #[test]
     fn a_fresh_copy_that_cannot_be_linked_says_so_and_never_claims_the_link() {
         let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
@@ -6745,9 +6472,8 @@ mod tests {
         assert!(engine.attached_pr(&copy).is_none());
     }
 
-    /// A startup command that fails ends the create in a sticky error, and
-    /// what the create's notes said (here, that the agent is a fresh copy
-    /// lacking two commits) still reaches the user after that sentence.
+    /// A startup command that fails ends the create in a sticky error, and the create's
+    /// notes still reach the user after that sentence.
     #[test]
     fn a_fresh_copy_whose_startup_command_fails_keeps_its_notes() {
         let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
@@ -6790,8 +6516,8 @@ mod tests {
         );
     }
 
-    /// An ordinary create whose startup command fails says exactly what it
-    /// always said: it has no notes to add.
+    /// An ordinary create whose startup command fails has no notes to add, so it
+    /// says only what the failure and the log path say.
     #[test]
     fn a_create_whose_startup_command_fails_names_the_clone_only_when_there_was_one() {
         let (mut engine, _engine_dir) = crate::engine::test_support::test_engine();
@@ -6917,9 +6643,8 @@ mod tests {
 
     #[test]
     fn a_failed_attach_create_leaves_the_pre_existing_branch_alone() {
-        // The create rollback must not delete a branch dux did not make. For an
-        // attach, dux made the directory but NOT the branch, so a create that
-        // failed on a missing provider must leave the user's branch alone.
+        // The create rollback must not delete a branch dux did not make: an attach makes
+        // the directory but not the branch, so a failed create leaves the user's branch alone.
         let repo = init_test_repo();
         create_branch(repo.path(), "develop");
         let mut project = test_project(repo.path());
@@ -7014,10 +6739,8 @@ mod tests {
         }
     }
 
-    /// A plain create says only what the new row and its streaming pane already
-    /// say, so the web, which can vouch for that, stays quiet; the terminal UI
-    /// cannot and gets the sentence. Attaching to a branch that already existed
-    /// is nowhere on screen, so that one speaks on both.
+    /// A plain create says only what the new row and its streaming pane already say, so
+    /// the web stays quiet and the terminal UI gets the sentence; an attach speaks on both.
     #[test]
     fn a_plain_create_is_quiet_on_the_web_only_and_an_attach_is_loud() {
         let repo = init_test_repo();
@@ -7049,9 +6772,8 @@ mod tests {
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
     }
 
-    /// The two other creates whose whole answer is "a row appeared and its pane
-    /// launched": from a pull request (the row carries the chip) and from an
-    /// existing managed worktree. Quiet on the web only, for the same reason.
+    /// The two other creates whose whole answer is "a row appeared and its pane launched",
+    /// from a pull request and from an existing managed worktree: quiet on the web only.
     #[test]
     fn the_pull_request_and_import_creates_are_quiet_on_the_web_only() {
         let (_origin, repo) = pr_repo_with_fake_origin();
@@ -7161,11 +6883,8 @@ mod tests {
         assert_eq!(run.status_quiet, crate::statusline::QuietSurfaces::LOUD);
     }
 
-    /// A checkout holding many embedded repositories (the user's case was 33
-    /// nested agent worktrees under an unignored `.claude/worktrees/`) once
-    /// produced a create toast that listed every skipped path, 2152 characters
-    /// in the preview repro. The note names a bounded number of paths and
-    /// counts the rest.
+    /// A checkout holding many embedded repositories once produced a create toast
+    /// listing every skipped path; the note names a bounded number and counts the rest.
     #[test]
     fn huge_changes_repro_skipped_paths_note_is_bounded() {
         let repo = init_test_repo();
@@ -7220,9 +6939,8 @@ mod tests {
         );
     }
 
-    /// The note names every path while there are few, then a fixed number and
-    /// a count, and each named path is a name (a chip on the web) rather than
-    /// part of the words.
+    /// The note names every path while there are few, then a fixed number and a count;
+    /// each named path is a name rather than part of the words.
     #[test]
     fn skipped_paths_note_names_a_few_and_counts_the_rest() {
         let paths = |count: usize| -> Vec<String> {
@@ -7290,9 +7008,8 @@ mod tests {
         assert!(!worktree.join("junk.log").exists());
     }
 
-    /// PROVEN DEFECT: with the checkout on a different commit than the new
-    /// worktree, applying the status delta would delete files the worktree
-    /// legitimately has. The HEAD guard must skip the copy with a note.
+    /// With the checkout on a different commit than the new worktree, applying the
+    /// status delta would delete files the worktree legitimately has, so the guard skips the copy.
     #[test]
     fn fresh_agent_skips_copy_when_checkout_head_differs() {
         let repo = init_test_repo();
@@ -7405,9 +7122,8 @@ mod tests {
         );
     }
 
-    /// A leading branch origin has never had (a project added on a local
-    /// feature branch) has nothing to pull: the pull is skipped quietly
-    /// rather than reported as a failure on every create.
+    /// A leading branch origin has never had (a project added on a local feature
+    /// branch) has nothing to pull: the pull is skipped quietly rather than reported as a failure.
     #[test]
     fn fresh_agent_skips_the_pull_quietly_when_origin_has_no_such_branch() {
         let repo = init_test_repo();
@@ -7446,9 +7162,8 @@ mod tests {
         );
     }
 
-    /// Asking origin whether it has the branch is part of the create the user
-    /// started, so a password program that answers from a wallet signs it in,
-    /// once, and a branch origin never had is still skipped quietly.
+    /// Asking origin whether it has the branch is part of the create the user started,
+    /// so a wallet's password program signs it in once, and an absent branch is skipped quietly.
     #[test]
     fn the_branch_check_before_a_pull_may_be_answered_by_the_users_password_program() {
         use crate::git::askpass_fixtures::{
@@ -7540,9 +7255,8 @@ mod tests {
         );
     }
 
-    /// The pull before a create refuses to let git delete another project's
-    /// repository standing where the incoming commit tracks a file, and the
-    /// create still goes ahead, from the checkout as it was, saying so.
+    /// The pull before a create refuses to let git delete another project's repository
+    /// standing where the incoming commit tracks a file; the create still goes ahead and says so.
     #[test]
     fn a_refused_pre_create_pull_still_creates_from_the_current_head() {
         let repo = init_test_repo();
@@ -7667,7 +7381,7 @@ mod tests {
         git_in(staging.path(), &["commit", "-m", "upstream"]);
         git_in(staging.path(), &["push", "origin", "main"]);
 
-        // A tracked local edit that would have tripped the old dirty gate.
+        // A tracked local edit, to prove a dirty checkout does not block the pull.
         std::fs::write(repo.path().join("tracked.txt"), "dirty\n").unwrap();
 
         let run = drive_create_job_run(
@@ -7696,8 +7410,8 @@ mod tests {
         );
     }
 
-    /// The local-only flagship case: no origin means a log-only pull skip
-    /// (no warning), and the copy still runs.
+    /// The local-only case: no origin means a log-only pull skip, with no warning,
+    /// and the copy still runs.
     #[test]
     fn fresh_agent_skips_pull_without_origin_and_still_copies() {
         let repo = init_test_repo();
@@ -7725,9 +7439,8 @@ mod tests {
         );
     }
 
-    /// No per-path exceptions: attaching to an existing branch copies when
-    /// the checkout and the branch are on the same commit, and skips with a
-    /// note when they are not.
+    /// Attaching to an existing branch copies when the checkout and the branch are on
+    /// the same commit, and skips with a note when they are not.
     #[test]
     fn attach_existing_branch_copies_when_heads_match_and_skips_when_not() {
         // Same tip: the dirt travels.
@@ -7835,19 +7548,16 @@ mod tests {
         );
     }
 
-    /// A create whose startup command left a job running (a dev server) and
-    /// whose provider then cannot start rolls its worktree back through the
-    /// removal pipeline, which ends that job before the folder goes, so the
-    /// job is never left running in a deleted directory.
+    /// A create whose startup command left a job running and whose provider then fails
+    /// rolls its worktree back through the removal pipeline, ending the job before the folder goes.
     #[test]
     fn a_failed_create_does_not_remove_its_worktree_from_under_its_startup_job() {
         let (mut engine, engine_dir) = crate::engine::test_support::test_engine();
         let repo = init_test_repo();
         let pidfile = engine_dir.path().join("job.pid");
         let mut project = test_project(repo.path());
-        // A provider that is installed (an executable file) but cannot be
-        // exec'd (ENOEXEC: no shebang, not a binary), so the provider check
-        // passes and the PTY spawn, after the startup command, fails.
+        // A provider that is installed but cannot be exec'd (ENOEXEC), so the provider
+        // check passes and the PTY spawn fails after the startup command.
         let broken = engine_dir.path().join("broken-provider");
         std::fs::write(&broken, b"\x7fnot-an-elf\n").unwrap();
         {
@@ -7902,9 +7612,8 @@ mod tests {
             !worktree.exists(),
             "the failed create's worktree was rolled back"
         );
-        // Either the rollback ended the job before removing the worktree (it
-        // is gone), or it kept the worktree for it; what must never be seen
-        // is the job still running in a folder that was deleted.
+        // Either the rollback ended the job before removing the worktree, or it kept
+        // the worktree for it; never the job running in a folder that was deleted.
         if let Some(cwd) = cwd {
             assert!(
                 !cwd.to_string_lossy().ends_with(" (deleted)"),

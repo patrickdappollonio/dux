@@ -1,14 +1,7 @@
-// Build-time diagrams: Graphviz DOT in, themed inline SVG out. Graphviz compiled
-// to WebAssembly lays out in plain Node with no browser, which mermaid-cli would
-// require: it measures text with `getBBox()` and drives a headless Chromium, and
-// a browser download in `npm ci` would make a flaky fetch a broken build.
-//
-// DOT sources never name a color, only a `class` Graphviz copies onto the
-// emitted `<g>`: Graphviz writes colors as presentation attributes, which lose
-// to global.css's `.diagram` rules, so every color comes from the site's tokens.
-// Font sizes are the exception and stay as Graphviz computed them, because the
-// layout was measured against them; a 9pt secondary label is dimmed by an
-// attribute selector on that size, so changing it in DOT means changing it there.
+// Build-time diagrams: Graphviz DOT in, themed inline SVG out. Graphviz compiled to
+// WebAssembly lays out in plain Node with no browser, unlike mermaid-cli's headless
+// Chromium download, which would make a flaky fetch a broken build. DOT names classes,
+// never colors, and font sizes stay as Graphviz computed them for the measured layout.
 
 import { Graphviz } from "@hpcc-js/wasm-graphviz";
 
@@ -23,17 +16,15 @@ function loadGraphviz() {
 const PX_PER_PT = 96 / 72;
 
 /**
- * Widest a diagram may shrink to before its container scrolls instead: below
- * this the labels stop being readable.
+ * Widest a diagram may shrink to before its container scrolls instead: below this the
+ * labels stop being readable.
  */
 const MIN_READABLE_PX = 380;
 
 /**
- * Turn Graphviz's standalone SVG document into an inline, responsive fragment:
- * the prolog and DOCTYPE go (an inline SVG cannot carry one), the per-node
- * `<title>` elements go (they are internal node ids and surface as tooltips),
- * and the fixed width/height in points become `width="100%"` plus the intrinsic
- * width as a custom property. Exported for the tests; callers want `renderDot`.
+ * Turn Graphviz's standalone SVG into an inline, responsive fragment: drop the prolog,
+ * DOCTYPE and per-node `<title>`s, and replace the fixed point dimensions with
+ * `width="100%"` plus the intrinsic width as a custom property.
  */
 export function inlineSvg(svg, { className = "", label = "" } = {}) {
   const start = svg.indexOf("<svg");
@@ -68,11 +59,8 @@ function escapeAttr(value) {
 }
 
 /**
- * Lay out a DOT source and return an inline SVG string.
- *
- * `label` becomes the SVG's accessible name. Without one the drawing is marked
- * `role="presentation"`, which is the honest answer when the surrounding prose
- * already says everything the picture does.
+ * Lay out a DOT source and return an inline SVG string. `label` becomes the SVG's
+ * accessible name; without one the drawing is `role="presentation"`.
  */
 export async function renderDot(dot, options = {}) {
   const graphviz = await loadGraphviz();
@@ -80,8 +68,8 @@ export async function renderDot(dot, options = {}) {
 }
 
 /**
- * Wrap a rendered SVG in the figure chrome: a scroll container, so a diagram
- * wider than the column scrolls in its own box rather than the page body.
+ * Wrap a rendered SVG in the figure chrome: a scroll container, so a diagram wider
+ * than the column scrolls in its own box rather than the page body.
  */
 export function diagramFigure(svg, caption = "", className = "") {
   const body = `<div class="diagram-scroll">${svg}</div>`;

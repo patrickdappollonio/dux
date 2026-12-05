@@ -44,10 +44,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 /// Where a clone of `address` goes by default: the repository's folder name
-/// inside `start_folder`, or the start folder itself (with its trailing
-/// separator) while the address names no repository yet. `hosts` are the
-/// engine's [`dux_core::engine::Engine::clone_github_hosts`], the ones the
-/// clone itself reads the address with.
+/// inside `start_folder`, or the start folder while the address names no repository.
 pub(crate) fn clone_destination_for(
     start_folder: &Path,
     address: &str,
@@ -68,10 +65,8 @@ pub(crate) fn clone_destination_for(
 }
 
 impl App {
-    /// Re-derive an open clone form's suggested destination from the GitHub
-    /// hosts as they are now, unless the user has edited it: the hosts can
-    /// move under the form (a `gh` probe, the integration switched), and the
-    /// suggestion must stay the folder the clone will use.
+    /// Re-derive an open clone form's suggested destination from the current
+    /// GitHub hosts, unless the user has edited it.
     pub(crate) fn refresh_clone_destination_suggestion(&mut self) {
         let hosts = self.engine.clone_github_hosts();
         if let PromptState::CloneProject {
@@ -93,10 +88,8 @@ impl App {
         }
     }
 
-    /// Ask for a new standalone agent's name, with the pet name box ticked and
-    /// a pet name filled in when the random pet-name default is on; dux
-    /// creates its folder, and the modal's button leads on to the folder
-    /// browser instead.
+    /// Ask for a new standalone agent's name, pre-filled with a random pet name
+    /// when that default is on.
     pub(crate) fn open_new_standalone_agent(&mut self) {
         let mut input = TextInput::new().with_char_map(crate::git::agent_name_char_map);
         let randomized_name = self
@@ -117,11 +110,8 @@ impl App {
         };
     }
 
-    /// Pick a folder you already have and run a provider in it.
-    ///
-    /// Reuses the add-project folder browser with the purpose switched: picking
-    /// a folder here goes nowhere near the add-project validator, which rejects
-    /// exactly the plain folder that is the ordinary case.
+    /// Pick an existing folder to run a provider in, through the add-project
+    /// folder browser with the purpose switched.
     pub(crate) fn open_standalone_agent_browser(&mut self) {
         {
             self.open_folder_browser(BrowsePurpose::StandaloneAgent);
@@ -129,15 +119,7 @@ impl App {
     }
 
     /// Ask what to call the standalone agent about to run in the folder the
-    /// browser just committed to.
-    ///
-    /// The web's dialog reveals a name field the moment a folder is picked, so
-    /// the terminal UI asks the same question in the same place rather than
-    /// creating straight from the picker.
-    ///
-    /// Deliberately not through `validate_project_add_path`, which rejects a
-    /// folder that is not a repository root: a plain folder is the ordinary case
-    /// here, and nothing is initialized in the user's directory.
+    /// browser just committed to. A plain folder is the ordinary case here.
     pub(crate) fn open_standalone_agent_name_prompt(&mut self, path: String) {
         self.prompt = PromptState::NameStandaloneAgent {
             folder: crate::app::StandaloneFolder::Picked(path),
@@ -148,12 +130,8 @@ impl App {
         };
     }
 
-    /// What the open standalone name prompt would create right now: the folder
-    /// it was opened for, and the name exactly as typed.
-    ///
-    /// `None` when that prompt is not open. The `Err` is the engine's own refusal
-    /// (a relative path, a folder that already hosts an agent), shared with the
-    /// web so the two surfaces cannot answer differently.
+    /// What the open standalone name prompt would create right now, or `None`
+    /// when it is not open; the `Err` is the engine's own refusal.
     pub(crate) fn planned_standalone_agent_create(
         &self,
     ) -> Option<Result<(CreateAgentRequest, dux_core::status_text::StatusText)>> {
@@ -175,9 +153,7 @@ impl App {
     }
 
     /// The engine's plan for a standalone agent in `folder`; `None` for the
-    /// provider is the global default. In a picked folder an empty name means
-    /// the folder's own; a new folder is named after the agent, so its name is
-    /// required.
+    /// provider is the global default, and an empty name means the folder's own.
     fn plan_standalone_agent(
         &self,
         folder: &crate::app::StandaloneFolder,
@@ -216,10 +192,8 @@ impl App {
             .collect()
     }
 
-    /// Ask which provider the standalone agent `request` plans runs, starting
-    /// on the global default, so a user who presses on gets what they always
-    /// got. With one provider configured there is nothing to ask, and `false`
-    /// says the caller creates it at once.
+    /// Ask which provider the standalone agent `request` plans runs; `false`
+    /// means create it at once, as with one provider configured.
     fn ask_standalone_agent_provider(
         &mut self,
         folder: crate::app::StandaloneFolder,
@@ -268,8 +242,7 @@ impl App {
     }
 
     /// Confirm on the standalone name field: ask the provider, or create the
-    /// agent and close. Every refusal, a worker's included, comes back to the
-    /// name step with what was typed and says why.
+    /// agent; a refusal returns to the name step with what was typed.
     pub(crate) fn confirm_standalone_agent_name(&mut self) {
         let PromptState::NameStandaloneAgent { input, folder, .. } = &self.prompt else {
             return;
@@ -319,9 +292,8 @@ impl App {
         }
     }
 
-    /// Back to the standalone name step for `folder`, with `name` typed. The
-    /// pet name box is ticked again when it had made a name before, which is
-    /// when it was ticked.
+    /// Back to the standalone name step for `folder`, with `name` typed and the
+    /// pet name box ticked when it made a name before.
     pub(crate) fn reopen_standalone_name(
         &mut self,
         folder: crate::app::StandaloneFolder,
@@ -475,9 +447,8 @@ impl App {
                 BrowsePurpose::StandaloneAgent => "runs an agent in current dir",
             };
             if chooser_has_keys {
-                // The project list has the keys from this first frame, so the
-                // status says what works there and which key reaches the
-                // folder browser, and promises none of the browser's keys.
+                // The project list has the keys on this first frame; the status
+                // describes only those.
                 let confirm = self.bindings.label_for(Action::Confirm);
                 let switch = self.bindings.label_for(Action::FocusNext);
                 self.set_info(format!(
@@ -492,15 +463,8 @@ impl App {
         }
     }
 
-    /// Fill the just-opened standalone picker's project chooser and give it
-    /// the keys. Returns whether there is a chooser: with no projects there is
-    /// none, and the explorer has the keys as it always did.
-    ///
-    /// The rows are there in the first frame, built from what the engine
-    /// already knows (which projects, their names and folders) without
-    /// touching a file. What each folder turns out to be (is it there, does an
-    /// agent already work in it) takes the filesystem, so core answers that on
-    /// a worker and the answer fills in the rows' states when it lands.
+    /// Fill the just-opened picker's project chooser from what the engine knows,
+    /// checking the folders on a worker.
     fn open_standalone_project_chooser(&mut self) -> bool {
         let inputs = self.engine.standalone_shortcut_inputs();
         let unchecked = dux_core::standalone_shortcuts::unchecked_shortcuts(&inputs);
@@ -538,13 +502,8 @@ impl App {
         true
     }
 
-    /// The worker's answer about the project shortcuts' folders, for the
-    /// picker that was `instance` when it asked. `None` is a worker that
-    /// stopped before answering.
-    ///
-    /// An answer for a picker the user has since closed or replaced is not
-    /// this one's, whichever answer it is: it changes nothing and says
-    /// nothing.
+    /// The worker's answer about the project shortcuts' folders, for the picker
+    /// that was `instance` when it asked; `None` is a worker that stopped.
     pub(crate) fn finish_standalone_shortcut_check(
         &mut self,
         instance: u64,
@@ -582,9 +541,8 @@ impl App {
         self.set_checked_project_shortcuts(list);
     }
 
-    /// Put core's checked rows into the open standalone picker's project
-    /// chooser. They are the rows already shown, now with their states, so
-    /// the cursor, the query and the keys stay exactly where they are.
+    /// Put core's checked rows into the open picker, keeping the cursor, query
+    /// and keys where they are.
     pub(crate) fn set_checked_project_shortcuts(
         &mut self,
         list: &dux_core::standalone_shortcuts::ProjectShortcutList,
@@ -615,10 +573,8 @@ impl App {
         project_chooser.list.clamp_selected(visible);
     }
 
-    /// Add the repository at `raw_path` as a project. What git says about it
-    /// is read on a worker; the dialog it needs, or the add itself, follows
-    /// when the answer lands. The project browser's own entry is
-    /// `add_project_from_browser_path`; this one is the dialogs' test door.
+    /// Add the repository at `raw_path` as a project, reading what git says on a
+    /// worker; the dialogs' test door.
     #[cfg(test)]
     pub(crate) fn add_project(&mut self, raw_path: &str, name: String) {
         self.spawn_add_path_probe(raw_path, move |app: &mut App, probe| match probe {
@@ -676,11 +632,8 @@ impl App {
         } = repository;
         logger::info(&format!("attempting to add project {}", path.display()));
 
-        // The core-owned `add_project_plan` decides the action and warning,
-        // which the web's inspect endpoint consumes too; the TUI renders its
-        // own dialog copy from the returned typed codes. The probe already
-        // rejected blocked and non-repo paths, so only the unborn-commit and
-        // branch-warning rungs get here.
+        // Core's `add_project_plan` decides the action and warning; the probe has
+        // already rejected blocked and non-repo paths.
         let plan = dux_core::add_project_plan::add_project_plan(&inspection);
         if matches!(plan.action, AddProjectAction::NeedsInitialCommit) {
             self.prompt = PromptState::ConfirmCreateInitialCommit {
@@ -691,9 +644,8 @@ impl App {
             return Ok(());
         }
 
-        // A non-default-branch warning maps back to the TUI's existing
-        // `BranchWarningKind` for the ConfirmNonDefaultBranch dialog. `None`
-        // (default branch or detached HEAD) falls through to the direct add.
+        // A non-default-branch warning maps to the TUI's `BranchWarningKind`;
+        // `None` falls through to the direct add.
         let warning_kind = match &plan.warning {
             AddProjectWarning::NotOnDefaultBranch { default_branch } => {
                 Some(BranchWarningKind::Known {
@@ -712,9 +664,8 @@ impl App {
                 current_branch: branch,
                 kind,
                 focus: ConfirmNonDefaultBranchFocus::Cancel,
-                // Only the known-default warning offers the checkout (the
-                // heuristic path shows no checkbox); `can_checkout_default` is
-                // the core rule.
+                // Only the known-default warning offers the checkout;
+                // `can_checkout_default` is the core rule.
                 checkout_default: plan.can_checkout_default,
             };
             return Ok(());
@@ -726,10 +677,8 @@ impl App {
         self.finish_add_project(&path_str, &name, branch, stay_base)
     }
 
-    /// Saves the project to SQLite and config.toml inline, with no background
-    /// worker: the engine writes both synchronously, rolling back the SQLite row
-    /// if the config write fails, so the project is in the runtime list with a
-    /// final status by the time this returns.
+    /// Saves the project to SQLite and config.toml inline, so the runtime list
+    /// holds it with a final status when this returns.
     pub(crate) fn finish_add_project(
         &mut self,
         path: &str,
@@ -794,17 +743,14 @@ impl App {
             // Add is inline (returns its final immediately); no handler-resolved op.
             status_op_id: None,
         })?;
-        // The add is INLINE now: the reaction already carries the FINAL status
-        // (the success info from the `Added` arm, or the rollback error). A
-        // trailing `set_busy` here would run last and never resolve, leaving a
-        // stuck spinner, so apply the reaction and stop.
+        // The add is inline and the reaction already carries the final status; a
+        // trailing `set_busy` would run last and never resolve.
         self.apply_reaction(reaction);
         Ok(())
     }
 
     /// `new-agent` / `n`: open the project chooser to pick which project the new
-    /// agent belongs to. The flat agent list has no project header to select, so
-    /// every project (agent-less included) is reachable only through the chooser.
+    /// agent belongs to.
     pub(crate) fn create_agent_for_selected_project(&mut self) {
         {
             self.open_project_chooser(ProjectChooserIntent::NewAgent);
@@ -812,8 +758,7 @@ impl App {
     }
 
     /// Per-project body for `NewAgent`: kicks off branch inspection, which then
-    /// opens the name prompt. Shared by the chooser and any direct selection
-    /// path so the creation logic lives in exactly one place.
+    /// opens the name prompt.
     pub(crate) fn begin_new_agent_for_project(&mut self, project: Project) {
         // Close the chooser (or any prior prompt) before dispatching; the name
         // prompt is opened later by the branch-inspection completion handler.
@@ -828,10 +773,8 @@ impl App {
         self.dispatch_create_agent_branch_inspection(project);
     }
 
-    /// Build one chooser row per project from the live engine state, counting the
-    /// sessions that belong to each. Ordered most-recently-touched first through
-    /// the core rule the web picker mirrors, and every chooser intent is built
-    /// here, so they all share that order. Runtime-derived, display-only.
+    /// Build one chooser row per project from the live engine state, in the core
+    /// recency order the web picker mirrors.
     pub(crate) fn build_project_chooser_entries(&self) -> Vec<ProjectChooserEntry> {
         let order = dux_core::project_order::order_projects_by_recency(
             &self.engine.projects,
@@ -856,9 +799,8 @@ impl App {
             .collect()
     }
 
-    /// One row per orphaned group (agents whose project record is gone), from
-    /// the same core grouping the sidebar and the browser read, appended after
-    /// the projects. Its name is the short id both surfaces show for one.
+    /// One row per orphaned group, from the same core grouping the sidebar and
+    /// the browser read.
     pub(crate) fn build_orphaned_group_entries(&self) -> Vec<ProjectChooserEntry> {
         dux_core::sidebar::build_sidebar(
             &self.engine.projects,
@@ -883,20 +825,16 @@ impl App {
         .collect()
     }
 
-    /// Open the project chooser for the given intent. With zero projects there is
-    /// nothing to pick, so this sets a helpful error instead of showing an empty
-    /// modal. The gh availability gate for the PR intent is enforced by the
-    /// caller (`open_new_agent_from_pr_prompt`) before we get here.
+    /// Open the project chooser for the given intent; with no projects it sets an
+    /// error instead of showing an empty modal.
     pub(crate) fn open_project_chooser(&mut self, intent: ProjectChooserIntent) {
         {
             self.open_project_chooser_over(intent, None);
         }
     }
 
-    /// [`Self::open_project_chooser`] optionally narrowed to a set of project
-    /// ids. `Some` is used when a pull-request reference matched SEVERAL
-    /// projects: showing every project there would bury the two that are
-    /// actually checkouts of that repository.
+    /// [`Self::open_project_chooser`] narrowed to a set of project ids, for a
+    /// pull-request reference that matched several projects.
     pub(crate) fn open_project_chooser_over(
         &mut self,
         intent: ProjectChooserIntent,
@@ -922,10 +860,8 @@ impl App {
         };
     }
 
-    /// Confirm the highlighted project in the chooser and dispatch by intent. An
-    /// empty list is a no-op; a vanished project surfaces an error. `Manage`
-    /// opens the pick's action list, and `Action` runs the command the list was
-    /// opened for on the pick.
+    /// Confirm the highlighted project and dispatch by intent; an empty list is a
+    /// no-op and a vanished project surfaces an error.
     pub(crate) fn confirm_project_chooser_selection(&mut self) -> Result<()> {
         let (intent, entry, list) = match &self.prompt {
             PromptState::PickProject {
@@ -965,9 +901,8 @@ impl App {
                 Ok(())
             }
             ProjectChooserIntent::FromPr => {
-                // Whatever the user had typed before stepping out to choose a
-                // project travels back into the field, so the round trip never
-                // costs them their reference.
+                // The reference typed before stepping out to choose a project
+                // travels back into the field.
                 let seed = self.pending_pr_reference.take().unwrap_or_default();
                 {
                     self.begin_pr_agent_for_project_with(project, seed);
@@ -975,10 +910,8 @@ impl App {
                 }
             }
             ProjectChooserIntent::FromPrReference => {
-                // The reference is already typed, so this pick completes it
-                // rather than reopening an empty field. If it somehow went
-                // missing, fall back to the project-first field instead of
-                // silently doing nothing.
+                // The reference is already typed, so this pick completes it; a
+                // missing reference falls back to the project-first field.
                 if let Some(raw_input) = self.pending_pr_reference.take() {
                     self.dispatch_pull_request_lookup(project, raw_input);
                 } else {
@@ -1015,9 +948,8 @@ impl App {
         }
     }
 
-    /// An orphaned group was picked. Only the intents that list one can get
-    /// here: managing it opens its action list (Remove project… alone), and
-    /// removing it asks the removal question for the group.
+    /// An orphaned group was picked: manage opens its action list, anything else
+    /// asks the removal question.
     fn confirm_orphaned_group_pick(
         &mut self,
         intent: ProjectChooserIntent,
@@ -1102,9 +1034,8 @@ impl App {
             selected: None,
             error: None,
         });
-        // A `HandlerStatusOp` with a three-way outcome, because the final depends
-        // on whether the picker is still open and matching when the worktrees
-        // arrive, which the worker cannot see.
+        // A `HandlerStatusOp` with a three-way outcome: the final depends on
+        // whether the picker is still open when the worktrees arrive.
         let project_name = project.name.clone();
         let op = dux_core::engine::status_op("Loading git worktrees for the selected project...")
             .resolve_in_handler(move |o: &WorktreesFinalOutcome| match o {
@@ -1129,9 +1060,8 @@ impl App {
             self.set_error("Select an agent session first to fork.");
             return;
         };
-        // Forking copies a branch into a new worktree, which is the half a
-        // standalone agent does not have. The same gate the HTTP route uses, so a
-        // keystroke, a palette command and a curl refuse in the same words.
+        // Forking copies a branch into a new worktree, which a standalone agent
+        // has no half of.
         if let Err(err) = self.engine.branch_git_workspace(
             &source_session.id,
             "fork",
@@ -1165,9 +1095,7 @@ impl App {
     }
 
     /// `new-agent-from-pr`: fail fast if gh integration is unavailable, then open
-    /// the reference field with NO project chosen and none asked for. dux works
-    /// out which project the reference belongs to; the secondary action inside
-    /// the modal is the way back to today's project-first flow.
+    /// the reference field with no project chosen.
     pub(crate) fn open_new_agent_from_pr_prompt(&mut self) {
         if !self.github_pr_agent_command_available() {
             self.set_error(
@@ -1189,10 +1117,8 @@ impl App {
         );
     }
 
-    /// Per-project body for `FromPr`: opens the PR-number/URL input for a
-    /// project that has ALREADY been chosen, which is the project-first flow
-    /// unchanged. Reached from the project chooser and from the secondary
-    /// action inside the reference-first modal.
+    /// Per-project body for `FromPr`: opens the PR input for a project already
+    /// chosen.
     pub(crate) fn begin_pr_agent_for_project(&mut self, project: Project) {
         {
             self.begin_pr_agent_for_project_with(project, String::new());
@@ -1200,8 +1126,7 @@ impl App {
     }
 
     /// [`Self::begin_pr_agent_for_project`] seeding the field with text the user
-    /// has already typed, so stepping out to the project picker and back never
-    /// throws their reference away.
+    /// has already typed.
     pub(crate) fn begin_pr_agent_for_project_with(&mut self, project: Project, seed: String) {
         if project.path_missing {
             self.prompt = PromptState::None;
@@ -1228,14 +1153,8 @@ impl App {
         self.set_info("Paste a GitHub PR URL or enter a PR number for the chosen project.");
     }
 
-    /// Confirm on the reference field with NO project chosen: parse what was
-    /// typed, then resolve it against every project's configured address.
-    ///
-    /// Parsing happens here, inline, because it is pure and instant: a bare
-    /// number names no repository at all and is refused with a pointer at the
-    /// secondary action rather than sent to a worker that could only come back
-    /// empty-handed. Only a reference that names a repository is worth a git call
-    /// per project, and that goes on a worker.
+    /// Confirm on the reference field with no project chosen: parse it, then
+    /// resolve it against every project's configured address on a worker.
     pub(crate) fn dispatch_pull_request_reference(&mut self, raw_input: String) {
         let reference = match dux_core::pr_reference::parse_typed_reference(&raw_input) {
             Ok(reference) => reference,
@@ -1252,10 +1171,8 @@ impl App {
             return;
         }
         let policy = self.engine.github_host_policy();
-        // The typed host is gated before any per-project git work, exactly as the
-        // web gates it: a reference on a host `gh` is not signed in to otherwise
-        // matches nothing, and the user is told no project has that repository
-        // instead of being shown the real authentication error.
+        // The typed host is gated before any per-project git work: a host `gh` is
+        // not signed in to gets the authentication error.
         if let Some(host) = reference.host.as_deref()
             && !policy.allows(host)
         {
@@ -1267,8 +1184,8 @@ impl App {
             return;
         };
 
-        // A resubmit supersedes whatever was already out: an earlier reply must
-        // not be allowed to act on this screen.
+        // A resubmit supersedes whatever was already out: an earlier reply cannot
+        // act on this screen.
         self.invalidate_pull_request_resolution();
         self.prompt = PromptState::None;
         let op =
@@ -1281,9 +1198,8 @@ impl App {
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
         self.pending_pr_lookup_ops.insert(op_id.clone(), op);
-        // The op id is the generation stamp: it is unique per operation and
-        // already rides through the worker and back, so a reply whose id is not
-        // the current one belongs to a screen the user has left.
+        // The op id is the generation stamp: a reply carrying another id belongs
+        // to a screen the user has left.
         self.pending_pr_reference_op = Some(op_id.clone());
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
 
@@ -1313,10 +1229,8 @@ impl App {
                 dux_core::logger::error(&format!(
                     "pull-request-reference resolution worker panicked: {reason}"
                 ));
-                // A panic must still complete the event, or the busy strands and
-                // the modal never comes back. Reported as a failure rather than
-                // an empty match set: dux never found out whether any project is
-                // a checkout of that repository.
+                // A panic still completes the event, so the busy and the modal do
+                // not strand.
                 let _ = tx_panic.send(WorkerEvent::PullRequestReferenceResolved {
                     raw_input: raw_panic,
                     repository: repository_panic,
@@ -1330,10 +1244,7 @@ impl App {
     }
 
     /// Forget the resolution this screen was waiting for, so its reply lands on
-    /// nothing, and dismiss its busy rather than leaving a spinner over a screen
-    /// that is no longer waiting. Called on every close, retarget and resubmit:
-    /// a reply already on the channel still arrives, so an abort could not
-    /// replace this.
+    /// nothing, and dismiss its busy.
     pub(crate) fn invalidate_pull_request_resolution(&mut self) {
         let Some(op_id) = self.pending_pr_reference_op.take() else {
             return;
@@ -1343,10 +1254,8 @@ impl App {
         }
     }
 
-    /// What the resolution worker's answer means on screen. Three shapes, and
-    /// every one of them keeps the reference the user typed. A worker that fell
-    /// over is a fourth, and it is reported as a failure rather than folded
-    /// into "no project".
+    /// What the resolution worker's answer means on screen: one, several, or no
+    /// matching project, each keeping the reference the user typed.
     pub(crate) fn apply_pull_request_reference_resolution(
         &mut self,
         raw_input: String,
@@ -1374,9 +1283,8 @@ impl App {
                 }
             }
             0 => {
-                // The pull request is there and a clone can be offered: the
-                // form says which pull request the user is agreeing to, and
-                // keeps the way to an existing project one stop away.
+                // The pull request exists and a clone can be offered: the form
+                // names it and keeps the existing-project route one stop away.
                 if let Some(offer) = offer {
                     self.open_pull_request_clone_form(
                         raw_input,
@@ -1433,13 +1341,8 @@ impl App {
         self.dispatched_pr_lookups
             .push((project.id.clone(), raw_input.clone()));
         self.prompt = PromptState::None;
-        // Mint a HandlerStatusOp keyed by an opaque id. Its busy shows now; both
-        // terminal outcomes resolve to a CLEAR in `drain_events` when the
-        // `PullRequestResolved` event returns carrying this id. The visible final
-        // comes from elsewhere (the name prompt's `set_info` on success, the
-        // engine's error `Status` on failure), so the op only DISMISSES its busy,
-        // but keying it guarantees the spinner is replaced rather than stranding
-        // to the busy timeout. The id rides through the lookup worker and back.
+        // Keyed by an op id that rides through the lookup worker, so its busy is
+        // dismissed rather than left to time out; the final comes from elsewhere.
         let op = dux_core::engine::status_op(format!(
             "Resolving PR for project \"{}\"...",
             project.name
@@ -1457,9 +1360,8 @@ impl App {
         let policy = self.engine.github_host_policy();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
-            // The TUI resolves the PR first and then prompts for a name, so it
-            // carries no custom name through the lookup. `tx_panic` is kept
-            // outside `catch_unwind` so it stays valid if the job panics.
+            // No custom name travels through this lookup: the name prompt comes
+            // after. `tx_panic` stays outside `catch_unwind` so it is valid on panic.
             let tx_panic = worker_tx.clone();
             let op_id_panic = op_id.clone();
             if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1543,11 +1445,8 @@ impl App {
         };
     }
 
-    /// Reopen the name prompt on a pull-request create the engine refused for
-    /// want of agreement to a review copy: the same request and typed name,
-    /// the warning above an unticked box, and the box focused. The agreement
-    /// it held before is dropped, because the situation it answered is not the
-    /// one being asked about now.
+    /// Reopen the name prompt on a pull-request create refused for want of
+    /// review-copy agreement, with the warning shown and the box focused.
     pub(crate) fn reopen_name_prompt_for_review_copy(
         &mut self,
         mut request: CreateAgentRequest,
@@ -1571,11 +1470,8 @@ impl App {
         }
     }
 
-    /// Open the clone form: the destination starts at the add-project browser's
-    /// start folder and follows the address until the user edits it, and the
-    /// agent's name starts as the New agent dialog's does. After a clone this
-    /// form started was refused or failed, it opens on what that clone was
-    /// given instead.
+    /// Open the clone form: the destination follows the address until edited, and
+    /// a refused or failed clone reopens on what it was given.
     pub(crate) fn open_clone_project_prompt(&mut self) {
         self.input_target = InputTarget::None;
         self.fullscreen_overlay = FullscreenOverlay::None;
@@ -1630,11 +1526,8 @@ impl App {
         };
     }
 
-    /// Submit the clone form: dispatch `Command::CloneProject` and close it, or,
-    /// when the engine refuses the request up front, keep it open so the
-    /// refusal on the status line can be acted on without retyping. A clone
-    /// that starts keeps what was typed as its draft, for the form to restore
-    /// should its worker refuse it or git fail.
+    /// Submit the clone form, keeping it open when the engine refuses up front and
+    /// saving the draft for a worker refusal or git failure.
     pub(crate) fn confirm_clone_project(&mut self) {
         if matches!(
             self.prompt,
@@ -1711,15 +1604,8 @@ impl App {
         }
     }
 
-    /// Spawns a background worker that runs `git switch <target_branch>` in
-    /// the source repo before registering the project. On success, the
-    /// `WorkerEvent::NonDefaultBranchCheckoutCompleted` handler continues the
-    /// selected action; on failure it surfaces the git error.
-    ///
-    /// `carried_op_id` keeps one `pending_checkout_inspect_ops` op spanning the
-    /// inspect and switch steps: `Some` forwards an op that already lives in the
-    /// map and has had its busy text re-emitted, `None` mints a fresh op, shows
-    /// its keyed busy, and stashes it.
+    /// Spawn a worker that switches the source repo to `target_branch`;
+    /// `carried_op_id` forwards an existing op or mints a keyed one.
     pub(crate) fn dispatch_non_default_branch_checkout(
         &mut self,
         action: NonDefaultBranchAction,
@@ -1731,10 +1617,8 @@ impl App {
         let status_op_id = if let Some(id) = carried_op_id {
             id
         } else {
-            // The keyed busy is dismissed by the op's `Final::Clear` when the
-            // worker reports back; the visible final (the engine's unkeyed
-            // success/error `Status`, or the TUI's add-project view handler)
-            // is authored elsewhere, byte-for-byte unchanged.
+            // The keyed busy is dismissed by the op's final; the visible outcome
+            // is authored elsewhere.
             let op = dux_core::engine::status_op(format!(
                 "Checking out \"{target_branch}\" in {path} {reason}..."
             ))
@@ -1764,17 +1648,11 @@ impl App {
         });
     }
 
-    /// Dispatch the "create an empty initial commit, then add the project" flow
-    /// to a background worker, since the commit can hit slow filesystem or lock
-    /// work. Serialized per repo path through `InFlightKey::InitialCommit` so a
-    /// repeat confirm cannot double-commit.
+    /// Dispatch the empty-initial-commit flow to a worker, serialized per repo
+    /// path so a repeat confirm cannot double-commit.
     pub(crate) fn dispatch_create_initial_commit(&mut self, path: &str, name: String) {
-        // Real branch the commit will land on. A git error propagates rather than
-        // silently defaulting the branch, which would mis-tag the project and
-        // break the next agent creation. The non-default-branch heuristic warning
-        // is deliberately skipped: for a repo the user just created, "this does
-        // not look like main" is noise. These questions ask git, so they are
-        // asked on a worker and the commit follows the answer.
+        // A git error propagates rather than defaulting the branch, and the
+        // non-default-branch warning is skipped for a repo the user just created.
         let repo = path.to_string();
         let owned = path.to_string();
         self.spawn_ui_job(
@@ -1831,9 +1709,8 @@ impl App {
         leading_branch: String,
         state: git::CommitState,
     ) {
-        // Fail-closed commit state, mirroring the web handler: only a confirmed
-        // unborn repo goes through the bootstrap worker. If a commit raced in
-        // since the dialog opened, register it directly; if git can't say, stop.
+        // Only a confirmed unborn repo goes through the bootstrap worker; a commit
+        // that raced in is registered directly, and an unknown state stops.
         match state {
             git::CommitState::Unborn => {}
             git::CommitState::Born => {
@@ -1869,9 +1746,8 @@ impl App {
             seeded_gitignore: false,
             seed_warning: None,
         };
-        // Keyed busy dismissed by the op's `Final::Clear` when the worker reports
-        // back (see `drain_events`); the visible final is the add-project view
-        // handler's success message or the engine's error `Status`.
+        // The keyed busy is dismissed by the op's final; the visible final is the
+        // add view's message or the engine's error.
         let op = dux_core::engine::status_op(format!(
             "Creating an initial commit in {path} before adding the project..."
         ))
@@ -1907,10 +1783,8 @@ impl App {
         });
     }
 
-    /// Dispatch the adopt-a-folder flow (git init, seed a starter .gitignore,
-    /// initial commit, then add the project) to a background worker. Shares
-    /// `InFlightKey::InitialCommit` so init-and-commit and commit-only on the
-    /// same path are mutually exclusive.
+    /// Dispatch the adopt-a-folder flow (init, starter .gitignore, initial
+    /// commit, add) to a worker, sharing the initial-commit key.
     pub(crate) fn dispatch_init_repo(&mut self, path: &str, name: String) {
         if !self
             .engine
@@ -1934,9 +1808,8 @@ impl App {
             seeded_gitignore: false,
             seed_warning: None,
         };
-        // Keyed busy dismissed by the op's `Final::Clear` when the worker
-        // reports back (see `drain_events`); the visible final is the
-        // add-project view handler's success message or the engine's error.
+        // The keyed busy is dismissed by the op's final; the visible final is the
+        // add view's message or the engine's error.
         let op = dux_core::engine::status_op(format!(
             "Initializing a git repository in {path} before adding the project..."
         ))
@@ -1971,10 +1844,8 @@ impl App {
     }
 
     pub(crate) fn dispatch_create_agent_branch_inspection(&mut self, project: Project) {
-        // The keyed busy is dismissed by the op's `Final::Clear` when
-        // `CreateAgentBranchInspected` returns carrying this id; the visible final
-        // is authored elsewhere, by the continuation handler on success and by the
-        // engine's error `Status` on failure.
+        // The keyed busy is dismissed by the op's final; the visible final comes
+        // from the continuation handler or the engine's error.
         let op = dux_core::engine::status_op(format!(
             "Checking the current branch for project \"{}\" before creating an agent...",
             project.name
@@ -2020,9 +1891,8 @@ impl App {
         self.run_project_command(ProjectAction::CheckoutDefaultBranch)
     }
 
-    /// Ask the "check out the default branch?" question about `project`.
-    /// `return_to` is the action list it was asked from, which a cancel steps
-    /// back to.
+    /// Ask the "check out the default branch?" question about `project`;
+    /// `return_to` is the action list a cancel steps back to.
     pub(crate) fn ask_checkout_project_default_branch(
         &mut self,
         project: &Project,
@@ -2036,8 +1906,8 @@ impl App {
             return;
         }
 
-        // Ask first, the same question the browser asks: the checkout moves
-        // HEAD in the user's folder and moves the project's base with it.
+        // Ask first: the checkout moves HEAD in the user's folder and moves the
+        // project's base with it.
         self.prompt = PromptState::ConfirmCheckoutDefaultBranch {
             project_id: project.id.clone(),
             project_name: project.name.clone(),
@@ -2060,10 +1930,8 @@ impl App {
             self.apply_reaction(dux_core::engine::EventReaction::Status(refusal));
             return;
         }
-        // One op spans the whole chain: the short-circuit terminals resolve it to
-        // a clear in `drain_events`, while the Known case forwards this id into
-        // the switch worker and re-emits the busy text through `progress`, so the
-        // spinner is continuous until `NonDefaultBranchCheckoutCompleted`.
+        // One op spans the whole chain: short-circuit terminals clear it, and the
+        // Known case forwards this id through the switch worker.
         let op = dux_core::engine::status_op(format!(
             "Checking the default branch for project \"{}\"...",
             project.name
@@ -2112,11 +1980,8 @@ impl App {
         let term_size = crossterm::terminal::size().unwrap_or((80, 24));
         let pull_request =
             matches!(request, CreateAgentRequest::PullRequest { .. }).then(|| request.clone());
-        // Armed only once the dispatch is known accepted, and taking the
-        // in-flight key is what says so. The engine allows one create at a time
-        // and refuses a second with an ordinary status rather than an error, so
-        // arming earlier would leave the arm standing after a refusal, waiting to
-        // land on whichever create really was in flight.
+        // Arm only once the dispatch is accepted: a refused second create would
+        // otherwise leave the arm on a later create.
         let was_in_flight = self
             .engine
             .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent);
@@ -2146,10 +2011,8 @@ impl App {
         }
     }
 
-    /// Create a fresh extra tab for `session_id` running `provider`, focus it,
-    /// and report the outcome via the status line. Shared by the new-agent-tab
-    /// picker's single-provider skip and its Apply branch, so the status copy and
-    /// focus behavior cannot drift between them.
+    /// Create a fresh extra tab for `session_id` running `provider`, focus it, and
+    /// report the outcome on the status line.
     fn spawn_tab_with_provider(&mut self, session_id: &str, provider: ProviderKind) {
         let owner = TerminalOwner::Session(session_id.to_string());
         if let Err(in_the_way) = self
@@ -2179,11 +2042,8 @@ impl App {
         }
     }
 
-    /// Open the new-agent-tab provider picker (reuses `ChangeAgentProviderPrompt`
-    /// in `NewTab` mode). Refuses at the per-agent tab cap with a keyed error
-    /// status instead of opening the modal, and `create_tab` enforces the cap as
-    /// a backstop. With exactly one provider configured it skips the modal and
-    /// creates the tab directly: a one-option radio list is pure friction.
+    /// Open the new-agent-tab provider picker, refusing at the per-agent tab cap;
+    /// with one provider configured it creates the tab directly.
     pub(crate) fn open_new_tab_provider_prompt(&mut self) -> Result<()> {
         let Some(session) = self.selected_session().cloned() else {
             self.set_error("Select an agent session first.");
@@ -2207,9 +2067,8 @@ impl App {
 
         let options = self.change_agent_provider_options(&session, &session.provider);
 
-        // Single-provider skip (judgment call, documented in the doc comment
-        // above): with exactly one configured provider a radio list is pure
-        // friction, so create the tab directly with it.
+        // Single-provider skip: a one-option radio list is pure friction, so
+        // create the tab directly.
         if options.len() == 1 {
             let provider = options[0].provider.clone();
             self.spawn_tab_with_provider(&session.id, provider);
@@ -2243,10 +2102,8 @@ impl App {
         Ok(())
     }
 
-    /// Launch a dormant focused tab. Used by the Enter/activate path when the
-    /// focused tab has no live process (e.g. after a restart). Resume is decided
-    /// per-provider: reopening resumes that provider's conversation when it is the
-    /// sole live tab of that provider (see `tab_resume_decision`); otherwise fresh.
+    /// Launch a dormant focused tab; resume is decided per provider by
+    /// `tab_resume_decision`.
     pub(crate) fn launch_focused_extra_tab(
         &mut self,
         session_id: &str,
@@ -2256,10 +2113,8 @@ impl App {
         if self.selected_session().is_some_and(|s| s.id == session_id) && self.refuse_row_change() {
             return;
         }
-        // Resolution, per-provider resume decision, message wording and the
-        // request build are the single-source `Engine::dormant_tab_launch_request`
-        // shared with the web, so the two surfaces cannot drift. `None` (unknown
-        // tab or gone session) is a silent no-op.
+        // The request build and resume decision come from
+        // `Engine::dormant_tab_launch_request`; `None` is a silent no-op.
         let pty_size = self.pty_size_for_launch();
         if let Some(mut request) = self.engine.dormant_tab_launch_request(tab_id, pty_size) {
             request.wants_fullscreen = self.launch_seeks_fullscreen(view);
@@ -2267,20 +2122,15 @@ impl App {
         }
     }
 
-    /// Whether a launch dispatched right now should land fullscreen on
-    /// completion. `view` is the caller's explicit intent; on top of
-    /// that, a launch started while the fullscreen relaunch screen is up keeps
-    /// the user fullscreen rather than dropping them to the 3-pane layout.
+    /// Whether a launch dispatched now should land fullscreen; a launch started
+    /// while the fullscreen relaunch screen is up stays fullscreen.
     pub(crate) fn launch_seeks_fullscreen(&self, view: LaunchView) -> bool {
         view == LaunchView::Fullscreen
             || !matches!(self.fullscreen_overlay, FullscreenOverlay::None)
     }
 
-    /// Close-tab entry point. Every tab opens the confirmation dialog, the tab in
-    /// the session slot included: closing that one hands the slot to the next tab
-    /// in strip order, and the dialog names the successor. An agent's only tab
-    /// gets no dialog, because the engine refuses that close; it says so on the
-    /// status line instead.
+    /// Close-tab entry point: every tab but an agent's only tab asks first, and
+    /// the session-slot tab's dialog names its successor.
     pub(crate) fn close_focused_tab_prompt(&mut self) {
         let Some(session) = self.selected_session() else {
             return;
@@ -2290,10 +2140,8 @@ impl App {
         let closing_the_slot = self
             .engine
             .is_slot_tab_of(SessionIdRef::new(&session_id), TabIdRef::new(&tab_id));
-        // Both names come from the strip the user is looking at
-        // (`Engine::tab_prose_label`), so a repeated provider carries the pill's
-        // own disambiguating suffix and the status line after the close, built
-        // the same way, cannot name a different tab than this dialog did.
+        // The dialog and status-line names come from `Engine::tab_prose_label`,
+        // so they cannot differ.
         let promoted_label = if closing_the_slot {
             let successor = self
                 .engine
@@ -2303,9 +2151,8 @@ impl App {
                 self.engine
                     .tab_prose_label(SessionIdRef::new(&session_id), id.as_ref_id())
             }) else {
-                // The engine refuses this close, so there is nothing to confirm.
-                // Its own sentence, so the browser's disabled menu item and this
-                // line say the same thing in the same words.
+                // The engine refuses this close; its own sentence keeps the
+                // browser's disabled item and this line in the same words.
                 self.set_warning(dux_core::agent_tabs::ONLY_TAB_CLOSE_REFUSAL);
                 return;
             };
@@ -2327,9 +2174,8 @@ impl App {
         };
     }
 
-    /// Make the selected agent's focused tab its first tab. Not destructive, so
-    /// it asks nothing; the engine's sentence confirms it, or says the tab
-    /// already was first.
+    /// Make the selected agent's focused tab its first tab; the engine's sentence
+    /// confirms it.
     pub(crate) fn make_focused_tab_first(&mut self) {
         let Some(session) = self.selected_session() else {
             return;
@@ -2407,9 +2253,8 @@ impl App {
             .build_agent_launch_request(session, start, self.pty_size_for_launch(), kind)
     }
 
-    /// Build the keyed status op for a reconnect or fresh-restart launch. The
-    /// resolver reads the terminal message straight off the launch reaction's
-    /// [`dux_core::engine::LaunchOutcome`], so it captures no dispatch-time state.
+    /// Build the keyed status op for a reconnect or fresh restart; its resolver
+    /// reads the terminal message off the launch outcome.
     pub(super) fn build_reconnect_status_op(
         busy_message: String,
     ) -> dux_core::engine::HandlerStatusOp<dux_core::engine::LaunchOutcome> {
@@ -2419,11 +2264,8 @@ impl App {
     }
 
     pub(crate) fn dispatch_agent_launch(&mut self, request: AgentLaunchRequest) -> bool {
-        // Every launch somebody asked for here arms an ownership claim on its own
-        // tab, spent when the child appears. A browser's launches go through the
-        // web layer's dispatch and arm nothing, which leaves their ptys free to
-        // attach to; the startup sweep comes through here and arms nothing
-        // either. See `launch_claims_its_pty`.
+        // Every launch asked for here arms an ownership claim on its tab; a
+        // browser's launches and the startup sweep arm nothing.
         let tab_id = super::pty_ownership::launch_claims_its_pty(&request.kind)
             .then(|| request.tab_id.clone());
         // Only a start of an existing tab is admission-checked: the startup sweep
@@ -2471,10 +2313,8 @@ impl App {
         self.fullscreen_overlay = FullscreenOverlay::None;
     }
 
-    /// Landing for a completed agent launch: fullscreen only when the request's
-    /// `wants_fullscreen` bit was stamped at dispatch; every other launch lands
-    /// focused but minimized so the center pane is immediately typeable. Callers
-    /// run `show_agent_surface` first.
+    /// Landing for a completed launch: fullscreen only when `wants_fullscreen`
+    /// was stamped at dispatch; otherwise focused but minimized.
     pub(crate) fn land_completed_launch(&mut self, view: LaunchView) {
         if view == LaunchView::Fullscreen {
             self.input_target = InputTarget::Agent;
@@ -2485,10 +2325,8 @@ impl App {
         }
     }
 
-    /// Extend an engine-composed launch-completion message with the TUI's landing
-    /// note. The engine's message is shared with the web, which has no modes and
-    /// no keybindings, so the note about where the launch landed and how to go
-    /// fullscreen is appended here with the key resolved through the bindings.
+    /// Append the TUI's landing note and key to the engine's launch-completion
+    /// message, which the web shares.
     pub(crate) fn launch_completion_message(
         &self,
         engine_message: &str,
@@ -2504,9 +2342,7 @@ impl App {
         }
     }
 
-    /// Show `terminal_id` in the center pane with focus on it: an agent's
-    /// terminal in that agent's dock, at least in the split, and a project or
-    /// standalone terminal for its own row of the list.
+    /// Show `terminal_id` in the center pane and focus it.
     pub(crate) fn show_terminal_in_center(&mut self, terminal_id: &str) {
         let owner = match self.engine.companion_terminals.get(terminal_id) {
             Some(terminal) => terminal.owner.clone(),
@@ -2547,18 +2383,14 @@ impl App {
         self.reconcile_center_target();
     }
 
-    /// Claim and focus a terminal whose PTY was just created synchronously,
-    /// landing focused but windowed, so typing reaches it the way it reaches a
-    /// freshly launched agent. Keep this ordering aligned with ownership
-    /// presentation: claiming before opening the surface prevents the newly
-    /// launched terminal from briefly appearing behind the takeover card.
+    /// Claim and focus a terminal whose PTY was just created, landing focused but
+    /// windowed. Claim before opening the surface so it cannot flash behind the takeover card.
     pub(crate) fn activate_new_terminal(&mut self, terminal_id: &str) {
         self.claim_launched_pty(terminal_id);
         self.show_terminal_in_center(terminal_id);
         self.input_target = InputTarget::None;
     }
 
-    /// Always spawns a new companion terminal for the selected session.
     pub(crate) fn show_companion_terminal(&mut self) {
         if self.refuse_row_change() {
             return;
@@ -2568,10 +2400,8 @@ impl App {
             return;
         };
 
-        // Route through the shared core creator so the id mint, the "Terminal N"
-        // identity label, and the monotonic `sort_order` stamp are single-sourced
-        // with the web. A hand-rolled insert misses the identity label and makes
-        // the default drag order nondeterministic (HashMap iteration order).
+        // The shared core creator mints the id, identity label and sort order,
+        // the same ones the web sees.
         if let Err(in_the_way) = self.engine.check_admission(
             &self
                 .engine
@@ -2596,9 +2426,8 @@ impl App {
         self.activate_new_terminal(&terminal_id);
     }
 
-    /// Always spawns a new project terminal at the given project's repo root.
-    /// A project terminal is a plain shell with no agent attached; it does NOT
-    /// run the project's `startup_command`.
+    /// Spawn a new project terminal at the project's repo root; it is a plain
+    /// shell and does not run the startup command.
     pub(crate) fn show_project_terminal(&mut self, project: &Project) {
         if project.path_missing {
             self.set_warning(format!(
@@ -2607,8 +2436,7 @@ impl App {
             ));
             return;
         }
-        // Shared core creator (see `show_companion_terminal`): single-sources the
-        // id, the "Terminal N" label, and the deterministic `sort_order`.
+        // Shared core creator (see `show_companion_terminal`).
         if let Err(in_the_way) = self.engine.check_admission(
             &self
                 .engine
@@ -2638,15 +2466,10 @@ impl App {
         ));
     }
 
-    /// Palette command (`new-standalone-terminal`): always spawns a new
-    /// standalone terminal in the user's home directory.
-    ///
-    /// A standalone terminal belongs to nothing, so it needs nothing selected and
-    /// nothing to exist: no agent, no project. It runs no `startup_command`, for
-    /// the same reason a project terminal does not.
+    /// Palette command (`new-standalone-terminal`): spawn a standalone terminal in
+    /// the user's home directory that belongs to no project and no agent.
     pub(crate) fn show_standalone_terminal(&mut self) {
-        // Shared core creator (see `show_companion_terminal`): single-sources the
-        // id, the "Terminal N" label, and the deterministic `sort_order`.
+        // Shared core creator (see `show_companion_terminal`).
         let (rows, cols) = self.pty_size_for_launch();
         let terminal_id = match self.engine.create_standalone_terminal(rows, cols) {
             Ok((id, _label)) => id,
@@ -2661,18 +2484,15 @@ impl App {
         let where_it_is =
             dux_core::home_path::shorten_home(&dux_core::home_path::standalone_terminal_dir());
         self.activate_new_terminal(&terminal_id);
-        // dux's own shutdown closes every terminal. What is special about this
-        // kind is that no other event does: removing a project or deleting an
-        // agent closes their terminals and leaves this one alone.
+        // Only dux's own shutdown closes this terminal; removing a project or
+        // deleting an agent leaves it alone.
         self.set_info(format!(
             "Launched a standalone terminal in {where_it_is}. It belongs to no project and no agent, so it keeps running until it exits, you close it, or dux shuts down."
         ));
     }
 
-    /// Opens the first existing companion terminal for the SELECTED AGENT, or
-    /// spawns a new one if none exists. Agent-scoped only: project terminals are
-    /// reached through the explicit `new-terminal-for-project` command (via the
-    /// project chooser), never by guessing from what is selected.
+    /// Open the selected agent's first companion terminal, or spawn one; project
+    /// terminals are reached by their own command.
     pub(crate) fn show_or_open_first_terminal(&mut self) {
         if self.refuse_row_change() {
             return;
@@ -2783,10 +2603,8 @@ impl App {
         self.activate_new_terminal(&terminal_id);
     }
 
-    /// Palette command (`new-terminal-for-agent`): spawns a new companion
-    /// terminal for the selected agent only, warning when none is selected.
-    /// Project terminals have their own command (`new-terminal-for-project`), so
-    /// this never guesses at a project.
+    /// Palette command (`new-terminal-for-agent`): spawn a companion terminal for
+    /// the selected agent only, warning when none is selected.
     pub(crate) fn new_companion_terminal(&mut self) {
         if self.selected_session().is_some() {
             return {
@@ -2844,23 +2662,15 @@ impl App {
     }
 
     /// The palette's `detach-agent`: raise the confirmation for the selected
-    /// agent, or say plainly why there is nothing to confirm.
-    ///
-    /// Both refusals are loud. With nothing selected the palette closed onto an
-    /// unchanged screen, and with a dormant agent the row already looks exactly
-    /// as it would after a successful detach, so silence in either case is
-    /// indistinguishable from a failure.
+    /// agent, or say loudly why there is nothing to confirm.
     pub(crate) fn confirm_detach_selected_session(&mut self) {
         let Some(session) = self.selected_session().cloned() else {
             self.set_error("Select an agent first, then run detach-agent on it.");
             return;
         };
         let label = session.display_label();
-        // The engine's own oracle, not `any_tab_active`, which is in-flight
-        // aware: a tab whose launch has not produced a PTY yet has nothing to
-        // ask to shut down, and the teardown would refuse it anyway. Asking the
-        // same question the engine and the browser's menu gate ask is what keeps
-        // the three from disagreeing about the same agent.
+        // Ask the engine's own `is_detachable` rather than `any_tab_active`: the
+        // same question the engine and the browser's menu gate ask.
         if !self.engine.is_detachable(&session.id) {
             self.set_warning(dux_core::engine::detach_not_running_message(&label));
             return;
@@ -2879,10 +2689,7 @@ impl App {
     }
 
     /// The palette's `recreate-working-copy`: raise the confirmation for the
-    /// selected agent, or say plainly why there is nothing to confirm.
-    ///
-    /// The refusal is loud, for the same reason the detach's is: the palette
-    /// closed onto an unchanged screen either way.
+    /// selected agent, or say loudly why there is nothing to confirm.
     pub(crate) fn confirm_recreate_selected_working_copy(&mut self) {
         let Some(session) = self.selected_session().cloned() else {
             self.set_error("Select an agent first, then run recreate-working-copy on it.");
@@ -2919,9 +2726,8 @@ impl App {
         };
         let target = match &session.workspace {
             dux_core::model::AgentWorkspace::Managed(managed) => {
-                // Agents SHARING this worktree (identity, not occupancy): the
-                // dialog then offers no removal. Anything living inside it is
-                // found by the occupancy rule when the removal runs.
+                // Agents sharing this worktree by identity get no removal offer;
+                // anything living inside it is found when the removal runs.
                 let worktree_shared = self.engine.sessions.iter().any(|s| {
                     s.id != session.id
                         && dux_core::project_browser::same_directory(
@@ -3015,11 +2821,8 @@ impl App {
         }
     }
 
-    /// Ask git, off the UI thread, what the delete dialog's branch boxes offer:
-    /// every branch the agent's worktree has been on, each pinned to the commit
-    /// a tick would delete, who made it, and how much work each box holds that
-    /// exists on no remote. The answer comes back through a one-shot channel
-    /// that `drain_unpushed_count` reads; until then both boxes are disabled.
+    /// Ask git off the UI thread what the delete dialog's branch boxes offer, and
+    /// how much work each branch holds that no remote has.
     fn spawn_branch_offer(&mut self, session_id: &str) {
         let Some(inputs) = self.engine.branch_delete_inputs(session_id) else {
             if let PromptState::ConfirmDeleteAgent { offer, .. } = &mut self.prompt {
@@ -3039,12 +2842,7 @@ impl App {
     }
 
     /// Fold a landed branch offer into the dialog that asked for it, and record
-    /// the branches it found that the agent's list did not have yet.
-    ///
-    /// Tagged with the session id and dropped when it does not match: the user
-    /// can close this dialog and open another while the git call is still
-    /// running, and a count from the previous branch would be about the wrong
-    /// thing.
+    /// branches the agent's list did not have; an answer for another dialog is dropped.
     pub(crate) fn drain_unpushed_count(&mut self) {
         let Some(rx) = self.unpushed_count_rx.as_ref() else {
             return;
@@ -3076,10 +2874,7 @@ impl App {
         }
     }
 
-    /// Delete an agent through the one real pipeline, as a test drives it:
-    /// `begin_delete_session`, then the reaper and the worker events until the
-    /// delete's removal (if any) has reported. A failure the status line
-    /// reports as an error comes back as `Err` with that sentence.
+    /// Delete an agent through the one real pipeline, as a test drives it.
     #[cfg(test)]
     #[expect(
         clippy::panic_in_result_fn,
@@ -3107,11 +2902,8 @@ impl App {
         Ok(())
     }
 
-    /// Build the keyed status op for an async worktree deletion.
-    ///
-    /// The resolver captures the dispatch-time facts of the agent, still present
-    /// because cleanup is deferred until git succeeds, and hands them to the one
-    /// core formatter both surfaces report a delete through.
+    /// Build the keyed status op for an async worktree deletion, capturing the
+    /// dispatch-time agent facts the core formatter needs.
     pub(super) fn build_delete_status_op(
         &self,
         session_id: &str,
@@ -3138,10 +2930,8 @@ impl App {
                         branches: branches.clone(),
                     };
                     let message = dux_core::wire::delete_session_status_message(&facts, &removal);
-                    // A surviving branch is a leftover the user has to act on, so
-                    // it is a warning rather than the ordinary info line. The web
-                    // makes that warning sticky; this surface has no such flag and
-                    // answers with warning retention, which is three windows.
+                    // A surviving branch is a warning, not info: the web makes it
+                    // sticky and this surface uses warning retention.
                     if removal.refused_a_branch() {
                         dux_core::engine::Final::warning(message)
                     } else {
@@ -3181,9 +2971,8 @@ impl App {
         self.begin_delete_session_asking(session_id, worktree, None, branches, None)
     }
 
-    /// Start deleting an agent with the folder box's answer, `None` when the
-    /// dialog offered no folder box. A refusal naming who is attached is
-    /// returned for the dialog; any other failure goes on the status line.
+    /// Start deleting an agent with the folder box's answer, `None` when no folder
+    /// box was offered.
     pub(crate) fn begin_delete_session_with_folder(
         &mut self,
         session_id: &str,
@@ -3216,15 +3005,8 @@ impl App {
         None
     }
 
-    /// Remove all local bookkeeping for a session whose git side has already been
-    /// handled (or does not need handling). Idempotent: a session that is no
-    /// longer present is a no-op, which matters on the async path where the user
-    /// may have deleted the project before the worker replies.
-    ///
-    /// `removal` records what happened to the worktree and drives the success
-    /// message variant. `report` says whether to write that message at
-    /// all: the async worker handler passes [`DeleteReport::Quiet`] when an unrelated operation
-    /// has already overwritten the status line.
+    /// Remove local bookkeeping for a session whose git side is handled; idempotent
+    /// because the project may be gone before the worker replies, and `report` says whether to write.
     pub(crate) fn finish_delete_session(
         &mut self,
         session_id: &str,
@@ -3251,22 +3033,18 @@ impl App {
             session,
             project,
             other_sessions_on_worktree: _,
-            // No longer needed: the flat list re-clamps the cursor after a delete
-            // instead of falling back to a project header.
+            // The flat list re-clamps the cursor after a delete; no project header
+            // fallback.
             project_still_has_sessions: _,
         } = outcome;
 
-        // View-side cleanup the engine could not do. The activity, input and
-        // pointer maps are not part of it: they are tab-keyed engine state that
-        // `finish_delete_session_memory` already clears for every tab through
-        // `clear_session_tab_runtime`, and clearing them again by session id here
-        // would cover only one of the agent's tabs.
+        // View-side cleanup the engine could not do; the tab-keyed runtime maps
+        // are already cleared for every tab by `finish_delete_session_memory`.
         self.clear_companion_terminals_for_session(session_id);
         self.clear_focused_tab_for_session(session_id);
 
-        // The deleted session is already gone from `engine.sessions`, so a
-        // cursor on it rests on no row and the centre shows the tips screen:
-        // the row that slid into its place is an agent nobody picked.
+        // The deleted session is already gone, so a cursor on it rests on no row
+        // and the centre shows the tips screen.
         self.rebuild_left_items();
         self.reload_changed_files();
 
@@ -3276,9 +3054,8 @@ impl App {
                 project.as_ref().map(|p| p.name.clone()),
             );
             let message = dux_core::wire::delete_session_status_message(&facts, removal);
-            // A branch git refused to delete is still on disk and only the user
-            // can clear it, so the line is a warning. The web makes the same one
-            // sticky; this surface answers with warning retention instead.
+            // A branch git refused to delete is still on disk, so the line is a
+            // warning.
             if removal.refused_a_branch() {
                 self.set_warning(message);
             } else {
@@ -3327,9 +3104,8 @@ impl App {
         None
     }
 
-    /// Close every tab of terminal row `row_id`. A refusal naming who is
-    /// attached is returned for the dialog; any other failure goes on the
-    /// status line.
+    /// Close every tab of terminal row `row_id`; a refusal naming who is attached
+    /// is returned for the dialog.
     pub(crate) fn do_delete_terminal_row(
         &mut self,
         row_id: &str,
@@ -3422,8 +3198,7 @@ impl App {
             _ => return,
         };
         // The picker's instruction goes with the picker, so the outcome below
-        // takes the line rather than queueing behind a sentence about a modal
-        // the user just confirmed.
+        // takes the line.
         self.clear_prompt_hint();
         let Some(selected) = prompt.options.get(prompt.selected).cloned() else {
             self.prompt = PromptState::None;
@@ -3506,10 +3281,8 @@ impl App {
 
         let reconnect_key = self.bindings.label_for(Action::ReconnectAgent);
         if outcome.running {
-            // Pinned: the swap has happened but the relaunch has not, and it
-            // stays owed until the user exits the running agent. A standing
-            // owed action is not a transient outcome, so it waits for them
-            // rather than for the warning window.
+            // Pinned: the swap has happened but the relaunch is owed until the
+            // user exits the agent, so it outlasts the warning window.
             self.set_pinned_warning(format!(
                 "Worktree \"{}\" is set to {}, but the {} agent is still running. Exit it and press {} to relaunch with {}.",
                 prompt.session_label,
@@ -3766,10 +3539,8 @@ impl App {
             return;
         }
 
-        // The final is decided in `apply_project_persistence_outcome` (the
-        // post-worker config write is fallible). Declare all three outcomes here
-        // on a HandlerStatusOp; the success text matches the handler's branch on
-        // `provider`/`global_default` computed at dispatch.
+        // The final is decided in `apply_project_persistence_outcome`; all three
+        // are declared here because the config write is fallible.
         let project_name = prompt.project_name.clone();
         let global_default = prompt.global_default.clone();
         let provider = selected.provider.clone();
@@ -3915,9 +3686,8 @@ impl App {
         self.set_info("Enter a startup command for this project. Empty clears it.");
     }
 
-    /// Save, then step back to the action list the editor was opened from
-    /// once it has closed (after its own status). An invalid entry keeps the
-    /// editor open, so nothing steps back.
+    /// Save, then step back to the action list once the editor closes; an invalid
+    /// entry keeps it open.
     pub(crate) fn apply_configure_startup_command(&mut self) -> Result<()> {
         let return_to = super::project_actions::configure_return_to(&mut self.prompt);
         let result = self.apply_configure_startup_command_now();
@@ -4058,9 +3828,8 @@ impl App {
         };
         self.prompt = PromptState::None;
         self.input_target = InputTarget::None;
-        // PersistGlobalEnv now eager-saves and returns a FINAL status synchronously
-        // (success or rollback error); surface that and do NOT set a trailing Busy,
-        // which would never clear (the work already completed).
+        // `PersistGlobalEnv` eager-saves and returns a final status synchronously,
+        // so no trailing busy is set.
         let reaction = self.engine.apply(Command::PersistGlobalEnv { env })?;
         if matches!(
             &reaction,
@@ -4072,9 +3841,8 @@ impl App {
         Ok(())
     }
 
-    /// Save, then step back to the action list the editor was opened from
-    /// once it has closed (after its own status). An invalid entry keeps the
-    /// editor open, so nothing steps back.
+    /// Save, then step back to the action list once the editor closes; an invalid
+    /// entry keeps it open.
     pub(crate) fn apply_configure_project_env(&mut self) -> Result<()> {
         let return_to = super::project_actions::configure_return_to(&mut self.prompt);
         let result = self.apply_configure_project_env_now();
@@ -4157,9 +3925,8 @@ impl App {
         Ok(())
     }
 
-    /// The project a startup-command rerun runs for, its command, and the
-    /// environment it runs with, or the sentence that refuses the rerun.
-    /// Resolved before anything is claimed, so a refusal leaves nothing held.
+    /// The project a startup-command rerun runs for, its command and environment,
+    /// or the sentence that refuses it.
     fn startup_rerun_inputs(
         &self,
         project_id: &str,
@@ -4205,10 +3972,8 @@ impl App {
         branch: &str,
         project_name: &str,
     ) -> dux_core::engine::StatusOp<(), String> {
-        // Declare the loading→final states together. The success message needs
-        // the palette keybinding label (render context only the main thread has);
-        // resolve it HERE and bake it into the op's outcomes. The status rides a
-        // separate StatusOpCompleted event from the worker.
+        // Resolve the palette key here and bake it into the op's outcomes; the
+        // status rides a separate event from the worker.
         let palette_key = self.bindings.label_for(Action::OpenPalette);
         let success_name = project_name.to_string();
         let failure_name = project_name.to_string();
@@ -4232,10 +3997,8 @@ impl App {
             self.set_error("Select an agent first.");
             return;
         };
-        // A startup command provisions a worktree for a project, so a
-        // standalone agent has neither one to run nor a place to run it. The
-        // refusal names the shape of the thing rather than reporting a missing
-        // project record, which would suggest something broke.
+        // A startup command provisions a project worktree, so a standalone agent
+        // has neither one to run nor a place to run it.
         let managed = match self.engine.branch_git_workspace(
             &session.id,
             "run a startup command for",
@@ -4358,14 +4121,8 @@ impl App {
         );
     }
 
-    /// Move the picker's selection onto `selected` and load that run's output.
-    ///
-    /// The selection moves now and the body follows: the read is a worker hop
-    /// (see [`App::spawn_startup_command_log_content_load`]), so walking the list
-    /// never blocks the UI thread on a log that could be megabytes.
-    ///
-    /// Re-selecting the row that is already selected is a no-op, so a click on
-    /// the current row does not re-read the file.
+    /// Move the picker's selection onto `selected` and load that run's output on
+    /// a worker; re-selecting the current row is a no-op.
     pub(crate) fn select_startup_command_log(&mut self, selected: usize) {
         let Some((path, display_name, count, already_selected)) = (match &self.prompt {
             PromptState::StartupCommandLogs(prompt) => prompt.entries.get(selected).map(|entry| {
@@ -4392,11 +4149,8 @@ impl App {
         self.spawn_startup_command_log_content_load(path, &display_name);
     }
 
-    /// Apply a run body that finished reading off-thread.
-    ///
-    /// Dropped unless `path` is still the selected run: a fast walk down the
-    /// list has several reads in flight at once and they can land out of order,
-    /// so the selected path is the correlation handle.
+    /// Apply a run body read off-thread; an answer is dropped unless `path` is
+    /// still the selected run.
     pub(crate) fn apply_startup_command_log_content(
         &mut self,
         path: &Path,
@@ -4420,12 +4174,8 @@ impl App {
         prompt.scroll_offset = 0;
     }
 
-    /// Promote the picker's selected run to the fullscreen viewer.
-    ///
-    /// No I/O: the body the picker is already showing is the body the viewer
-    /// gets. The picker rides along as the viewer's `return_to` ticket, so
-    /// closing the viewer restores this exact run list (see
-    /// [`App::close_top_overlay`]).
+    /// Promote the picker's selected run to the fullscreen viewer, with the
+    /// picker as its `return_to`.
     pub(crate) fn promote_startup_command_log_to_fullscreen(&mut self) {
         let PromptState::StartupCommandLogs(prompt) = &self.prompt else {
             return;
@@ -4493,10 +4243,8 @@ impl App {
         self.select_startup_command_log(actual_index);
     }
 
-    /// The log file the "open in the OS" actions act on.
-    ///
-    /// Both surfaces bind those actions, so both have to be asked, and the picker
-    /// wins when it is open because it is the one on top.
+    /// The log file the open actions act on; the picker wins over the viewer
+    /// because it is on top.
     pub(crate) fn selected_startup_command_log_path(&self) -> Option<PathBuf> {
         match &self.prompt {
             PromptState::StartupCommandLogs(prompt) => prompt
@@ -4546,17 +4294,15 @@ impl App {
     ) {
         let paths = self.engine.paths.clone();
         let tx = self.engine.worker_tx.clone();
-        // Declare the loading→final states together. The status rides a separate
-        // StatusOpCompleted event; the StartupLogArrived domain event (which opens
-        // the overlay) keeps doing only its domain work.
+        // Declare the loading and final states together; the status rides a
+        // separate event and the domain event only opens the overlay.
         let success_label = scope_label.clone();
         let failure_label = scope_label.clone();
         let op = dux_core::engine::status_op(format!(
             "Opening startup command logs for {scope_label}..."
         ))
-        // Three outcomes, not two: a scope that has simply never run its
-        // startup command is a success with nothing to show, and it must say so
-        // rather than resolve as "Opened ..." over a surface that never opened.
+        // A scope that never ran its startup command is a success with nothing to
+        // show, not an "Opened" line over a surface that never opened.
         .on_success(move |listing: &crate::startup::StartupCommandLogListing| {
             if listing.entries.is_empty() {
                 dux_core::engine::Final::info(format!(
@@ -4590,9 +4336,8 @@ impl App {
                     .map_err(|err| format!("{err:#}"));
                 let resolved = op.resolve(&result);
                 let _ = tx.send(WorkerEvent::StatusOpCompleted { resolved });
-                // Domain work exists only when there is something to open. The
-                // failure AND the nothing-recorded outcomes are fully carried by
-                // the StatusOpCompleted above.
+                // Domain work exists only when there is something to open; failure
+                // and nothing-recorded are carried by the status event.
                 match result {
                     Ok(listing) if !listing.entries.is_empty() => {
                         let _ = tx.send(WorkerEvent::StartupCommandLogsLoaded {
@@ -4610,11 +4355,8 @@ impl App {
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
     }
 
-    /// Read one already-listed run off-thread, for the picker's preview.
-    ///
-    /// The final is [`Final::clear`]: the output appearing in the pane IS the
-    /// confirmation, and a success line per arrow-key press would be noise on a
-    /// status surface that is most-recent-wins. A failure still speaks up.
+    /// Read one listed run off-thread for the picker's preview; success is
+    /// `Final::clear` because the output appearing in the pane is the confirmation.
     fn spawn_startup_command_log_content_load(&mut self, path: PathBuf, display_name: &str) {
         let tx = self.engine.worker_tx.clone();
         let failure_name = display_name.to_string();
@@ -4653,9 +4395,8 @@ impl App {
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
     }
 
-    /// Open the theme picker. The themes are listed and read on a worker,
-    /// so the preview on every cursor move reads nothing; the picker opens when
-    /// they are in.
+    /// Open the theme picker; themes are listed and read on a worker, so the
+    /// picker opens once they are in.
     pub(crate) fn open_change_theme_prompt(&mut self) {
         let paths = self.engine.paths.clone();
         self.spawn_ui_job(
@@ -4721,11 +4462,8 @@ impl App {
         );
     }
 
-    /// Live-preview the theme at the prompt's current selection, on every cursor
-    /// move in the picker, so the whole UI repaints without committing. Failures
-    /// are swallowed: a theme that will not load leaves the previous preview in
-    /// place and the picker stays open. The themes were read when the picker
-    /// opened, so this reads nothing.
+    /// Live-preview the theme at the picker's selection, so the UI repaints
+    /// without committing; a theme that will not load leaves the last preview.
     pub(crate) fn preview_change_theme_selection(&mut self) {
         let id = match &self.prompt {
             PromptState::ChangeTheme(prompt) => prompt
@@ -4804,9 +4542,8 @@ impl App {
             self.set_error(format!(
                 "Couldn't persist the theme change: {err}. The new theme is loaded for this session only."
             ));
-            // Still apply to the running session: the user explicitly asked
-            // for it and we'd rather flash a wrong-color UI than silently
-            // ignore the request.
+            // Still apply to the running session: the user asked for it, and a
+            // wrong-color flash beats silently ignoring the request.
             self.theme = theme;
             return;
         }
@@ -4815,11 +4552,8 @@ impl App {
         self.theme = theme;
     }
 
-    /// `remove-project`: ask first, the same question the browser's Remove
-    /// project dialog asks. The selected agent's project is the target; with
-    /// no real project behind the selection, an orphaned agent's group (its
-    /// project record is gone) is the target instead; with no agent selected,
-    /// the project list is opened and the pick is the target.
+    /// `remove-project`: ask first; the target is the selected agent's project,
+    /// an orphaned agent's group, or a pick from the project list.
     pub(crate) fn remove_selected_project(&mut self) {
         if let Some(project) = self.selected_project().cloned() {
             self.confirm_remove_project(&project, None);
@@ -4838,9 +4572,8 @@ impl App {
         }
     }
 
-    /// Ask the "remove project?" question about a real project. One that still
-    /// holds agents is refused before anything is asked: removing it would
-    /// orphan them, and `delete-project` takes the agents too.
+    /// Ask the "remove project?" question about a real project; one that still
+    /// holds agents is refused before anything is asked.
     pub(crate) fn confirm_remove_project(
         &mut self,
         project: &Project,
@@ -4880,10 +4613,8 @@ impl App {
         };
     }
 
-    /// `delete-project`: ask first, the same question the browser's Delete
-    /// project dialog asks, because the cascade deletes every agent in the
-    /// project and removes their worktrees from disk. Nothing runs until the
-    /// dialog is confirmed (`resolve_confirm_delete_project`).
+    /// `delete-project`: ask first, because the cascade deletes every agent and
+    /// removes their worktrees from disk.
     pub(crate) fn delete_selected_project(&mut self) -> Result<()> {
         self.run_project_command(ProjectAction::Delete)
     }
@@ -4909,8 +4640,7 @@ impl App {
     }
 
     /// Every agent worktree a delete of `project_id` removes, as `projects rm
-    /// --delete-worktrees` counts them: the project's managed agents, each as
-    /// its session id, label and path.
+    /// --delete-worktrees` counts them.
     fn project_worktrees(&self, project_id: &str) -> Vec<(String, String, String)> {
         self.engine
             .sessions
@@ -4924,11 +4654,7 @@ impl App {
     }
 
     /// Keep the open Delete Project dialog's worktree lines in step with the
-    /// project's agents, as the browser's dialog does: an agent that joins
-    /// while it is open gets a line and a count of its own (Delete would remove
-    /// its worktree too), one that leaves loses its line, and every answer
-    /// already in is kept. Cheap when nothing changed, because it runs on every
-    /// drain while the dialog is open.
+    /// project's agents, keeping answers already in.
     fn follow_project_worktrees(&mut self) {
         let PromptState::ConfirmDeleteProject {
             project_id,
@@ -4981,10 +4707,8 @@ impl App {
         }
     }
 
-    /// Hand one worktree to the Delete Project dialog's counter, starting it
-    /// when this dialog has none running yet. A send fails only when the
-    /// worker has died, and then the counter is kept so the drain sees it
-    /// stopped and says so on every line still waiting, this one included.
+    /// Hand one worktree to the dialog's counter, starting it if this dialog has
+    /// none; a dead worker is seen by the drain.
     fn queue_project_worktree_count(&mut self, project_id: &str, job: (String, String)) {
         let counter = match self.project_worktree_files.take() {
             Some(counter) if counter.project_id == project_id => counter,
@@ -4997,13 +4721,8 @@ impl App {
         self.project_worktree_files = Some(counter);
     }
 
-    /// Fold every landed uncommitted-file count into the Delete Project dialog
-    /// that asked for it, and stop the counter the moment that dialog is no
-    /// longer on screen, so a cancelled dialog runs no further `git status`.
-    /// Answers are tagged with the project and the agent, and dropped when the
-    /// dialog on screen is not the one that asked. A worker that stopped before
-    /// answering every worktree leaves the rest saying so rather than still
-    /// looking.
+    /// Fold landed uncommitted-file counts into the dialog that asked for them,
+    /// stopping the counter when that dialog is gone.
     pub(crate) fn drain_project_worktree_files(&mut self) {
         let open_project = match &self.prompt {
             PromptState::ConfirmDeleteProject { project_id, .. } => Some(project_id.as_str()),
@@ -5076,9 +4795,8 @@ impl App {
             .count()
     }
 
-    /// Remove a real, agent-less project from dux, keeping its files. Runs only
-    /// once the removal is confirmed, and refuses a project that has gained an
-    /// agent behind the open dialog.
+    /// Remove an agent-less project from dux, keeping its files; refuses one that
+    /// gained an agent behind the open dialog.
     pub(crate) fn run_remove_project(&mut self, project: &Project) -> Result<()> {
         // Removing one that still has agents here would orphan them. Use
         // "delete project" to remove agents too.
@@ -5126,9 +4844,8 @@ impl App {
         Ok(())
     }
 
-    /// Clear an orphaned group (agents whose project record is gone):
-    /// `Command::RemoveProject` cascades the orphaned session records and keeps
-    /// their worktrees on disk. Runs only once the removal is confirmed.
+    /// Clear an orphaned group: the cascade removes the session records and keeps
+    /// their worktrees on disk.
     pub(crate) fn run_remove_orphaned_project(
         &mut self,
         project_id: String,
@@ -5139,9 +4856,8 @@ impl App {
             project_name,
         })?;
         self.apply_reaction(reaction);
-        // The cascade mutates engine.sessions synchronously; refresh the cache
-        // so render never indexes a stale row. A cursor on a removed agent
-        // rests on no row.
+        // The cascade mutates engine state synchronously, so refresh the cache; a
+        // cursor on a removed agent rests on no row.
         self.rebuild_left_items();
         Ok(())
     }
@@ -5149,29 +4865,22 @@ impl App {
     /// Delete a project, every agent in it and their worktrees. Runs only once
     /// the deletion is confirmed.
     pub(crate) fn run_delete_project(&mut self, project: &Project) -> Result<()> {
-        // The whole delete (guards, the per-session cascade with worktree
-        // removal, and the project record and config removal) is owned by the
-        // core `Command::DeleteProject`, so the two surfaces cannot disagree on
-        // the sequencing. The records go at once; each worktree is removed on a
-        // worker once its agent has stopped, under one keyed busy the engine
-        // opens here and resolves when the last removal lands.
+        // The whole delete is owned by core's `Command::DeleteProject`; records go
+        // at once and each worktree is removed on a worker as its agent stops.
         logger::info(&format!("deleting project {}", project.path));
         let reaction = self.engine.apply(Command::DeleteProject {
             project_id: project.id.clone(),
             project_name: project.name.clone(),
         })?;
         self.apply_reaction(reaction);
-        // The cascade mutated engine.sessions/projects synchronously; refresh the
-        // cache so render never indexes a stale row. A cursor on a deleted agent
-        // rests on no row.
+        // The cascade mutated engine state synchronously, so refresh the cache; a
+        // cursor on a deleted agent rests on no row.
         self.rebuild_left_items();
         Ok(())
     }
 
-    /// Restart the selected agent with a fresh session, bypassing `--continue`
-    /// or equivalent resume args. Works on both active and detached agents.
-    /// Routes through the shared `dispatch_reconnect_plan` (`force == true`) so
-    /// the guards, teardown, and message are the single-source `reconnect_plan`.
+    /// Restart the selected agent with a fresh session, bypassing resume
+    /// arguments; routes through the shared reconnect plan.
     pub(crate) fn force_reconnect_agent(&mut self) -> Result<()> {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             self.set_error("Select an agent first.");
@@ -5187,9 +4896,8 @@ impl App {
         )
     }
 
-    /// `view` marks a fullscreen-seeking relaunch: only the fullscreen
-    /// toggle passes [`LaunchView::Fullscreen`], and every other caller lands the completed launch
-    /// focused but minimized. See `launch_seeks_fullscreen`.
+    /// `view` marks a fullscreen-seeking relaunch; only the fullscreen toggle
+    /// passes `LaunchView::Fullscreen`.
     pub(crate) fn reconnect_selected_session(&mut self, view: LaunchView) -> Result<()> {
         if self.refuse_row_change() {
             return Ok(());
@@ -5202,12 +4910,8 @@ impl App {
         self.dispatch_reconnect_plan(&session_id, dux_core::engine::ReconnectMode::Normal, view)
     }
 
-    /// Shared TUI reconnect dispatch: build the single-source
-    /// `Engine::reconnect_plan` (guards, the collision-aware resume decision, the
-    /// message and the pre-dispatch mutations all in core) and render each
-    /// variant. Both the plain and forced entry points route here so neither
-    /// recomputes the resume decision: a second, collision-blind computation can
-    /// promise a resume that launches fresh.
+    /// Shared reconnect dispatch: build the single-source
+    /// `Engine::reconnect_plan` and render each variant.
     fn dispatch_reconnect_plan(
         &mut self,
         session_id: &str,
@@ -5253,8 +4957,7 @@ impl App {
                 request.wants_fullscreen = self.launch_seeks_fullscreen(view);
                 if self.dispatch_agent_launch(*request) {
                     // Route the busy through a keyed reconnect op so its final
-                    // (resolved in the shared launch-ready/failed view handlers)
-                    // replaces exactly this spinner instead of most-recent-wins.
+                    // replaces exactly this spinner, not most-recent-wins.
                     let op = Self::build_reconnect_status_op(busy_message.to_string());
                     let pending = self.engine.begin_status_op(&op);
                     self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
@@ -5271,26 +4974,21 @@ impl App {
             self.set_error("Select a session first.");
             return;
         }
-        // A folder row expands or collapses instead: it has no diff, and
-        // reading a directory as a file is the one thing this must never do.
+        // A folder row expands or collapses instead: it has no diff.
         if self.toggle_selected_folder() {
             return;
         }
         let Some(rel_path) = self.selected_changed_file().map(|file| file.path.clone()) else {
             return;
         };
-        // Through the same gate every other changes-panel action uses, rather
-        // than reading the session's directory raw: the gate is what stops a
-        // folder with no repository from rendering every file as fully added,
-        // since an empty base version reads as a new file.
+        // Through the same gate every other changes-panel action uses, so a folder
+        // with no repository cannot render every file as fully added.
         let Some(worktree_path) = self.diff_worktree_for_selection() else {
             return;
         };
         let worktree_path = worktree_path.to_string_lossy().to_string();
-        // The pane switches to Diff straight away and starts empty. Everything
-        // that fills it (a git read, a whole-file read, the line diff, the
-        // highlighting) runs on a worker, so a multi-megabyte file no longer
-        // holds the run loop while it is computed.
+        // The pane switches to Diff straight away and everything that fills it
+        // runs on a worker, so a large file never holds the run loop.
         self.center_mode = CenterMode::Diff {
             lines: Arc::new(Vec::new()),
             scroll: 0,
@@ -5302,12 +5000,8 @@ impl App {
         self.begin_diff_computation(worktree_path, rel_path, 0);
     }
 
-    /// Re-generate the currently displayed diff (e.g. after toggling line
-    /// numbers, or after a config reload changed the tab width).
-    ///
-    /// The already-rendered lines stay on screen until the new ones land: this is
-    /// a re-render of something the user is already reading, so blanking the pane
-    /// would be a flicker rather than an explanation.
+    /// Re-generate the displayed diff, e.g. after toggling line numbers or a
+    /// config reload changed the tab width.
     pub(crate) fn refresh_current_diff(&mut self) {
         let (worktree_path, rel_path, scroll) = match &self.center_mode {
             CenterMode::Diff {
@@ -5321,11 +5015,8 @@ impl App {
         self.begin_diff_computation(worktree_path, rel_path, scroll);
     }
 
-    /// Dispatch one diff computation to a worker, superseding any in flight.
-    ///
-    /// The busy is deferred by [`SLOW_DIFF_READ`]: most diffs land before anyone
-    /// could read a spinner, and writing over the status line on every file the
-    /// user arrows through would bury whatever it was saying.
+    /// Dispatch one diff computation to a worker, superseding any in flight; the
+    /// busy is deferred by `SLOW_DIFF_READ`.
     fn begin_diff_computation(&mut self, worktree_path: String, rel_path: String, scroll: usize) {
         self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
         let key = crate::diff::DiffRequestKey {
@@ -5346,9 +5037,8 @@ impl App {
         });
     }
 
-    /// Explain a blank Diff pane once the computation has gone on long enough
-    /// to be a wait. Called once per run-loop tick; a diff that lands first
-    /// takes its pending record with it and never gets here.
+    /// Explain a blank Diff pane once the computation has gone on long enough; a
+    /// diff that lands first never gets here.
     pub(crate) fn announce_slow_diff(&mut self, now: Instant) {
         let Some(pending) = self.pending_diff.as_mut() else {
             return;
@@ -5370,22 +5060,16 @@ impl App {
         );
     }
 
-    /// Drop the in-flight diff because the pane it was for is gone.
-    ///
-    /// The spinner is retired here rather than on the worker's reply: the wait it
-    /// explained is over the moment the pane closes, and a busy nobody retires
-    /// expires to a warning about work that was abandoned rather than lost.
+    /// Drop the in-flight diff because the pane it was for is gone, retiring its
+    /// spinner here rather than on the worker's reply.
     pub(crate) fn abandon_pending_diff(&mut self) {
         if self.pending_diff.take().is_some() {
             self.status.clear(DIFF_STATUS_KEY, None);
         }
     }
 
-    /// Fold a landed diff into the pane that asked for it.
-    ///
-    /// The answer is dropped unless its key is still the pending one: a diff can
-    /// outlast the user's interest in it, and painting a superseded answer would
-    /// show one file's diff under another file's name.
+    /// Fold a landed diff into the pane that asked for it; an answer whose key is
+    /// no longer pending is dropped.
     pub(crate) fn drain_pending_diff(&mut self) {
         let Some(pending) = self.pending_diff.as_ref() else {
             return;
@@ -5467,9 +5151,8 @@ impl App {
                 .map(|s| s.directory().to_string()),
             _ => None,
         };
-        // With no agent selected, the path is a project's: the project list
-        // opens and the pick's path is copied (an agent-less project has no
-        // row of its own to select).
+        // With no agent selected the path is a project's: the project list opens
+        // and the pick's path is copied.
         let Some(path) = agent_path else {
             return self.run_project_command(ProjectAction::CopyPath);
         };
@@ -5494,9 +5177,8 @@ impl App {
         }
     }
 
-    /// Open the selected agent's directory in the configured editor. Finding
-    /// the editors reads every `PATH` directory, so it runs on a worker and the
-    /// open follows when it answers.
+    /// Open the selected agent's directory in the configured editor; finding
+    /// editors reads every `PATH` directory, so it runs on a worker.
     pub(crate) fn open_selected_worktree_in_default_editor(&mut self) {
         let Some(session) = self.selected_session().cloned() else {
             self.set_error("Select an agent session first.");
@@ -5553,9 +5235,8 @@ impl App {
         }
     }
 
-    /// Offer the editors found on `PATH` for the selected agent's directory.
-    /// The search runs on a worker; the picker opens when it answers, unless
-    /// another dialog has been opened meanwhile.
+    /// Offer the editors found on `PATH` for the selected agent's directory; the
+    /// picker opens when the search answers.
     pub(crate) fn open_worktree_editor_picker(&mut self) {
         let Some(session) = self.selected_session().cloned() else {
             self.set_error("Select an agent session first.");
@@ -5631,19 +5312,16 @@ impl App {
         Ok(())
     }
 
-    /// The pull request the band shows for the selected agent: the one the
-    /// next-pull-request key stepped to, or the first in the agent's order.
-    /// What the open key and a click on the band open.
+    /// The pull request the band shows for the selected agent: the one stepped
+    /// to, or the first in the agent's order.
     pub(crate) fn current_pr_info(&self) -> Option<&crate::model::AgentPr> {
         self.selected_session()
             .and_then(|session| self.band_pr(&session.id))
             .map(|band| band.pr)
     }
 
-    /// Infallible on purpose: every outcome it can have, including "there is
-    /// no pull request to open" and a launcher that will not start, is a status
-    /// line rather than an error for a caller to handle. That keeps the mouse
-    /// path from having to discard a `Result` it could do nothing with.
+    /// Infallible on purpose: every outcome, including no pull request and a
+    /// launcher that will not start, is a status line rather than an error.
     pub(crate) fn open_current_pr_in_browser(&mut self) {
         let Some(pr) = self.current_pr_info().cloned() else {
             self.set_error("No pull request is known for the selected agent yet.");
@@ -5692,18 +5370,15 @@ impl App {
 
         self.push_agent_runtimes(&mut runtimes);
 
-        // The UNFILTERED list: the kill overlay is its own surface with its own
-        // filter row, so a query typed into the sidebar must not decide which
-        // processes it offers to stop.
+        // The unfiltered terminal list: the kill overlay has its own filter, so
+        // the sidebar's query does not decide what it offers.
         let mut terminals: Vec<(&String, &CompanionTerminal)> =
             self.engine.companion_terminals.iter().collect();
         terminals.sort_by_key(|(_, terminal)| terminal.sort_order);
         for (terminal_id, terminal) in terminals {
             let context_owner = self.terminal_runtime_context(terminal);
-            // Normalize the foreground through the shared core rule (trim + strip
-            // "TERM "/"term "; None when blank), so the kill overlay, the sidebar,
-            // and the web all agree on the app name. None (idle shell) reads
-            // "shell" in this list.
+            // Normalize the foreground through the shared core rule so the kill
+            // overlay, sidebar and web agree; `None` reads "shell".
             let label = dux_core::terminal_title::terminal_foreground_display(
                 terminal.foreground_cmd.as_deref(),
             )
@@ -5752,7 +5427,6 @@ impl App {
                 .any(|tab_id| {
                     !session.is_slot_tab(&tab_id) && self.engine.providers.contains_key(&tab_id)
                 });
-            // Skip only when NEITHER the session-slot tab nor any extra tab is live.
             if !main_running && !has_live_support {
                 continue;
             }
@@ -5779,9 +5453,8 @@ impl App {
                 });
             }
 
-            // extra tabs are independent live provider processes keyed by tab
-            // id. List each running one so a runaway extra tab can be killed;
-            // killing it stops the process but keeps the (now dormant) tab.
+            // Extra tabs are independent live processes keyed by tab id; each
+            // running one is listed so a runaway tab can be killed.
             for tab_id in self.engine.tab_ids_for_session(&session.id) {
                 if session.is_slot_tab(&tab_id) || !self.engine.providers.contains_key(&tab_id) {
                     continue;
@@ -5935,11 +5608,7 @@ impl App {
         for target_id in target_ids {
             match target_id {
                 // Both kinds of tab tear down through `Engine::kill_tab_runtime`,
-                // which detaches the agent only when this was its last live tab
-                // and clears `desired_running` on detach, so the startup
-                // auto-reopen pass does not relaunch what the user just killed.
-                // Killing an extra tab keeps its `agent_tabs` row: the tab goes
-                // dormant, and row deletion is `close_tab`'s job.
+                // which detaches only on the last live tab; a killed extra tab stays dormant.
                 RuntimeTargetId::Agent(session_id) => {
                     // An `Agent` target is the agent's session-slot tab; its
                     // extra tabs are listed as `Tab` targets of their own.
@@ -5960,10 +5629,8 @@ impl App {
                     }
                 }
                 RuntimeTargetId::Terminal(terminal_id) => {
-                    // Graceful teardown (SIGTERM plus a background reap through
-                    // `begin_close_companion_terminal`), matching the shared
-                    // `Command::DeleteTerminal` path: a bare map removal would
-                    // SIGKILL the child and skip `clear_terminal_runtime`.
+                    // Graceful teardown matching `Command::DeleteTerminal`: a bare
+                    // map removal would SIGKILL the child and skip `clear_terminal_runtime`.
                     if self
                         .engine
                         .begin_close_companion_terminal(terminal_id)
@@ -6003,29 +5670,15 @@ impl App {
         (killed_agents, killed_terminals)
     }
 
-    /// Palette action: tear down the TUI and serve the web UI in the same
-    /// process. Local mode only, loopback plus (when enabled) the machine's
-    /// Tailscale address; the flip never reads the configurable [server] host.
-    ///
-    /// The pre-flight (Tailscale detection via `tailscale ip`, then an actual
-    /// `TcpListener::bind` of each address) runs on a worker thread because the
-    /// CLI call would otherwise block the UI loop. It reports back through
-    /// `WorkerEvent::ServerFlipPreflightReady`, so a port collision or a missing
-    /// Tailscale daemon keeps the TUI exactly where it was.
-    ///
-    /// In-flight guarded: a second invocation while a pre-flight is pending, or
-    /// while a successful flip is stashed waiting for the run loop, is refused
-    /// rather than racing to bind the same ports and reporting EADDRINUSE.
+    /// Palette action: tear down the TUI and serve the web UI in the same process,
+    /// loopback plus the Tailscale address when enabled; a pending pre-flight refuses another.
     pub(crate) fn start_web_server(&mut self) {
         if self.serving.flip_preflight_pending || self.pending_server_flip.is_some() {
             self.set_warning("Web server start already in progress.".to_string());
             return;
         }
-        // The flip and the background server bind the same local-mode addresses,
-        // so with one already serving the flip's pre-flight would report a port
-        // collision against dux itself. Refuse with the honest reason instead,
-        // and point at the two ways out. A background start still in its own
-        // pre-flight counts, because that worker already has the ports.
+        // The flip and a background server bind the same addresses, so a serving
+        // background server would look like a port collision.
         if self.serving.background_preflight_pending {
             self.set_warning(
                 "dux is already starting the web server in the background. Wait for it to \
@@ -6048,10 +5701,8 @@ impl App {
             ));
             return;
         }
-        // Mint the flip's keyed busy op. The plain-success arm re-emits this op's
-        // busy text (with the serve URLs) via `progress` and lets the spinner ride
-        // until the flip; the warning/error arms resolve it. The resolver covers
-        // only the two terminal-with-message outcomes (see `TuiServerFlipOutcome`).
+        // Mint the flip's keyed busy op; the resolver covers only the two
+        // terminal-with-message outcomes.
         let op = dux_core::engine::status_op(
             "Starting the web server. Your agents keep running.".to_string(),
         )
@@ -6070,11 +5721,8 @@ impl App {
         spawn_guarded(
             "web server pre-flight",
             move || {
-                // Detect the Tailscale address off the UI thread; the CLI call is the
-                // reason this runs on a worker. A failed detection the user opted in
-                // to carries a non-fatal warning whose wording differs by mode: on
-                // "auto" dux keeps watching and binds the leg when the interface
-                // shows up, on "yes" this run is loopback-only for good.
+                // Detect the Tailscale address off the UI thread; a failed detection
+                // the user opted in to carries a warning whose wording differs by mode.
                 let (tailscale_ip, detect_warning) = if tailscale.wants_tailscale() {
                     match dux_core::tailscale::detect_ip() {
                         Ok(ip) => (Some(ip), None),
@@ -6089,15 +5737,12 @@ impl App {
                     (None, None)
                 };
 
-                // The pre-flight returns its own best-effort (Tailscale BIND-failure)
-                // warnings; combine them with the detection warning into the single
-                // `warning` the event carries, so a busy Tailscale port and a missing
-                // Tailscale daemon both surface the same way (serving loopback-only).
+                // Combine the detection and best-effort bind-failure warnings into
+                // the single `warning` the event carries.
                 let result = match preflight_server_listeners(port, tailscale_ip) {
                     Ok((listeners, urls, bind_warnings)) => {
                         // The flip's log opens with these, exactly as `dux server`
-                        // prints them: the detection warning as a line of its own,
-                        // the bind failures as banner rows.
+                        // prints them.
                         let startup = dux_core::serve_log::StartupNotes {
                             warnings: detect_warning.iter().cloned().collect(),
                             bind_warnings: bind_warnings.clone(),
@@ -6132,12 +5777,8 @@ impl App {
     }
 }
 
-/// Start the Delete Project dialog's counter: one worker that counts, with
-/// `count`, the uncommitted files of each worktree queued on it, in turn, off
-/// the UI thread, and sends each answer as it lands, so the dialog fills in line
-/// by line and nothing holds the confirm. It checks the job's cancel flag
-/// before each worktree, so dropping the job stops it before the next `git
-/// status`, and it exits once the queue closes.
+/// Start the Delete Project dialog's counter: one worker that counts queued
+/// worktrees' uncommitted files, in turn, and sends each answer as it lands.
 fn spawn_project_worktree_counter(
     project_id: &str,
     count: impl Fn(&std::path::Path) -> dux_core::delete_agent_prose::UncommittedAnswer + Send + 'static,
@@ -6172,10 +5813,8 @@ fn spawn_project_worktree_counter(
     }
 }
 
-/// Run `job` on a thread of its own. A panic in it is logged and its message
-/// handed to `on_panic`, which sends whatever event the job owed: the job's
-/// keyed busy is live until a final lands, so a job that dies silently would
-/// keep a spinner up with nothing behind it.
+/// Run `job` on its own thread; a panic is logged and its message handed to
+/// `on_panic`, which sends the event the job owed.
 fn spawn_guarded(
     label: &'static str,
     job: impl FnOnce() + Send + 'static,
@@ -6206,10 +5845,8 @@ fn status_op_panic_final(
     }
 }
 
-/// Merge the optional Tailscale-detection warning with any best-effort
-/// bind-failure warnings the pre-flight produced into the single `warning` the
-/// flip event carries. Both describe the same degraded-to-loopback outcome, so
-/// they are joined with a space; returns `None` when there is nothing to say.
+/// Merge the optional Tailscale-detection warning and any bind-failure warnings
+/// into one space-joined warning, or `None` when there is nothing to say.
 pub(super) fn combine_flip_warnings(detect: Option<String>, binds: Vec<String>) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(detect);
@@ -6221,9 +5858,8 @@ pub(super) fn combine_flip_warnings(detect: Option<String>, binds: Vec<String>) 
     }
 }
 
-/// The status a terminal that did not launch leaves: an environment refusal is
-/// already a whole sentence and is shown as it is; anything else is said behind
-/// `prefix`.
+/// The status a terminal that did not launch leaves: an environment refusal as it
+/// is, anything else behind `prefix`.
 pub(super) fn terminal_launch_failure(prefix: &str, err: &anyhow::Error) -> String {
     if err.downcast_ref::<dux_core::engine::EnvRefusal>().is_some() {
         err.to_string()
@@ -6232,7 +5868,6 @@ pub(super) fn terminal_launch_failure(prefix: &str, err: &anyhow::Error) -> Stri
     }
 }
 
-/// The worker job that looks for editor CLIs on `PATH`.
 fn editor_search_job() -> crate::app::ui_jobs::UiJob {
     crate::app::ui_jobs::UiJob {
         busy: "Looking for editor CLIs on PATH\u{2026}".into(),
@@ -6241,10 +5876,8 @@ fn editor_search_job() -> crate::app::ui_jobs::UiJob {
     }
 }
 
-/// One of core's shortcut rows as a project chooser row. Who the project is,
-/// its name, its folder label and what is known of the folder are core's; the
-/// project chooser's agent-count and base-branch columns are not drawn for a
-/// folder shortcut, so they are left empty.
+/// One of core's shortcut rows as a project chooser row; the agent-count and
+/// base-branch columns stay empty.
 fn shortcut_entry(
     id: String,
     name: String,

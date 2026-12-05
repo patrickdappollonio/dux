@@ -1,11 +1,9 @@
 //! Folding whole folders into one changed-files row.
 //!
-//! The listing runs `git status --untracked-files=normal`, which is git's own
-//! default: a directory with nothing tracked inside it is reported once, as
-//! the directory, rather than once per file. This module turns those entries
-//! into [`ChangedFileKind::Directory`] rows with a file count, folds the same
-//! folder on the staged side once it has been staged whole, and lists one
-//! folder's contents a level at a time for a surface that expands it.
+//! `git status --untracked-files=normal` reports an untracked directory once, as
+//! the directory; this module turns those entries into `Directory` rows with a
+//! file count, folds the staged side once a folder is staged whole, and lists
+//! one folder's contents a level at a time.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -23,9 +21,8 @@ use super::{
 use crate::logger;
 use crate::model::{ChangedFile, ChangedFileKind};
 
-/// Which half of the changes panel a folder row belongs to. The two halves
-/// answer "what is inside this folder" from different places: the working
-/// tree for an untracked folder, the index for a staged one.
+/// Which half of the changes panel a folder row belongs to: an untracked
+/// folder's contents come from the working tree, a staged one's from the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChangesSide {
     /// The index.
@@ -72,9 +69,9 @@ struct Tally<'r> {
     is_repository: bool,
     /// Every file record inside it, kept for the fingerprint.
     files: Vec<&'r [u8]>,
-    /// Every repository record inside it (`path/`), at any depth: told apart
-    /// into repositories of their own and worktrees of this repository once
-    /// the tally is finished.
+    /// Every repository record inside it (`path/`), at any depth, told apart
+    /// into repositories of their own and worktrees of this repository once the
+    /// tally is finished.
     repositories: Vec<&'r [u8]>,
 }
 
@@ -91,17 +88,10 @@ impl<'r> Tally<'r> {
 }
 
 /// Turn the tallies of one read into what each folder holds, fingerprinting
-/// folders and counting their lines in order for as long as `budget` lasts.
-/// It is the budget that already bounds the untracked files' line counts,
-/// shared with them, so a listing reads no more files than it did before
-/// folding. A folder that would not fit in what is left gets neither a
-/// fingerprint nor line counts rather than partial ones, which could miss
-/// exactly the file that changed.
-///
-/// `prefix` is what turns a tally's name into its worktree-relative path, so
-/// a repository row can be told apart from a linked worktree of this same
-/// repository (which asks git, but only for a directory whose `.git` is a
-/// file).
+/// folders and counting their lines while `budget` lasts; a folder that does not
+/// fit gets neither a fingerprint nor line counts, since partial ones could miss
+/// the file that changed. `prefix` turns a tally's name into its
+/// worktree-relative path.
 fn finish_tallies(
     worktree: &Path,
     prefix: &str,
@@ -155,8 +145,7 @@ fn finish_tallies(
                 }
             }
             // To git a bare repository is a folder of ordinary files, so they
-            // are counted, staged and listed as files. Only a delete keeps
-            // them, so the row says how many of its files sit in one.
+            // are counted, staged and listed as files; only a delete keeps them.
             let bares = bare_repositories(worktree, &tally.files);
             let files_in_bare_repositories = if bares.is_empty() {
                 0
@@ -201,10 +190,10 @@ fn folder_lines(worktree: &Path, records: &[&[u8]]) -> usize {
         .sum()
 }
 
-/// A hash over each file's path, size and modification time: a stat each,
-/// never a read, so it is cheap next to the line counts. Records arrive in
-/// `ls-files` order, which is sorted, so the same files hash the same way. A
-/// file that vanished between the listing and the stat hashes as a marker.
+/// A hash over each file's path, size and modification time, one stat and never
+/// a read. Records arrive in sorted `ls-files` order, so the same files hash the
+/// same way; a file that vanished between the listing and the stat hashes as a
+/// marker.
 fn fingerprint_files(worktree: &Path, records: &[&[u8]]) -> u64 {
     use std::os::unix::ffi::OsStrExt;
     let mut hasher = Fnv1a::default();
@@ -230,11 +219,9 @@ fn fingerprint_files(worktree: &Path, records: &[&[u8]]) -> u64 {
     hasher.finish()
 }
 
-/// FNV-1a, 64-bit: the fingerprints' hash. Chosen for a definition that does
-/// not move, unlike `DefaultHasher`, whose algorithm Rust leaves unspecified
-/// between releases; a fingerprint is compared across polls and processes, so
-/// it must mean the same thing whichever build computed it. Not for security:
-/// it only says whether a folder changed.
+/// FNV-1a, 64-bit: a fingerprint is compared across polls and processes, so it
+/// must mean the same thing whichever build computed it, unlike `DefaultHasher`,
+/// whose algorithm Rust leaves unspecified between releases. Not for security.
 struct Fnv1a(u64);
 
 impl Default for Fnv1a {
@@ -258,13 +245,9 @@ impl Fnv1a {
 
 /// Every untracked, not-ignored path git knows of in `worktree`, as the raw
 /// NUL-separated records of `ls-files --others`, optionally limited to `dir`.
-///
-/// `ls-files --others --exclude-standard` answers exactly the question the
-/// folded row asks ("what would `git status -uall` have listed here"): the same
-/// ignore rules, and it does not descend into an ignored directory or into a
-/// repository of its own, which it reports as one record ending in `/`.
-/// `--full-name` keeps every record relative to the top of the worktree, the
-/// same frame `git status` prints its paths in.
+/// It answers what `git status -uall` would list there, with `--full-name`
+/// keeping paths in git status's frame; it does not descend into an ignored
+/// directory or a repository of its own, which it reports as one record `dir/`.
 fn untracked_records(worktree: &Path, dir: Option<&str>) -> Result<Vec<u8>> {
     let mut command = Command::new("git");
     command.args([
@@ -293,18 +276,10 @@ fn untracked_records(worktree: &Path, dir: Option<&str>) -> Result<Vec<u8>> {
 }
 
 /// What is inside each untracked folder `git status` folded, keyed by the
-/// folder's path (no trailing slash).
-///
-/// ONE `ls-files` over the whole worktree rather than one per folder: the
-/// folders are disjoint (git never reports one folded folder inside another),
-/// so each record belongs to at most one of them, found by walking the
-/// record's own ancestors. Measured on a 30,000-file `node_modules` this is
-/// about ten milliseconds, cheap enough to answer inside the listing rather
-/// than behind a second request (see the measurements in the change that
-/// introduced folding).
-///
-/// Records are matched as bytes, so a file whose name is not UTF-8 is still
-/// counted even though it could never be a row of its own.
+/// folder's path (no trailing slash). One `ls-files` over the whole worktree
+/// answers every folder: they are disjoint, so each record belongs to at most
+/// one, found by walking its ancestors. Records are matched as bytes, so a
+/// non-UTF-8 name is counted too.
 pub(super) fn count_untracked_folders(
     worktree: &Path,
     folders: &[String],
@@ -322,9 +297,9 @@ pub(super) fn count_untracked_folders(
         .iter()
         .map(|folder| (folder.clone(), Tally::default()))
         .collect();
-    // Which folders any record answered for. A folder with none is one that
-    // was gone (or held nothing git lists) by the time this read ran: it gets
-    // no answer at all rather than an empty one (see `apply_folder_counts`).
+    // Which folders any record answered for. A folder with none was gone (or
+    // held nothing git lists) by the time this read ran, so it gets no answer at
+    // all rather than an empty one.
     let mut seen = vec![false; folders.len()];
     let raw = untracked_records(worktree, None)?;
     for record in raw.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
@@ -354,14 +329,10 @@ pub(super) fn count_untracked_folders(
         .collect())
 }
 
-/// Give every folder row in `unstaged` what the count found in it, and drop
-/// the row of a folder the count has no answer for.
-///
-/// `git status` and the `ls-files` the count runs are two reads, and a folder
-/// deleted between them (a build cleaning its output, `rm -rf` in a terminal)
-/// has no record in the second. That is a normal race, not a failure: the
-/// folder is gone, so its row goes, and the next read agrees. It is never
-/// shown as an empty folder, which the staged fold would otherwise have to
+/// Give every folder row in `unstaged` what the count found in it, and drop the
+/// row of a folder the count has no answer for: `git status` and the count are
+/// two reads, so a folder deleted between them is gone, and its row goes.
+/// It is never shown as an empty folder, which the staged fold would have to
 /// guess about.
 pub(super) fn apply_folder_counts(
     unstaged: &mut Vec<ChangedFile>,
@@ -382,16 +353,10 @@ pub(super) fn apply_folder_counts(
     });
 }
 
-/// Which of `dirs` HEAD does not have. An empty set when git could not be
-/// asked, which folds nothing: a list with every staged file in it is the
-/// safe way to be wrong.
-///
-/// `cat-file --batch-check` is plumbing and reads the names on stdin, so no
-/// name can be taken for an option and no batch can outgrow the command line.
-/// It answers one line per question in order: `<oid> <type> <size>`, or
-/// `<question> missing`. A repository with no commits yet answers missing for
-/// everything, which is right: nothing is in HEAD. A name holding a newline
-/// cannot be asked on a line-based stdin, so it is never folded.
+/// Which of `dirs` HEAD does not have; an empty set when git could not be asked,
+/// which folds nothing. `cat-file --batch-check` reads names on stdin, so none
+/// can be taken for an option and no batch can outgrow the command line; a name
+/// holding a newline is never folded.
 fn dirs_missing_from_head(worktree: &Path, dirs: &[&str]) -> HashSet<String> {
     let asked: Vec<&str> = dirs.iter().copied().filter(|d| !d.contains('\n')).collect();
     if asked.is_empty() {
@@ -440,26 +405,11 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
         .map(move |(index, _)| &path[..index])
 }
 
-/// Fold each folder staged whole into one row.
-///
-/// Staging a folded untracked folder turns it into one staged entry per file,
-/// and git does not fold staged entries, so without this the staged half would
-/// be exactly as long as the unstaged one was. A folder folds when HEAD
-/// does not have it and every staged entry inside it is a plain addition: the
-/// shallowest such ancestor of each added file is the fold. A rename or copy
-/// inside keeps the folder open, because the row a rename needs (where it came
-/// from) cannot be said by a folder.
-///
-/// The folder must also have been staged WHOLE: an untracked file inside it
-/// (a file, or a folded folder holding files, in `unstaged`) means only part of
-/// it is in the index, and a folder row would claim the rest. A repository or a
-/// worktree left untracked inside it does NOT: staging a folder leaves those
-/// out on purpose, so a folder staged whole beside a nested clone is still
-/// whole, and its row counts what it left out instead. A tracked change inside it
-/// (a staged file edited since) does not open it, because that file is in the
-/// index too; the edit is its own unstaged row, and opening the folder over it
-/// would put every file of a staged `node_modules` back on screen the first
-/// time anything touched one.
+/// Fold each folder staged whole into one row. A folder folds when HEAD lacks it
+/// and every staged entry inside it is a plain addition; a rename or copy inside
+/// keeps it open. It must also be staged whole: an untracked file inside opens
+/// it, while a repository or worktree left untracked does not, and a tracked
+/// file edited since does not either.
 pub(super) fn fold_added_directories(
     worktree: &Path,
     staged: Vec<ChangedFile>,
@@ -482,10 +432,9 @@ pub(super) fn fold_added_directories(
 
     let (not_whole, left_out) = folders_not_whole(&staged, unstaged);
     // The fold root of each added file: its shallowest ancestor that HEAD
-    // lacks AND that is whole. Trying each ancestor in turn, rather than only
-    // the shallowest one HEAD lacks, is what lets a subfolder staged whole fold
-    // under a folder staged in part. Roots never nest: a whole folder's
-    // subfolders are whole too, so every file under it stops at it first.
+    // lacks AND that is whole. Trying each ancestor in turn lets a subfolder
+    // staged whole fold under a folder staged in part; roots never nest, so
+    // every file stops at its first root.
     let root_of: Vec<Option<String>> = staged
         .iter()
         .map(|file| {
@@ -524,11 +473,10 @@ pub(super) fn fold_added_directories(
     folded
 }
 
-/// The folders among `staged`'s ancestors that are not whole (every folder
-/// holding something other than a plain addition, and every folder with
-/// something untracked in `unstaged` inside it), and the repositories left
-/// untracked that a folder stage leaves out, each with how many repositories and
-/// worktrees it counts.
+/// The staged ancestors that are not whole (holding something other than a
+/// plain addition, or an untracked file inside), and the repositories left
+/// untracked that a folder stage leaves out, each with its repository and
+/// worktree counts.
 fn folders_not_whole<'a>(
     staged: &'a [ChangedFile],
     unstaged: &'a [ChangedFile],
@@ -538,13 +486,10 @@ fn folders_not_whole<'a>(
         not_whole.extend(ancestors(&file.path));
     }
     // An intent-to-add file (`git add -N`, status ` A`) is not staged content
-    // either: its index entry is a placeholder. A repository left untracked
-    // (on its own row, or all a folded folder holds) is what a folder stage
-    // leaves out, so it is set aside to be counted rather than breaking it.
-    // Only a folder KNOWN to hold repositories and nothing else counts as
-    // that: one counted empty (no files and no repositories, as when it
-    // emptied between two reads) is not known to hold anything, and breaks
-    // the folder around it like any untracked entry.
+    // either: its index entry is a placeholder. A repository or worktree left
+    // untracked is what a folder stage leaves out, so it is counted rather than
+    // breaking the folder; only a folder KNOWN to hold repositories and nothing
+    // else counts that way, and one counted empty breaks the folder around it.
     let mut left_out: Vec<(&ChangedFile, usize, usize)> = Vec::new();
     for file in unstaged
         .iter()
@@ -573,17 +518,17 @@ fn folders_not_whole<'a>(
     (not_whole, left_out)
 }
 
-/// What each folded root of `roots` (with its count of added files) holds:
-/// its files, its fingerprint from the index, the staged links to repositories
+/// What each folded root of `roots` (with its count of added files) holds: its
+/// files, its fingerprint from the index, the staged links to repositories
 /// inside it, and what the stage left out of it, from `left_out`.
 fn folded_root_contents(
     worktree: &Path,
     roots: &HashMap<String, usize>,
     left_out: Vec<(&ChangedFile, usize, usize)>,
 ) -> HashMap<String, crate::model::FolderContents> {
-    // A staged link to a repository (a gitlink, mode 160000) is not a file:
-    // it is counted apart, as the untracked side counts the repositories it
-    // does not enter. The folded roots are asked once, from the index.
+    // A staged link to a repository (a gitlink, mode 160000) is counted apart,
+    // not as a file, as the untracked side counts the repositories it does not
+    // enter. The folded roots are asked once, from the index.
     let root_names: Vec<&str> = roots.keys().map(String::as_str).collect();
     // Each folded root's fingerprint comes from its entries in the same read.
     let index = staged_index(worktree, &root_names, |path| {
@@ -647,23 +592,16 @@ struct StagedIndex {
     /// repository of its own or a worktree of this repository by reading
     /// files.
     links: HashMap<String, UntrackedDirectoryKind>,
-    /// A fingerprint per folder `owner` named: each entry's record under it
-    /// (`<mode> <object id> <stage>\t<path>`, so its path, mode and object
-    /// id), hashed in the index's order as it is read. A rename or a re-add
-    /// inside the folder moves it even when the folder's count does not.
+    /// A fingerprint per folder `owner` named: each entry's path, mode and
+    /// object id under it, hashed in the index's order, so a rename or a re-add
+    /// inside moves it even when the folder's count does not.
     fingerprints: HashMap<String, u64>,
 }
 
 /// What the index holds under `dirs`: its links to repositories, and a
-/// fingerprint per folder `owner` names an entry's path as counted under.
-/// One `ls-files --stage` over the folded folders, hashed as it is read.
-///
-/// An answer git could not give is nothing at all: no links and no
-/// fingerprints, logged at debug. The folders then carry no fingerprint for
-/// that one listing, which a surface following an expanded staged folder
-/// reads as a change and lists it once more; that one extra listing is
-/// accepted, because a failure here is transient (a held index lock) and the
-/// next listing carries the fingerprint again.
+/// fingerprint per folder `owner` names an entry's path as counted under. One
+/// `ls-files --stage` over the folded folders, hashed as it is read; a failed
+/// answer is no links and no fingerprints, and one extra listing afterwards.
 fn staged_index(
     worktree: &Path,
     dirs: &[&str],
@@ -748,11 +686,9 @@ fn folder_row_with(
     }
 }
 
-/// What an untracked directory is. The listing, the delete and the engine's
-/// message all decide it the same way, from git, because deciding it from the
-/// filesystem gets it wrong: an empty `.git` directory or a `.git` file that
-/// points nowhere looks like a repository and is an ordinary folder to git,
-/// and treating such a folder as a repository deleted its ignored files.
+/// What an untracked directory is, decided from git by the listing, the delete
+/// and the engine's message alike: an empty `.git` directory or a `.git` file
+/// pointing nowhere looks like a repository and is an ordinary folder to git.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UntrackedDirectoryKind {
     /// An ordinary folder: git lists the files inside it.
@@ -766,8 +702,8 @@ pub enum UntrackedDirectoryKind {
 }
 
 /// The live answer for one untracked directory: asks `ls-files --others` about
-/// it, the very question the listing's batched call answers for every folded
-/// folder, and then tells a linked worktree apart by reading files only.
+/// it, the same question the listing's batched call answers, then tells a linked
+/// worktree apart by reading files only.
 ///
 /// # Errors
 ///
@@ -793,17 +729,17 @@ pub fn untracked_directory_kind(worktree: &Path, rel: &str) -> Result<UntrackedD
 /// What an untracked folder holds, from the records it is counted from.
 #[derive(Debug, Default)]
 pub(crate) struct FolderInside {
-    /// Its untracked, not-ignored files, as worktree-relative paths in git's
-    /// own bytes, the files inside bare repositories included: to git, and so
-    /// to a stage, those are ordinary files.
+    /// Its untracked, not-ignored files as worktree-relative paths in git's own
+    /// bytes, the files inside bare repositories included: to git and a stage,
+    /// those are ordinary files.
     pub(crate) files: Vec<Vec<u8>>,
     /// The bare repositories inside it (or the folder itself, when it is
     /// one), found by git's own rule for a git directory. A delete keeps them.
     pub(crate) bare: Vec<Vec<u8>>,
-    /// The repositories inside it (not the folder itself), each with what it
-    /// is, as worktree-relative paths in git's own bytes with no trailing
-    /// slash. Bytes, because a name need not be UTF-8 and one that is not
-    /// must still be left out of a stage rather than skipped.
+    /// The repositories inside it (not the folder itself), each with what it is,
+    /// as worktree-relative paths in git's own bytes with no trailing slash:
+    /// bytes, because a name need not be UTF-8 and one that is not must still be
+    /// left out of a stage rather than skipped.
     pub(crate) repositories: Vec<(Vec<u8>, UntrackedDirectoryKind)>,
     /// True when at least one untracked, not-ignored file is inside it, bare
     /// repositories' files included.
@@ -874,12 +810,10 @@ pub enum FolderAction {
     Delete,
 }
 
-/// The sentence for a folder `action` would do nothing to, because all it
-/// holds are `repositories` of their own and `worktrees` of this repository
-/// (which the action leaves alone), besides files the repository ignores.
-/// Worded by what is actually there: a worktree is not a repository of its
-/// own, and a mix names both. One builder, so the refusal a surface raises up
-/// front and the one the core answers with cannot drift apart.
+/// The sentence for a folder `action` would do nothing to, because all it holds
+/// are `repositories` of their own and `worktrees` of this repository, which the
+/// action leaves alone, besides files the repository ignores. One builder, so
+/// the refusal a surface raises up front and the one the core answers agree.
 pub fn nothing_in_folder(
     path: &str,
     repositories: usize,
@@ -937,11 +871,9 @@ pub fn nothing_in_folder(
 }
 
 /// git's own test for a git directory (`is_git_directory` in git's `setup.c`),
-/// by reading files only: a `HEAD` that validates as a ref (a symlink into
-/// `refs/`, or `ref: refs/...`) or an object id, and `objects/` and `refs/`
-/// directories, looked for under the directory a `commondir` file names when
-/// there is one. This is what makes a bare repository a repository: git lists
-/// its insides as ordinary untracked files and `git clean` would delete them.
+/// reading files only: `objects/` and `refs/` under the directory a `commondir`
+/// file names, and a `HEAD` that validates as a ref or an object id. This is
+/// what makes a bare repository a repository, and `git clean` would delete it.
 pub(crate) fn is_git_directory(dir: &Path) -> bool {
     let common = match fs::read_to_string(dir.join("commondir")) {
         Ok(text) => {
@@ -977,11 +909,10 @@ fn valid_head(head: &Path) -> bool {
     matches!(id.len(), 40 | 64) && id.iter().all(u8::is_ascii_hexdigit)
 }
 
-/// The bare repositories among `records` (worktree-relative untracked file
-/// records), as worktree-relative directory paths in git's own bytes with no
-/// trailing slash, none inside another. A bare repository is found from the
-/// `HEAD` record git lists inside it, and confirmed with [`is_git_directory`],
-/// so a folder pays one look per file actually named `HEAD`.
+/// The bare repositories among `records`, as worktree-relative directory paths
+/// with no trailing slash, none inside another. Found from the `HEAD` record git
+/// lists inside one and confirmed with [`is_git_directory`], so a folder pays one
+/// look per file actually named `HEAD`.
 pub(crate) fn bare_repositories(worktree: &Path, records: &[&[u8]]) -> Vec<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     let mut candidates: Vec<&[u8]> = records
@@ -1003,10 +934,9 @@ pub(crate) fn bare_repositories(worktree: &Path, records: &[&[u8]]) -> Vec<Vec<u
 }
 
 /// The nearest proper ancestor of the worktree-relative `path` that is a git
-/// directory by [`is_git_directory`] (a bare repository, or some repository's
-/// `.git`), or `None`. A path under one belongs to that repository and is never
-/// a change of this one, whatever a folder row above it would answer. Files
-/// only, a few `stat`s per ancestor, with answers shared through `seen`.
+/// directory by [`is_git_directory`], or `None`; a path under one belongs to that
+/// repository and is never a change of this one. Files only, with answers shared
+/// through `seen`.
 pub(crate) fn git_directory_above<'p>(
     worktree: &Path,
     path: &'p str,
@@ -1025,10 +955,10 @@ pub(crate) fn is_inside(path: &[u8], dir: &[u8]) -> bool {
 }
 
 /// A directory git reported as a repository of its own: a linked worktree of
-/// this repository when its `.git` is a FILE whose `gitdir:` resolves into
+/// this repository when its `.git` is a file whose `gitdir:` resolves into
 /// `common/worktrees/`, else a repository of its own. Reads files only, so the
-/// listing pays no process per folder. Anything unreadable answers
-/// "repository", the kind a delete already treats most carefully.
+/// listing pays no process per folder; anything unreadable answers "repository",
+/// the kind a delete treats most carefully.
 fn repository_kind(common: Option<&Path>, dir: &Path) -> UntrackedDirectoryKind {
     let linked = common.is_some_and(|common| {
         gitfile_target(dir).is_some_and(|gitdir| gitdir.starts_with(common.join("worktrees")))
@@ -1065,10 +995,9 @@ fn gitfile_target(dir: &Path) -> Option<PathBuf> {
     target.canonicalize().ok()
 }
 
-/// The git directory every worktree of `worktree`'s repository shares, found
-/// by reading files only: `.git` is either that directory itself (the main
-/// worktree) or a file pointing at this worktree's administration directory,
-/// whose `commondir` file names the shared one.
+/// The git directory every worktree of `worktree`'s repository shares, read from
+/// files: `.git` is either that directory itself or a file pointing at this
+/// worktree's administration directory, whose `commondir` names the shared one.
 pub(crate) fn common_dir_of(worktree: &Path) -> Option<PathBuf> {
     let gitdir = match gitfile_target(worktree) {
         Some(gitdir) => gitdir,
@@ -1088,25 +1017,13 @@ pub(crate) fn common_dir_of(worktree: &Path) -> Option<PathBuf> {
     common.canonicalize().ok()
 }
 
-/// Which of `paths` are real changes on `side` of this listing (`files` is
-/// that side's listing).
-///
-/// A path that is a row of its own answers as it is. A path inside a folded
-/// folder is answered from that folder row when the row can say: on the
-/// unstaged side a repository the row names in `repositories_inside` is a
-/// change (git lists it as `path/`), and a path inside one of those is never
-/// a change of this repository and is not asked about. Every other path
-/// inside a folded folder is asked of git, in one call for the rest of the
-/// batch, because the folder row alone would also answer for an ignored file
-/// or a file that does not exist: on the unstaged side
-/// `ls-files --others --exclude-standard` must list the path (or, for a
-/// folder, something inside it), and on the staged side `ls-files --cached`
-/// must. Anything else is left out, and the caller refuses it.
-///
-/// The repositories are answered from the row rather than asked because git
-/// cannot be asked about both at once: measured on git 2.53,
-/// `ls-files --others -- a/repo/z a/repo` prints nothing at all, though
-/// `-- a/repo` alone prints `a/repo/`.
+/// Which of `paths` are real changes on `side` of this listing. A path that is a
+/// row of its own answers as it is; one inside a folded folder is answered from
+/// that row when the row can say, and every other one is asked of git, because
+/// the row alone would also answer for an ignored or missing file. A repository
+/// is answered from the row because git cannot be asked about a repository and a
+/// path inside it at once: `ls-files --others -- a/repo/z a/repo` prints
+/// nothing, though `-- a/repo` alone prints `a/repo/`.
 ///
 /// # Errors
 ///
@@ -1194,17 +1111,12 @@ pub fn rows_answering(
     Ok(answered)
 }
 
-/// The contents of one folded folder, one level deep: every file directly
-/// inside it as an ordinary row, every folder inside it folded again with its
-/// own count, and every repository inside it as a nested repository row.
-///
-/// `side` says which folder is meant: an untracked one lists what the working
-/// tree holds (by git's ignore rules), a staged one what the index holds. The
-/// paths are full worktree-relative paths, so a surface can stage, unstage or
-/// discard a child exactly as it would a top-level row.
-///
-/// Runs git and reads files, so it belongs on a worker like every other read of
-/// the worktree.
+/// The contents of one folded folder, one level deep: every file directly inside
+/// it as an ordinary row, every folder inside it folded again with its own count,
+/// and every repository inside it as a nested repository row. `side` says which
+/// folder is meant (the working tree or the index), and paths are full
+/// worktree-relative, so a surface can act on a child as on a top-level row.
+/// Runs git and reads files, so it belongs on a worker.
 ///
 /// # Errors
 ///
@@ -1368,8 +1280,8 @@ fn staged_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
     }
 
     // Line counts: every entry's when they fit the read budget, so the child
-    // folders carry their sums; past it, the files listed directly and none
-    // for the folders, whose blobs are left unread.
+    // folders carry their sums; past it, the files listed directly and none for
+    // the folders, whose blobs are left unread.
     let sum_folders = entries <= UNTRACKED_STATS_MAX_FILES;
     if !files.is_empty() || (sum_folders && !folders.is_empty()) {
         let skip: Vec<String> = if sum_folders {
@@ -1414,15 +1326,13 @@ fn staged_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
 }
 
 /// `git status --porcelain=v1 -z` for the tracked entries under `pathspec`, in
-/// the worktree `wt`.
+/// the worktree `wt`. It takes no index lock (`--no-optional-locks`), because it
+/// answers one folder outside the worktree's lane and the refreshed file times
+/// are the full listing's to write.
 ///
 /// # Errors
 ///
 /// Fails when git cannot be run or reports a failure.
-///
-/// It takes no index lock (`--no-optional-locks`): it answers one folder of
-/// the pane, outside the worktree's lane, and the refreshed file times git
-/// would write back are the full listing's to write.
 fn tracked_status_under(wt: &str, pathspec: &str) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .args([

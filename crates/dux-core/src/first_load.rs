@@ -1,24 +1,13 @@
-//! The first-load gate: which of the two first-load screens (if either) a
-//! launch should show, and whether that launch should record the running
-//! version as seen.
+//! The first-load gate: which first-load screen a launch should show, and
+//! whether that launch should record the running version as seen.
 //!
-//! Pure and shared. Both surfaces call [`plan`] at startup and [`after_fetch`]
-//! once the release-notes worker returns; neither reimplements the rules.
+//! Both surfaces call [`plan`] at startup and [`after_fetch`] once the
+//! release-notes worker returns; neither reimplements the rules. The last-seen
+//! version is one shared SQLite row, so dismissing a screen on either surface
+//! settles it for both.
 //!
-//! The last-seen version is one shared SQLite row
-//! (`SessionStore::last_seen_version`), so dismissing a screen on either surface
-//! settles it for both. There is deliberately no per-browser alternative.
-//!
-//! # WHEN to stamp the version
-//!
-//! [`FirstLoadPlan::mark_seen`] says WHETHER to write `last_seen_version`, not
-//! when, and the when is not negotiable per surface:
-//!
-//! - `screen != Nothing`: hold the plan in memory and stamp when the user
-//!   DISMISSES the screen. The web server is long-lived, so stamping at startup
-//!   would leave a browser connecting a minute later with nothing to show.
-//! - `screen == Nothing && mark_seen`: stamp immediately, since there is no
-//!   screen to wait for.
+//! [`FirstLoadPlan::mark_seen`] says whether to write the version, not when:
+//! stamp on dismissal while a screen is showing, otherwise stamp immediately.
 
 /// The literal `DUX_DISPLAY_VERSION` of any build without `DUX_RELEASE_BUILD=1`.
 pub const DEVELOPMENT_VERSION: &str = "development";
@@ -40,35 +29,24 @@ pub enum FirstLoad {
 pub struct FirstLoadPlan {
     /// The screen to show.
     pub screen: FirstLoad,
-    /// Whether the running version should be written to `last_seen_version`.
-    ///
-    /// True when a screen is actually going on the display, so it does not come
-    /// back next launch, and when a screen was suppressed by config, so an
-    /// opted-out user is not pinned at the old version forever. False when
-    /// nothing changed, when the build is a development build, and, critically,
-    /// when the release-notes fetch failed TRANSIENTLY, so the notes appear on a
-    /// later launch that has network.
-    ///
-    /// See the module docs for WHEN to act on this.
+    /// Whether the running version should be written to `last_seen_version`:
+    /// true when a screen shows or config suppressed it, false when nothing
+    /// changed or the notes fetch failed transiently.
     pub mark_seen: bool,
 }
 
-/// How the release-notes fetch ended. Three outcomes, not two, because "GitHub
-/// says no release exists for this tag" and "dux could not reach GitHub" demand
-/// opposite treatment of [`FirstLoadPlan::mark_seen`], and a `bool` lets a caller
-/// conflate them.
+/// How the release-notes fetch ended. The outcomes differ because "no release
+/// exists for this tag" and "dux could not reach GitHub" mark the version
+/// differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotesOutcome {
     /// The notes are in hand.
     Fetched,
-    /// GitHub answered definitively: there is no release for this tag (404).
-    /// Common and legitimate: a locally built or not-yet-published tagged
-    /// binary has no release page. Retrying can never help, so this DOES mark
-    /// the version seen; otherwise every future launch would repeat a request
-    /// whose answer cannot change.
+    /// GitHub answered definitively that there is no release for this tag (404),
+    /// so this marks the version seen rather than asking again every launch.
     NoSuchRelease,
     /// Something that might work later: offline, timeout, 5xx, or a rate limit.
-    /// Does NOT mark the version seen, so the notes get another chance.
+    /// Does not mark the version seen, so the notes get another chance.
     TemporarilyUnavailable,
 }
 
@@ -79,8 +57,7 @@ impl FirstLoadPlan {
     };
 }
 
-/// The two `[ui]` flags that each stop one first-load screen from showing by
-/// itself.
+/// The `[ui]` flags that each stop one first-load screen from showing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AutomaticScreens {
     /// `ui.disable_automated_welcome_screen`.
@@ -89,24 +66,19 @@ pub struct AutomaticScreens {
     pub disable_release_notes: bool,
 }
 
-/// STEP 1, no network: what the stored state and the config say should happen.
+/// What the stored state and config say should happen, before any network call.
 ///
-/// - `last_seen`: the version recorded in SQLite, `None` on a first ever launch.
-/// - `running`: the running build's display version (`"development"` for a
-///   non-release build).
-/// - `disabled`: the two `[ui]` flags. Each suppresses only the AUTOMATIC
-///   showing; an explicit user action to open either screen bypasses this
-///   function entirely.
+/// `last_seen` is the version recorded in SQLite (`None` on a first launch),
+/// `running` the build's display version, and `disabled` the flags that suppress
+/// the automatic screens.
 pub fn plan(last_seen: Option<&str>, running: &str, disabled: AutomaticScreens) -> FirstLoadPlan {
     let AutomaticScreens {
         disable_welcome,
         disable_release_notes,
     } = disabled;
     let Some(last_seen) = last_seen else {
-        // First ever launch. A development build DOES get the welcome (a fresh
-        // dev install is still a fresh install, and the welcome needs no
-        // network and names no version), and stamps "development" so it does not
-        // reappear on every dev launch.
+        // First ever launch: a development build also gets the welcome, and
+        // stamps "development" so it does not reappear on every dev launch.
         return if disable_welcome {
             FirstLoadPlan {
                 screen: FirstLoad::Nothing,
@@ -124,9 +96,8 @@ pub fn plan(last_seen: Option<&str>, running: &str, disabled: AutomaticScreens) 
         return FirstLoadPlan::NOTHING;
     }
 
-    // A development build never auto-shows release notes: there is no release to
-    // show notes for. It also never stamps, so running a dev build in between two
-    // real versions cannot swallow the real version's notes.
+    // A development build never auto-shows release notes and never stamps, so a
+    // dev build between two real versions cannot swallow the later notes.
     if running == DEVELOPMENT_VERSION {
         return FirstLoadPlan::NOTHING;
     }
@@ -144,16 +115,12 @@ pub fn plan(last_seen: Option<&str>, running: &str, disabled: AutomaticScreens) 
     }
 }
 
-/// STEP 2, after the release-notes worker returns: folds the fetch outcome in.
+/// Fold the release-notes fetch outcome into `plan`. Only a `WhatsNew` screen
+/// depends on the network.
 ///
-/// Only [`FirstLoad::WhatsNew`] depends on the network; every other plan passes
-/// through unchanged (the welcome screen needs no notes).
-///
-/// - [`NotesOutcome::Fetched`]: keep the screen and the stamp.
-/// - [`NotesOutcome::NoSuchRelease`]: no screen, but DO stamp, because the answer
-///   is definitive and re-asking every launch is a permanent pointless request.
-/// - [`NotesOutcome::TemporarilyUnavailable`]: no screen and NO stamp, so the
-///   notes reappear on a launch that can reach GitHub.
+/// `Fetched` keeps the screen and the stamp; `NoSuchRelease` drops the screen but
+/// stamps, because the answer is definitive; `TemporarilyUnavailable` drops both,
+/// so the notes get another chance.
 pub fn after_fetch(plan: FirstLoadPlan, outcome: NotesOutcome) -> FirstLoadPlan {
     if plan.screen != FirstLoad::WhatsNew {
         return plan;

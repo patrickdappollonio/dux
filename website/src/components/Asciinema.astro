@@ -34,16 +34,12 @@ const scriptId = `asciicast-${castId}`;
       </a>
     </div>
 
-    {/* Names the surface: the cast is the terminal UI, and without saying so the
-        next section's Web UI tab reads as a different product rather than the
-        same workspace. */}
     <p class="mt-4 text-sm text-[color:var(--color-muted)] leading-relaxed">
       This is the terminal UI, recorded live. The same workspace runs in a browser too, and you can flip between the two in the section below.
     </p>
 
-    {/* `.term` carries no margin of its own, so without this the caption above
-        sits flush against the frame. `mt-6` is the site's spacing for a block
-        that follows text (see ConfigPeek). */}
+    {/* `mt-6` is the site's spacing for a block that follows text; `.term` carries
+        no margin of its own, so without it the caption sits flush against the frame. */}
     <div class="term relative mt-6">
       <div class="term-bar">
         <span class="term-dot" style="background:#ff5f56"></span>
@@ -53,14 +49,11 @@ const scriptId = `asciicast-${castId}`;
         <span class="ml-auto pill text-[10px] !py-0.5">live recording</span>
       </div>
       <div class="bg-black p-2 sm:p-3">
-        {/* The sizer reserves the player's final height before anything loads:
-            the injected asciinema player otherwise starts as a small placeholder
-            and grows once the cast loads, mid-scroll on an anchor click. All
-            three states share the reserved box, so the demo never moves the page. */}
+        {/* The sizer reserves the player's final height, so the injected player,
+            which starts small and grows as the cast loads, never shifts the page. */}
         <div class="asciinema-embed relative [&_.asciinema-player]:!mx-auto">
-          {/* Local fallback, shown by default and hidden once the asciinema embed
-              injects its player, so an unreachable or blocked asciinema.org
-              leaves a real frame rather than an empty box. */}
+          {/* Local fallback, hidden once the asciinema embed injects its player, so
+              a blocked asciinema.org leaves a real frame rather than an empty box. */}
           <a
             id="dux-demo-fallback"
             href={link}
@@ -84,8 +77,8 @@ const scriptId = `asciicast-${castId}`;
             </span>
           </a>
 
-          {/* Official asciinema embed (provided by the cast owner). When
-              asciinema.org is reachable, this injects the animated player. */}
+          {/* The cast owner's official asciinema embed; when asciinema.org is
+              reachable, it injects the animated player. */}
           <script is:inline src={scriptSrc} id={scriptId} async></script>
         </div>
       </div>
@@ -93,12 +86,9 @@ const scriptId = `asciicast-${castId}`;
   </div>
 
   <style>
-    /* Reserves the embed's final height so the loading player cannot shift the
-       page. The asciinema iframe sizes itself to the cast's terminal ratio plus a
-       constant control bar, and an aspect-ratio cannot express a constant term,
-       so a padding-top sizer does: padding percentages resolve against the width.
-       A cast taller than the reservation grows the cell, a shorter one leaves a
-       letterbox gap, and neither breaks the layout. */
+    /* Reserves the embed's final height: the player sizes to the cast's terminal
+       ratio plus a constant control bar, which aspect-ratio cannot express, so a
+       padding-top sizer does. */
     .asciinema-embed {
       display: grid;
     }
@@ -109,13 +99,12 @@ const scriptId = `asciicast-${castId}`;
     }
     .asciinema-embed > :global(*) {
       grid-area: 1 / 1;
-      /* The embed script sets an inline vertical margin on its wrapper, which
-         would add to the grid row and break the reservation above; important
-         is the only way to beat an inline style. */
+      /* The embed script sets an inline vertical margin that would break the
+         reservation; `!important` is the only way to beat an inline style. */
       margin: 0 !important;
     }
-    /* The fallback poster is the reservation minus the control bar, so center
-       it in the box instead of leaving the gap at the bottom. */
+    /* The fallback poster is the reservation minus the control bar, so centre it in
+       the box rather than leaving the gap at the bottom. */
     .asciinema-embed > a {
       display: flex;
       align-items: center;

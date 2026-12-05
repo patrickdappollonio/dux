@@ -1,8 +1,5 @@
-//! Engine lifecycle housekeeping shared by all surfaces: detecting and cleaning
-//! up exited PTY child processes, both agent providers and companion terminals.
-//! The headless-safe cleanup every engine loop calls each tick, so an exited
-//! agent or terminal does not linger in `providers` or `companion_terminals`,
-//! and therefore in the `ViewModel`.
+//! Engine lifecycle housekeeping shared by all surfaces: exited PTY children,
+//! polite teardown, agent detach, working-copy recreate restarts, and shutdown.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -16,48 +13,11 @@ use crate::text::count_of;
 use super::Engine;
 
 /// How long an agent PTY may stay unpruned while the two facts prune needs, a
-/// fully drained terminal buffer and the child's exit STATUS, are still arriving.
-///
-/// Neither signal implies the other. `try_wait` reaps the child the instant it
-/// becomes waitable; the reader thread sets `is_exited` at EOF on the PTY read
-/// side, the only moment all of the child's output is guaranteed to be in the
-/// terminal buffer. Prune needs both, and each direction loses something real:
-///
-/// - Reaped but not drained: the crash excerpt is read off a buffer the reader
-///   has not finished filling, and `try_wait` yields the status exactly once, so
-///   the agent is reported as exited with an empty excerpt.
-/// - Drained but not reaped: the exit status is `None` and every decision keyed
-///   on it takes its unknown branch, so `clean_exit_closes_tab_row` cannot fire
-///   and an extra tab whose CLI exited cleanly keeps a dead row. The kernel
-///   closes a dying task's descriptors before making it waitable, so EOF really
-///   can land first.
-///
-/// Prune therefore waits for both and falls back to whichever clock it has once
-/// this grace expires. The fallback cannot be dropped in either direction: a
-/// surviving grandchild holding the PTY slave open means the read side never
-/// EOFs, and a child that closes its own descriptors and keeps running is never
-/// reaped, so waiting on one fact alone would leak that provider forever.
-///
-/// The value is the smallest that is both invisible in the normal case, where
-/// EOF lands within microseconds of the exit and prune fires on the next engine
-/// tick without the grace being consulted, and far more than a scheduler needs,
-/// since the deferral is re-evaluated every tick. It is also the ceiling on how
-/// long a PTY held open by a grandchild lingers, which is why it is not larger.
+/// drained terminal buffer and the child's exit status, are still arriving.
 pub(super) const REAPED_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-/// Whether an agent PTY whose child is on its way out is ready to be pruned,
-/// given whether its exit status is known (the child has been reaped), how long
-/// ago its reader thread reached EOF (so the terminal buffer is complete), and
-/// how long ago the child was reaped.
-///
-/// Prune once both facts are held, or once either clock has run past
-/// [`REAPED_DRAIN_GRACE`]. Holding out for both protects the two things prune
-/// consumes exactly once and can never re-read, the crash excerpt and the exit
-/// status; the grace is the safety valve, so a PTY that will never supply the
-/// missing half cannot wedge the prune forever.
-///
-/// `since_eof` is `Some` exactly when the reader is at end of input, so it
-/// carries both that fact and the clock that bounds it.
+/// Whether an agent PTY whose child is on its way out is ready to be pruned, by
+/// both facts held or a clock past the grace; `since_eof` means the reader reached EOF.
 pub(super) fn agent_pty_ready_to_prune(
     exit_success: Option<bool>,
     since_eof: Option<Duration>,
@@ -73,31 +33,7 @@ pub(super) fn agent_pty_ready_to_prune(
 }
 
 /// How briefly a launched provider may run before its exit counts as the tab's
-/// last run ending BADLY, whatever its exit status.
-///
-/// The gate that stops a dormant tab from relaunching on every passive attach
-/// keys on a launch failure or a non-zero exit, and a provider that comes up and
-/// quits immediately with status 0 satisfies neither: a wrong subcommand a CLI
-/// answers with a usage line, a wrapper script that checks something and ends, a
-/// resume against a conversation that is not there. Without this window,
-/// selecting the agent starts it, it exits, and the next click does the same
-/// thing again with nothing on screen ever explaining it.
-///
-/// The window is judged on the run's own length rather than on how it ended,
-/// because the exit status is exactly the fact that carries no information here.
-/// It breaks a loop only a surface that starts a tab because somebody looked at
-/// it can enter; where a start is always explicit it costs nothing, because an
-/// explicit start clears the tab's verdict. The verdict is enforced server-side,
-/// so no client can forget it or talk past it.
-///
-/// One shape is an accepted false positive: a provider that double-forks,
-/// exiting its foreground process while the real session runs on, records a
-/// failed run on every launch, because dux judges the child it spawned. No
-/// supported provider has that shape.
-///
-/// Input is the fact that separates a person quitting from a provider that
-/// never started, so any write somebody sent the run counts, a macro or a click
-/// as much as a keystroke (see [`Engine::pty_run_was_used`]).
+/// last run ending BADLY, whatever its exit status; a run sent input is exempt.
 pub const RAPID_EXIT_WINDOW: Duration = Duration::from_secs(5);
 
 /// Whether anybody sent a run any input (see [`Engine::pty_run_was_used`]).
@@ -109,47 +45,14 @@ pub enum RunUse {
     Untouched,
 }
 
-/// Whether a finished run ended badly by virtue of how BRIEF it was: shorter
-/// than [`RAPID_EXIT_WINDOW`] and never sent any input.
-///
-/// Input is the exemption because it is the one thing that separates "this
-/// never worked" from "the user opened it and quit": quitting a CLI means
-/// sending it `/exit`, `q`, or Ctrl-C, typed or from a macro, and a run that a
-/// person spoke to is a run that came up. A run still in flight (`None`) has no
-/// verdict to give.
-///
-/// Pure, so the policy is testable without waiting out a real window.
+/// Whether a finished run ended badly by being shorter than [`RAPID_EXIT_WINDOW`]
+/// and never sent any input; a run still in flight (`None`) has no verdict.
 pub(crate) fn rapid_exit_ends_run_badly(run_duration: Option<Duration>, run_use: RunUse) -> bool {
     run_use == RunUse::Untouched && run_duration.is_some_and(|ran_for| ran_for < RAPID_EXIT_WINDOW)
 }
 
 /// The provider's last words when a RESUME run was REFUSED, or `None` when this
-/// exit was not one.
-///
-/// The shape a refusal has: the launch asked the provider to continue a previous
-/// conversation, the provider printed why it would not, it quit before anybody
-/// sent it any input, and it was over in a blink. A resume that ran a real
-/// conversation and ended later is not this, which is why the rapid-exit rule is
-/// asked here rather than re-derived: a session that lasted an hour is a session
-/// ending.
-///
-/// The EXIT STATUS is deliberately no part of it. CLIs disagree about how to
-/// report "there is nothing here to continue": some exit non-zero, and some
-/// print a banner saying so and exit 0. Requiring a failure status threw away
-/// the words of every provider in the second group, which is the whole message
-/// the user needed.
-///
-/// Provider-agnostic by construction: the excerpt is whatever the CLI left on
-/// screen, and nothing in dux reads it.
-///
-/// REACHABLE ONLY FOR A REFUSAL THAT LEFT READABLE TEXT ON SCREEN.
-/// The resume-fallback sweep runs before the prune, and a resumed provider that
-/// exited having printed nothing a human could read (a blank screen, or only
-/// escape sequences and whitespace) is read as "there was nothing to resume":
-/// the sweep relaunches fresh and this exit never reaches the prune at all. Any
-/// refusal with words in it, one line included, arrives here to be quoted. Said
-/// out loud here, and in the docs, because a rule nobody wrote down is a mystery
-/// the first time it bites.
+/// exit was not one: a brief, untyped resume that left readable text on screen.
 pub(super) fn refused_resume_excerpt(
     start: crate::model::ConversationStart,
     run_duration: Option<Duration>,
@@ -165,12 +68,8 @@ pub(super) fn refused_resume_excerpt(
     Some(verdict_excerpt.to_vec())
 }
 
-/// Say in the log when a closed PTY's session still has members once its
-/// leader is gone. A plain close or detach keeps ordinary terminal behaviour:
-/// a `nohup`ed or disowned job is allowed to outlive its terminal, as it would
-/// a closed terminal window. It is still a process the user may not know is
-/// running, so its name goes in the log. Off the calling thread, because the
-/// look is a walk over the process table.
+/// Say in the log when a closed PTY's session still has members once its leader
+/// is gone, off the calling thread because the look walks the process table.
 fn log_session_survivors_after_close(
     session: crate::process_sessions::ProcessSession,
     label: &str,
@@ -211,24 +110,13 @@ pub enum PrunedPtyKind {
 }
 
 /// A request to remove an agent's worktree, deferred until that agent's PTY has
-/// actually exited, so files are never deleted out from under a still-running
-/// process (which would also risk git-lock failures). Carried on the agent's
-/// [`TerminatingPty`] and dispatched by `reap_terminating_ptys` once the PTY is
-/// reaped. `None` for terminals and for keep-worktree deletes.
+/// exited, so files are never deleted under a running process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeferredWorktreeRemoval {
     pub(crate) session_id: String,
     pub(crate) project_path: String,
-    /// The managed working copy to remove, captured whole at delete time: the
-    /// worktree path, the current branch, the branch the agent was born on
-    /// (deleted too when it differs, or a drifted agent leaves its birth branch
-    /// behind) and where the branch came from, which decides whether the removal
-    /// may delete branches at all, since dux deletes only what it created.
-    ///
-    /// Carried as a whole [`crate::model::ManagedWorkspace`] rather than loose
-    /// fields so that a standalone agent cannot produce one: a folder workspace
-    /// has no value of this type to offer, so no delete of a standalone agent
-    /// can construct a removal for the user's folder.
+    /// The managed working copy to remove, captured whole at delete time: a
+    /// [`crate::model::ManagedWorkspace`] so a standalone agent cannot construct one.
     pub managed: crate::model::ManagedWorkspace,
     /// What the removal does with the agent's branches, decided when the
     /// delete was requested and carried unchanged to the worker.
@@ -242,23 +130,12 @@ pub struct DeferredWorktreeRemoval {
 }
 
 /// The processes a worktree removal must see gone before it starts: every
-/// session dux started for the agent (each tab's PTY, each companion
-/// terminal's, any startup command's), plus whatever was running below them
-/// when the delete began.
-///
-/// The PTY barrier waits for each LEADER; that is not the agent's exit. A
-/// dev server a CLI or a shell left running keeps writing into the worktree
-/// after its parent is gone, and `git worktree remove --force` then fails with
-/// "Directory not empty" halfway through, with the registration already gone
-/// and a folder left behind. The removal worker ends all of it first, off the
-/// UI thread, bounded by `grace` plus [`crate::process_sessions::KILL_SETTLE`].
+/// session dux started for the agent, plus whatever was running below them.
 #[derive(Clone)]
 pub struct RemovalProcesses {
     pub(crate) sessions: Vec<crate::process_sessions::ProcessSession>,
     /// The members found BEFORE anything was asked to exit, filled in by the
-    /// thread that then sends the polite signals. A member that called
-    /// `setsid` is tied to the agent only by its parent, and that link is cut
-    /// once the parent exits, so it is found here or not at all.
+    /// thread that then sends the polite signals; a `setsid` member is tied only by its parent.
     pub snapshot:
         std::sync::Arc<std::sync::OnceLock<Vec<crate::process_sessions::ProcessIdentity>>>,
     /// The configured close grace: how long the processes are given to go
@@ -310,11 +187,8 @@ impl Eq for RemovalProcesses {}
 /// running (one process-table read per child, normally milliseconds).
 const SHUTDOWN_RECORD_WAIT: Duration = Duration::from_secs(3);
 
-/// Who a terminating PTY belonged to, recorded the moment it starts
-/// terminating. Every later question about it (does a delete wait for it, does
-/// a relaunch of the same provider) reads this, never the live tab table: a
-/// closed tab's row and a promoted slot pointer are gone or moved by the time
-/// the question is asked.
+/// Who a terminating PTY belonged to, recorded when it starts terminating; every
+/// later question reads this, never the live tab table, which has moved on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminatingOwner {
     pub(crate) session_id: String,
@@ -322,10 +196,8 @@ pub struct TerminatingOwner {
     pub provider: Option<crate::model::ProviderKind>,
 }
 
-/// Fires once a terminating PTY has been torn down completely: reaped, or
-/// force-killed, and its client dropped. A launch of the same provider in the
-/// same agent waits on it, so two CLIs never share one worktree and one
-/// conversation.
+/// Fires once a terminating PTY is torn down completely: reaped or force-killed
+/// and its client dropped. A launch of the same provider waits on it.
 #[derive(Debug, Clone, Default)]
 pub struct PtyGone(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
 
@@ -351,9 +223,8 @@ impl PtyGone {
     }
 }
 
-/// The firing half of [`PtyGone`], held as a [`TerminatingPty`]'s LAST field so
-/// it drops after the client: the signal means the client's own teardown (its
-/// SIGKILL and reap) has finished, not merely begun.
+/// The firing half of [`PtyGone`], held as a [`TerminatingPty`]'s LAST field so it
+/// drops after the client: the signal means the client's own teardown finished.
 #[derive(Debug, Default)]
 pub struct PtyGoneNotice(PtyGone);
 
@@ -369,11 +240,8 @@ impl Drop for PtyGoneNotice {
     }
 }
 
-/// A PTY that was `SIGTERMed` by an individual delete/close and is being given a
-/// grace period to exit before being force-killed. Held (not dropped) because
-/// `PtyClient::drop` hard-kills with no grace; `reap_terminating_ptys` drops it
-/// once it exits or its deadline passes. This is the non-blocking, per-PTY
-/// counterpart to `shutdown_ptys`'s whole-app blocking wait.
+/// A PTY that was `SIGTERMed` by an individual delete or close and is given a
+/// grace period before being force-killed; held because `PtyClient::drop` hard-kills.
 pub struct TerminatingPty {
     pub(crate) client: PtyClient,
     pub(crate) deadline: Instant,
@@ -403,17 +271,14 @@ impl std::fmt::Debug for TerminatingPty {
 }
 
 /// The result of a user-initiated `Engine::kill_tab_runtime` teardown, so a
-/// surface can drive its focus/status work off the decision instead of
-/// re-deriving it.
+/// surface can drive its focus and status work off the decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KillTabRuntimeOutcome {
-    /// True when there was a live provider to kill, or a working-copy recreate
-    /// was waiting to start the tab again (it now stays stopped); `false` is an
-    /// idempotent no-op (already gone).
+    /// True when there was a live provider to kill, or a recreate was waiting to start
+    /// the tab again (it now stays stopped); `false` is an idempotent no-op.
     pub killed: bool,
-    /// The session that owns the killed tab, resolved through the session's
-    /// slot pointer for a first tab and through the tab's own row for an extra
-    /// one, or `None` for an unknown tab.
+    /// The session that owns the killed tab, through the session's slot pointer or
+    /// the tab's own row, or `None` for an unknown tab.
     pub session_id: Option<String>,
     /// True when the kill detached the agent (its last live tab is gone, so the
     /// session is now `Detached` and its auto-reopen intent cleared).
@@ -428,60 +293,35 @@ pub struct PrunedPty {
     /// The tab id (for an agent, the id of whichever tab exited) or terminal
     /// id (for a companion terminal).
     pub id: String,
-    /// Who owned the pruned PTY: `Session(sid)` for an agent tab or a
-    /// session-owned companion terminal, `Project(pid)` for a project terminal,
-    /// `None` only for an orphan whose owner could not be resolved.
+    /// Who owned the pruned PTY: `Session(sid)` for an agent tab or a session-owned
+    /// companion terminal, `Project(pid)` for a project terminal, `None` for an orphan.
     pub owner: Option<TerminalOwner>,
-    /// True when this exit detached the agent, i.e. it was the agent's LAST live
-    /// tab, so the session is now Detached. Surfaces show the workspace-wide
-    /// "Agent exited" notice for this; a tab exit that leaves siblings running
-    /// (`false`) gets a quiet, scoped "tab exited" notice instead. Always `false`
-    /// for a companion terminal.
+    /// True when this exit was the agent's LAST live tab, so the session is now
+    /// Detached; false for a tab exit that leaves siblings, and for a terminal.
     pub agent_detached: bool,
-    /// A human-facing label: the agent's branch name (session-slot tab), a
-    /// "{provider} on {branch}" descriptor (extra tab), or the terminal's label
-    /// (companion terminal).
+    /// A human-facing label: the agent's branch name for its slot tab, "provider on
+    /// branch" for an extra one, the terminal's label for a companion terminal.
     pub label: String,
-    /// True when the exit also closed the tab, deleting its `agent_tabs` row: a
-    /// status-0 exit is the user deliberately ending that conversation, and its
-    /// history lives in the worktree rather than the row. The slot tab hands the
-    /// slot to a sibling on its way out. Always `false` for the agent's last
-    /// remaining tab, for a non-zero or unknown exit, whose dormant screen is
-    /// the crash-diagnosis surface, and for a companion terminal.
+    /// True when the exit also closed the tab's `agent_tabs` row: a status-0, non-last
+    /// exit is a conversation ended on purpose. Always false for a terminal.
     pub tab_closed: bool,
-    /// The reaped child's exit-success (`Some(true)` clean, `Some(false)`
-    /// non-zero, `None` when only EOF was observed without a status). Captured
-    /// at reap time because `try_wait` yields the status exactly once; carried
-    /// out so a surface can key its exit message on it without a second reap.
-    /// Always `None` for a companion terminal (its exit needs no status copy).
+    /// The reaped child's exit success, `None` when only EOF was seen, captured at
+    /// reap time because `try_wait` yields the status exactly once.
     pub exit_success: Option<bool>,
-    /// True when the exited agent produced only minimal output (no scrollback,
-    /// few visible lines), the "resume printed a short error and quit" shape
-    /// the TUI embeds in its exit message. Captured at reap time, before
-    /// `clear_tab_runtime` drops the client. Always `false` for a terminal.
+    /// True when the exited agent produced only minimal output, the "resume printed a
+    /// short error and quit" shape; captured at reap time. Always false for a terminal.
     pub is_minimal: bool,
-    /// The visible-text excerpt captured when `is_minimal` is true (empty
-    /// otherwise, and always empty for a terminal). The TUI folds this into its
-    /// exit-status message and error log; the web ignores it. Captured off the
-    /// live client at reap time for the same once-only reason as `exit_success`.
+    /// The visible-text excerpt captured when `is_minimal` is true, empty otherwise
+    /// and always empty for a terminal; the web ignores it.
     pub output_excerpt: String,
-    /// The read error that ended the PTY's read side, when one did, rather than
-    /// a clean end of input. It is the difference between "the child closed its
-    /// end" and "dux stopped being able to read it and then killed it", and
-    /// nothing else carries it: after a read error `exit_success` is almost
-    /// always `None`, which reads identically to a child that simply was not
-    /// reaped in time. Always `None` for a companion terminal.
+    /// The read error that ended the PTY's read side, when one did, rather than a
+    /// clean end of input; always `None` for a companion terminal.
     pub read_error: Option<String>,
-    /// The provider's last words when this exit was a REFUSED RESUME: see
-    /// [`refused_resume_excerpt`] for the shape. `Some` turns both surfaces'
-    /// exit notice into the refused-resume warning, which quotes these lines;
-    /// `None` leaves the ordinary exit wording alone. Always `None` for a
-    /// companion terminal, which never resumes anything.
+    /// The provider's last words when this exit was a REFUSED RESUME; `Some` turns
+    /// both surfaces' exit notice into the refused-resume warning. Never for a terminal.
     pub refused_resume_excerpt: Option<Vec<String>>,
-    /// What the agent was left with when this exit closed the tab's row, for
-    /// the notice both surfaces word from [`closed_tab_exit_notice`]. `Some`
-    /// exactly when `tab_closed` is, and always `None` for a companion
-    /// terminal.
+    /// What the agent was left with when this exit closed the tab's row, for the
+    /// notice [`closed_tab_exit_notice`] words; `Some` exactly when `tab_closed` is.
     pub closed_tab: Option<ClosedTabExit>,
 }
 
@@ -496,34 +336,24 @@ enum AgentQuit {
 }
 
 /// The facts `prune_exited_ptys` reads off a dying agent PTY in its first pass,
-/// while the client is still in `providers`. Every one of them is gone by the
-/// time the exit is acted on (`clear_tab_runtime` drops the client), and the
-/// exit status and the excerpt can each be read exactly once, so they are
-/// captured together rather than re-derived.
+/// while the client is still in `providers`; all are gone after `clear_tab_runtime`.
 struct ExitedAgentPty {
     tab_id: TabId,
     exit_success: Option<bool>,
-    /// The reaped child's exit CODE, when there was a status to read. Captured
-    /// alongside `exit_success` off the same once-only `try_wait`, because the
-    /// tab's verdict says the number out loud and "non-zero" is not a number.
+    /// The reaped child's exit CODE, when there was a status, read off the same
+    /// once-only `try_wait` as `exit_success`; the verdict says the number out loud.
     exit_code: Option<u32>,
     is_minimal: bool,
     output_excerpt: String,
-    /// The verdict's own excerpt: the LAST few visible lines, captured at this
-    /// same moment for the same once-only reason and never re-read afterwards.
-    /// Separate from `output_excerpt`, which is the TUI's whole-screen
-    /// minimal-output text and exists only when `is_minimal`.
+    /// The verdict's own excerpt: the LAST few visible lines, captured at the same
+    /// moment and never re-read, separate from `output_excerpt`.
     verdict_excerpt: Vec<String>,
     run_duration: Option<Duration>,
     read_error: Option<String>,
 }
 
-/// What a clean exit that CLOSED a tab's row left the agent with, captured at
-/// the prune so both surfaces word the same sentence from the same facts.
-///
-/// The exit deletes the row, so nothing downstream can look these up again: the
-/// provider is read before the teardown drops it, and the rest after the
-/// promotion, which is when they are true.
+/// What a clean exit that CLOSED a tab's row left the agent with, captured at the
+/// prune so both surfaces word the same sentence from the same facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedTabExit {
     /// The provider of the tab that exited.
@@ -540,11 +370,7 @@ pub struct ClosedTabExit {
 }
 
 /// The notice a clean exit that closed a row earns, in the one wording both
-/// surfaces use.
-///
-/// The closing clause is only written where it is certainly true: one tab left
-/// means the pane can only be showing that tab, while with siblings still up
-/// the user may be looking at any of them.
+/// surfaces use; the closing clause is written only where it is certainly true.
 pub fn closed_tab_exit_notice(exit: &ClosedTabExit) -> crate::status_text::StatusText {
     let head = crate::status_text![
         "Tab (",
@@ -565,30 +391,15 @@ pub fn closed_tab_exit_notice(exit: &ClosedTabExit) -> crate::status_text::Statu
     }
 }
 
-/// The workspace-wide notice an agent's LAST live tab exiting earns, in the one
-/// wording both surfaces use.
-///
-/// It is a fact about the workspace rather than about whatever is on screen, so
-/// neither surface may make it conditional on looking at that agent: the browser
-/// raises it for any agent, and the terminal UI's richer selected-agent line is
-/// an addition to this rather than a replacement for it.
-///
-/// A resume the provider REFUSED is the one exit whose reason is already on
-/// screen and about to be thrown away with the pane, so the notice quotes the
-/// CLI's own last words and names `remedy`, which is the only part that differs
-/// per surface because the way back does.
+/// The workspace-wide notice an agent's last live tab exiting earns, in the one
+/// wording both surfaces use, raised for any agent rather than the one on screen.
 pub fn detached_agent_notice(pruned: &PrunedPty, remedy: &str) -> crate::status_text::StatusText {
     refused_resume_notice(pruned, remedy)
         .unwrap_or_else(|| crate::status_text![agent_exited_head(&pruned.label), "."])
 }
 
-/// The same notice, for a surface that also knows a companion terminal of the
-/// same session is still running.
-///
-/// Shares its head with [`detached_agent_notice`] rather than writing its own:
-/// the two surfaces must word this exit the same way, naming the agent and what
-/// survived it. A refused resume still wins, because what the provider said is
-/// the more useful sentence and the terminal is beside the point there.
+/// The same notice for a surface that also knows a companion terminal of the
+/// same session is running; a refused resume still wins, as its words matter more.
 pub fn agent_exit_with_companion_notice(
     pruned: &PrunedPty,
     remedy: &str,
@@ -620,10 +431,6 @@ fn refused_resume_notice(
 }
 
 /// The notice a closed terminal earns, in the one wording both surfaces use.
-///
-/// Closing a terminal is destructive and the row leaving the sidebar is too
-/// small to stand in for the confirmation, so the sentence says what went with
-/// it as well as what was closed.
 pub fn closed_terminal_notice(label: &str) -> crate::status_text::StatusText {
     crate::status_text![
         "Closed terminal ",
@@ -633,9 +440,8 @@ pub fn closed_terminal_notice(label: &str) -> crate::status_text::StatusText {
     ]
 }
 
-/// The sentence a closed row of terminals is confirmed with: the row by the
-/// name it went by, how many other tabs ended with it, and that whatever ran in
-/// them is gone. A row of one tab reads as the one terminal it was.
+/// The sentence a closed row of terminals is confirmed with: the row's name, the
+/// other tabs that ended with it, and that whatever ran in them is gone.
 pub fn closed_terminal_row_notice(name: &str, tabs: usize) -> crate::status_text::StatusText {
     let others = match tabs.saturating_sub(1) {
         0 => return closed_terminal_notice(name),
@@ -653,25 +459,7 @@ pub fn closed_terminal_row_notice(name: &str, tabs: usize) -> crate::status_text
 }
 
 /// Whether an exited agent tab's row should be closed along with the prune: any
-/// tab but the agent's LAST remaining one, that exited with status 0 and whose
-/// run did not end badly for any other reason. The one shared rule every
-/// surface's exit path consults.
-///
-/// The slot tab is not privileged here: a clean exit closes it and the leftmost other tab
-/// takes the slot, the same promotion a user-initiated close
-/// runs. Only the last remaining tab keeps its row, because an agent always has
-/// a first tab and that exit is the agent's detach instead.
-///
-/// `ended_badly` is the same verdict the prune records for the tab, asked here
-/// so the two cannot disagree about one exit. Closing the row of a run that
-/// ended badly would throw away both the diagnosis surface the verdict exists
-/// for and the verdict itself, since removing a row clears the recorded failure.
-///
-/// `refused_resume` is a row-keeping answer of its own: the provider came up,
-/// said why it would not continue, and quit, and that dormant row is where those
-/// words are readable. The resume-fallback sweep hands such an exit here
-/// deliberately (`ResumeFallbackDecision::DropSpokenExit`) rather than
-/// relaunching, so the row it counts on must survive whatever else is true.
+/// tab but the agent's last remaining one, exited 0, and not ended badly otherwise.
 pub fn clean_exit_closes_tab_row(exit: TabExit) -> bool {
     !exit.is_only_tab
         && exit.exit_success == Some(true)
@@ -692,13 +480,8 @@ pub struct TabExit {
     pub(crate) refused_resume: bool,
 }
 
-/// A deferred worktree removal that must wait for a WHOLE GROUP of an agent's
-/// tab PTYs (Main plus every extra tab) to reap before it fires, closing the
-/// gap where removing the worktree after only the first tab exits could delete
-/// files out from under a still-running sibling tab (a git-lock race). Each of
-/// the session's terminating tab entries is listed in `pending_ids`;
-/// `reap_terminating_ptys` removes ids as they reap (clean exit OR force-kill)
-/// and dispatches `removal` exactly once, when `pending_ids` empties.
+/// A deferred worktree removal that waits for a WHOLE GROUP of an agent's tab
+/// PTYs to reap before it fires, or a sibling tab could lose files under it.
 #[derive(Debug)]
 pub struct GroupWorktreeRemoval {
     pub(crate) pending_ids: std::collections::HashSet<String>,
@@ -734,12 +517,7 @@ pub(crate) enum RestartsStop {
 }
 
 /// A detach asked for from outside the agent's own app: every live tab of one
-/// session was `SIGTERMed` together and the session is already marked `Detached`.
-///
-/// The barrier that keeps ONE outcome sentence per detach however many tabs the
-/// agent had, the same shape [`GroupWorktreeRemoval`] uses for a multi-tab
-/// delete: [`Engine::reap_terminating_ptys`] drops each tab id as it reaps and
-/// emits the keyed final only once the set empties.
+/// session was `SIGTERMed` together, the session marked `Detached`; one outcome per detach.
 #[derive(Debug)]
 pub struct PendingDetach {
     pub(crate) session_id: String,
@@ -748,33 +526,19 @@ pub struct PendingDetach {
     pub label: String,
     /// The tab ids still to be reaped.
     pub(crate) pending_ids: std::collections::HashSet<String>,
-    /// True once ANY of the agent's tabs had to be force-killed. One forced tab
-    /// makes the whole agent's outcome forced: the detach promised a polite
-    /// shutdown and did not get one, and saying otherwise would be a lie about
-    /// whatever that tab was in the middle of.
+    /// True once ANY of the agent's tabs had to be force-killed: one forced tab makes
+    /// the whole outcome forced, and saying otherwise would misdescribe it.
     pub forced: bool,
-    /// The grace the request promised, so the forced sentence quotes the number
-    /// the confirmation quoted rather than re-reading a config that may have
-    /// changed while the child was being waited on.
+    /// The grace the request promised, so the forced sentence quotes the number the
+    /// confirmation quoted rather than re-reading config that may have changed.
     pub grace_seconds: u64,
     /// Who the outcome is for, captured from `Engine::current_origin` when the
-    /// request came in. It must travel here rather than be re-read: the reaper
-    /// runs ticks later, with the origin long reset to `All`, and a final
-    /// broadcast to everybody would answer a question only one browser tab
-    /// asked. The busy this replaces was scoped the same way, so scoping the
-    /// final is what keeps the spinner and its answer on one screen.
+    /// request came in; the reaper runs ticks later, with the origin reset to `All`.
     pub scope: crate::statusline::StatusScope,
 }
 
 /// The tabs a recreate is restarting so they continue in the recreated copy:
-/// every one was `SIGTERMed` together when the checkout landed, and none starts
-/// again until the last of them has reaped, so a sibling of the same CLI still
-/// shutting down cannot take the conversation from the one that should get it.
-///
-/// The same barrier shape [`PendingDetach`] uses: [`Engine::reap_terminating_ptys`]
-/// drops each tab id as it reaps, and [`Engine::sweep_recreate_restarts`]
-/// starts the tabs and resolves the recreate's own op once the set is empty, so
-/// the one spinner the user saw spans the checkout and the restart.
+/// every one was `SIGTERMed` together, and none starts until the last has reaped.
 #[derive(Debug)]
 pub struct PendingTabRestart {
     pub(crate) session_id: String,
@@ -795,9 +559,8 @@ pub struct PendingTabRestart {
     pub forced: bool,
     /// The grace the old processes were given, for the forced sentence.
     pub grace_seconds: u64,
-    /// The tabs somebody stopped or closed, or whose agent they stopped, while
-    /// the old processes shut down: the stop is the newer request, so these do
-    /// not start again.
+    /// The tabs somebody stopped or closed, or whose agent they stopped, while the
+    /// old processes shut down: the stop is newer, so these do not start again.
     pub stopped: std::collections::HashSet<TabId>,
     /// Set when the agent was deleted meanwhile: nothing starts again.
     pub(crate) agent_deleted: bool,
@@ -808,8 +571,8 @@ pub struct PendingTabRestart {
     /// The launches dispatched and not yet answered: a launch only on its way
     /// may still fail, so nothing is reported until it has come up or failed.
     pub launching: std::collections::HashMap<TabId, RestartLaunch>,
-    /// The tabs that came up resuming, each with its provider, waiting for the
-    /// resume fallback to know whether the conversation really continued.
+    /// The tabs that came up resuming, each with its provider, waiting for the resume
+    /// fallback to know whether the conversation really continued.
     pub resuming: std::collections::HashMap<TabId, String>,
 }
 
@@ -836,8 +599,7 @@ enum ResumedRestart {
 }
 
 /// What one [`Engine::sweep_recreate_restarts`] pass produced: the launch
-/// reactions to apply through the surface's own launch pipeline, and the finals
-/// of the recreates whose restart is complete.
+/// reactions to apply and the finals of the recreates whose restart is complete.
 #[derive(Debug, Default)]
 pub struct RecreateRestartSweep {
     /// The relaunches the sweep dispatched, for the surface to apply.
@@ -866,9 +628,8 @@ pub enum DetachSessionOutcome {
         key: String,
         /// The wait the request promised, in seconds.
         grace_seconds: u64,
-        /// The busy sentence to show while the wait runs, built from parts so
-        /// the web's busy toast chips the agent's name; the terminal UI prints
-        /// its plain message.
+        /// The busy sentence to show while the wait runs, built from parts so the
+        /// web's busy toast chips the agent's name; the terminal prints it plain.
         busy: crate::status_text::StatusText,
     },
 }
@@ -895,10 +656,8 @@ pub enum ForceDetachOutcome {
     },
 }
 
-/// What one [`Engine::reap_terminating_ptys`] pass produced. Two independent
-/// outputs, returned together because a reap is one pass over one set: worktree
-/// removals that were waiting on a dead process, and the finals that retire the
-/// spinners of completed detach requests.
+/// What one [`Engine::reap_terminating_ptys`] pass produced: worktree removals
+/// that may run now, and the finals that retire completed detaches' spinners.
 #[derive(Debug, Default)]
 pub struct ReapedTerminations {
     /// Worktree removals that may run now that their agent's processes are
@@ -929,21 +688,8 @@ pub fn detach_not_running_message(label: &str) -> crate::status_text::StatusText
     ]
 }
 
-/// What replaces the detach spinner. Two genuinely different endings, so two
-/// sentences and two tones: a clean exit is an Info that says where to pick the
-/// agent up again, and a force-close is a Warning that quotes the wait it gave
-/// first, because something the agent was doing was cut off mid-way.
-///
-/// "Forced" means the grace elapsed with the child still there and the reaper
-/// had to SIGKILL it. Measured, not assumed: a child that traps and ignores the
-/// SIGTERM/SIGHUP salvo really does reach that branch, and one that exits on the
-/// signal really does reach the clean one. `terminate()` only signals; it does
-/// not end the PTY read side, so the reaper's `is_exited` check does not
-/// short-circuit a survivor into the clean branch. See
-/// `detaching_reports_a_force_close_when_the_child_ignores_the_signals`, whose
-/// readiness handshake is what keeps the distinction from being a race: signals
-/// that land before the child's `trap` is installed kill it by default, and a
-/// fixture without that wait reports clean for a child written to survive.
+/// What replaces the detach spinner when the grace elapsed and the reaper had to
+/// force-close the agent: a warning quoting the wait it gave, as work was cut off.
 pub fn detach_forced_final(label: &str, grace_seconds: u64) -> crate::engine::Final {
     crate::engine::Final::warning(crate::status_text![
         "Agent ",
@@ -967,27 +713,14 @@ pub fn detach_clean_final(label: &str) -> crate::engine::Final {
     ])
 }
 
-/// The body both surfaces' detach confirmations show, so the TUI dialog and the
-/// browser dialog cannot promise different things. `grace_seconds` is read from
-/// config at render time rather than baked in, because the wait is configurable.
-///
-/// `live_tabs` is how many of the agent's tabs are actually running. Past one it
-/// earns a sentence: the menu names one agent and the act ends several
-/// conversations, which is a scope the user has to be told about before
-/// agreeing. Counted by liveness, because a dormant tab left over from a restart
-/// keeps nothing alive. Both surfaces pass it, so neither can quietly drop it.
-///
-/// The TypeScript half is `lib/detachAgent.ts`; the two are pinned by a test
-/// each asserting the exact sentence, so a change on one side fails visibly on
-/// the side that changed.
+/// The body both surfaces' detach confirmations show, so the two dialogs cannot
+/// promise different things; `live_tabs` past one earns a sentence about scope.
 pub fn detach_confirm_body(label: &str, grace_seconds: u64, live_tabs: usize) -> String {
     detach_confirm_prose(label, grace_seconds, live_tabs).plain()
 }
 
-/// [`detach_confirm_body`] as prose, the agent's name marked so each surface
-/// draws it as a chip. The dialogs render this; the string is its plain-text
-/// spelling. Pinned against the browser's `detachConfirmProse` by
-/// `tests/fixtures/prose_cross_language.json`.
+/// [`detach_confirm_body`] as prose, the agent's name marked so each surface can
+/// draw it as a chip; the dialogs render this and the string is its plain spelling.
 pub fn detach_confirm_prose(
     label: &str,
     grace_seconds: u64,
@@ -1009,8 +742,7 @@ pub fn detach_confirm_prose(
 }
 
 /// Outcome of [`Engine::shutdown_ptys`], so a caller can echo the result to its
-/// own surface (e.g. the TUI to its restored terminal) using the same pure
-/// formatters this routine logs with.
+/// own surface using the same pure formatters this routine logs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShutdownReport {
     pub(crate) agents_total: usize,
@@ -1020,10 +752,8 @@ pub struct ShutdownReport {
     /// Terminals that exited within the grace period (the rest were `SIGKILLed`).
     pub(crate) terminals_exited: usize,
     pub(crate) elapsed: std::time::Duration,
-    /// True when at least one child had to be force-killed (SIGKILL) because it
-    /// had not exited by the time the grace window was up. Equivalently,
-    /// `agents_exited < agents_total || terminals_exited < terminals_total`. With
-    /// a grace of `0` the wait is skipped, so any not-yet-exited child sets this.
+    /// True when at least one child had to be force-killed because it had not exited
+    /// by the grace deadline; with a grace of `0` any child not yet exited sets it.
     pub timed_out: bool,
 }
 
@@ -1064,15 +794,8 @@ fn pty_has_exited(client: &mut PtyClient) -> bool {
     client.is_exited() || client.try_wait().is_some()
 }
 
-/// SIGKILL every child still running and wait, bounded, for each kill to
-/// land, so a shutdown that reports its stragglers force-closed has actually
-/// closed them. Returns how many had exited on their own.
-///
-/// The wait matters because a SIGKILL is delivered, not performed: the child
-/// dies when the kernel next schedules it, and nothing had reaped it by the
-/// time a forced quit returned and reported the children dead. Bounded by
-/// [`crate::process_sessions::KILL_SETTLE`], past which a child stuck in
-/// uninterruptible I/O is logged rather than waited out.
+/// SIGKILL every child still running and wait, bounded, for each kill to land, so
+/// a reported force-close is real; returns how many had exited on their own.
 fn force_survivors_and_count_exited<'a>(clients: impl Iterator<Item = &'a mut PtyClient>) -> usize {
     let mut exited = 0;
     let mut forced: Vec<&'a mut PtyClient> = Vec::new();
@@ -1118,9 +841,8 @@ pub fn format_shutdown_start(
     )
 }
 
-/// The final line logged (and echoed) when shutdown finishes: a clean notice
-/// when every child exited within the grace period, otherwise the force-closing
-/// notice naming how many exited cleanly versus how many are being killed.
+/// The final line logged and echoed when shutdown finishes: a clean notice when
+/// every child exited within the grace, otherwise the force-closing notice.
 pub fn format_shutdown_result(report: &ShutdownReport) -> String {
     if report.timed_out {
         // saturating_sub: exited <= total always holds for a report this engine
@@ -1148,10 +870,8 @@ pub fn format_shutdown_result(report: &ShutdownReport) -> String {
 }
 
 impl Engine {
-    /// Detect agent providers and companion terminals whose child PTY has exited,
-    /// remove them from the engine, mark exited agents' sessions `Detached`, and
-    /// return what was pruned (so callers can surface a status). Pure engine
-    /// state mutation: no UI, no network. Safe to call every tick.
+    /// Detect and remove agent providers and companion terminals whose child PTY has
+    /// exited, mark exited agents' sessions `Detached`, and return what was pruned.
     pub fn prune_exited_ptys(&mut self) -> Vec<PrunedPty> {
         let mut pruned: Vec<PrunedPty> = self
             .collect_exited_agents()
@@ -1162,27 +882,14 @@ impl Engine {
         pruned
     }
 
-    /// The agent PTYs ready to prune, with what each exit leaves to read.
-    ///
-    /// Agent providers, keyed by tab id. Capture each exited client's
-    /// exit-success, so a clean exit can clear `desired_running` and keep a
-    /// deliberately-exited agent from auto-reopening, and the minimal-output
-    /// excerpt in the same pass, before `clear_tab_runtime` below drops the
-    /// client and leaves nothing to re-read it from.
-    ///
-    /// Both are once-only reads arriving from two places in either order: the
-    /// excerpt is truthful only once the reader thread has reached EOF, and
-    /// the status exists only once the child has been reaped. An agent that
-    /// has supplied one and not the other is left in place and reconsidered
-    /// on a later tick, up to `REAPED_DRAIN_GRACE`. `PtyClient::try_wait`
-    /// memoizes the status, so deferring costs nothing.
+    /// The agent PTYs ready to prune, with what each exit leaves to read; the status
+    /// and the excerpt are once-only, so an agent holding one waits a tick.
     fn collect_exited_agents(&mut self) -> Vec<ExitedAgentPty> {
         self.providers
             .iter_mut()
             .filter_map(|(id, client)| {
-                // Poll for the status FIRST on every pass, so a status that
-                // arrives during the deferral is picked up by the same pass that
-                // acts on it.
+                // Poll for the status first, so one that arrives during the
+                // deferral is acted on by the same pass.
                 let status = client.try_wait();
                 let exit_success = status.as_ref().map(portable_pty::ExitStatus::success);
                 let exit_code = status.as_ref().map(portable_pty::ExitStatus::exit_code);
@@ -1192,11 +899,8 @@ impl Engine {
                     client.reaped_at().map(|at| at.elapsed()),
                 ) {
                     let is_minimal = client.has_minimal_output(5);
-                    // One read of the dying screen, shared by both consumers:
-                    // the minimal-output message wants the whole thing and only
-                    // when the screen was minimal, the tab's verdict wants the
-                    // tail whatever it held. Reading twice is two locks for one
-                    // truth.
+                    // One read of the dying screen serves both consumers: the
+                    // minimal-output text wants it all, the verdict its tail.
                     let visible = client.visible_text_excerpt(usize::MAX);
                     let verdict_excerpt = crate::tab_verdict::verdict_excerpt(&visible);
                     let output_excerpt = if is_minimal { visible } else { String::new() };
@@ -1230,87 +934,50 @@ impl Engine {
             run_duration,
             read_error,
         } = exited;
-        // `providers` is keyed by tab id and a tab id names no session, so
-        // the owning session must be resolved through the tab index; a raw
-        // id would leave the label bare and the session-state marks
-        // silently no-op on the wrong key.
+        // `providers` is tab-keyed and a tab id names no session, so the owning
+        // session is resolved through the tab index.
         let owning = self.owning_session_for_tab(tab_id.as_str());
         let is_session_slot = owning
             .as_deref()
             .is_some_and(|sid| self.is_slot_tab_of(SessionIdRef::new(sid), &tab_id));
-        // When the agent itself exits, re-check its pull request now: an
-        // exit commonly follows a merge, so the badge would otherwise stay
-        // stale until the next background sync. Rate-limited and
-        // in-flight-guarded inside the spawn.
+        // An exit commonly follows a merge, so re-check the pull request now
+        // rather than leave the badge stale until the next background sync.
         if is_session_slot && let Some(sid) = owning.clone() {
             self.spawn_pr_check_for_session(&sid, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
         let (owner, label) = self.exited_tab_owner_and_label(owning.as_deref(), &tab_id);
-        // The agent's name and this tab's own provider, read before the
-        // teardown below drops the provider pin and before a promotion
-        // moves the session's mirror to a sibling.
+        // The agent's name and this tab's provider, read before the teardown
+        // below drops the provider pin and a promotion moves the session's mirror.
         let exited_facts = owning
             .as_deref()
             .and_then(|sid| self.exited_tab_facts(sid, &tab_id));
-        // Whether anybody sent this tab input during THIS run, read before
-        // the teardown below drops the marks. Both are cleared with the
-        // rest of a tab's runtime, so an entry can only have been made
-        // since this provider came up.
+        // Whether anybody sent this tab input during THIS run, read before the
+        // teardown below clears the marks.
         let run_use = if self.pty_run_was_used(tab_id.as_str()) {
             RunUse::Used
         } else {
             RunUse::Untouched
         };
-        // Whether THIS run asked the provider to continue a previous
-        // conversation, read before the teardown below forgets it. The
-        // resume-fallback candidacy cannot answer it: the sweep retires a
-        // candidate that exited with real output, which is exactly the
-        // refusal case, so the fact is recorded separately and lives for as
-        // long as the run does.
+        // Whether THIS run asked to resume, read before the teardown forgets it:
+        // the resume-fallback candidacy retires the refusal case, so it cannot answer.
         let was_resume = self.resumed_tab_runs.contains(&tab_id);
-        // Clear every runtime map keyed by this tab through the
-        // single-source helper. `running_provider_pins`, set when a live tab
-        // is retargeted, would otherwise leak an entry per exited tab and
-        // keep showing the old provider for this one.
+        // Clear every runtime map keyed by this tab through the single-source
+        // helper, or `running_provider_pins` leaks an entry per exited tab.
         self.clear_tab_runtime(&tab_id);
-        // No tab is privileged: the agent detaches only once its last live
-        // tab is gone. `clear_tab_runtime` above already dropped this tab
-        // from `providers`, so `any_tab_active` reflects the post-exit
-        // state. Which session this exit detaches, if any, is resolved once
-        // through an exhaustive match on the owner, because re-testing it
-        // with a partial pattern below would be a second, silently
-        // extendable ownership decision for the same question.
-        // A clean exit of the session-slot tab is the "user quit the
-        // agent" signal that cancels auto-reopen; an extra tab exiting
-        // (or any crash) leaves the auto-reopen intent untouched.
+        // No tab is privileged: the agent detaches only once its last live tab is
+        // gone, and the owner decides through one exhaustive match.
         let quit = if is_session_slot && exit_success == Some(true) {
             AgentQuit::Quit
         } else {
             AgentQuit::KeepIntent
         };
         let agent_detached = self.detach_after_tab_exit(owner.as_ref(), quit);
-        // A run ends badly either by exiting non-zero or by being over
-        // within `RAPID_EXIT_WINDOW` with nobody sending it input, which says
-        // the provider never came up whatever status it exited with.
-        // Recorded after `clear_tab_runtime` above, which wipes the flag for
-        // every deliberate end, so the verdict survives its own teardown.
-        // Guarded on the tab still existing: an orphan PTY has no tab
-        // anything can ask about again, so its verdict would leak.
-        //
-        // A resumed launch usually never reaches here, because the
-        // resume-fallback sweep runs first and relaunches fresh. The one arm
-        // that falls through is `DropSpokenExit`, a resume that left
-        // readable text on screen and then ended, and inside the rapid
-        // window with no input it is judged here like any other run.
+        // Recorded after the teardown above, which wipes the flag for every
+        // deliberate end; guarded on the tab existing, or an orphan's verdict leaks.
         let ended_badly =
             exit_success == Some(false) || rapid_exit_ends_run_badly(run_duration, run_use);
-        // Read before `mark_tab_run_failed` below consumes the excerpt: the
-        // verdict's tail and the warning's quote are the same lines, read
-        // off the same once-only capture.
-        //
-        // Guarded on the owning session for the same reason the verdict is:
-        // an orphan's label is a bare tab id, so the sentence would name no
-        // agent anybody can go and look at.
+        // Read before `mark_tab_run_failed` consumes the excerpt, and guarded on
+        // the owning session, or the sentence would name a bare tab id.
         let refused_resume = refused_resume_excerpt(
             if was_resume && owning.is_some() {
                 crate::model::ConversationStart::Resume
@@ -1324,17 +991,15 @@ impl Engine {
         if ended_badly && owning.is_some() {
             self.record_bad_run_ending(&tab_id, exit_success, exit_code, verdict_excerpt);
         }
-        // Nothing downstream can work out that this tab did not end the
-        // ordinary way: the read error left no exit status, so the tab reads
-        // as exited-status-unknown just like a child that was slow to reap.
+        // A read error leaves no exit status, so the tab reads as
+        // exited-status-unknown just like a child that was slow to reap.
         if let Some(error) = &read_error {
             crate::logger::warn(&format!(
                 "tab \"{tab_id}\" ({label}) was killed after a read error, exit status unknown: {error}"
             ));
         }
-        // The verdict decides the row as well as the mark, because closing
-        // the row clears the recorded failure: a rapid clean exit must not
-        // record a verdict and delete it again in the same breath.
+        // Closing the row clears the recorded failure, so a rapid clean exit
+        // must not record a verdict and delete it again in the same breath.
         let is_only_tab = is_session_slot
             && owning
                 .as_deref()
@@ -1374,8 +1039,7 @@ impl Engine {
     }
 
     /// Detach the agent an exited tab belonged to once nothing of it is live,
-    /// and answer whether it did. A clean exit of the slot tab is the "user
-    /// quit the agent" signal that also cancels auto-reopen.
+    /// and answer whether it did; a clean slot exit also cancels auto-reopen.
     fn detach_after_tab_exit(&mut self, owner: Option<&TerminalOwner>, quit: AgentQuit) -> bool {
         let detaching_session: Option<String> = match owner.map(crate::model::TerminalOwner::as_ref)
         {
@@ -1401,9 +1065,8 @@ impl Engine {
         detaching_session.is_some()
     }
 
-    /// Who an exited tab belonged to, and the label its exit is reported
-    /// under: the agent's name for its slot tab, "provider on agent" for an
-    /// extra one, the bare tab id for an orphan.
+    /// Who an exited tab belonged to, and the label its exit is reported under: the
+    /// agent's name for its slot tab, "provider on agent" for an extra, the id for an orphan.
     fn exited_tab_owner_and_label(
         &self,
         owning: Option<&str>,
@@ -1448,11 +1111,8 @@ impl Engine {
         ))
     }
 
-    /// Record why a tab's run ended badly, in priority order: a non-zero
-    /// status is the most informative answer, so it wins even over a run that
-    /// was also over in a blink; the rapid-exit kind is for the case whose
-    /// point is that the status said nothing was wrong. An unknown status is
-    /// its own answer, never a stand-in number.
+    /// Record why a tab's run ended badly, in priority order: a non-zero status
+    /// wins even over a blink, and an unknown status is its own answer.
     fn record_bad_run_ending(
         &mut self,
         tab_id: &TabId,
@@ -1470,12 +1130,8 @@ impl Engine {
         self.mark_tab_run_failed(tab_id, ending, verdict_excerpt);
     }
 
-    /// Companion terminals, keyed by terminal id, are pruned onto `pruned`.
-    /// Companion terminals, keyed by terminal id, take the simpler "either
-    /// signal" condition rather than the agents' readiness rule above: a
-    /// terminal prune reads neither once-only fact that rule protects,
-    /// capturing no excerpt and carrying no exit status, so deferring one
-    /// would only keep a dead terminal on screen.
+    /// Companion terminals, keyed by terminal id, take the simpler "either signal"
+    /// condition: a terminal prune reads neither once-only fact, so nothing waits.
     fn prune_exited_terminals(&mut self, pruned: &mut Vec<PrunedPty>) {
         let exited_terminals: Vec<(String, String)> = self
             .companion_terminals
@@ -1514,9 +1170,8 @@ impl Engine {
         }
     }
 
-    /// What a closed tab's notice is worded from, read after the row went: the
-    /// slot names whichever tab the pane falls back to, and the count says
-    /// whether a strip is left to show the pill leaving.
+    /// What a closed tab's notice is worded from, read after the row went: the slot
+    /// names the tab the pane falls back to, and the count says whether a strip is left.
     fn closed_tab_exit(
         &self,
         session_id: &str,
@@ -1535,15 +1190,8 @@ impl Engine {
         })
     }
 
-    /// Close the row of the slot tab whose clean exit earned it, and report
-    /// whether a row actually went. The slot tab hands its slot to the leftmost other tab
-    /// in strip order (the same one transaction a user-initiated close runs),
-    /// which deletes the outgoing row with the pointer move; an extra tab's row
-    /// needs none of this and is simply removed by the caller.
-    ///
-    /// A promotion that cannot land leaves the row alone rather than half-doing
-    /// the close: the agent is mid-delete or its store refused, and a slot
-    /// pointing at a deleted row is worse than a dormant pill.
+    /// Close the row of the slot tab whose clean exit earned it, and report whether
+    /// a row actually went; a promotion that cannot land leaves the row alone.
     fn close_exited_slot_tab_row(&mut self, session_id: Option<&str>, tab_id: &TabId) -> bool {
         let Some(session_id) = session_id else {
             return false;
@@ -1566,31 +1214,13 @@ impl Engine {
     }
 
     /// The grace an individual delete or close gives a child to exit before the
-    /// background reaper force-kills it, from the engine-wide
-    /// `shutdown_timeout_seconds`, since the shared handlers cannot tell one
-    /// surface from another. It bounds force-kill latency and blocks no UI.
+    /// background reaper force-kills it, from the engine-wide shutdown timeout.
     pub(crate) fn individual_close_grace(&self) -> std::time::Duration {
         crate::config::shutdown_grace(self.config.shutdown_timeout_seconds)
     }
 
-    /// Tear down one tab's live provider as a deliberate, user-initiated kill
-    /// and report what happened. The single-source teardown decision every
-    /// surface's kill path shares.
-    ///
-    /// Behavior, in order:
-    /// - No live provider for `tab_id` gives `killed: false` and changes
-    ///   nothing, so a double-tap or a kill racing a natural exit is a no-op.
-    /// - Otherwise `clear_tab_runtime` drops the provider, `SIGKILLing` it through
-    ///   `PtyClient::drop`, and clears every runtime map keyed by the tab, the
-    ///   in-flight `AgentLaunch` key included.
-    /// - The agent detaches only when this was its last live tab
-    ///   (`any_tab_active` is in-flight-aware). On detach the session is marked
-    ///   `Detached` and `desired_running` is cleared, or the startup auto-reopen
-    ///   pass would relaunch the agent the user just killed. A surviving sibling
-    ///   leaves `desired_running` untouched.
-    ///
-    /// Distinct from `prune_exited_ptys`, which handles natural exits and keeps
-    /// `desired_running` set on a crash so auto-reopen can bring the agent back.
+    /// Tear down one tab's live provider as a deliberate, user-initiated kill and
+    /// report what happened; the single-source teardown every surface's kill path shares.
     pub fn kill_tab_runtime(&mut self, tab_id: &str) -> KillTabRuntimeOutcome {
         let session_id = self.owning_session_for_tab(tab_id);
         // Transport-facing (a wire command's path segment): named here, at the
@@ -1625,19 +1255,15 @@ impl Engine {
     }
 
     /// SIGTERM a companion terminal and move it into the terminating set for a
-    /// non-blocking background reap, instead of dropping it from the map (which
-    /// would hard-SIGKILL via `PtyClient::drop`). Returns the terminal's label,
-    /// or `None` if it was not found.
+    /// background reap (a drop hard-SIGKILLs); returns its label, or `None` if absent.
     pub fn begin_close_companion_terminal(&mut self, terminal_id: &str) -> Option<String> {
         let (label, targets) = self.move_companion_terminal_to_terminating(terminal_id)?;
         targets.terminate();
         Some(label)
     }
 
-    /// Move a companion terminal into the terminating set WITHOUT signalling
-    /// it, handing back the groups to signal. The worktree-removal delete uses
-    /// this so it can look at what runs in the terminal's session before
-    /// anything is asked to exit.
+    /// Move a companion terminal into the terminating set WITHOUT signalling it,
+    /// handing back the groups to signal, so a removal can look at its session first.
     pub(crate) fn move_companion_terminal_to_terminating(
         &mut self,
         terminal_id: &str,
@@ -1668,12 +1294,7 @@ impl Engine {
     }
 
     /// SIGTERM an agent provider and move it into the terminating set for a
-    /// background reap. `label` is kept for the reap log; `owner` records whose
-    /// it was, for every later question about it. Returns `false` when the tab
-    /// had no live provider.
-    ///
-    /// Takes a tab id, never a session id: `providers` is tab-keyed and
-    /// `close_tab` passes an extra tab's id through here.
+    /// background reap; `owner` records whose it was. `false` when it had none.
     pub(crate) fn begin_close_provider(
         &mut self,
         tab_id: &TabIdRef,
@@ -1712,9 +1333,8 @@ impl Engine {
         Some(targets)
     }
 
-    /// The owner record for one of `session_id`'s tabs, read NOW, while the
-    /// tab's row and the session's slot pointer still say which provider it
-    /// runs.
+    /// The owner record for one of `session_id`'s tabs, read NOW, while the tab's row
+    /// and the session's slot pointer still say which provider it runs.
     pub(crate) fn terminating_owner_for_tab(
         &self,
         session_id: &str,
@@ -1728,17 +1348,8 @@ impl Engine {
         }
     }
 
-    /// The tabs of one agent that have a live provider process RIGHT NOW.
-    ///
-    /// The one oracle for "is there anything to detach", asked by the engine's
-    /// own teardown, by the terminal UI's palette gate, and (through
-    /// `SessionView::detachable`) by the browser's menu gate, so the three
-    /// cannot answer differently for the same agent.
-    ///
-    /// Deliberately narrower than [`Engine::any_tab_active`], which is in-flight
-    /// aware: a tab whose launch has not produced a PTY yet has no process to
-    /// ask anything of, so a detach would report success over something that
-    /// never came up. Detach asks a live process to go, and nothing else.
+    /// The tabs of one agent that have a live provider process RIGHT NOW, the one
+    /// oracle for "is there anything to detach"; narrower than `any_tab_active`.
     pub fn live_tab_ids(&self, session_id: &str) -> Vec<TabId> {
         self.tab_ids_for_session(session_id)
             .into_iter()
@@ -1746,14 +1357,8 @@ impl Engine {
             .collect()
     }
 
-    /// Every pty in the workspace with a process behind it right now: each live
-    /// provider tab, the first tab and extra tabs alike, and each terminal
-    /// whatever owns it. Sorted, so a caller announcing one fact per pty
-    /// announces them in a stable order.
-    ///
-    /// Read straight from the two maps a process lives in, so a dormant tab (a
-    /// row with no process) is never in it, and neither is a launch that has not
-    /// produced its pty yet.
+    /// Every pty in the workspace with a process behind it right now, sorted, so a
+    /// caller announcing one fact per pty does so in a stable order.
     pub(crate) fn running_pty_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .providers
@@ -1775,26 +1380,8 @@ impl Engine {
         !self.live_tab_ids(session_id).is_empty()
     }
 
-    /// Ask one agent to shut down from outside its own app, leaving it in the
-    /// list as `Detached` so it can be resumed later. The engine half of the web
-    /// row menu's "Detach agent" and the TUI palette's `detach-agent`, so both
-    /// surfaces get the same behavior and the same words.
-    ///
-    /// Deliberately the polite path rather than [`Engine::kill_tab_runtime`]'s
-    /// SIGKILL-on-drop: every live tab is `SIGTERMed` and moved into the
-    /// terminating set, and the background reaper force-kills whatever is left
-    /// once [`Engine::individual_close_grace`] has elapsed.
-    ///
-    /// The row says `Detached` immediately rather than when the child is
-    /// actually reaped: the providers are already out of the engine, so the
-    /// alternative is a row that claims to be Active with nothing behind it for
-    /// up to the whole grace period. `desired_running` is cleared for the same
-    /// reason `kill_tab_runtime` clears it, or the startup auto-reopen pass
-    /// would relaunch the agent the user just asked to stop.
-    ///
-    /// The eventual outcome rides [`ReapedTerminations::detach_finals`], keyed
-    /// to the busy this returns, so the spinner is retired by what actually
-    /// happened rather than by a timer.
+    /// Ask one agent to shut down from outside its own app, leaving it in the list
+    /// as `Detached`; every live tab is `SIGTERMed` and the reaper force-kills the rest.
     pub fn begin_detach_session(&mut self, session_id: &str) -> DetachSessionOutcome {
         let Some(label) = self
             .sessions
@@ -1804,10 +1391,8 @@ impl Engine {
         else {
             return DetachSessionOutcome::UnknownSession;
         };
-        // Tabs a working-copy recreate is restarting are dormant while their
-        // old processes shut down, so they are not live here, but stopping the
-        // agent is a stop of them too: they stay stopped, and the wait covers
-        // their old processes.
+        // Tabs a working-copy recreate is restarting are dormant while their old
+        // processes shut down, but stopping the agent stops them and waits for them.
         let restarting = self.stop_agent_restarts(
             session_id,
             crate::engine::lifecycle::RestartsStop::AgentStopped,
@@ -1827,9 +1412,7 @@ impl Engine {
             let owner = self.terminating_owner_for_tab(session_id, id.as_ref_id());
             self.begin_close_provider(id, label.clone(), Some(owner));
             // `begin_close_provider` only drops `providers`; the rest of the
-            // tab-keyed runtime (attention, progress, the in-flight launch key)
-            // goes through the shared teardown, which finds `providers` already
-            // empty and treats that as the no-op it is.
+            // tab-keyed runtime goes through the shared teardown, finding it empty.
             self.clear_tab_runtime(id.as_ref_id());
         }
         if self.mark_session_status(session_id, SessionStatus::Detached) {
@@ -1858,19 +1441,8 @@ impl Engine {
         }
     }
 
-    /// End every one of an agent's provider processes AT ONCE and leave it
-    /// Detached: the panic button's path, with no grace and nothing to wait for.
-    ///
-    /// The deliberate opposite of [`Engine::begin_detach_session`]. Somebody
-    /// reaching for "Force stop" in the Task Manager wants the machine quiet now, so a polite
-    /// wait per agent is the opposite of what they asked for. `clear_tab_runtime`
-    /// drops each provider, which SIGKILLs it.
-    ///
-    /// A polite detach already in flight for this agent is overtaken rather than
-    /// left running: its terminating PTYs are killed immediately and its pending
-    /// outcome is withdrawn, so the returned `clear_key` is the spinner the
-    /// caller must retire. Without that the panic button would leave a spinner
-    /// promising a wait that is already over.
+    /// End every one of an agent's provider processes AT ONCE and leave it Detached:
+    /// the panic button's path, with no grace; an in-flight polite detach is overtaken.
     pub(crate) fn force_detach_session(&mut self, session_id: &str) -> ForceDetachOutcome {
         let Some(label) = self
             .sessions
@@ -1900,10 +1472,8 @@ impl Engine {
             if entry.kind == PrunedPtyKind::Agent && tab_ids.contains(&entry.id) {
                 entry.client.force_terminate();
                 overtaken += 1;
-                // Left for the reaper, due now, rather than dropped here: the
-                // reaper is the one place a terminating PTY leaves, so a
-                // worktree removal waiting on this entry is still dispatched,
-                // exactly once, instead of being lost with it.
+                // Left for the reaper, due now, rather than dropped here: it is the
+                // one place a terminating PTY leaves, so a waiting removal still runs.
                 entry.deadline = now;
             }
         }
@@ -1914,9 +1484,8 @@ impl Engine {
             }
             !mine
         });
-        // A recreate restarting this agent's tabs must not start them again
-        // once they are gone: the stop is the newer request. Its spinner is
-        // still answered, by the reaper's pass over the entries killed above.
+        // A recreate restarting this agent's tabs must not start them again once
+        // they are gone: the stop is newer. Its spinner is answered by the reaper.
         self.stop_agent_restarts(
             session_id,
             crate::engine::lifecycle::RestartsStop::AgentStopped,
@@ -1938,14 +1507,8 @@ impl Engine {
         }
     }
 
-    /// SIGTERM every companion terminal belonging to a session and move them all
-    /// into the terminating set (used when the owning agent is deleted).
-    ///
-    /// A standalone terminal is deliberately not in scope, and the omission is a
-    /// decision rather than something to tidy up later: it belongs to no agent,
-    /// and nothing closes it automatically. The rule lives on
-    /// `TerminalOwner::closed_by_session_delete`, whose exhaustive match
-    /// enforces it.
+    /// SIGTERM every companion terminal belonging to a session and move them into
+    /// the terminating set, used when the owning agent is deleted; standalone is out.
     pub(crate) fn begin_close_session_terminals(&mut self, session_id: &str) {
         let ids: Vec<String> = self
             .companion_terminals
@@ -1958,14 +1521,8 @@ impl Engine {
         }
     }
 
-    /// SIGTERM every project terminal belonging to a project and move them all
-    /// into the terminating set (used when the project is removed).
-    ///
-    /// A standalone terminal is deliberately not in scope, and the omission is a
-    /// decision rather than something to tidy up later: it belongs to no
-    /// project, and nothing closes it automatically. The rule lives on
-    /// `TerminalOwner::closed_by_project_removal`, whose exhaustive match
-    /// enforces it.
+    /// SIGTERM every project terminal belonging to a project and move them into the
+    /// terminating set, used when the project is removed; standalone is out.
     pub(crate) fn begin_close_project_terminals(&mut self, project_id: &str) {
         let ids: Vec<String> = self
             .companion_terminals
@@ -1978,12 +1535,8 @@ impl Engine {
         }
     }
 
-    /// Drop every terminating PTY that has exited, and force-kill (then drop) any
-    /// whose grace deadline has passed. Called once per engine tick on both
-    /// surfaces (alongside `prune_exited_ptys`). Returns the deferred worktree
-    /// removals for any reaped agents so the caller can dispatch them, plus the
-    /// keyed finals of any detach request whose last tab has now gone; logs each
-    /// reap at debug. A no-op when nothing is terminating.
+    /// Drop every terminating PTY that has exited, force-kill and drop any past its
+    /// deadline, and return the removals to dispatch plus completed detach finals.
     pub fn reap_terminating_ptys(&mut self) -> ReapedTerminations {
         if self.terminating_ptys.is_empty() {
             return ReapedTerminations::default();
@@ -2013,9 +1566,8 @@ impl Engine {
                 remaining.push(entry);
                 continue;
             }
-            // Reaped: drop the client (its `Drop` SIGKILL is a benign no-op
-            // now, already gone), which fires the entry's gone signal. Removals
-            // are resolved below once every PTY they wait for has reaped.
+            // Reaped: drop the client, whose `Drop` SIGKILL is a benign no-op now,
+            // which fires the entry's gone signal. Removals are resolved below.
             reaped_ids.push(entry.id.clone());
             if let Some(session) = entry.client.process_session() {
                 log_session_survivors_after_close(session, &entry.label.clone());
@@ -2024,9 +1576,7 @@ impl Engine {
         self.terminating_ptys = remaining;
 
         // Group barrier: a multi-tab delete defers its worktree removal until the
-        // LAST of the session's tab PTYs has reaped. Drop reaped ids from every
-        // pending group; a group whose set is now empty dispatches its removal
-        // exactly once.
+        // LAST of the session's tab PTYs reaps; then it dispatches exactly once.
         if !self.pending_group_removals.is_empty() {
             for id in &reaped_ids {
                 for group in &mut self.pending_group_removals {
@@ -2048,9 +1598,8 @@ impl Engine {
         // the last of that agent's processes is gone.
         self.release_folder_removals(&reaped_ids);
 
-        // Restart barrier: the tabs a recreate restarts start again only once
-        // the last of their old processes is gone, which
-        // `sweep_recreate_restarts` checks right after this pass.
+        // Restart barrier: the tabs a recreate restarts start only once the last of
+        // their old processes is gone, which `sweep_recreate_restarts` checks next.
         for id in &reaped_ids {
             for restart in &mut self.pending_tab_restarts {
                 if restart.pending_ids.remove(id) && forced_ids.contains(id) {
@@ -2059,9 +1608,8 @@ impl Engine {
             }
         }
 
-        // Detach barrier: one request covers every tab the agent had, so its
-        // outcome waits for the LAST of them and a force-close anywhere in the
-        // agent makes the whole outcome forced.
+        // Detach barrier: one request covers every tab the agent had, so its outcome
+        // waits for the LAST and a force-close anywhere makes the whole one forced.
         let mut detach_finals = Vec::new();
         if !self.pending_detachments.is_empty() {
             for id in &reaped_ids {
@@ -2077,12 +1625,8 @@ impl Engine {
                     still_pending.push(detach);
                     continue;
                 }
-                // The agent may have moved on while the child was being waited
-                // out: deleted, or relaunched by somebody who did not want to
-                // wait. Saying "it is now detached" about an agent that is
-                // running again, or gone, is a lie the screen contradicts. The
-                // spinner still has to come down, so the outcome is a clear with
-                // no sentence rather than no outcome at all.
+                // The agent may have moved on while the child was waited out: deleted,
+                // or relaunched. Saying "it is now detached" would be a lie, so clear.
                 let still_detached = self
                     .sessions
                     .iter()
@@ -2114,10 +1658,8 @@ impl Engine {
         }
     }
 
-    /// Boot-time normalization of persisted session statuses: nothing is running
-    /// yet, so a session whose worktree still exists is `Detached` and one whose
-    /// worktree vanished is `Exited`, persisted through `mark_session_status`.
-    /// Auto-reopens nothing.
+    /// Boot-time normalization of persisted session statuses: a session whose worktree
+    /// exists is `Detached`, one whose worktree vanished is `Exited`; nothing reopens.
     pub fn normalize_restored_sessions(&mut self) {
         let ids: Vec<(String, bool)> = self
             .sessions
@@ -2138,12 +1680,8 @@ impl Engine {
         if moved {
             self.update_pr_sync_sessions();
         }
-        // Classify every restored agent's directory off-thread now. An unprobed
-        // folder reads as Indeterminate, which fails closed for mutations and
-        // for the upload directory's gitignore seed, so waiting for the changes
-        // panel to open would leave a file dropped before then unseeded in a
-        // folder git can see. A managed working copy that went away while dux
-        // was not running is noticed by the same sweep.
+        // Classify every restored agent's directory off-thread now, because an unprobed
+        // folder reads as Indeterminate, which fails closed for mutations and seeding.
         self.probe_agent_directories();
         // What earlier runs started and may still be running, kept across a
         // restart so a removal can still end it (or keep a folder for it).
@@ -2168,13 +1706,8 @@ impl Engine {
         self.reconcile_missing_providers();
     }
 
-    /// Classify the directory every agent lives in, one off-thread probe each.
-    ///
-    /// Cheap for a managed working copy (one stat, because dux created it and
-    /// it is a repository by construction) and a few git subprocesses for a
-    /// standalone folder, which is why this runs for the whole workspace rather
-    /// than waiting for a panel to open on one agent. Each managed agent's
-    /// repository is read from its checkout's `origin` at the same time.
+    /// Classify the directory every agent lives in, one off-thread probe each, and read
+    /// each managed checkout's `origin`; a working copy is cheap, a folder a few git calls.
     pub(crate) fn probe_agent_directories(&mut self) {
         let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
         for id in ids {
@@ -2183,27 +1716,8 @@ impl Engine {
         }
     }
 
-    /// The sessions eligible for a startup auto-reopen relaunch, the core-owned
-    /// eligibility rule every surface applies. A session qualifies only when
-    /// every condition holds:
-    ///
-    /// - the global `ui.auto_reopen_agents` switch is on,
-    /// - the session recorded reopen intent (`desired_running`: it was still
-    ///   running when dux last exited),
-    /// - the per-agent `auto_reopen_enabled` opt-in is on,
-    /// - the directory it runs in still exists on disk,
-    /// - for a managed agent, its project has not opted out
-    ///   (`project_allows_auto_reopen`), and
-    /// - its provider can resume a conversation (`supports_session_resume`;
-    ///   reopening one that starts from scratch would silently discard the
-    ///   conversation the intent was about).
-    ///
-    /// The project consult is a structural switch on the workspace, not a lookup
-    /// that happens to miss. `project_allows_auto_reopen` fails open on an
-    /// unknown project, so a standalone agent passed through it would sail past
-    /// a question nobody answered for it; here the question is not asked at all.
-    ///
-    /// Only the decision lives here; each surface keeps its own launch dispatch.
+    /// The sessions eligible for a startup auto-reopen relaunch, the core-owned rule
+    /// every surface applies; only the decision lives here, each surface dispatches.
     pub fn auto_reopen_candidates(&self) -> Vec<AgentSession> {
         if !self.config.ui.auto_reopen_agents {
             return Vec::new();
@@ -2229,14 +1743,8 @@ impl Engine {
             .collect()
     }
 
-    /// Gracefully wind down every running PTY for server shutdown: SIGTERM each
-    /// child so agents save state for a later resume, wait up to `grace`, and
-    /// mark agent sessions Detached. `desired_running` is left untouched,
-    /// because a server shutdown is not the user stopping the agent. Any child
-    /// still alive when `grace` elapses is `SIGKILLed` on the spot so the logged
-    /// result is truthful. Returns a [`ShutdownReport`] so callers can echo the
-    /// logged lines onto their own surface. A grace of `0` force-kills
-    /// immediately, and with nothing running this is a silent no-op.
+    /// Gracefully wind down every running PTY for server shutdown, leaving
+    /// `desired_running` untouched; a [`ShutdownReport`] lets callers echo the lines.
     pub fn shutdown_ptys(&mut self, grace: std::time::Duration) -> ShutdownReport {
         self.shutdown_ptys_interruptible(grace, None)
     }
@@ -2251,10 +1759,8 @@ impl Engine {
         self.shutdown_ptys_waiting(grace, abort, || {})
     }
 
-    /// [`Self::shutdown_ptys_interruptible`], handing `on_wait` a turn on every
-    /// pass of the grace wait, on the waiting thread. The flip's status screen
-    /// lives on that thread, so this is where it reads keys (a second Ctrl-c
-    /// sets `abort`) and redraws after a resize while the children stop.
+    /// [`Self::shutdown_ptys_interruptible`], handing `on_wait` a turn on every pass
+    /// of the grace wait, on the waiting thread where the status screen lives.
     pub fn shutdown_ptys_waiting(
         &mut self,
         grace: std::time::Duration,
@@ -2287,9 +1793,8 @@ impl Engine {
         self.record_shutdown_survivors();
         crate::logger::info(&format_shutdown_result(&report));
         self.detach_shutdown_sessions();
-        // A deleted agent's worktree removal waits for the agent's processes,
-        // which can still be in their grace when the quit comes in. Finished
-        // here so a clean quit leaves nothing half done.
+        // A deleted agent's worktree removal waits for its processes, which can still
+        // be in their grace when the quit comes in; finished here for a clean quit.
         self.finish_pending_worktree_removals(abort);
 
         report
@@ -2353,11 +1858,8 @@ impl Engine {
         }
     }
 
-    /// Record, before the quit finishes, what every stopped child left running
-    /// in its session (a job-controlled server, say). The record is what the
-    /// next start reads to know those processes are dux's; left to the
-    /// clients' drop it could be lost, since a quitting process need not drop
-    /// them. Bounded, so a wedged process table cannot hold the quit.
+    /// Record, before the quit finishes, what every stopped child left running in its
+    /// session; bounded, so a wedged process table cannot hold the quit.
     fn record_shutdown_survivors(&mut self) {
         let clients = self.providers.values_mut().chain(
             self.companion_terminals
@@ -2402,11 +1904,8 @@ impl Engine {
     }
 }
 
-/// What the recreate action needs, resolved once so the confirmation, the
-/// palette gate, the row menu and the dispatch all read the same facts.
-///
-/// Its existence IS the gate: `None` means the action does not exist for this
-/// agent, and both surfaces leave it out rather than offering a disabled one.
+/// What the recreate action needs, resolved once so the confirmation, the palette
+/// gate, the row menu and the dispatch all read the same facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecreateWorkingCopyInputs {
     pub session_id: String,
@@ -2417,32 +1916,19 @@ pub struct RecreateWorkingCopyInputs {
     /// that is gone too.
     pub source_branch: String,
     /// Whether this agent's provider resumes its prior conversation in the same
-    /// directory. The confirmation promises exactly that, so it has to be asked
-    /// rather than assumed.
+    /// directory; the confirmation promises exactly that, so it is asked, not assumed.
     pub conversation_resumes: bool,
-    /// The tabs the confirmation's running-tab paragraph is written from: the
-    /// tabs that are live, or the slot tab alone when none is. The CLIs answer
-    /// a folder going differently, and the one that answers is the one that is
-    /// running.
+    /// The tabs the confirmation's running-tab paragraph is written from: the live
+    /// tabs, or the slot tab alone when none is, the one that answers for the folder.
     pub running_tabs: crate::working_copy::RunningTabs,
-    /// The providers of the tabs the confirmation offers to restart, one per
-    /// tab in strip order: the running ones that cannot follow the folder and
-    /// can pick their conversation back up. Empty means no checkbox.
+    /// The providers of the tabs the confirmation offers to restart, one per tab in
+    /// strip order; empty means no checkbox.
     pub restart_offer: Vec<String>,
 }
 
 impl Engine {
-    /// What recreating this agent's working copy would involve, or `None` when
-    /// there is nothing to recreate.
-    ///
-    /// Offered only for a MANAGED agent whose directory is gone: a standalone
-    /// agent's folder is the user's and dux never creates one, and an agent
-    /// whose working copy is there has nothing to put back.
-    ///
-    /// A live tab is deliberately no bar. The checkout puts a directory back at
-    /// the path the process is already in, and what the process makes of that is
-    /// its own answer, which the confirmation and the final both say per
-    /// provider.
+    /// What recreating this agent's working copy would involve, or `None` when there
+    /// is nothing to recreate: a MANAGED agent whose directory is gone.
     pub fn recreate_working_copy_inputs(
         &self,
         session_id: &str,
@@ -2523,8 +2009,7 @@ impl Engine {
     }
 
     /// The tabs a recreate restarts when asked to, in strip order: those with a
-    /// process running whose CLI cannot follow the folder and can pick its
-    /// conversation back up. A launch still on its way has no process to stop.
+    /// process whose CLI cannot follow the folder and can pick its conversation back up.
     pub(crate) fn recreate_restart_targets(
         &self,
         session_id: &str,
@@ -2556,18 +2041,8 @@ impl Engine {
             .collect()
     }
 
-    /// Put the agent's working copy back where it was, off the engine thread.
-    ///
-    /// Answers with the keyed busy to show, or a refusal sentence. A dormant tab
-    /// stays dormant. A running tab is left running, which the final says out
-    /// loud, unless `restart_tabs` is set: then, once the checkout has landed and
-    /// only if it succeeded, the running tabs whose CLI cannot follow the folder
-    /// and can pick its conversation back up are stopped politely and started
-    /// again (see [`Engine::sweep_recreate_restarts`]).
-    ///
-    /// A second press while the first is still working is refused here rather
-    /// than left to git: the verdict that gates the action only refreshes when
-    /// the recreate finishes, so the row stays on screen for the whole of it.
+    /// Put the agent's working copy back where it was, off the engine thread, and
+    /// answer with the keyed busy; `tabs` decides whether running tabs are restarted.
     ///
     /// # Errors
     ///
@@ -2589,9 +2064,8 @@ impl Engine {
             source_branch,
             ..
         } = inputs;
-        // The recreate holds the path until its completion lands, so a delete
-        // that begins meanwhile waits for it and then removes the recreated
-        // copy; a path already being removed is not checked out again.
+        // The recreate holds the path until its completion lands, so a delete that
+        // begins meanwhile waits for it; a path already being removed is not checked out.
         if let Err(refused) = self.hold_path_for_in_flight(
             &in_flight,
             &worktree_path,
@@ -2603,10 +2077,8 @@ impl Engine {
         }
         let checkout_path = worktree_path.clone();
         let checkout_branch = branch_name.clone();
-        // Every sentence the final promises is decided where the outcome lands,
-        // not here: what a tab does with the recreated folder is a fact about
-        // the processes running when the checkout finished, and the one the user
-        // was warned about may have been stopped meanwhile.
+        // Every sentence the final promises is decided where the outcome lands: what
+        // a tab does with the recreated folder is a fact about the processes then.
         let op = crate::engine::status_op(crate::working_copy::recreate_busy_message(&agent_label))
             .resolve_in_handler(move |outcome: &crate::engine::RecreateOutcome| {
                 recreate_final(outcome, &agent_label, &worktree_path, &branch_name)
@@ -2668,9 +2140,8 @@ impl Engine {
         Ok(crate::engine::EventReaction::Status(pending))
     }
 
-    /// What a recreate checks the branch out from, or the refusal: a recreate
-    /// is already running, the agent has no managed working copy that is gone,
-    /// or its project is no longer in dux.
+    /// What a recreate checks the branch out from, or the refusal: already running, no
+    /// managed working copy that is gone, or a project no longer in dux.
     fn recreate_sources(
         &self,
         session_id: &str,
@@ -2713,15 +2184,8 @@ impl Engine {
         Ok((inputs, repo_path))
     }
 
-    /// Answer a recreate whose checkout has landed: resolve its op, or, when
-    /// the checkout succeeded and the confirmation asked for it, stop the tabs
-    /// that cannot follow the folder and keep the op open until they start
-    /// again.
-    ///
-    /// The stop is the polite one every detach uses (SIGTERM, the configured
-    /// grace, then the reaper's force), and EVERY tab is stopped before any
-    /// starts: a same-CLI sibling still running would make the first restart
-    /// fresh rather than give it the conversation back.
+    /// Answer a recreate whose checkout has landed: resolve its op, or stop the tabs
+    /// that cannot follow the folder and keep the op open until they all start again.
     pub(crate) fn settle_recreate(
         &mut self,
         session_id: &str,
@@ -2733,9 +2197,8 @@ impl Engine {
             op,
             restart_targets,
         } = pending;
-        // Only the tabs reserved with the request are stopped. One that came up
-        // since is running outside the reservation, where somebody may have
-        // attached to it, so it is left alone and the final says so.
+        // Only the tabs reserved with the request are stopped. One that came up since
+        // is outside the reservation and may have somebody attached, so it is left alone.
         let (Ok(branch), Some(reserved)) = (&result, restart_targets) else {
             return op
                 .resolve(&crate::engine::RecreateOutcome {
@@ -2809,18 +2272,8 @@ impl Engine {
         crate::engine::EventReaction::Status(busy)
     }
 
-    /// Start again every tab a recreate stopped whose last old process has
-    /// reaped, and resolve a recreate's op once every launch it started has
-    /// come up or failed, and every resumed one is known to have continued its
-    /// conversation or fallen back to a fresh one, with what happened to each.
-    /// Called by both surfaces right after [`Engine::reap_terminating_ptys`],
-    /// with the size their launches use.
-    ///
-    /// Each tab goes through the same resume decision every launch makes, in
-    /// strip order: the first of a CLI gets its conversation back, and a second
-    /// tab of the same CLI starts fresh, because the first is already launching
-    /// by then. A tab closed, stopped, started by somebody else or refused
-    /// meanwhile is not started, and the final says so.
+    /// Start again every tab a recreate stopped whose last old process has reaped, and
+    /// resolve its op once every launch it started has answered, with what happened.
     pub fn sweep_recreate_restarts(&mut self, pty_size: (u16, u16)) -> RecreateRestartSweep {
         let mut sweep = RecreateRestartSweep::default();
         let to_dispatch = |r: &PendingTabRestart| !r.dispatched && r.pending_ids.is_empty();
@@ -2860,8 +2313,7 @@ impl Engine {
     }
 
     /// Launch each of a restart's tabs again with the provider it was running,
-    /// recording the launches now on their way and the tabs that could not be
-    /// started at all.
+    /// recording the launches on their way and the tabs that could not be started.
     fn dispatch_tab_restarts(
         &mut self,
         restart: &mut PendingTabRestart,
@@ -2888,9 +2340,8 @@ impl Engine {
             // What actually starts: a provider no longer configured resolves
             // to the fallback.
             let name = request.provider.as_str().to_string();
-            // The conversation belongs to the provider the tab was running,
-            // which a provider change waiting for the next launch does not
-            // move. Pinned before the next sibling's resume decision reads it.
+            // The conversation belongs to the provider the tab was running, which a
+            // provider change waiting for the next launch does not move. Pinned first.
             self.pin_running_provider(&restart.session_id, id, &request.provider);
             let reaction = match self.apply(crate::engine::Command::DispatchAgentLaunch {
                 request: Box::new(request),
@@ -2921,12 +2372,8 @@ impl Engine {
         }
     }
 
-    /// Settle each of a restart's resumed tabs whose resume the fallback can no
-    /// longer undo. A resume that exits saying nothing, or hangs with no
-    /// output, is relaunched fresh by [`Engine::sweep_resume_fallbacks`], which
-    /// tells the restart through [`Engine::note_restart_resume_fell_back`]; one
-    /// that has put readable text on screen never is, so that text is what says
-    /// the conversation continued.
+    /// Settle each of a restart's resumed tabs whose resume the fallback can no longer
+    /// undo; readable text on screen is what says the conversation continued.
     fn settle_resumed_restarts(&mut self, restart: &mut PendingTabRestart) {
         let resuming: Vec<TabId> = restart.resuming.keys().cloned().collect();
         for id in resuming {
@@ -2991,9 +2438,8 @@ impl Engine {
         }
     }
 
-    /// Pin `provider` as what `tab_id` runs when it differs from what the tab
-    /// is set to launch next, the way a provider change made while the tab
-    /// runs pins it.
+    /// Pin `provider` as what `tab_id` runs when it differs from what the tab is
+    /// set to launch next, the way a provider change made while the tab runs pins it.
     fn pin_running_provider(
         &mut self,
         session_id: &str,
@@ -3017,10 +2463,8 @@ impl Engine {
         }
     }
 
-    /// Record the answer of a launch a recreate restart dispatched: up, or
-    /// failed with `error`. Any other launch is none of its business. A launch
-    /// that came up resuming is not settled yet: it waits in `resuming` until
-    /// the resume fallback has had its say.
+    /// Record the answer of a launch a recreate restart dispatched: up, or failed with
+    /// `error`; a launch that came up resuming waits until the resume fallback speaks.
     pub(crate) fn note_restart_launch_answer(&mut self, tab_id: &TabIdRef, error: Option<&str>) {
         let resuming = self.resume_fallback_candidates.contains_key(tab_id);
         let Some(restart) = self
@@ -3054,9 +2498,8 @@ impl Engine {
         }
     }
 
-    /// The restart waiting to start `tab_id` again once its old process has
-    /// gone, when there is one: such a tab is the restart's to start, and no
-    /// other launch may start it meanwhile.
+    /// The restart waiting to start `tab_id` again once its old process has gone, when
+    /// there is one: such a tab is the restart's to start, and no other launch may.
     fn restart_awaiting(&self, tab_id: &TabIdRef) -> Option<&PendingTabRestart> {
         self.pending_tab_restarts.iter().find(|restart| {
             !restart.dispatched
@@ -3066,10 +2509,8 @@ impl Engine {
         })
     }
 
-    /// Why a launch of `tab_id` is refused right now, when a working-copy
-    /// recreate is about to start it again: whatever asked, the tab's old
-    /// process is still shutting down and the restart starts it the moment it
-    /// has gone.
+    /// Why a launch of `tab_id` is refused right now, when a working-copy recreate is
+    /// about to start it again: its old process is shutting down and the restart waits.
     pub fn restart_launch_refusal(
         &self,
         tab_id: &TabIdRef,
@@ -3086,10 +2527,8 @@ impl Engine {
         ))
     }
 
-    /// Whether a working-copy recreate is about to start another of
-    /// `session_id`'s tabs again with `provider`, other than `tab_id`: that tab
-    /// is the one getting the conversation back, so a launch beside it starts
-    /// fresh, the same as beside a running one.
+    /// Whether a working-copy recreate is about to start another of `session_id`'s tabs
+    /// again with `provider`, other than `tab_id`: that tab gets the conversation back.
     pub(crate) fn restart_will_resume(
         &self,
         session_id: &str,
@@ -3109,9 +2548,8 @@ impl Engine {
         })
     }
 
-    /// A deliberate stop of `tab_id` (stopped or closed) while a working-copy
-    /// recreate waits to start it again: it stays stopped. Answers whether the
-    /// tab was waiting.
+    /// A deliberate stop of `tab_id` while a working-copy recreate waits to start it
+    /// again: it stays stopped. Answers whether the tab was waiting.
     pub(crate) fn stop_tab_restart(&mut self, tab_id: &TabIdRef) -> bool {
         let Some(restart) = self.pending_tab_restarts.iter_mut().find(|restart| {
             !restart.dispatched
@@ -3125,10 +2563,8 @@ impl Engine {
         true
     }
 
-    /// A deliberate stop or deletion of the whole agent while a working-copy
-    /// recreate waits to start its tabs again: none of them starts. Answers the
-    /// ids of the old processes still shutting down, so a stop can wait for
-    /// them too.
+    /// A deliberate stop or deletion of the whole agent while a recreate waits to start
+    /// its tabs again: none starts; answers the ids of the old processes still shutting down.
     pub(crate) fn stop_agent_restarts(
         &mut self,
         session_id: &str,
@@ -3150,11 +2586,8 @@ impl Engine {
         waiting
     }
 
-    /// The launch that starts one of an agent's tabs again with `provider`,
-    /// with whether it resumes: the agent's own launch for its slot tab, the
-    /// dormant-tab launch for an extra one, so the resume decision and the
-    /// completion words are the ones a manual start gets. `None` when the tab
-    /// or its agent is gone.
+    /// The launch that starts one of an agent's tabs again with `provider`, with whether
+    /// it resumes; `None` when the tab or its agent is gone.
     fn restart_tab_launch_request(
         &self,
         tab_id: &TabIdRef,
@@ -9212,8 +8645,6 @@ mod tests {
         );
     }
 
-    // ── Detaching an agent from outside its own app ──────────────────
-
     /// Poll the reaper until a detach outcome lands, or fail loudly.
     ///
     /// A wall-clock wait rather than a fixed sleep, because the grace is a real
@@ -9500,7 +8931,7 @@ mod tests {
         ));
 
         // Somebody did not want to wait and started the agent again on the very
-        // same tab, which is the reviewer's probe.
+        // same tab.
         engine
             .providers
             .insert(TabId::new("s1-slot"), spawn_cat(worktree.path()));

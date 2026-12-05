@@ -1,7 +1,6 @@
-// The fabricated workspace the homepage figure renders. Everything here is
-// invented and names no real company, product or person; what is real is the
-// SHAPES, which are the exact `Spine` / `Bootstrap` / `ChangedFileView` types the
-// server sends, so a changed contract stops this file type-checking.
+// The fabricated workspace the homepage figure renders. Everything is invented; what is
+// real is the SHAPES, the exact `Spine` / `Bootstrap` / `ChangedFileView` types the server
+// sends, so a changed contract stops this file type-checking.
 
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { Spine } from "@/lib/workspaceApi"
@@ -13,9 +12,8 @@ import type {
   TerminalView,
 } from "@/lib/types"
 
-// Fixed timestamps: a build-time render must be byte-identical from one build to
-// the next, so nothing here may read the clock. These are only ever shown as
-// relative ages by the components that use them.
+// Fixed timestamps: a build-time render must be byte-identical from one build to the
+// next, so nothing here may read the clock; the components only show them as relative ages.
 const CREATED = "2025-03-11T09:12:00Z"
 const UPDATED = "2025-03-11T14:41:00Z"
 
@@ -222,9 +220,8 @@ const sessions: SessionView[] = [
   }),
 ]
 
-// Terminals travel as ONE flat list, each carrying its owner, which is what the
-// browser reads: a project's or a standalone terminal is a row of the agents
-// list, and an agent's own terminal sits in that agent's dock.
+// Terminals travel as one flat list, each carrying its owner: a project or standalone
+// terminal is a row of the agents list, and an agent's own terminal sits in that agent's dock.
 const terminals: TerminalView[] = [
   { ...devServer, owner: { kind: "project", project_id: STOREFRONT } },
   {

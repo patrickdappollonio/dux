@@ -206,12 +206,8 @@ fn source_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Whether `source` reaches crossterm's event reader, as far as its text shows:
-/// a qualified `crossterm::event::poll` or `read` (through ratatui's re-export
-/// too), `read` or `poll` named in a `use crossterm::event::{…}` list, an
-/// `EventStream`, `event::poll(` or `event::read(` in a file that imports
-/// crossterm's `event` module, or one of crossterm's functions that read the
-/// terminal for an answer to a question they write.
+/// Whether `source` reaches crossterm's event reader, judged by a text match on
+/// its imports and calls.
 fn reaches_crossterm_s_reader(source: &str) -> bool {
     let imports_module = source.contains("use crossterm::event;")
         || source.contains("use crossterm::event::{self")

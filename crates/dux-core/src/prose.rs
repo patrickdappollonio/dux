@@ -1,30 +1,20 @@
-//! A sentence that names things, kept as structure rather than as a finished
-//! string.
+//! Sentences that mix constant words with names (a branch, a path, an agent or
+//! project), kept as segments so each surface draws every name as a chip.
 //!
-//! A dialog sentence mixes constant words with variables: a branch, a path, an
-//! agent or project name, a provider. Both surfaces draw every such variable as
-//! a chip (the terminal UI's themed name span, the web's inline code), so the
-//! sentence is built once as segments and each surface decides how a name
-//! looks. Nothing ever finds a name by parsing a rendered sentence.
+//! [`Prose::plain`] is the plain-text spelling for logs and tests, with quoted
+//! names in straight double quotes.
 //!
-//! [`Prose::plain`] is the plain-text spelling, for logs and tests. A name
-//! built with [`Prose::quoted`] is wrapped in straight double quotes there,
-//! because that is how the sentence read before names were chips; the chip
-//! replaces the quotes on both surfaces, and a padded terminal chip is exactly
-//! as wide as the quoted text was.
-//!
-//! The browser's twin is `crates/dux-web/web/src/lib/prose.tsx`. Sentences both
-//! surfaces print are pinned segment for segment by
-//! `tests/fixtures/prose_cross_language.json`, which each side reads.
+//! The browser's twin is `crates/dux-web/web/src/lib/prose.tsx`; both surfaces'
+//! sentences are pinned segment for segment by
+//! `tests/fixtures/prose_cross_language.json`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One piece of a sentence: constant words, or a name.
 ///
-/// Serialized untagged, which IS the browser's `Prose` shape: a JSON string for
-/// words, `{ "name", "quoted" }` for a name. The wire (a status's parts) and the
-/// cross-language fixture both go through this one derive.
+/// Untagged JSON: a string for words, `{ "name", "quoted" }` for a name, the
+/// same shape the browser's `Prose` has.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ProseSegment {
@@ -39,9 +29,8 @@ pub enum ProseSegment {
     },
 }
 
-/// A sentence as segments. Adjacent text is merged as it is pushed, so two
-/// builders that say the same words produce equal values however they split
-/// the constant parts.
+/// A sentence as segments; adjacent text merges as it is pushed, so equal words
+/// are equal values however a builder splits them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prose {
     segments: Vec<ProseSegment>,
@@ -99,11 +88,8 @@ impl Prose {
         }
     }
 
-    /// A name is where text dux did not write (a branch, a pull request's head,
-    /// a folder) enters a sentence, so this is where its bidi controls go: a
-    /// chip is drawn as one unit inside dux's own words, and an override inside
-    /// it would reorder them. Every name reaches a status through here too, so
-    /// the plain message and the parts agree.
+    /// Strips bidi controls from the name: a chip is drawn as one unit inside
+    /// dux's own words, and an override inside it would reorder them.
     pub fn push_name(&mut self, name: impl Into<String>) {
         self.segments.push(ProseSegment::Name {
             name: crate::bidi::strip_bidi_controls(&name.into()),
@@ -168,9 +154,8 @@ impl Prose {
         out
     }
 
-    /// The shape the cross-language fixture records: a string for constant
-    /// words, `{ "name", "quoted" }` for a name, the same shape the browser's
-    /// `Prose` type has.
+    /// The shape the cross-language fixture records: a string for words,
+    /// `{ "name", "quoted" }` for a name, matching the browser's `Prose`.
     ///
     /// # Panics
     ///
@@ -285,7 +270,6 @@ mod tests {
         );
     }
 
-    /// A fixture argument that is a list of strings; absent is empty.
     /// The left-over folder dialog's sentences, for [`build`].
     fn build_leftover(sentence: &str, args: &Value) -> Prose {
         let s = |key: &str| args[key].as_str().expect(key).to_string();
@@ -368,7 +352,6 @@ mod tests {
         Value::Array(out)
     }
 
-    /// The `rename_branch_note` case, whose pushed flag names its own state.
     fn rename_branch_note(args: &Value) -> Prose {
         let pushed = if args["pushed"].as_bool().expect("pushed") {
             crate::engine::BranchPushed::Pushed

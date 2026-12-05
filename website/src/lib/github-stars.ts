@@ -1,6 +1,5 @@
-// Build-time GitHub star lookup, baked into the HTML so there are no client-side
-// API calls. Degrades to `null` on any failure, because a third party's rate
-// limiter must not break a contributor's build; `fetchJson` announces the skip.
+// Build-time GitHub star lookup, so there are no client-side API calls; it degrades to
+// `null` on any failure, because a third party's rate limiter must not break a build.
 import { fetchJson, githubHeaders } from "./remote-json";
 // @ts-expect-error - plain .mjs helper, shared with the plain-Node build scripts
 import { unexpectedShapeWarning } from "./remote-failure.mjs";
