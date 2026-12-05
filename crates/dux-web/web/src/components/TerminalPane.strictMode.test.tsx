@@ -120,9 +120,7 @@ class FakePtySocket {
   url: string
   // The first connect opens and answers with a handshake naming nobody as the
   // driver, in the real socket's order, so a foregrounded pane drives as soon as
-  // it mounts. A pane drives only once the server has answered, and most tests
-  // here are about a pane that drives; one about the time before the handshake
-  // turns this off.
+  // it mounts.
   static autoHandshake = true
   private handshook = false
   connect = vi.fn(() => {

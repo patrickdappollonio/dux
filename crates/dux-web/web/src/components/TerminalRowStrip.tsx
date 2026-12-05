@@ -30,8 +30,7 @@ import type { TerminalOwnerRef } from "@/lib/terminalOwner"
 import { terminalTitle } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
 
-// A terminal row's strip, drawn with the pills of an agent's terminal dock. While
-// this device does not drive the row, everything but picking a tab is off.
+// Tab strip for a terminal row; while this device does not drive it, only picking a tab stays enabled.
 export function TerminalRowStrip({
   rowId,
   owner,
