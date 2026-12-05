@@ -6,7 +6,7 @@ module.exports = async ({ createAgent, palette, sleep, waitFor }) => {
   await palette("new-terminal-for-agent")
   await waitFor("agent | split | term", 15000)
   await palette("new-terminal-for-agent")
-  await waitFor("│ 2 │", 15000)
+  await waitFor("terminal 2", 15000)
   await sleep(1500)
 }
 

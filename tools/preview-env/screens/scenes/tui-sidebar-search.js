@@ -4,16 +4,26 @@
 // The workspace is built inline rather than shared with
 // tui-agent-list-two-line.js: the capture container mounts one journey file and
 // nothing beside it, so a scene cannot require a helper.
-module.exports = async ({
-  addTab,
-  createAgent,
-  focusSidebar,
-  sendKeys,
-  sendText,
-  setFixture,
-  sleep,
-  waitFor,
-}) => {
+// Add one provider tab and wait until the strip shows it. The driver's own addTab
+// waits for the old boxed pills, so this waits for the folder-tab label.
+async function addProviderTab(n, { palette, waitFor, sendKeys, sleep, focusSidebar, captureText }) {
+  await palette("new-agent-tab")
+  await waitFor("New Tab Provider", 15000)
+  sendKeys("Enter")
+  const label = new RegExp("(^| |│)" + n + "(?: \\S)? +[a-z]")
+  const end = Date.now() + 30000
+  for (;;) {
+    const row = captureText().split("\n").find((l) => l.includes("Agents & Terminals")) || ""
+    if (label.test(row.slice(row.indexOf("╮") + 1))) break
+    if (Date.now() > end) throw new Error("tab " + n + " never showed in the strip\n\n" + captureText())
+    await sleep(100)
+  }
+  await focusSidebar()
+}
+
+module.exports = async (env) => {
+  const { createAgent, focusSidebar, sendKeys, sendText, setFixture, sleep, waitFor } = env
+  const addTab = (n) => addProviderTab(n, env)
   // Born on the fixture that exits at once, so these two land in the Inactive
   // tail and the filter has something to hide as well as something to keep.
   await setFixture("failure")
