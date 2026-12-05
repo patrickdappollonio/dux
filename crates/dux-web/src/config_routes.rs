@@ -364,15 +364,17 @@ struct SaveProvidersReply {
     segments: Option<Vec<dux_core::prose::ProseSegment>>,
 }
 
-/// `PUT /api/v1/providers`: replace the whole provider set in one validated save.
+/// `PUT /api/v1/providers`: replace the whole provider set in one validated save. A save
+/// the engine never answered, or never received, states so in the reply's headers.
 async fn save_providers(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<SaveProvidersBody>,
 ) -> Response {
+    use crate::engine_actor::{WireError, WireFailure};
     match state
         .engine
-        .apply_wire_scoped_err(
+        .apply_wire_reported(
             WireCommand::SaveProviders {
                 providers: body.providers,
                 default_provider: body.default_provider,
@@ -395,8 +397,22 @@ async fn save_providers(
             })
             .into_response()
         }
-        Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
-        Err(e) => config_refusal(e.message),
+        Err(WireFailure::Refused(e)) if e.internal => {
+            (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response()
+        }
+        Err(WireFailure::Refused(e)) => config_refusal(e.message),
+        Err(failure) => {
+            let stated = dux_core::client::stated::Stated {
+                failure: failure.failure(),
+                field: None,
+                done: Vec::new(),
+                not_tried: Vec::new(),
+            };
+            crate::rest_common::with_stated(
+                config_refusal(WireError::from(failure).message),
+                &stated,
+            )
+        }
     }
 }
 

@@ -4231,16 +4231,87 @@ mod tests {
         );
     }
 
+    /// A provider save the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn provider_save_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::SaveProviders { .. }, ..) => {
+                Pass::Drop
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = send_as_a_program(
+            router(handle),
+            "PUT",
+            "/api/v1/providers",
+            r#"{"providers":[]}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// A provider save that never reached the engine keeps the browser's 400
+    /// and sentence, and a program reads that nothing was changed.
+    #[tokio::test]
+    async fn provider_save_never_handed_to_the_engine_is_not_sent() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        // The provider list read first is the last request the engine takes.
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::Providers(_) => Pass::ForwardThenClose,
+            _ => Pass::Forward,
+        });
+        let app = router(handle);
+        let read = send_as_a_program(app.clone(), "GET", "/api/v1/providers", "").await;
+        assert_eq!(read.status, 200);
+
+        let reply = send_as_a_program(
+            app,
+            "PUT",
+            "/api/v1/providers",
+            r#"{"providers":[]}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
     /// PATCH `uri` with `body` and read the reply the way the command line does.
     async fn patch_as_a_program(
         app: Router,
         uri: &str,
         body: &'static str,
     ) -> dux_core::client::transport::Response {
+        send_as_a_program(app, "PATCH", uri, body).await
+    }
+
+    /// Send `body` to `uri` with `method` and read the reply the way the
+    /// command line does.
+    async fn send_as_a_program(
+        app: Router,
+        method: &str,
+        uri: &str,
+        body: &'static str,
+    ) -> dux_core::client::transport::Response {
         let response = app
             .oneshot(
                 axum::http::Request::builder()
-                    .method("PATCH")
+                    .method(method)
                     .uri(uri)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(body))
