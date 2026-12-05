@@ -244,12 +244,11 @@ type TriggerVariant = "labeled" | "pill"
 // Shared by live and disabled triggers so toggling disabled does not shift layout.
 function TriggerButton({
   shape,
-  className,
   children,
   ...props
 }: { shape: TriggerVariant } & Omit<
   React.ComponentProps<typeof Button>,
-  "variant" | "size" | "toggle"
+  "variant" | "size" | "toggle" | "className"
 >) {
   if (shape === "pill") {
     return (
@@ -258,7 +257,7 @@ function TriggerButton({
         size="icon"
         aria-label="Run a macro"
         {...props}
-        className={cn("size-10 shrink-0 rounded-full", className)}
+        className="size-10 shrink-0 rounded-full"
       >
         {children}
       </Button>

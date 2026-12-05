@@ -57,7 +57,7 @@ interface FileTreeProps {
   onRename?: (path: string, isDir: boolean) => void
   onMove?: (path: string, isDir: boolean) => void
   onDelete?: (path: string, isDir: boolean) => void
-  onInfo?: (path: string, isDir: boolean) => void
+  onInfo?: (path: string) => void
   // Force-refetches and expands `dirs` when `nonce` changes (after tree mutations).
   revalidate?: { dirs: string[]; nonce: number } | null
   // Unlike `revalidate`, refetches `dirs` in place when `nonce` changes: no spinner,
@@ -570,7 +570,7 @@ export function FileTree({
                     onRename={() => onRename(row.path, true)}
                     onMove={() => onMove(row.path, true)}
                     onDelete={() => onDelete(row.path, true)}
-                    onInfo={() => onInfo(row.path, true)}
+                    onInfo={() => onInfo(row.path)}
                     writeBlocked={writeBlocked}
                   />
                 </ContextMenu>
@@ -659,7 +659,7 @@ export function FileTree({
                     onRename={() => onRename(row.path, false)}
                     onMove={() => onMove(row.path, false)}
                     onDelete={() => onDelete(row.path, false)}
-                    onInfo={() => onInfo(row.path, false)}
+                    onInfo={() => onInfo(row.path)}
                     writeBlocked={writeBlocked}
                   />
                 </ContextMenu>
