@@ -15,30 +15,12 @@ pub fn open_url(url: &str) -> Result<()> {
     spawn_detached(default_browser_launcher(), url)
 }
 
-/// How long to watch the launcher before deciding it succeeded.
-///
-/// A launcher that is going to fail (no handler configured, a broken desktop
-/// file) fails in milliseconds; one that is still running after this has
-/// already handed the address to a browser, and some `xdg-open` paths then stay
-/// alive for the browser's whole lifetime. Waiting on those would hold the
-/// status spinner open for hours, so the grace window is short and a launcher
-/// still running at the end of it counts as a success.
+// Grace window to catch immediate launcher failures; some `xdg-open` paths stay
+// alive as long as the browser, so still-running children count as success.
 const LAUNCHER_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// How often to look in on the launcher during the grace window.
 const LAUNCHER_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// Hand one address to the platform's URL launcher, watch it briefly, and never
-/// leave it behind as a zombie.
-///
-/// All three standard streams are `/dev/null`, never inherited: the terminal UI
-/// owns the terminal, and a launcher that printed a warning or read from stdin
-/// would paint over the running interface or block behind an invisible prompt.
-///
-/// The child is reaped either way. Within the grace window a non-zero exit is
-/// reported as the failure it is; a launcher still running when the window closes
-/// is handed to a small thread whose only job is to wait for it, so clicking
-/// twenty links never accumulates twenty zombies.
 fn spawn_detached(launcher: &str, url: &str) -> Result<()> {
     let mut child = spawn_launcher(launcher, url)?;
 
@@ -51,8 +33,7 @@ fn spawn_detached(launcher: &str, url: &str) -> Result<()> {
             }
             Ok(None) => {}
             Err(err) => {
-                // The child is unreachable, which is not a reason to claim the
-                // address never opened; it is a reason to stop watching.
+                // A failed status check does not mean the browser failed to open; stop watching.
                 crate::logger::warn(&format!("could not check on {launcher}: {err}"));
                 return Ok(());
             }
@@ -63,21 +44,12 @@ fn spawn_detached(launcher: &str, url: &str) -> Result<()> {
         std::thread::sleep(LAUNCHER_POLL);
     }
 
-    // Still running: it did its job. Reap it off to the side.
     reap_off_to_the_side(child, launcher);
     Ok(())
 }
 
-/// Start `command` detached from dux's terminal and reap it whenever it exits.
-///
-/// All three standard streams are `/dev/null`, for the reason [`spawn_detached`]
-/// gives, and the child is handed straight to a thread that waits for it, so a
-/// program that is opened and closed again never lingers as a zombie. Answers
-/// the child's process id.
-///
-/// # Errors
-///
-/// Fails when the program cannot be started.
+/// Spawns `command` with `/dev/null` stdio (so it cannot disturb the TUI
+/// terminal) and reaps it on a background thread; returns its PID.
 pub(crate) fn spawn_reaped(command: &mut Command, what: &str) -> std::io::Result<u32> {
     let child = command
         .stdin(Stdio::null())
@@ -89,8 +61,6 @@ pub(crate) fn spawn_reaped(command: &mut Command, what: &str) -> std::io::Result
     Ok(pid)
 }
 
-/// Wait for `child` on a thread of its own, so it is reaped without anyone
-/// holding the caller up.
 fn reap_off_to_the_side(mut child: std::process::Child, what: &str) {
     if let Err(err) = std::thread::Builder::new()
         .name("dux-reaper".into())
@@ -104,11 +74,9 @@ fn reap_off_to_the_side(mut child: std::process::Child, what: &str) {
     }
 }
 
-/// The spawn itself: the launcher, the address, and three `/dev/null` streams.
-/// Separated from the watching policy above so a test can hold the child it
-/// started and prove what it was handed.
+// Spawns `launcher` with `/dev/null` stdio so it cannot corrupt or block on
+// the TUI's terminal; kept separate from `spawn_detached` for stdio tests.
 fn spawn_launcher(launcher: &str, url: &str) -> Result<std::process::Child> {
-    // Test builds only: never hand an address to the developer's real browser.
     #[cfg(any(test, feature = "test-support"))]
     crate::test_provider::refuse_unlisted_launch("browser", launcher)?;
     Command::new(launcher)
@@ -159,8 +127,6 @@ mod tests {
         script
     }
 
-    /// The platform's URL launcher is refused in test builds, whichever surface
-    /// asked for it, and nothing is spawned.
     #[test]
     fn opening_an_address_is_refused_in_test_builds() {
         let err = open_url("https://example.invalid/dux-test").unwrap_err();
@@ -174,8 +140,6 @@ mod tests {
         }
     }
 
-    /// A program started detached is reaped once it exits, rather than left
-    /// as a zombie under dux.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_detached_program_is_reaped_when_it_exits() {
@@ -260,8 +224,6 @@ mod tests {
         }
     }
 
-    /// A launcher that exits non-zero opened nothing, and saying otherwise
-    /// would leave the user staring at a browser that never came up.
     #[test]
     fn a_launcher_that_fails_is_reported_as_a_failure() {
         let dir = scratch("exit1");
@@ -278,8 +240,6 @@ mod tests {
         );
     }
 
-    /// A launcher that exits cleanly is a success, and it is reaped inside the
-    /// grace window rather than left for anyone else to collect.
     #[test]
     fn a_launcher_that_exits_cleanly_succeeds() {
         let dir = scratch("exit0");

@@ -1,11 +1,5 @@
-//! The command line's client: how `dux <resource> …` reaches a running dux,
-//! prints what it answers and says how a command ended.
-//!
-//! The client never opens `sessions.sqlite3`. Everything the database holds is
-//! read and changed through a running dux, over a [`transport::Transport`]: the
-//! control socket of the dux on this machine, or the web listeners of a saved
-//! remote. A target that does not answer stops the command; nothing falls back
-//! to another one.
+//! Command-line client for reaching a running dux over [`transport::Transport`].
+//! Never opens `sessions.sqlite3` or falls back to another target.
 
 pub mod config_resources;
 pub mod connect;
@@ -29,9 +23,8 @@ pub enum Exit {
     Failed,
     /// The command line itself is wrong.
     Usage,
-    /// Refused: another device is driving it or lost its connection while
-    /// driving it, another change is in the way, or a confirmation was declined
-    /// or could not be asked.
+    /// Refused: another device is driving or recently dropped, another change is
+    /// in the way, or confirmation was declined or unavailable.
     Refused,
     /// No dux is running, or it does not answer.
     NotRunning,
@@ -117,10 +110,8 @@ impl std::error::Error for CliError {}
 /// `GET /api/v1/build` reports.
 pub const API_VERSION: u64 = 1;
 
-/// What a failure to print a command's result to stdout means for how the
-/// command ends. A reader that went away (`| head`) is no failure: `None`, and
-/// the command ends quietly with its own code. Any other failure is said and
-/// ends the command as failed.
+/// Maps a stdout write error to a CLI exit: `BrokenPipe` returns `None` (quiet
+/// exit for downstream readers like `| head`), and any other error fails.
 pub fn print_failure(error: &std::io::Error) -> Option<CliError> {
     if error.kind() == std::io::ErrorKind::BrokenPipe {
         return None;

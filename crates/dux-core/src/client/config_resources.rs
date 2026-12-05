@@ -1,14 +1,5 @@
-//! `dux macros`, `providers`, `keys`, `themes` and `env`: the resources kept
-//! in `config.toml`.
-//!
-//! On this machine they are read from the file itself, whether or not dux is
-//! running. Through a remote they come from that dux's API: macros and the
-//! environment from `GET /api/v1/bootstrap`, the rest from
-//! `GET /api/v1/config/{providers,keys,themes}`. Every listing is built by
-//! [`crate::config_resources`], the same code the API answers with.
-//!
-//! A change goes to a running dux through its one-entry routes, so it applies
-//! at once; with no dux running it edits the file.
+//! CLI listing and mutation handlers for `config.toml` resources (`macros`,
+//! `providers`, `keys`, `themes`, `env`), via `config.toml` or a running dux API.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -120,11 +111,8 @@ fn provider_key(item: &ProviderItem) -> &str {
     lookup(&item.key, &item.name)
 }
 
-/// The most of a macro's first line a table shows.
 const TEXT_CELL_CHARS: usize = 48;
 
-/// A macro's text as its table cell: the first line, cut to
-/// [`TEXT_CELL_CHARS`] characters, with `…` where anything was left out.
 fn text_cell(text: &str) -> String {
     let first = text.lines().next().unwrap_or_default();
     let mut cell: String = first.chars().take(TEXT_CELL_CHARS).collect();
@@ -146,8 +134,7 @@ fn to_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
 /// Fails when the running dux cannot be reached or refuses, or the config file cannot be read.
 pub fn macros_ls(source: &Source<'_>, shape: Shape) -> Result<String, CliError> {
     let mut items = macro_items(source)?;
-    // A macro whose name is not shown is listed by a placeholder no later
-    // command takes, so the ids leave it out and say how many they left.
+    // Redacted macros have `text == None` and placeholder names unusable as IDs.
     if shape == Shape::Ids {
         let listed = items.len();
         items.retain(|item| item.text.is_some());
@@ -260,7 +247,6 @@ pub fn providers_ls(source: &Source<'_>, shape: Shape) -> Result<String, CliErro
     ))
 }
 
-/// A provider as one flat object: its name and source, then its settings.
 fn provider_json(item: &ProviderItem) -> serde_json::Value {
     let mut object = serde_json::Map::new();
     object.insert("name".into(), item.name.clone().into());
@@ -337,10 +323,6 @@ pub fn themes_ls(source: &Source<'_>, shape: Shape) -> Result<String, CliError> 
     ))
 }
 
-// ---------------------------------------------------------------------------
-// Changes
-// ---------------------------------------------------------------------------
-
 /// Where a change goes, and how long it waits for a running dux.
 #[derive(Clone, Copy, Debug)]
 pub enum Writer<'a> {
@@ -361,7 +343,6 @@ fn entry_path(collection: &str, name: &str) -> String {
     format!("/api/v1/{collection}/{}", super::wait::segment(name))
 }
 
-/// Send one change to a running dux and say how it ended.
 fn through_dux(
     client: &Client,
     wait: Option<Duration>,
@@ -377,7 +358,6 @@ fn through_dux(
     Ok(format!("{}\n", super::wait::outcome(&record)?))
 }
 
-/// What a file edit adds about when it takes effect.
 const APPLIES_AT_START: &str = "dux is not running, so it applies the next time dux starts.";
 
 fn edit_failed(error: &anyhow::Error) -> CliError {
@@ -494,7 +474,6 @@ pub fn remove_env_question(name: &str) -> String {
     )
 }
 
-/// This machine's config file as it is, empty when it cannot be read.
 fn file_text(paths: &DuxPaths) -> String {
     std::fs::read_to_string(&paths.config_path).unwrap_or_default()
 }
@@ -581,8 +560,6 @@ mod tests {
         }
     }
 
-    /// A stand-in local dux answering `/api/v1/build` and `bootstrap`, and a
-    /// client of it.
     fn local_dux(
         dir: &std::path::Path,
         bootstrap: &'static str,

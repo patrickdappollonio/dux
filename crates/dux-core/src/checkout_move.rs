@@ -1,19 +1,5 @@
-//! The check in front of every pull and branch switch dux runs in a checkout.
-//!
-//! Moving a working tree to another commit makes git replace whatever HEAD
-//! does not track and stands where the incoming commit needs room: an ignored
-//! folder where a file goes is deleted with everything in it, an ignored or
-//! untracked file where a file goes is overwritten, and one where a folder
-//! goes is replaced. When that place is, or lies in, a standalone agent's
-//! folder, another agent's worktree, a project's repository, or somewhere a
-//! process dux started is working, that is the user's work gone. So before git
-//! moves anything dux works out every such place from what is on disk, claims
-//! it, and asks the occupancy rule both ways: what lives in it, and what it
-//! lives in (short of the checkout itself, whose own agent and project contain
-//! every path in it). A refusal moves nothing.
-//!
-//! Only what dux knows about is protected: git can still replace any other
-//! ignored file or folder, and the docs say so.
+//! Pre-move occupancy guard for git pull and branch switch: claims and checks
+//! every path git would overwrite, replace, or empty before moving HEAD.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -24,24 +10,18 @@ use anyhow::{Context, Result, anyhow};
 use crate::process_sessions::AgentProcessRegistry;
 use crate::worktree_ops::{DestructiveClaim, WorktreeOps};
 
-/// What a claim made for a pull or switch is called while it holds a folder.
 const CLAIMED_BY: &str = "a pull or branch switch";
 
-/// The engine's facts a worker needs to ask whether moving a checkout's
-/// working tree would remove a folder something lives in. Built on the engine
-/// thread (`Engine::checkout_move_guard`), used off it.
+/// Snapshot of engine occupancy facts for checking a git pull or branch switch
+/// off the engine thread (built by `Engine::checkout_move_guard`).
 #[derive(Clone, Default)]
 pub struct CheckoutMoveGuard {
     registry: AgentProcessRegistry,
     db_path: PathBuf,
     ops: WorktreeOps,
-    /// The agents and projects (by name and repository path) as the engine
-    /// had them when the guard was built; the session database is asked again
-    /// when a folder is cleared.
+    // Engine-thread snapshot; the session DB is also re-read during clear().
     agents: Vec<crate::model::AgentSession>,
     projects: Vec<(String, String)>,
-    /// Every PTY dux ran when the guard was built, as the occupancy rule
-    /// takes them.
     ptys: Vec<Pty>,
 }
 
@@ -91,12 +71,8 @@ impl CheckoutMoveGuard {
         }
     }
 
-    /// Clear moving `checkout`'s working tree from HEAD to the commit
-    /// `target` (an object id), or refuse with the sentence that names the
-    /// place and what lives there. `what` is the act, for that sentence
-    /// ("pull", "switch to the branch"). Blocking: runs git, reads the
-    /// session database and the process table, so call it on a worker, right
-    /// before the move, and keep the clearance until the move is done.
+    /// Claims and checks every path moving HEAD to commit `target` would touch;
+    /// `what` names the action in refusals. Blocking — run on a worker and hold until done.
     pub fn clear(&self, checkout: &Path, target: &str, what: &str) -> Result<MoveClearance> {
         crate::engine::destructive_guard::assert_off_engine_thread(
             "checking what a pull or branch switch would remove",
@@ -136,8 +112,7 @@ impl CheckoutMoveGuard {
                 .map_err(|reason| refusal(checkout, location, what, &reason))?;
             claims.push(claim);
         }
-        // A spawn anywhere in the checkout that began before the claims
-        // registers its session in a moment; the looks below must see it.
+        // Wait for in-flight spawns started before the claims to register before checking.
         if !locations.is_empty()
             && !self
                 .registry
@@ -150,8 +125,7 @@ impl CheckoutMoveGuard {
             ));
         }
         for (location, claim) in locations.iter().zip(&claims) {
-            // A link is judged at its own path only, both ways: removing it
-            // leaves its target, and whatever lives there, alone.
+            // Symlinks are judged at their own path only; removing a link spares its target.
             let shape = if crate::engine::is_symlink(&location.path) {
                 LocationShape::Link
             } else {
@@ -169,13 +143,8 @@ impl CheckoutMoveGuard {
         Ok(MoveClearance { _claims: claims })
     }
 
-    /// What `location` lies in (for a link, `link`, what its own path lies
-    /// in, never what its target does): an agent's folder, a project's
-    /// repository, a PTY's folder, a session dux started there that still
-    /// runs, a process of dux's standing there, or an operation holding it. Only a folder
-    /// short of the checkout itself counts: the checkout's own agent and
-    /// project contain every path in it, and moving the checkout is theirs to
-    /// ask for. `Err` when the session database cannot be read (fail closed).
+    // Checks for occupants containing `location` inside `checkout` (excluding
+    // ancestors of `checkout` itself); fails closed if the session DB is unreadable.
     fn occupant_around(
         &self,
         checkout: &Path,
@@ -183,8 +152,6 @@ impl CheckoutMoveGuard {
         shape: LocationShape,
     ) -> Result<Option<String>> {
         let link = shape == LocationShape::Link;
-        // A link's own LEXICAL path, never followed: what lies around the
-        // link, not around what it points at.
         let lexical = crate::worktree_ops::lexical_key(location);
         let contains_location = |dir: &Path| {
             if link {
@@ -275,19 +242,13 @@ impl CheckoutMoveGuard {
         Ok(self.registry.cwd_occupant_where(&around, &[]))
     }
 
-    /// The one occupancy rule for removing `folder` (the same question
-    /// `Engine::destructive_check` asks), on the engine's facts as the guard
-    /// holds them; the rest (agents and projects in the session database now,
-    /// operations holding a path, sessions dux recorded and the working
-    /// directories of what runs in them) is asked when it is cleared.
     fn check(&self, folder: &Path, shape: LocationShape) -> crate::destructive::DestructiveCheck {
         let link = shape == LocationShape::Link;
         let facts = crate::engine::OccupancyFacts {
             agents: &self.agents,
             projects: &self.projects,
             ops: &self.ops,
-            // Removing a link leaves its target, and whoever works in it,
-            // where they are.
+            // Removing a link spares its target and any PTY working there.
             ptys: if link { Vec::new() } else { self.ptys.clone() },
         };
         let occupant = if link {
@@ -323,8 +284,6 @@ impl CheckoutMoveGuard {
     }
 }
 
-/// The error for a move refused because of `location`, with `reason` (a
-/// phrase) saying what is in the way.
 fn refusal(checkout: &Path, location: &Location, what: &str, reason: &str) -> anyhow::Error {
     let relative = location
         .path
@@ -358,18 +317,15 @@ fn refusal(checkout: &Path, location: &Location, what: &str, reason: &str) -> an
     )
 }
 
-/// One path the move would write, and whether the incoming commit records a
-/// submodule there (git keeps a real folder standing at that path, and
-/// otherwise makes an empty one, replacing a link).
+// `gitlink` is true for submodules (mode 160000), where git keeps a real directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IncomingEntry {
     path: PathBuf,
     gitlink: bool,
 }
 
-/// The object id `rev` names as a commit in `repo`, or `None` when it names
-/// none. `rev` must not lead with a dash (an object id, `HEAD`, `FETCH_HEAD`
-/// or a fully qualified ref).
+/// Resolves `rev` (an OID, `HEAD`, `FETCH_HEAD`, or full ref — not a bare
+/// dash-leading name) to its commit OID in `repo`, or `None`.
 pub(crate) fn commit_id(repo: &Path, rev: &str) -> Result<Option<String>> {
     let output = Command::new("git")
         .arg("-C")
@@ -385,9 +341,6 @@ pub(crate) fn commit_id(repo: &Path, rev: &str) -> Result<Option<String>> {
     Ok((!id.is_empty()).then_some(id))
 }
 
-/// What moving from HEAD to `target` changes, from plumbing with NUL-separated
-/// paths: every path it creates or replaces, and every path it deletes. On an
-/// unborn HEAD, every path of `target` and nothing deleted.
 fn incoming_entries(checkout: &Path, target: &str) -> Result<IncomingChanges> {
     let head = commit_id(checkout, "HEAD")?;
     let mut command = Command::new("git");
@@ -399,8 +352,7 @@ fn incoming_entries(checkout: &Path, target: &str) -> Result<IncomingChanges> {
                 "-r",
                 "-z",
                 "--no-renames",
-                // A submodule `.gitmodules` or the config marks `ignore = all`
-                // still moves: list it whatever the repository says.
+                // Override repo/submodule `ignore = all` so moving submodules are still listed.
                 "--ignore-submodules=none",
                 "--no-commit-id",
                 head,
@@ -430,7 +382,6 @@ fn incoming_entries(checkout: &Path, target: &str) -> Result<IncomingChanges> {
     })
 }
 
-/// What a move changes: the paths it writes, and the paths it deletes.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct IncomingChanges {
     entries: Vec<IncomingEntry>,
@@ -470,16 +421,10 @@ fn parse_raw_diff(out: &[u8]) -> IncomingChanges {
     changes
 }
 
-/// Every folder git would remove because the move deletes everything in it:
-/// after deleting its files, git removes each folder left empty. A folder
-/// holding anything the move does not delete (an untracked or ignored file, a
-/// path the incoming commit writes) stays. Only the outermost such folders
-/// are answered; the ones inside them go with them. A folder whose contents
-/// cannot be read is answered as removed, which only makes the check ask.
+// Returns the outermost directories git would rmdir once their tracked files
+// are deleted; unreadable directories count as emptied (fail closed).
 fn folders_left_empty(checkout: &Path, changes: &IncomingChanges) -> Vec<PathBuf> {
     let case = crate::worktree_ops::CaseRule::of_this_platform();
-    // Names read from disk are compared with git's paths under the one
-    // spelling rule: case folded where the filesystem folds it.
     let deleted: std::collections::HashSet<PathBuf> = changes
         .deleted
         .iter()
@@ -510,7 +455,6 @@ fn folders_left_empty(checkout: &Path, changes: &IncomingChanges) -> Vec<PathBuf
             !written_under(folder) && only_deleted_paths_in(checkout, folder, &deleted, case)
         })
         .collect();
-    // Outermost only.
     let all = removed.clone();
     removed.retain(|folder| {
         !all.iter()
@@ -522,19 +466,13 @@ fn folders_left_empty(checkout: &Path, changes: &IncomingChanges) -> Vec<PathBuf
         .collect()
 }
 
-/// How a location in the checkout is judged: a symbolic link at its own path
-/// (never followed), or the folder it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocationShape {
-    /// A symbolic link, judged at its own path.
     Link,
-    /// A real folder or file.
     Folder,
 }
 
-/// Whether everything on disk in `folder` (relative to `checkout`), at any
-/// depth, is a path the move deletes. A real folder that is not there, or
-/// cannot be read, counts as all deleted.
+// Fails closed: missing or unreadable entries count as deleted.
 fn only_deleted_paths_in(
     checkout: &Path,
     folder: &Path,
@@ -588,30 +526,21 @@ fn parse_ls_tree(out: &[u8]) -> Vec<IncomingEntry> {
         .collect()
 }
 
-/// What git would replace at one place on disk to write the incoming commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocationKind {
-    /// A real folder standing where a file goes: removed whole.
     FolderWhereFileGoes,
-    /// An untracked file, or any link, standing where a file goes: overwritten.
     Overwritten,
-    /// An untracked file, or any link, standing where a folder goes: replaced.
     FileWhereFolderGoes,
-    /// A folder whose every entry the move deletes: removed once empty.
     FolderEmptied,
-    /// A link the move deletes, tracked or not.
     LinkRemoved,
 }
 
-/// One place git would overwrite or remove something HEAD does not track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Location {
     path: PathBuf,
     kind: LocationKind,
 }
 
-/// Every path in `checkout` the walk in [`locations_git_would_replace`] may
-/// ask HEAD about: each incoming path and each folder on the way to it.
 fn candidate_paths(checkout: &Path, entries: &[IncomingEntry]) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -630,10 +559,8 @@ fn candidate_paths(checkout: &Path, entries: &[IncomingEntry]) -> Vec<PathBuf> {
     paths
 }
 
-/// Which of `paths` (relative to `checkout`) HEAD tracks, as a file, a link or
-/// a submodule. One `cat-file --batch-check` for all of them. A path holding a
-/// newline cannot travel on its input and is answered "not tracked", which
-/// only ever makes the check ask more.
+// Batch-checks which `paths` exist at HEAD; paths containing `\n` cannot be
+// sent to `cat-file --batch-check` and are treated as untracked (fail closed).
 fn tracked_at_head(
     checkout: &Path,
     paths: &[PathBuf],
@@ -686,13 +613,6 @@ fn tracked_at_head(
     Ok(tracked)
 }
 
-/// Every place git would overwrite or remove something to write `entries`
-/// into `checkout`: an untracked file, or any link, where a file goes; a real
-/// folder where a file goes; and an untracked file, or any link, on the way to
-/// one, where a folder goes. A FILE HEAD tracks is an ordinary update of its
-/// content; a link never is, tracked or not. A folder on the way stays (the
-/// incoming commit has a folder there too), and so does a real folder at a
-/// submodule's own path.
 fn locations_git_would_replace(
     checkout: &Path,
     entries: &[IncomingEntry],
@@ -714,13 +634,10 @@ fn locations_git_would_replace(
                 if !last {
                     continue;
                 }
-                // A real folder at a submodule's path is kept (git checks
-                // the submodule out into it).
+                // Git keeps an existing directory at a submodule path.
                 (!entry.gitlink).then_some(LocationKind::FolderWhereFileGoes)
             } else if tracked(&relative) && !meta.file_type().is_symlink() {
-                // An ordinary update of a file's content. A link is never
-                // that: removing or replacing it removes what it is, which
-                // may be an agent's folder or a project's path recorded at it.
+                // Tracked symlinks are not skipped: replacing one can break a recorded agent/project path.
                 None
             } else if !last {
                 Some(LocationKind::FileWhereFolderGoes)
@@ -823,7 +740,6 @@ mod tests {
         );
     }
 
-    /// The places the walk finds, nothing tracked at HEAD.
     fn places(root: &Path, entries: &[IncomingEntry]) -> Vec<(PathBuf, LocationKind)> {
         locations_git_would_replace(root, entries, &|_| false)
             .into_iter()

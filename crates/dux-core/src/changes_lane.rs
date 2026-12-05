@@ -1,28 +1,5 @@
-//! One lane per worktree for every git change dux makes in it (stage,
-//! unstage, discard, commit), whichever surface asked, so they run in the
-//! order they were asked for, and for dux's own reads of its changed files,
-//! which git answers by writing to the same index.
-//!
-//! Each change runs on a worker of its own, and two workers started back to
-//! back can finish in either order: a stage of a file and then an unstage of it
-//! could leave it staged, which contradicts the later request. A change takes a
-//! ticket on the engine thread, in arrival order, and its worker waits for its
-//! turn before touching git. A ticket whose worker never runs gives its turn
-//! up, so the lane never wedges.
-//!
-//! A listing of the changed files takes its place on the worker that reads,
-//! right before it reads: `git status` and `git diff` take the worktree's
-//! `index.lock` to write refreshed file times back, and a commit that starts
-//! meanwhile is refused by git. A poll ([`poll_changed_files`]) never waits: it
-//! reads only when the lane is idle and otherwise skips. A read somebody is
-//! waiting on ([`request_changed_files`]) waits a bounded time and then reads
-//! without taking the lock.
-//!
-//! A lane is keyed by the path it is asked for. Where a session's directory is
-//! recorded, [`record_worktree`] joins that spelling to the lane of the
-//! directory it resolves to, so a symlinked spelling waits in the same line.
-//! Any other path (a test's, the focused-tab writes' pseudo-path) is its own
-//! key as given.
+//! Per-worktree FIFO lane serializing git writes and changed-files reads
+//! against git's `index.lock`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -34,11 +11,8 @@ use crate::model::ChangedFile;
 
 #[derive(Debug, Default)]
 struct LaneState {
-    /// The ticket the next change gets.
     next: u64,
-    /// The ticket whose turn it is.
     serving: u64,
-    /// Tickets given up before their turn came.
     skipped: BTreeSet<u64>,
 }
 
@@ -49,7 +23,6 @@ struct Lane {
 }
 
 impl Lane {
-    /// Pass the turn on from `done`, past every ticket given up.
     fn advance(&self, state: &mut LaneState) {
         state.serving += 1;
         while state.skipped.remove(&state.serving) {
@@ -64,12 +37,8 @@ fn lanes() -> &'static Mutex<HashMap<PathBuf, Arc<Lane>>> {
     LANES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Run `take` on the lane `worktree` is keyed to (made on first use) with its
-/// state locked, all while the map is held, so [`record_worktree`] cannot
-/// rekey that spelling between finding the lane and taking a place in it: a
-/// place taken in a lane the moment it was replaced would run beside the turns
-/// of the new one. No filesystem access: it is called on the engine and
-/// interface threads.
+// Holds the map lock while locking `lane.state` so `record_worktree` cannot
+// rekey mid-enqueue; performs no filesystem I/O (called from UI/engine threads).
 fn take_place<T>(worktree: &Path, take: impl FnOnce(&Arc<Lane>, &mut LaneState) -> T) -> T {
     let mut lanes = lanes()
         .lock()
@@ -83,7 +52,6 @@ fn take_place<T>(worktree: &Path, take: impl FnOnce(&Arc<Lane>, &mut LaneState) 
 }
 
 impl Lane {
-    /// Nobody holds a turn or waits for one.
     fn is_idle(&self) -> bool {
         let state = self
             .state
@@ -93,14 +61,8 @@ impl Lane {
     }
 }
 
-/// Join `worktree`'s lane to the lane of the directory it resolves to, so a
-/// symlinked spelling of a session's directory waits in the same line as the
-/// resolved one. Resolving reads the filesystem, so this runs on a worker,
-/// where the session's directory is recorded (created, loaded, adopted,
-/// recreated); [`ticket`] and [`try_turn`] then find the joined lane with no
-/// filesystem access. A path that does not resolve keeps its own lane, and two
-/// spellings that already have lanes of their own are joined only while the
-/// one being rekeyed is idle, because a ticket in it would lose its place.
+/// Aliases `worktree` to its canonical path's lane when idle so symlinks share
+/// one queue. Calls `canonicalize()`, so run on a worker thread.
 pub fn record_worktree(worktree: &Path) {
     let Ok(resolved) = worktree.canonicalize() else {
         return;
@@ -150,15 +112,12 @@ pub fn try_turn(worktree: &Path) -> Option<Turn> {
 /// One listing's rows: (staged, unstaged).
 pub type ChangedFiles = (Vec<ChangedFile>, Vec<ChangedFile>);
 
-/// How long a [`request_changed_files`] waits for its turn: well inside the
-/// web's own per-read bound, so a change running a long hook never leaves the
-/// pane unanswered.
+/// Maximum wait for a lane turn in [`request_changed_files`], kept below the
+/// web per-read timeout so long git hooks do not stall the Changes pane.
 pub const REQUEST_TURN_WAIT: Duration = Duration::from_secs(5);
 
-/// A periodic poll of `worktree`'s changed files: it reads only when nobody
-/// holds or waits for the lane, and answers `None` without reading otherwise.
-/// Its `git status` takes no lock. Call it on the worker that reads; the turn
-/// is held across every git child the listing runs.
+/// Polls `worktree`'s changed files without taking git's index lock if the
+/// lane is idle, else returns `None`. Call on a worker thread.
 pub fn poll_changed_files(worktree: &Path) -> Option<anyhow::Result<ChangedFiles>> {
     let _turn = try_turn(worktree)?;
     Some(crate::git::changed_files_for_display_with(
@@ -167,15 +126,12 @@ pub fn poll_changed_files(worktree: &Path) -> Option<anyhow::Result<ChangedFiles
     ))
 }
 
-/// A read of `worktree`'s changed files somebody is waiting on (a refresh
-/// after a change, a request for the list). It takes its ticket here, on the
-/// worker, right before it reads, waits up to [`REQUEST_TURN_WAIT`] for its
-/// turn, and past that reads once without taking the lock rather than keep
-/// them waiting.
+/// Reads `worktree`'s changed files on a worker thread, waiting up to
+/// [`REQUEST_TURN_WAIT`] for a turn before falling back to a lock-free read.
 ///
 /// # Errors
 ///
-/// Fails when the listing does.
+/// Fails when git fails to list changed files.
 pub fn request_changed_files(worktree: &Path) -> anyhow::Result<ChangedFiles> {
     request_changed_files_within(worktree, REQUEST_TURN_WAIT)
 }
@@ -209,9 +165,8 @@ pub struct Ticket {
     used: bool,
 }
 
-/// Take the next place in `worktree`'s lane. In memory only: call it where
-/// the change is asked for (the engine thread, a route, the UI thread), before
-/// handing it to the worker that waits its turn.
+/// Enqueues a place in `worktree`'s lane without filesystem I/O; safe to call
+/// on the engine or UI thread before handing the ticket to a worker.
 pub fn ticket(worktree: &Path) -> Ticket {
     take_place(worktree, |lane, state| {
         let number = state.next;
@@ -288,7 +243,6 @@ impl Drop for Ticket {
         if self.used {
             return;
         }
-        // Never waited for: its worker did not run, so its turn is given up.
         let mut state = self
             .lane
             .state
@@ -319,8 +273,6 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// A later change waits for an earlier one still running, however soon
-    /// its own worker starts.
     #[test]
     fn a_later_change_waits_for_the_earlier_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -349,8 +301,6 @@ mod tests {
         later.join().unwrap();
     }
 
-    /// A ticket given up (its worker never ran) does not stall the ones
-    /// behind it.
     #[test]
     fn a_ticket_given_up_passes_its_turn_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -388,8 +338,6 @@ mod tests {
         dir
     }
 
-    /// A poll finds the lane busy, reads nothing and takes no place in it: the
-    /// change behind the busy turn gets its turn the moment that one ends.
     #[test]
     fn a_poll_skips_a_busy_lane_and_queues_nothing() {
         let repo = repo_with_a_change();
@@ -406,8 +354,6 @@ mod tests {
         assert_eq!(unstaged.len(), 1);
     }
 
-    /// A request that does not get its turn in time still answers, read
-    /// without the lock, and gives its place up so nothing waits behind it.
     #[test]
     fn a_request_past_its_wait_reads_lock_free_and_gives_its_place_up() {
         let repo = repo_with_a_change();
@@ -424,8 +370,6 @@ mod tests {
         );
     }
 
-    /// A symlinked spelling of a recorded worktree waits in the same lane as
-    /// the directory it resolves to.
     #[test]
     fn a_symlinked_spelling_shares_the_recorded_lane() {
         let dir = tempfile::tempdir().unwrap();
@@ -441,8 +385,6 @@ mod tests {
         assert!(try_turn(&link).is_some());
     }
 
-    /// A listing stopped at its deadline gives its turn back only once its git
-    /// has exited, so the change waiting behind it never runs beside it.
     #[test]
     fn a_stopped_listing_holds_its_turn_until_its_git_has_exited() {
         let repo = repo_with_a_change();

@@ -1,6 +1,5 @@
-//! Saved remotes: `remotes.toml` in the config folder, owner-only, holding
-//! each remote's URL, whether plain HTTP to it was allowed, the default
-//! remote and the CLI sign-in tokens, none of which live in `config.toml`.
+//! Owner-only `remotes.toml` storage for saved remote URLs, `--insecure`
+//! flags, default selection, and CLI sign-in tokens (kept out of `config.toml`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,10 +44,8 @@ pub struct Remote {
     /// The CLI sign-in token, while signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// The instance id of the dux this remote signed in to, so a different
-    /// dux answering at the same URL is noticed. Learned at sign-in, or on
-    /// the first connection for a remote saved without one. A consistency
-    /// check only, never an auth or trust input.
+    /// Instance id of the dux signed in to, learned at login or first connect to
+    /// detect a different server at the same URL; consistency check only, not auth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
 }
@@ -72,8 +69,6 @@ pub(crate) fn remotes_path(root: &Path) -> PathBuf {
     root.join(REMOTES_FILE)
 }
 
-/// Take the exclusive lock on [`REMOTES_LOCK_FILE`], waiting for whoever
-/// holds it. Released when the returned file closes.
 fn lock(root: &Path) -> Result<std::fs::File, CliError> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = root.join(REMOTES_LOCK_FILE);
@@ -141,8 +136,7 @@ impl Remotes {
         })
     }
 
-    /// Write the file whole, owner-only from the moment it exists, replacing
-    /// the old one in one rename. Every change goes through [`Self::update`].
+    // Callers must hold the exclusive lock (go through `update`).
     fn save(&self, root: &Path) -> Result<(), CliError> {
         let path = remotes_path(root);
         let fail = |error: &dyn std::fmt::Display| {
@@ -230,7 +224,6 @@ impl Remotes {
         )
     }
 
-    /// [`Self::add`], judged against this machine's interface addresses `local`.
     fn add_from(
         &mut self,
         name: &str,
@@ -332,9 +325,8 @@ fn unknown(name: &str) -> CliError {
     )
 }
 
-/// Whether the authority of `url`, as written, holds an `@`: a user name or a
-/// password may sit before it. Read from the raw text, so it holds for a URL
-/// that does not parse too, and generous about where the authority ends.
+// Checks raw authority text before `Url::parse` so malformed URLs carrying
+// `user:pass@` are still caught without being echoed in parse errors.
 fn names_a_user(url: &str) -> bool {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     after_scheme
@@ -343,8 +335,6 @@ fn names_a_user(url: &str) -> bool {
         .is_some_and(|authority| authority.contains('@'))
 }
 
-/// `url` as saved: http or https, with a host, without a trailing slash.
-/// `local` is this machine's interface addresses.
 fn checked_url(
     url: &str,
     plain_http: PlainHttp,
@@ -414,9 +404,6 @@ fn checked_url(
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// Whether plain HTTP to `host` keeps the password off an open network: loopback, or Tailscale
-/// addresses (see [`crate::client::transport::tailnet_address`]) and names, whose traffic is
-/// encrypted in transit. `local` is this machine's interface addresses.
 fn plain_http_allowed(host: &url::Host<&str>, local: &[std::net::IpAddr]) -> bool {
     use crate::client::transport::tailnet_address;
     match host {
@@ -509,7 +496,6 @@ mod tests {
         );
     }
 
-    /// This machine's addresses while it is on the tailnet.
     const ON_THE_TAILNET: &[std::net::IpAddr] = &[std::net::IpAddr::V4(std::net::Ipv4Addr::new(
         100, 100, 1, 1,
     ))];

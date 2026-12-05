@@ -1,13 +1,5 @@
-//! Choosing the dux a command talks to, and reaching it.
-//!
-//! The target is `--local`, else `--remote <name>`, else `DUX_REMOTE`, else
-//! the saved default, else the dux on this machine. Whatever is chosen is the
-//! only one tried: a remote that does not answer is reported, never swapped
-//! for the local dux, and the other way round.
-//!
-//! The dux on this machine is found through `dux.lock`: the socket its holder
-//! names there is tried first, and only when nothing answers on it is the
-//! lock itself examined, to say why.
+//! Target selection (`--local`, `--remote`, `DUX_REMOTE`, saved default, local)
+//! and connection handshake over the local control socket or remote HTTP, with no fallback.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -126,8 +118,7 @@ pub fn connect(target: &Target, lock_path: &Path) -> Result<Client, CliError> {
                 && let Some(instance) = status.instance
                 && let Some(root) = lock_path.parent()
             {
-                // remotes.toml sits beside dux.lock in the config folder. Best
-                // effort: the command it rides on has already reached its dux.
+                // Best-effort backfill of `instance` into `remotes.toml` beside `dux.lock`.
                 let _ = Remotes::update(root, |saved| {
                     if let Some(entry) = saved.remotes.get_mut(name)
                         && entry.url == remote.url
@@ -145,14 +136,11 @@ pub fn connect(target: &Target, lock_path: &Path) -> Result<Client, CliError> {
     Ok(client)
 }
 
-/// What a remote's `/api/v1/auth/status` says, as far as the command line
-/// reads it.
 #[derive(serde::Deserialize)]
 pub(crate) struct AuthStatus {
     pub(crate) password_set: bool,
     pub(crate) required_here: bool,
-    /// Never read: required so that only the whole status document every
-    /// dux sends counts as dux.
+    // Deserialized to verify the full `/api/v1/auth/status` shape, not read.
     #[serde(rename = "signed_in")]
     _signed_in: bool,
     /// The remote's instance id; absent from a dux too old to have one.
@@ -160,10 +148,8 @@ pub(crate) struct AuthStatus {
     pub(crate) instance: Option<String>,
 }
 
-/// Read a reply to `/api/v1/auth/status` from `target` ("NAME (url)"). The
-/// route is public on every dux, so an answer that is neither its document
-/// nor one of its JSON refusals is something else listening at the address,
-/// and is named as such rather than printed.
+/// Parses `/api/v1/auth/status`, distinguishing non-dux responses (without
+/// echoing HTML/text bodies) from dux JSON refusals and restart gateway pages.
 pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthStatus, CliError> {
     let not_dux = || CliError::new(Exit::Failed, format!("{target} answers, but not as dux"));
     if reply.status != 200 {
@@ -176,8 +162,7 @@ pub(crate) fn read_auth_status(target: &str, reply: &Response) -> Result<AuthSta
         if matches!(reply.status, 401 | 404 | 405) {
             return Err(not_dux());
         }
-        // Anything else is a dux that cannot answer right now (a gateway's
-        // page while it restarts), or a refusal in words, the Host check's.
+        // HTML error pages indicate a proxy/gateway during restart; plain text is a Host-check refusal.
         if String::from_utf8_lossy(&reply.body)
             .trim_start()
             .starts_with('<')
@@ -207,7 +192,6 @@ pub fn connect_local_if_running(lock_path: &Path) -> Result<Option<Client>, CliE
     Ok(Some(client))
 }
 
-/// A client of the dux on this machine, which needs no sign-in.
 fn local_client(transport: UnixTransport) -> Client {
     Client {
         transport: Box::new(transport),
@@ -217,8 +201,6 @@ fn local_client(transport: UnixTransport) -> Client {
     }
 }
 
-/// The control socket of the dux on this machine, or why there is none to
-/// talk to.
 fn find_local(lock_path: &Path) -> Result<UnixTransport, CliError> {
     find_running_local(lock_path)?.ok_or_else(|| {
         CliError::new(
@@ -228,14 +210,11 @@ fn find_local(lock_path: &Path) -> Result<UnixTransport, CliError> {
     })
 }
 
-/// How long a client waits for a dux that holds the lock to say where its control
-/// socket is: the moments between taking the lock and opening the socket.
+// Deadline for a starting dux to write its control socket path after taking the lock.
 const STARTING_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How often the lock is read again during [`STARTING_WAIT`].
 const STARTING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// [`find_local`], with `None` for a free lock.
 fn find_running_local(lock_path: &Path) -> Result<Option<UnixTransport>, CliError> {
     let read =
         || std::fs::read_to_string(lock_path).map_or_default(|text| LockFileContents::parse(&text));
@@ -245,7 +224,6 @@ fn find_running_local(lock_path: &Path) -> Result<Option<UnixTransport>, CliErro
             && !lock.config_edit
     };
     let mut lock = read();
-    // A held lock that says nothing about a socket yet is a dux still starting.
     if says_nothing(&lock)
         && matches!(
             crate::reload_signal::lock_holder(lock_path),
@@ -309,9 +287,8 @@ impl Client {
         self.remote.as_deref()
     }
 
-    /// Send `request` with this client's sign-in. No reply is
-    /// [`Exit::NotRunning`], or [`Exit::Unknown`] for a change the dux may
-    /// have acted on; a reply of any status is returned.
+    /// Sends `request` with this client's token; returns any HTTP status, or
+    /// [`Exit::NotRunning`] / [`Exit::Unknown`] when no reply arrives.
     ///
     /// # Errors
     ///
@@ -429,19 +406,15 @@ impl Client {
         CliError::new(exit, reply_sentence(reply))
     }
 
-    /// The remote must be dux, and the one `remote` signed in to when it
-    /// knows which; then one that asks this client for its password needs a
-    /// sign-in, and one that does not is used with none.
     fn check_sign_in(&self, remote: &Remote) -> Result<AuthStatus, CliError> {
-        // Asked without the saved sign-in: it goes out only once the answer
-        // shows the dux it belongs to.
+        // Deliberately bypasses `self.send` so the bearer token is not sent until
+        // `/api/v1/auth/status` confirms the remote's `instance`.
         let reply = self
             .transport
             .send(&Request::get("/api/v1/auth/status"))
             .map_err(|error| self.no_reply(Method::Get, &error))?;
         let status = read_auth_status(&self.target, &reply)?;
         if let (Some(name), Some(known)) = (&self.remote, &remote.instance) {
-            // An answer that names no dux is not taken for the pinned one.
             let why = match &status.instance {
                 Some(now) if now == known => None,
                 Some(_) => Some("is now a different dux than the one this remote signed in to"),
@@ -465,7 +438,6 @@ impl Client {
         }
     }
 
-    /// The dux must speak this client's API version.
     fn check_api(&self) -> Result<(), CliError> {
         #[derive(serde::Deserialize)]
         struct Build {
@@ -494,8 +466,6 @@ impl Client {
     }
 }
 
-/// The people a `409 {"error":"attached"}` refusal names, or `None` for any
-/// other refusal.
 fn attached_blockers(reply: &Response) -> Option<Vec<crate::attachments::Blocker>> {
     #[derive(serde::Deserialize)]
     struct Refusal {
@@ -506,8 +476,6 @@ fn attached_blockers(reply: &Response) -> Option<Vec<crate::attachments::Blocker
     (refusal.error == "attached").then_some(refusal.blockers)
 }
 
-/// A change refused because somebody else is in the way of what it would end:
-/// one line per person, then the way past them.
 fn attached(blockers: &[crate::attachments::Blocker]) -> CliError {
     let mut message = format!("{}:\n", crate::attachments::in_the_way_lead(blockers));
     for blocker in blockers {
@@ -521,8 +489,6 @@ fn attached(blockers: &[crate::attachments::Blocker]) -> CliError {
     CliError::new(Exit::Refused, message)
 }
 
-/// A change refused because another device drives the agent or terminal it
-/// would change: the dux's sentence, then the way past it from here.
 fn driven(sentence: &str) -> CliError {
     CliError::new(
         Exit::Refused,
@@ -565,8 +531,6 @@ mod tests {
 
     const BUILD: &str = r#"{"version":"v1.2.3","process":"p","api":1}"#;
 
-    /// A stand-in local dux: a socket answering `/api/v1/build`, named in a
-    /// lock file held by this process.
     fn local_dux(dir: &Path) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
         let socket = dir.join("dux.sock");
         let fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
