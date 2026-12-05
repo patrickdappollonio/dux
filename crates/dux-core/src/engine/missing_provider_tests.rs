@@ -10,6 +10,18 @@ use crate::model::{AgentTab, ProviderKind};
 use crate::statusline::StatusTone;
 use crate::worker::{AgentLaunchKind, CreateAgentRequest, WorkerEvent};
 
+/// A managed test session `s1` in project `p1` on `branch`, whose working copy
+/// is the folder at `path`.
+fn session_in(path: &std::path::Path, branch: &str) -> crate::model::AgentSession {
+    let mut session = sample_session("s1", "p1", branch);
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = path.to_string_lossy().into_owned();
+    session
+}
+
 fn drain_poller_warnings(engine: &mut crate::engine::Engine) -> Vec<String> {
     let mut warnings = Vec::new();
     while let Ok(event) = engine.worker_rx.try_recv() {
@@ -281,12 +293,7 @@ fn starting_an_agent_with_a_missing_provider_launches_fallback_and_warns() {
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/missing");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/missing");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session);
 
@@ -337,12 +344,7 @@ fn starting_a_dormant_tab_with_a_missing_provider_launches_fallback_and_warns() 
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "gone-default".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/tab-missing");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/tab-missing");
     engine.sessions.push(session);
 
     let tab = AgentTab {
@@ -706,12 +708,7 @@ fn startup_auto_reopen_failure_with_missing_provider_emits_web_followup_warning(
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/reopen");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/reopen");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session.clone());
 
@@ -753,12 +750,7 @@ fn tab_resume_decision_detects_collision_against_resolved_fallback_provider() {
         .expect("codex")
         .resume_args = Some(vec!["--continue".to_string()]);
 
-    let mut session = sample_session("s1", "p1", "feat/collide");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/collide");
     session.provider = ProviderKind::new("echo");
     session.started_providers = vec!["codex".to_string()];
     engine.sessions.push(session.clone());
@@ -800,12 +792,7 @@ fn reconnect_with_missing_provider_matching_default_omits_contradictory_divergen
     project.explicit_default_provider = None;
     engine.projects.push(project);
 
-    let mut session = sample_session("s1", "p1", "feat/no-diverge");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/no-diverge");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session);
 
@@ -1051,12 +1038,7 @@ fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning()
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
 
-    let mut session = sample_session("s1", "p1", "feat/fallback");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/fallback");
     session.provider = ProviderKind::new("echo");
     session.started_providers = vec!["codex".to_string()];
     let slot_id = session.slot_tab_id().to_owned();
@@ -1205,12 +1187,7 @@ fn a_tab_running_a_removed_provider_does_not_block_resuming_the_new_one_of_that_
             ..Default::default()
         },
     );
-    let mut session = sample_session("s1", "p1", "feat/one");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/one");
     session.provider = ProviderKind::new("claude");
     session.started_providers = vec!["mytool".to_string()];
     let slot = session.slot_tab_id().to_owned();
@@ -1299,12 +1276,7 @@ fn the_missing_provider_warning_follows_the_set_of_things_missing_a_provider() {
 #[test]
 fn a_startup_reopen_with_a_missing_provider_adds_no_warning_of_its_own() {
     let (mut engine, tmp) = test_engine();
-    let mut session = sample_session("s1", "p1", "feat/reopen");
-    session
-        .workspace
-        .as_managed_mut()
-        .expect("managed session")
-        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    let mut session = session_in(tmp.path(), "feat/reopen");
     session.provider = ProviderKind::new("echo");
     engine.sessions.push(session.clone());
     let mut request = engine.build_agent_launch_request(
