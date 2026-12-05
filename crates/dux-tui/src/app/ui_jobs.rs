@@ -1,10 +1,7 @@
-//! Blocking work a key asks for (git, the filesystem), run on a worker
-//! thread with its continuation run back on the UI thread.
-//!
-//! The terminal UI's loop is also the engine servicer while dux serves the
-//! web, so a stall here would freeze every browser too. A job shows a keyed
-//! busy for as long as it runs; the busy is retired the moment the answer
-//! lands, and whatever the continuation says is the final.
+//! Blocking work a key asks for (git, the filesystem), run on a worker thread
+//! with its continuation back on the UI thread. The loop also serves the engine
+//! while dux serves the web, so a stall here would freeze every browser. A job
+//! shows a keyed busy until its answer lands.
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -16,17 +13,14 @@ use dux_core::status_text::StatusText;
 
 use super::App;
 
-/// What a job's continuation does once it is back on the UI thread.
 type Continuation = Box<dyn FnOnce(&mut App) + Send>;
 
 /// How a job ended, for its busy's final.
 pub(crate) enum UiJobEnd {
-    /// The work answered; the continuation says what came of it.
     Answered,
     /// The work stopped before answering, with the sentence that says so.
     Stopped(String),
-    /// The terminal UI handed the engine to the web server before the work
-    /// answered, so nothing will act on it.
+    /// The terminal UI handed the engine to the web server before the work answered.
     HandedOver,
 }
 
@@ -73,12 +67,10 @@ impl UiJobs {
         id
     }
 
-    /// Whether `id` is still the newest request of `kind`.
     pub(crate) fn is_newest(&self, kind: RequestKind, id: u64) -> bool {
         self.newest.get(&kind) == Some(&id)
     }
 
-    /// Whether any job is still out.
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         self.running.is_empty() && self.quiet_running == 0
@@ -112,11 +104,8 @@ fn take_then<C>(then: &Then<C>) -> Option<C> {
 }
 
 impl App {
-    /// Run `work` on a worker under `job`'s busy, then hand its answer to
-    /// `then` on the UI thread: `Some` with what the work returned, or `None`
-    /// when the worker stopped before answering (the busy's final says so),
-    /// so state kept for the job can be let go either way. `then` must check
-    /// that what it acts on is still there: the user may have moved on.
+    /// Run `work` on a worker under `job`'s busy, then hand its answer to `then` on the
+    /// UI thread (`None` when the worker stopped). `then` must check its target still exists.
     pub(crate) fn spawn_ui_job<T, W, C>(&mut self, job: UiJob, work: W, then: C)
     where
         T: Send + 'static,
@@ -176,10 +165,8 @@ impl App {
         }
     }
 
-    /// [`Self::spawn_ui_job`] for a lookup nobody asked for as an operation,
-    /// one that only fills in something the screen shows as the user types
-    /// (path completions): no busy, and a worker that stops is logged and
-    /// answers `None`.
+    /// [`Self::spawn_ui_job`] for a lookup that only fills in what the screen shows
+    /// as the user types (path completions): no busy, and a stopped worker answers `None`.
     pub(crate) fn spawn_quiet_ui_job<T, W, C>(&mut self, work: W, then: C)
     where
         T: Send + 'static,
@@ -226,10 +213,8 @@ impl App {
         }
     }
 
-    /// Why a worker's answer may not open a dialog now, or `None` when it
-    /// may: another dialog is open, or a pane is taking keystrokes, where a
-    /// dialog appearing would take keys meant for the terminal. The answer is
-    /// then dropped and the caller says so, rather than held for later.
+    /// Why a worker's answer may not open a dialog now, or `None`: another dialog is
+    /// open, or a pane is taking keystrokes. The answer is then dropped, not held.
     pub(crate) fn job_dialog_blocker(&self) -> Option<&'static str> {
         if !matches!(self.prompt, super::PromptState::None) {
             Some("another dialog is open")
@@ -240,7 +225,6 @@ impl App {
         }
     }
 
-    /// Run every continuation whose job has answered.
     pub(crate) fn drain_ui_jobs(&mut self) {
         let mut any = false;
         while let Ok((_, continuation)) = self.ui_jobs.rx.try_recv() {
@@ -252,9 +236,8 @@ impl App {
         }
     }
 
-    /// End every job still out with a final that says nothing came of it,
-    /// for a hand-over to the web server: nothing on this surface will drain
-    /// their answers, so their busies must not outlive it.
+    /// End every job still out as handed over, so no busy outlives the surface that
+    /// would drain its answer.
     pub(crate) fn retire_ui_jobs(&mut self) {
         let ids: Vec<u64> = self.ui_jobs.running.keys().copied().collect();
         for id in ids {

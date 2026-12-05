@@ -1,9 +1,6 @@
-//! Shared test fixtures used by more than one `app` submodule's test module
-//! (currently `input.rs` and `render.rs`). Render-behaviour tests live next to
-//! the render code, but they need the same `App` builder and PTY-cursor polling
-//! helper as the input tests, so those fixtures live here rather than being
-//! duplicated. Compiled only under `#[cfg(test)]` (see the module declaration
-//! in `mod.rs`).
+//! Shared test fixtures used by more than one `app` submodule's test module, so
+//! render-behaviour tests build the same `App` and poll the PTY cursor as the input
+//! tests. Compiled only under `#[cfg(test)]` (see the module declaration in `mod.rs`).
 
 use crate::app::ChangesTreeState;
 use crate::app::background_server::ReloadListenerChanges;
@@ -48,9 +45,7 @@ use tempfile::tempdir;
 /// Whether a worktree a test builds has uncommitted changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorktreeState {
-    /// It has uncommitted changes.
     Dirty,
-    /// It has none.
     Clean,
 }
 
@@ -67,7 +62,6 @@ pub(crate) fn run_git(cwd: &std::path::Path, args: &[&str]) {
     run_git_output(cwd, args);
 }
 
-/// [`run_git`], returning the command's trimmed stdout.
 pub(crate) fn run_git_output(cwd: &std::path::Path, args: &[&str]) -> String {
     let output = dux_core::test_git::fixture_git()
         .args(args)
@@ -665,14 +659,12 @@ pub(crate) fn lose_a_driver(app: &App, connection: &str, target: dux_core::attac
     );
 }
 
-/// The browser [`lost_while_looking_from_a_browser`] left behind signs out.
 pub(crate) fn sign_out_the_browser(app: &App) {
     app.engine
         .attachments
         .deregister("browser-tab", dux_core::attachments::Ending::Deliberate);
 }
 
-/// The browser tab [`watch_from_a_browser`] opened closes its terminal.
 pub(crate) fn stop_watching(app: &App, token: u64) {
     app.engine.attachments.detach(
         token,
@@ -913,7 +905,6 @@ fn test_app_cannot_launch_a_real_agent_cli() {
     dux_core::test_provider::assert_fixture_config_is_harmless(&app.engine.config);
 }
 
-/// Run every job a key put on a worker to its end, continuation included.
 pub(crate) fn finish_ui_jobs(app: &mut App) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !app.ui_jobs.is_idle() {
