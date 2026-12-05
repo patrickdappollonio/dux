@@ -3682,7 +3682,6 @@ impl App {
                 .with_placeholder("Enter startup command..."),
             focus: ConfigureFieldFocus::default(),
         };
-        self.input_target = InputTarget::None;
         self.set_info("Enter a startup command for this project. Empty clears it.");
     }
 
@@ -8124,10 +8123,6 @@ mod tests {
         let mut sessions = Vec::new();
         for id in ["s1", "s2", "s3"] {
             let mut s = make_session(id, "codex", &format!("/tmp/worktree-{id}"));
-            s.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
             s.status = SessionStatus::Active;
             sessions.push(s);
         }
@@ -8172,10 +8167,6 @@ mod tests {
         let mut sessions = Vec::new();
         for id in ["s1", "s2", "s3"] {
             let mut s = make_session(id, "codex", &format!("/tmp/worktree-{id}"));
-            s.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
             s.status = SessionStatus::Active;
             sessions.push(s);
         }
@@ -8234,20 +8225,11 @@ mod tests {
         let mut sessions = Vec::new();
         // One active agent (excluded from the inactive tail regardless).
         let mut active = make_session("keep-active", "codex", "/tmp/worktree-a");
-        active
-            .workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
         active.status = SessionStatus::Active;
         sessions.push(active);
         // Three inactive agents: two match the "keep" query, one does not.
         for id in ["keep-1", "keep-2", "drop-1"] {
             let mut s = make_session(id, "codex", &format!("/tmp/worktree-{id}"));
-            s.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
             s.status = SessionStatus::Detached;
             sessions.push(s);
         }
@@ -8278,10 +8260,6 @@ mod tests {
         let mut sessions = Vec::new();
         for id in ["s1", "s2"] {
             let mut s = make_session(id, "codex", &format!("/tmp/worktree-{id}"));
-            s.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
             s.status = SessionStatus::Active;
             sessions.push(s);
         }
@@ -8333,11 +8311,6 @@ mod tests {
         let mut p2 = make_project("project-2", "codex");
         p2.name = "empty".to_string();
         let mut session = make_session("s1", "codex", "/tmp/worktree-s1");
-        session
-            .workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
         session.status = SessionStatus::Active;
         let mut app = test_app_with_sessions(vec![session], vec![p1, p2]);
         app.rebuild_left_items();
@@ -8736,11 +8709,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -8766,10 +8735,6 @@ mod tests {
         let mut sessions = Vec::new();
         for id in ["s1", "s2", "s3"] {
             let mut s = make_session(id, "codex", &format!("/tmp/worktree-{id}"));
-            s.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
             s.status = SessionStatus::Active;
             sessions.push(s);
         }
@@ -8796,10 +8761,6 @@ mod tests {
         let mut sessions = Vec::new();
         for id in ["s1", "s2", "s3"] {
             let mut s = make_session(id, "codex", &format!("/tmp/worktree-{id}"));
-            s.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
             s.status = SessionStatus::Active;
             sessions.push(s);
         }
@@ -8829,16 +8790,8 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        let mut s2 = make_session("s2", "codex", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
-        s2.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
+        let s2 = make_session("s2", "codex", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1, s2], vec![project]);
 
@@ -8872,11 +8825,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -8905,11 +8854,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -8930,11 +8875,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -8955,11 +8896,7 @@ mod tests {
     /// been removed (e.g. a duplicate worker event) it should no-op.
     #[test]
     fn finish_delete_session_is_idempotent() {
-        let mut s1 = make_session("s1", "claude", "/tmp/wt/a");
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", "/tmp/wt/a");
         let project = make_project("project-1", "claude");
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -8982,11 +8919,7 @@ mod tests {
     /// engine) so a stale timestamp can't keep a deleted agent "working".
     #[test]
     fn finish_delete_session_clears_pty_activity_entry() {
-        let mut s1 = make_session("s1", "claude", "/tmp/wt/a");
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", "/tmp/wt/a");
         let project = make_project("project-1", "claude");
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9024,11 +8957,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9048,11 +8977,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9073,11 +8998,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9113,11 +9034,7 @@ mod tests {
         let project_dir = tempdir().expect("project tempdir");
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
         let op = app.build_delete_status_op("s1", "Removing worktree\u{2026}".to_string());
@@ -9158,11 +9075,7 @@ mod tests {
         let project_dir = tempdir().expect("project tempdir");
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
         app.engine.session_store.fail_session_deletes_for_tests();
@@ -9247,11 +9160,7 @@ mod tests {
         let project_dir = tempdir().expect("project tempdir");
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
         let live_before = app.engine.live_status_keys.len();
@@ -9284,11 +9193,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9336,11 +9241,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9385,11 +9286,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9439,10 +9336,6 @@ mod tests {
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
         let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
         s1.status = SessionStatus::Active;
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
@@ -9483,10 +9376,6 @@ mod tests {
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
         let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
         s1.status = SessionStatus::Active;
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
@@ -9529,11 +9418,7 @@ mod tests {
         let worktree_dir = tempdir().expect("worktree tempdir");
         let worktree_path = worktree_dir.path().to_string_lossy().to_string();
 
-        let mut s1 = make_session("s1", "claude", &worktree_path);
-        s1.workspace
-            .as_managed_mut()
-            .expect("managed test session")
-            .project_id = "project-1".to_string();
+        let s1 = make_session("s1", "claude", &worktree_path);
         let project = make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
         let mut app = test_app_with_sessions(vec![s1], vec![project]);
 
@@ -9618,11 +9503,7 @@ mod tests {
         ] {
             let project_dir = tempdir().expect("project tempdir");
             let worktree_dir = tempdir().expect("worktree tempdir");
-            let mut s1 = make_session("s1", "claude", &worktree_dir.path().to_string_lossy());
-            s1.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
+            let s1 = make_session("s1", "claude", &worktree_dir.path().to_string_lossy());
             let project =
                 make_project_at("project-1", "claude", &project_dir.path().to_string_lossy());
             let mut app = test_app_with_sessions(vec![s1], vec![project]);
@@ -9669,11 +9550,7 @@ mod tests {
                  worktree. Its branch \"branch-s1\" was already gone.",
             ),
         ] {
-            let mut s1 = make_session("s1", "claude", "/tmp/wt");
-            s1.workspace
-                .as_managed_mut()
-                .expect("managed test session")
-                .project_id = "project-1".to_string();
+            let s1 = make_session("s1", "claude", "/tmp/wt");
             let project = make_project("project-1", "claude");
             let mut app = test_app_with_sessions(vec![s1], vec![project]);
 

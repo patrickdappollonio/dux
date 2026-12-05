@@ -341,7 +341,6 @@ impl App {
 
     /// The card over the selected agent's row, and the pty it was read from.
     pub(crate) fn agent_row_card(&self) -> Option<(PtyTakeoverCard, String)> {
-        self.pty_ownership_conn_id()?;
         if self.selected_terminal_row().is_some() {
             return None;
         }
