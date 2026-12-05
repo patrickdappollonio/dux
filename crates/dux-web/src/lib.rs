@@ -2367,22 +2367,13 @@ impl ServeCore {
 
         // Read everything the router and the watcher need before the conversion
         // loop below moves the listeners into the tokio set.
-        let bound_ips: Vec<std::net::IpAddr> = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .map(|a| a.ip())
-            .collect();
+        let bound_addrs = bound_addresses(&listeners);
+        let bound_ips: Vec<std::net::IpAddr> = bound_addrs.iter().map(|a| a.ip()).collect();
         // Both in-app serves are LOCAL MODE: loopback plus, when wanted, the
         // Tailscale leg. The primary is the loopback listener.
         let tailscale = config.server.tailscale_mode();
-        let primary = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .find(|a| a.ip().is_loopback());
-        let tailscale_leg = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .find(|a| !a.ip().is_loopback());
+        let primary = bound_addrs.iter().copied().find(|a| a.ip().is_loopback());
+        let tailscale_leg = bound_addrs.iter().copied().find(|a| !a.ip().is_loopback());
 
         let tokio_listeners = adopt_listeners(&runtime, listeners)?;
 
@@ -2629,6 +2620,14 @@ impl<Tick, Status, Wait> std::fmt::Debug for FlipTurns<Tick, Status, Wait> {
     }
 }
 
+/// The local address of every listener that still has one.
+fn bound_addresses(listeners: &[std::net::TcpListener]) -> Vec<SocketAddr> {
+    listeners
+        .iter()
+        .filter_map(|l| l.local_addr().ok())
+        .collect()
+}
+
 /// The flip's console, recording into its status screen's log ring and the browser
 /// count its connection registry keeps.
 fn flip_console(
@@ -2654,9 +2653,8 @@ fn flip_console(
     }
     // Both in-app serves are LOCAL MODE: the loopback leg is the required one
     // and anything else is the best-effort Tailscale leg.
-    let legs: Vec<(SocketAddr, bool)> = listeners
-        .iter()
-        .filter_map(|l| l.local_addr().ok())
+    let legs: Vec<(SocketAddr, bool)> = bound_addresses(listeners)
+        .into_iter()
         .map(|addr| (addr, addr.ip().is_loopback()))
         .collect();
     console.banner(&serve_banner(
