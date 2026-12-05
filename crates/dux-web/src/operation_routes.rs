@@ -1,11 +1,6 @@
-//! `GET /api/v1/operations/{id}`: how a change a client asked for really
-//! ended. Every change route answers `?operation=1` with the id of a record in
-//! the engine's registry (see [`dux_core::operations`]); this route reads it.
-//!
-//! `?wait_seconds=N` holds the reply until the record has an outcome (a record
-//! past its unknown threshold has none yet) or `N` seconds pass, capped at
-//! [`MAX_WAIT`], then answers the record as it stands. An id the registry does
-//! not know (never opened, or past its retention) is `404 {"error":"unknown_operation"}`.
+//! `GET /api/v1/operations/{id}`: how a change a client asked for ended, read
+//! from the engine's registry. `?wait_seconds=N` waits for the outcome, capped at
+//! [`MAX_WAIT`]; an unknown id is `404 {"error":"unknown_operation"}`.
 
 use std::time::{Duration, Instant};
 
