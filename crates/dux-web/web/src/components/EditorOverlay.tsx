@@ -11,11 +11,8 @@ import { EditorBody } from "@/components/EditorBody"
 import { swallowMissedFileDrop } from "@/lib/editorDrop"
 
 
-// The overlay shell, desktop-only: it stands down entirely while this tab is the
-// standalone editor, so the two can never both mount an EditorBody over the same
-// files. The body is keyed by ROOT only, so opening a new file never remounts it
-// and drops the tab list. Closing is non-destructive, drafts and tabs both
-// surviving it; `ConfirmCloseEditorTabDialog` is the real discard.
+// Desktop overlay shell; stands down in standalone mode so only one EditorBody
+// mounts. Keyed by root alone so opening another file keeps tabs and drafts.
 export function EditorOverlay() {
   const { editorTarget, standaloneEditor } = useDux()
   const isMobile = useIsMobile()
@@ -34,9 +31,8 @@ export function EditorOverlay() {
     >
       <DialogContent
         showCloseButton={false}
-        // The floor under the file tree's drop targets: a dropped file the browser
-        // handles NAVIGATES the tab away, and the tree's rows stop propagation, so
-        // this only ever sees the misses.
+        // Tree rows stop propagation; this catches missed file drops before the browser
+        // navigates the tab away.
         onDragOver={swallowMissedFileDrop}
         onDrop={swallowMissedFileDrop}
         className="flex h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(80rem,calc(100%-2rem))]"
