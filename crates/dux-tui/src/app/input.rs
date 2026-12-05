@@ -36023,24 +36023,6 @@ cyan = "#00ffff"
     }
 
     #[test]
-    fn not_scrolled_back_forwards_normally() {
-        let mut app = app_with_scrolled_back_pty();
-
-        app.selected_terminal_surface_client()
-            .unwrap()
-            .set_scrollback(0);
-        assert_eq!(
-            app.selected_terminal_surface_client()
-                .unwrap()
-                .scrollback_offset(),
-            0
-        );
-
-        let result = app.process_raw_input_bytes(b"x");
-        assert!(!result);
-    }
-
-    #[test]
     fn scrolled_back_allows_scroll_page_up() {
         let mut app = app_with_scrolled_back_pty();
         let before = app

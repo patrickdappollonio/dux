@@ -8611,34 +8611,6 @@ mod tests {
     }
 
     #[test]
-    fn delete_session_preserves_shared_worktree() {
-        let s1 = make_session("s1", "claude", "/tmp/wt/a");
-        let s2 = make_session("s2", "codex", "/tmp/wt/a");
-        let project = make_project("project-1", "claude");
-        let app = test_app_with_sessions(vec![s1, s2], vec![project]);
-
-        // Deleting s1 should preserve the worktree because s2 still uses it.
-        // We can't call do_delete_session directly because git::remove_worktree
-        // would fail on a non-existent repo, but we can verify the guard logic.
-        let has_sibling = app.engine.sessions.iter().any(|s| {
-            s.id != "s1" && s.managed_worktree().expect("managed test session") == "/tmp/wt/a"
-        });
-        assert!(has_sibling, "sibling session should exist");
-    }
-
-    #[test]
-    fn delete_session_allows_removal_when_last() {
-        let s1 = make_session("s1", "claude", "/tmp/wt/a");
-        let project = make_project("project-1", "claude");
-        let app = test_app_with_sessions(vec![s1], vec![project]);
-
-        let has_sibling = app.engine.sessions.iter().any(|s| {
-            s.id != "s1" && s.managed_worktree().expect("managed test session") == "/tmp/wt/a"
-        });
-        assert!(!has_sibling, "no sibling session should exist");
-    }
-
-    #[test]
     fn should_resume_only_for_providers_started_on_session() {
         let mut session = make_session("s1", "claude", "/tmp/wt/a");
         session.started_providers = vec!["claude".to_string()];

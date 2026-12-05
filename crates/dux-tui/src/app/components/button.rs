@@ -316,13 +316,6 @@ mod tests {
         assert_eq!(button_width_for("Check Out & Add"), 19);
     }
 
-    #[test]
-    fn button_width_for_uses_visible_width_not_bytes() {
-        // CJK character "世" is 3 UTF-8 bytes but 1 visible char.
-        // Helper must measure by visible width, not byte length.
-        assert_eq!(button_width_for("世界"), MIN_BUTTON_WIDTH);
-    }
-
     /// A label is measured in the columns it is drawn in: nine wide glyphs are
     /// eighteen columns, so the button is twenty-two wide, not thirteen chars'
     /// worth clamped up to the minimum.
