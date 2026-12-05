@@ -1,11 +1,7 @@
-//! Engine-side dispatch for `WorkerEvent`s. `Engine::process_worker_event`
-//! performs the domain-state mutation for an event and returns an
-//! `EventReaction` that tells the App caller what view follow-up to perform.
-//!
-//! The Engine MUST NOT touch view state (status line, prompt, focus, derived
-//! caches like `left_items_cache` or `files_index`). Anything view-side is
-//! described by an `EventReaction` variant; the App's `apply_reaction`
-//! translates each variant back into concrete view mutations.
+//! Engine-side dispatch for `WorkerEvent`s: `Engine::process_worker_event`
+//! performs the domain-state mutation and returns an `EventReaction` for the App
+//! to apply. The engine never touches view state; each view-side effect is an
+//! `EventReaction` variant that the App's `apply_reaction` translates.
 
 use std::time::Instant;
 
@@ -29,11 +25,8 @@ use crate::worker::{
     ProjectWorktreeEntry, PullTarget, ResolvedPullRequest, ResourceStats, WorkerEvent,
 };
 
-/// Log line for an intentional branch rename: the session identifier plus the
-/// new branch, the branch it replaced, and the agent's immutable original branch
-/// (for lineage context). Past tense: this fires AFTER the git rename
-/// succeeded (`BranchRenameCompleted { Ok }`). `label` carries the agent's
-/// display name (title, or branch when unnamed) for greppable context.
+/// Log line for an intentional branch rename, written once the git rename
+/// succeeded; `label` is the agent's display name.
 pub(crate) fn branch_rename_log_line(
     session_id: &str,
     label: &str,
@@ -46,10 +39,8 @@ pub(crate) fn branch_rename_log_line(
     )
 }
 
-/// Log line for an *external* branch change picked up by the branch-sync poller
-/// (something ran `git checkout -b` in the worktree). Written at warning tone so
-/// the exact drift scenario is greppable in `dux.log`. Includes the session
-/// identifier and display label the code it replaced logged.
+/// Log line for a branch change made outside dux, picked up by the branch-sync
+/// poller and written at warning tone so the drift is greppable in `dux.log`.
 pub(crate) fn branch_drift_log_line(
     session_id: &str,
     label: &str,
@@ -70,35 +61,23 @@ pub struct StatusUpdate {
     pub tone: StatusTone,
     /// The plain sentence: what the terminal UI prints, byte for byte.
     pub message: String,
-    /// The parts `message` was built from when a producer built it with
-    /// [`crate::status_text!`], so the web can draw its names as chips. `None`
-    /// for a sentence handed over as a finished string. The TUI never reads it.
+    /// The parts `message` was built from, so the web can draw names as chips;
+    /// `None` for a finished string. The TUI never reads it.
     pub segments: Option<Vec<ProseSegment>>,
-    /// The question this status puts to the user, when it is one. The TUI
-    /// answers it with a prompt and the web with a dialog; every other reader
-    /// shows the sentence, which says it all in words.
+    /// The question this status puts to the user, when it is one: a prompt in
+    /// the TUI, a dialog on the web. Other readers show `message`.
     pub ask: Option<crate::status_text::StatusAsk>,
-    /// Optional correlation key. `None` = an unkeyed transient. `Some` = a
-    /// keyed op whose later success/error/clear carries the same key so both
-    /// surfaces can correlate the pair. Ignored by the TUI today; copied into
-    /// `WireStatus::key` by `WireStatus::from_update` so the web layer can
-    /// dismiss the matching toast when the final status arrives.
+    /// Correlation key: `None` for an unkeyed transient, `Some` for a keyed op
+    /// whose final carries the same key and replaces the matching web toast.
     pub key: Option<String>,
-    /// Delivery audience. Defaults to [`StatusScope::All`] (broadcast, the
-    /// pre-scoping behaviour). Stamped from `Engine::current_origin` at the
-    /// command mint sites so a web operation's toasts reach only the
-    /// originating connection. The TUI ignores it.
+    /// Delivery audience, defaulting to [`StatusScope::All`]. Stamped from
+    /// `Engine::current_origin` so a web operation's toasts reach its connection.
     pub scope: StatusScope,
     /// Whether the surface must hold this message until the user dismisses it.
-    /// Set it only when the user must act OUTSIDE the toast to recover, or when
-    /// something may have been lost or left half-done. See
-    /// [`crate::statusline::KeyedWireStatus::sticky`]; the TUI ignores it (a
-    /// single status line already waits for the next message).
+    /// See [`crate::statusline::KeyedWireStatus::sticky`]; the TUI ignores it.
     pub sticky: bool,
-    /// Which surfaces withhold this message. Defaults to
-    /// [`QuietSurfaces::LOUD`]. See [`QuietSurfaces`] for the rule: a
-    /// confirmation is owed wherever the screen cannot vouch for the outcome,
-    /// and the two surfaces decide separately.
+    /// Which surfaces withhold this message. See [`QuietSurfaces`]: a
+    /// confirmation is owed wherever the screen cannot vouch for the outcome.
     pub quiet_on: QuietSurfaces,
 }
 
@@ -119,10 +98,8 @@ impl StatusUpdate {
             quiet_on: QuietSurfaces::LOUD,
         }
     }
-    /// SEALED: a `Busy` status may only be born from a [`StatusOp`] (its
-    /// `pending_status`/`progress`). This constructor is `pub(crate)` so no
-    /// surface crate can hand-roll an indeterminate status without declaring its
-    /// outcomes; only the `status_op` module is meant to call it.
+    /// SEALED: a `Busy` status is born only from a [`StatusOp`], whose outcomes
+    /// make it a `pub(crate)` constructor no surface crate can hand-roll.
     ///
     /// [`StatusOp`]: crate::engine::StatusOp
     pub(crate) fn busy(message: impl Into<StatusText>) -> Self {
@@ -173,11 +150,8 @@ impl StatusUpdate {
         }
     }
 
-    /// Construct a keyed status update in a FINAL tone (info, warning or
-    /// error). The key lets `WireStatus::from_update` propagate it so the web
-    /// layer replaces or dismisses the right toast. A busy is never built here:
-    /// like [`Self::busy`], it is born only from a [`StatusOp`], which declares
-    /// its outcomes and registers its key as running.
+    /// Construct a keyed status update in a FINAL tone; a busy comes only from a
+    /// [`StatusOp`], which declares its outcomes and registers its key.
     ///
     /// [`StatusOp`]: crate::engine::StatusOp
     pub fn keyed(key: impl Into<String>, tone: StatusTone, message: impl Into<StatusText>) -> Self {
@@ -201,9 +175,8 @@ impl StatusUpdate {
         }
     }
 
-    /// Mark this status as one that waits for the user (builder form). Reserved
-    /// for the small set of outcomes where the user must act outside the toast
-    /// to recover, or where something may have been lost or left half-done.
+    /// Mark this status as one that waits for the user (builder form): the user
+    /// must act outside the toast to recover, or something may have been lost.
     #[must_use]
     pub fn sticky(mut self) -> Self {
         self.sticky = true;
@@ -226,9 +199,8 @@ impl StatusUpdate {
         self
     }
 
-    /// Withhold this message from the named surfaces (builder form). The
-    /// surfaces decide separately, so the caller states both halves at once and
-    /// says at the site why the quieted half needs no confirmation.
+    /// Withhold this message from the named surfaces (builder form). The caller
+    /// states both halves and says at the site why the quieted half needs none.
     #[must_use]
     pub fn quiet_on(mut self, quiet_on: QuietSurfaces) -> Self {
         self.quiet_on = quiet_on;
@@ -240,20 +212,16 @@ impl StatusUpdate {
 /// carries, so the surfaces replace the standing one instead of stacking.
 pub(crate) const GH_AVAILABILITY_STATUS_KEY: &str = "gh-availability";
 
-/// What the App must do after the Engine processed a `WorkerEvent`. The Engine
-/// handles all domain-state mutations (sessions, projects, providers,
-/// `session_store`, sync entries, in-flight maps, env, etc.); anything that
-/// touches view state (status line, prompt, focus, `input_target`, derived caches
-/// like `left_items_cache` and `files_index`) is described here.
+/// What the App must do after the Engine processed a `WorkerEvent`: the Engine
+/// owns every domain-state mutation, and any view-side effect is described here.
 #[derive(Debug)]
 pub enum EventReaction {
     /// Engine fully handled the event; no view follow-up needed.
     Nothing,
     /// Set the status line.
     Status(StatusUpdate),
-    /// Dismiss a keyed status with no replacement message (the `Final::Clear`
-    /// outcome of a `StatusOp`). The TUI removes the keyed entry; the web emits
-    /// a `StatusCleared` frame for the key.
+    /// Dismiss a keyed status with no replacement message: the TUI removes the
+    /// keyed entry and the web emits a `StatusCleared` frame for the key.
     ClearStatus(String),
     /// Perform multiple reactions in order.
     Multi(Vec<EventReaction>),
@@ -266,8 +234,8 @@ pub enum EventReaction {
     /// Clamp the changed-files cursor to the list it now points into.
     ClampFilesCursor,
 
-    // -- Agent launch (T2b: Engine performs all domain-state mutations and
-    //    returns a typed view-only outcome the App applies). --
+    // -- Agent launch: the Engine mutates domain state and returns a typed,
+    //    view-only outcome the App applies. --
     /// A provider launch came up; the engine has done its part.
     AgentLaunchReadyView(Box<AgentLaunchReadyOutcome>),
     /// A provider launch failed; the engine has done its part.
@@ -311,9 +279,8 @@ pub enum EventReaction {
     OpenNewAgentPromptForPr {
         /// The pull request resolved.
         pr: Box<ResolvedPullRequest>,
-        /// Correlation id for a web PR-lookup `HandlerStatusOp`. `Some` on the web
-        /// handoff path (the followup clears this op's busy once the create
-        /// dispatch takes over); `None` for the TUI, which opens a name prompt.
+        /// Correlation id for a web PR-lookup `HandlerStatusOp`, cleared once
+        /// the create dispatch takes over; `None` for the TUI's name prompt.
         status_op_id: Option<String>,
     },
 
@@ -336,8 +303,7 @@ pub enum EventReaction {
         message: String,
     },
     /// A deleted agent's worktree removal is waiting for operations still
-    /// running in the worktree. Each surface re-emits its own delete op's busy
-    /// with `message`, so the spinner says what it is waiting for.
+    /// running in it; each surface re-emits its delete busy with `message`.
     WorktreeRemoveWaiting {
         /// The agent being deleted.
         session_id: String,
@@ -345,7 +311,7 @@ pub enum EventReaction {
         message: StatusText,
     },
 
-    // -- Deletion `Command` view follow-ups (E4a). --
+    // -- Deletion `Command` view follow-ups. --
     /// The engine half of a delete finished.
     FinishDeleteSessionView(Box<FinishDeleteSessionView>),
     /// A delete began, inline or with its worktree removal deferred.
@@ -367,14 +333,12 @@ pub enum EventReaction {
         target_branch: String,
         /// The branch the project leads with.
         leading_branch: String,
-        /// Correlation id for a web add-project `HandlerStatusOp`. `Some` on the
-        /// web path, resolved in `drive_add_project_followup` after the inline
-        /// add; `None` for the TUI.
+        /// Correlation id for a web add-project `HandlerStatusOp`, resolved in
+        /// `drive_add_project_followup`; `None` for the TUI.
         status_op_id: Option<String>,
     },
-    /// A fresh (unborn) repo has just had its empty initial commit created;
-    /// register the project on its now-born branch. Mirrors
-    /// `AddProjectAfterBranchCheckout` but with no branch switch.
+    /// A fresh repo's empty initial commit was created: register the project on
+    /// its now-born branch. Like `AddProjectAfterBranchCheckout` with no switch.
     AddProjectAfterInitialCommit {
         /// The folder to register.
         path: String,
@@ -413,10 +377,8 @@ pub enum EventReaction {
         project: Project,
         /// The branch to switch to.
         default_branch: String,
-        /// Correlation id for a web checkout `HandlerStatusOp`, forwarded by
-        /// `drive_checkout_followup` into worker 2 so the eventual
-        /// `NonDefaultBranchCheckoutCompleted` resolves the right op. `None` for
-        /// the TUI.
+        /// Correlation id for a web checkout `HandlerStatusOp`, forwarded into
+        /// worker 2 so the checkout's completion resolves it; `None` for the TUI.
         status_op_id: Option<String>,
     },
 
@@ -425,18 +387,9 @@ pub enum EventReaction {
     ApplyReloadedConfig(Box<Config>),
     /// A config reload failed; say why and offer recovery.
     OpenConfigReloadFailedModal(String),
-    /// The engine adopted a reloaded config it could not fully apply (its
-    /// own apply of a coalesced reload failed): `engine.config` is the new
-    /// config, and `before` is the one it replaced. The surface does what it
-    /// does after a successful reload's swap, comparing `before` with
-    /// `engine.config` (its view state, the serve and Tailscale switches,
-    /// the restart warning), so nothing claims a setting that is not in
-    /// force, and reports `error` with
-    /// [`crate::config_reload_status::adopted_but_apply_failed`].
-    /// `github_was_enabled` is whether the GitHub integration was on before
-    /// the reload started; the apply asked `gh` for nothing, so the surface
-    /// asks for the fresh answer a reload owes (see
-    /// [`crate::engine::Engine::probe_gh_after_reload`]).
+    /// The engine adopted a reloaded config it could not fully apply: `before`
+    /// is the config it replaced and `error` why the apply failed. The surface
+    /// reports it with [`crate::config_reload_status::adopted_but_apply_failed`].
     ConfigAdopted {
         /// The config the reload replaced.
         before: Box<Config>,
@@ -469,26 +422,19 @@ pub enum EventReaction {
         result: Result<String, String>,
     },
 
-    // -- Agent-creation dispatch (E4c). --
-    /// View follow-up for `Command::DispatchAgentLaunch`. The Engine performs
-    /// the in-flight check + spawn; the App caller uses `launched` to decide
-    /// site-specific follow-up (busy messages, status updates, fallback
-    /// branches). `status` is `Some(StatusUpdate::info(…))` only on the
-    /// already-in-flight path.
+    // -- Agent-creation dispatch. --
+    /// View follow-up for `Command::DispatchAgentLaunch`: `launched` says whether
+    /// a worker started, and `status` is set only on the already-in-flight path.
     DispatchAgentLaunchView(Box<DispatchAgentLaunchView>),
 
-    // -- Companion terminal deletion (E4e). --
-    /// View follow-up for `Command::DeleteTerminal`. The Engine has dropped
-    /// the `PtyClient` (killing the child); the App clears
-    /// `active_terminal_id` if it matches and clamps the terminal cursor.
+    // -- Companion terminal deletion. --
+    /// View follow-up for `Command::DeleteTerminal`: the Engine has dropped the
+    /// `PtyClient`, and the App clears `active_terminal_id` if it matches.
     DeleteTerminalView(Box<DeleteTerminalView>),
 
-    // -- Web-server flip pre-flight (App owns the listeners + flip state). --
-    /// The worker that ran Tailscale detection + bound the LOCAL MODE listeners
-    /// finished. The Engine has no domain state to mutate here (the listeners
-    /// and flip are TUI concerns), so this passes straight through to the App,
-    /// which stashes `pending_server_flip` (on `Ok`) or surfaces the error, and
-    /// shows the non-fatal `warning` when present.
+    // -- Web-server flip pre-flight: the App owns the listeners. --
+    /// The worker that ran Tailscale detection and bound the local-mode listeners
+    /// finished; the App stashes `pending_server_flip` or surfaces the error.
     ServerFlipPreflightReady {
         /// The bound listeners and their display URLs, or why binding failed.
         result: Result<(Vec<std::net::TcpListener>, Vec<String>), String>,
@@ -497,10 +443,9 @@ pub enum EventReaction {
         /// The pre-flight's warnings and Tailscale facts, for the flip's log.
         startup: crate::serve_log::StartupNotes,
     },
-    /// The BACKGROUND web server's bind pre-flight finished. Same shape and same
-    /// pass-through as `ServerFlipPreflightReady`: the listeners are the App's,
-    /// and the engine has nothing to mutate. Distinct from it because the flip
-    /// ends a TUI session and this starts a serve beside one.
+    /// The background web server's bind pre-flight finished, the same shape and
+    /// pass-through as `ServerFlipPreflightReady`, but starting a serve beside a
+    /// TUI rather than ending one.
     BackgroundServerPreflightReady {
         /// The bound listeners and their display URLs, or why binding failed.
         result: Result<(Vec<std::net::TcpListener>, Vec<String>), String>,
@@ -517,34 +462,24 @@ pub enum EventReaction {
         /// What applying it did.
         outcome: crate::config::TailscaleModeOutcome,
     },
-    /// Whether GitHub features work has CHANGED (a probe answered differently
-    /// from the state dux held). Emitted only on the transition, never once per
-    /// re-check, so the surfaces can act on it without de-duplicating.
-    ///
-    /// A surface that reads `Engine::gh_status` live needs nothing from it. A
-    /// browser does, because `gh_available` rides the bootstrap document
-    /// fetched once at connect, so without a nudge it keeps hiding the
-    /// pull-request entries until reloaded.
+    /// Whether GitHub features work has changed, emitted only on the transition.
+    /// A browser needs it because `gh_available` rides the bootstrap document it
+    /// fetched once; a surface reading `Engine::gh_status` live needs nothing.
     GhAvailabilityChanged {
         /// Whether GitHub features work now.
         available: bool,
     },
-    /// The GitHub facts a browser holds in its bootstrap document moved
-    /// without an availability transition: a `gh` probe moved the hosts a
-    /// typed clone address is read as GitHub's on
-    /// ([`Engine::clone_github_hosts`]), or the terminal UI switched the
-    /// integration. Like [`Self::GhAvailabilityChanged`] it is for the
-    /// browser, which refetches the document; the terminal UI reads it all
-    /// live.
+    /// The GitHub facts a browser holds in its bootstrap document moved without
+    /// an availability transition, so the browser refetches it; the terminal UI
+    /// reads those facts live.
     GithubFactsChanged,
     /// A setting a browser holds in its bootstrap document changed on the
     /// terminal UI, outside a reload; the browser refetches the document.
     SettingsChanged,
 }
 
-/// Result of `Engine::detach_conflicting_worktree_session`. The App caller
-/// uses `id` to clear the engine's `pty_activity` entry and `label` for status
-/// messages.
+/// Result of `Engine::detach_conflicting_worktree_session`: the App clears the
+/// engine's `pty_activity` entry for `id` and names `label` in its status.
 #[derive(Clone, Debug)]
 pub struct DetachedSession {
     pub(crate) id: String,
@@ -552,13 +487,9 @@ pub struct DetachedSession {
     pub label: String,
 }
 
-/// View-only follow-up for `WorkerEvent::AgentLaunchReady`. The Engine has
-/// already performed all domain-state mutations (the `in_flight` set,
-/// sessions, providers, `session_store`, `mark_session`_* helpers,
-/// `resume_fallback`_*, `update_branch_sync_sessions`, and the pure-engine
-/// portion of `detach_conflicting_worktree_session`). The App applies
-/// `last_pty_size`, clears the engine's `pty_activity` entry for any
-/// `detached_session_id`, runs view rebuilds, sets surfaces/overlays/status.
+/// View-only follow-up for `WorkerEvent::AgentLaunchReady`. The Engine has done
+/// every domain-state mutation; the App applies `last_pty_size`, clears the
+/// detached agent's `pty_activity`, rebuilds views, and sets status.
 #[derive(Debug)]
 pub struct AgentLaunchReadyOutcome {
     /// The agent the launched tab belongs to.
@@ -570,9 +501,8 @@ pub struct AgentLaunchReadyOutcome {
     pub pty_size: (u16, u16),
     /// The agent detached because it held the same worktree's live PTY, if any.
     pub detached_session_id: Option<String>,
-    /// Copied from `AgentLaunchRequest::wants_fullscreen`: the TUI lands this
-    /// completion fullscreen when `true` and focused-but-minimized otherwise.
-    /// The web never reads it.
+    /// Copied from `AgentLaunchRequest::wants_fullscreen`: the TUI lands the
+    /// completion fullscreen when `true`, focused-but-minimized otherwise.
     pub wants_fullscreen: bool,
     /// Copied from `AgentLaunchRequest::status_quiet`: which surfaces withhold
     /// this launch's completion message. Each surface honours its own half.
@@ -590,9 +520,8 @@ pub enum AgentLaunchReadyView {
         /// The store's error.
         error: String,
     },
-    /// Create-kind launch committed. App rebuilds left items, selects the
-    /// new session, reloads changed files, shows the agent surface, and
-    /// surfaces either the startup-command error or the create status.
+    /// Create-kind launch committed: the App rebuilds left items, selects the new
+    /// session, reloads changed files, and shows the startup error or status.
     CreateCommitted {
         /// The create's success line.
         status_message: crate::status_text::StatusText,
@@ -619,34 +548,26 @@ pub enum AgentLaunchReadyView {
     StartupAutoReopen,
 }
 
-/// View-only follow-up for `WorkerEvent::AgentLaunchFailed`. Engine has
-/// already cleared `InFlightKey::AgentLaunch(session_id)`, cleared
-/// `InFlightKey::CreateAgent` for Create-kind failures, logged the
-/// `ResumeFallback` / `StartupAutoReopen` cases, and marked `ResumeFallback`
+/// View-only follow-up for `WorkerEvent::AgentLaunchFailed`; the Engine has
+/// cleared the launch locks, logged the fallback cases, and marked ResumeFallback
 /// sessions Detached. The App only formats the status message.
 #[derive(Debug)]
 pub enum AgentLaunchFailedOutcome {
     /// A create's first launch failed.
     Create {
-        /// The project the failed create belonged to, or `None` when it was a
-        /// standalone agent, which belongs to no project. Carried as an option
-        /// rather than an empty string so a consumer that keys work by project
-        /// cannot silently key it under one that does not exist.
+        /// The project the failed create belonged to, or `None` for a standalone
+        /// agent, which belongs to no project.
         project_id: Option<String>,
         /// Why the launch failed.
         message: String,
     },
-    /// Reconnect-family failure. `session_id` is the pre-existing session that
-    /// was being relaunched, used by the wire layer to key the failure status
-    /// so it replaces the corresponding "launching…" busy toast.
+    /// Reconnect-family failure. `session_id` is the session being relaunched,
+    /// used to key the failure status over its "launching…" busy toast.
     Reconnect {
         /// The agent whose launch failed.
         session_id: String,
-        /// The agent's DISPLAY LABEL, not a branch: its title when it has one,
-        /// otherwise the branch it tracks, and for a standalone agent its folder's
-        /// name. Every consumer prints it as the agent's name, and a standalone
-        /// agent has no branch to print, so naming this field for a branch would
-        /// be a lie the surfaces render.
+        /// The agent's display label, not a branch: its title, else the branch it
+        /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
         message: String,
@@ -656,11 +577,8 @@ pub enum AgentLaunchFailedOutcome {
     ForceReconnect {
         /// The agent whose launch failed.
         session_id: String,
-        /// The agent's DISPLAY LABEL, not a branch: its title when it has one,
-        /// otherwise the branch it tracks, and for a standalone agent its folder's
-        /// name. Every consumer prints it as the agent's name, and a standalone
-        /// agent has no branch to print, so naming this field for a branch would
-        /// be a lie the surfaces render.
+        /// The agent's display label, not a branch: its title, else the branch it
+        /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
         message: String,
@@ -672,59 +590,40 @@ pub enum AgentLaunchFailedOutcome {
     StartupAutoReopen {
         /// The agent whose launch failed.
         session_id: String,
-        /// The agent's DISPLAY LABEL, not a branch: its title when it has one,
-        /// otherwise the branch it tracks, and for a standalone agent its folder's
-        /// name. Every consumer prints it as the agent's name, and a standalone
-        /// agent has no branch to print, so naming this field for a branch would
-        /// be a lie the surfaces render.
+        /// The agent's display label, not a branch: its title, else the branch it
+        /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
         message: String,
     },
-    /// A tab launch failed. `tab_id` keys the failure toast to the specific tab.
-    /// For an `is_fresh` create of a tab that is not in the session slot the
-    /// Engine has already deleted the tab's row (the create never came up); for
-    /// a dormant relaunch, or for a tab a promotion put in the slot while the
-    /// launch was in flight, the row is kept so the user can retry.
+    /// A tab launch failed. `tab_id` keys the failure toast to the tab; a fresh
+    /// tab that never came up has its row deleted, while a relaunch keeps it.
     Tab {
         /// The agent the tab belongs to.
         session_id: String,
         /// The tab whose launch failed.
         tab_id: String,
-        /// The agent's DISPLAY LABEL, not a branch: its title when it has one,
-        /// otherwise the branch it tracks, and for a standalone agent its folder's
-        /// name. Every consumer prints it as the agent's name, and a standalone
-        /// agent has no branch to print, so naming this field for a branch would
-        /// be a lie the surfaces render.
+        /// The agent's display label, not a branch: its title, else the branch it
+        /// tracks, else a standalone agent's folder name.
         agent_label: String,
         /// Why the launch failed.
         message: String,
     },
-    /// A launch failure for an extra tab whose row was deleted while the
-    /// launch was in flight (mirrors `AgentLaunchReadyView::SessionMissing` on
-    /// the success path). Silent by design: the tab is already closed from the
-    /// user's perspective, so there is nothing to warn about and no row left
-    /// to delete again.
+    /// A launch failure for an extra tab whose row was deleted while the launch
+    /// was in flight: silent, because the tab is already closed to the user.
     Silent,
 }
 
-/// Domain mutations the Engine performed in response to a
-/// `ProjectPersistenceCompleted` worker event, carrying everything a surface
-/// needs for its view follow-up. The Engine never calls
-/// `persist_config_projects_from_runtime` itself, because that helper uses
-/// binary-only `RuntimeBindings` and `save_config`.
+/// Domain mutations the Engine performed for a `ProjectPersistenceCompleted`
+/// event, carrying everything a surface needs for its view follow-up.
 #[derive(Debug)]
 pub struct ProjectPersistenceOutcome {
     /// The change that was saved, or failed to be.
     pub action: ProjectPersistenceAction,
     /// What the surface reports.
     pub view: ProjectPersistenceView,
-    /// Correlation id for a TUI `HandlerStatusOp` whose final is resolved in the
-    /// completion handler (the post-worker config write is fallible, producing a
-    /// third outcome the worker never sees), or for a web project-settings save
-    /// whose route waits for this completion
-    /// ([`Engine::dispatch_project_setting`]). `None` for callers that wait on
-    /// neither (engine internals).
+    /// Correlation id for a TUI `HandlerStatusOp` or a web project-settings save
+    /// that waits on this completion; `None` for engine internals.
     pub status_op_id: Option<String>,
 }
 
@@ -786,24 +685,18 @@ pub enum ProjectPersistenceView {
     },
 }
 
-/// What happened to the agent's BRANCHES when its worktree was removed.
-///
-/// Two answers, because a delete has two legal shapes: dux deletes the branches
-/// it created, and removes the worktree while keeping branches that are not its
-/// own. The keep path never calls the branch-deleting code, so it has no
-/// [`crate::git::RemoveResult`] to report and must not invent one, which would
-/// be a lie in one direction or the other.
+/// What happened to the agent's branches when its worktree was removed. Two
+/// shapes, because a delete either removes the branches dux made or keeps the
+/// ones that are not its own, and only the first has git's report to give.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RemovedBranches {
     /// dux deleted the branches it owned; git's per-branch report.
     Deleted(crate::git::RemoveResult),
-    /// Nothing was deleted: the worktree went and both branches stayed.
-    /// Carries WHY, because the two reasons say different things to the user
-    /// (see [`crate::model::BranchKeptReason`]).
+    /// Nothing was deleted: the worktree went and the branches stayed, for the
+    /// reason in [`crate::model::BranchKeptReason`].
     Kept(crate::model::BranchKeptReason),
-    /// An agent delete's account of every branch its worktree had been on:
-    /// each deleted at the commit the user was shown, or kept with why (see
-    /// [`crate::branch_history::BranchPlan`]).
+    /// An agent delete's account of every branch its worktree was on, each
+    /// deleted at the commit shown to the user or kept with why.
     Outcomes(Vec<crate::branch_history::BranchOutcome>),
 }
 
@@ -823,13 +716,8 @@ impl RemovedBranches {
     }
 }
 
-/// What a delete dialog needs in order to ask git about the branch it is
-/// offering to remove.
-///
-/// Only a MANAGED agent can produce one, which is the same structural spelling
-/// as [`crate::engine::DeferredWorktreeRemoval`]: a standalone agent has no
-/// branch, so there is nothing here to compute a count for and no checkbox to
-/// render.
+/// What a delete dialog needs in order to ask git about the branch it offers to
+/// remove. Only a managed agent has one: a standalone agent has no branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchDeleteInputs {
     /// The repository to run git in. The agent's project may be gone (an
@@ -854,9 +742,8 @@ pub struct BranchDeleteInputs {
 
 #[cfg(test)]
 impl BranchDeleteInputs {
-    /// The branches the older single "also delete the branch" answer removes
-    /// when ticked: the one the worktree is on now and, when the agent moved
-    /// off it, the one it was born on.
+    /// The branches the older single "also delete the branch" answer removes: the
+    /// current branch and, when the agent moved off it, its birth branch.
     pub(crate) fn warned_branches(&self) -> Vec<&str> {
         let mut branches = vec![self.branch_name.as_str()];
         if !self.initial_branch.is_empty() && self.initial_branch != self.branch_name {
@@ -887,9 +774,8 @@ fn unsaved_branch_drift(
     .with_key(format!("branch-drift-save:{session_id}"))
 }
 
-/// What a removal takes from the worktree registry: its claim on the path
-/// (leading the removal, or joining one already running), how long it may
-/// wait for operations still in the worktree, and where to say it is waiting.
+/// What a removal takes from the worktree registry: its claim on the path, how
+/// long it may wait, and where to say it is waiting.
 pub(crate) struct RemovalCoordinationInputs<'a> {
     pub(crate) claim: crate::worktree_ops::RemovalClaim,
     pub(crate) wait: std::time::Duration,
@@ -897,29 +783,17 @@ pub(crate) struct RemovalCoordinationInputs<'a> {
     /// The process registry, for the last look before git runs: a session
     /// started in the folder that this removal did not already end.
     pub(crate) registry: crate::process_sessions::AgentProcessRegistry,
-    /// The live registry of this run: every session dux follows, whose
-    /// processes' working directories are read for anything standing in the
-    /// folder. The same as `registry` except for a removal resumed at a start,
-    /// whose `registry` is the one its row was written with.
+    /// The live registry of this run, which the last look reads too; it differs
+    /// from `registry` only for a removal resumed at a start.
     pub(crate) live: crate::process_sessions::AgentProcessRegistry,
     /// The session database, for the last look's occupancy question over the
     /// agents and projects as they are now.
     pub(crate) db_path: std::path::PathBuf,
 }
 
-/// The removal itself, shared by the delete's worker and the next start's
-/// resumption of one dux did not finish. In order, each step bounded:
-///
-/// 1. End everything dux started for the agent (its process sessions).
-/// 2. Wait for operations dux is running in the worktree (the registry's
-///    holds: a pull, a save, a rename), or join a removal of the same path
-///    that is already running rather than run git twice.
-/// 3. Let git remove the worktree and, where the user asked for it or dux made
-///    it, the branch, by the name it has now.
-///
-/// A leading claim is finished on every exit, success and failure alike, so a
-/// joiner always gets an answer and the path never stays "being removed".
-/// Blocking: a worker thread's call. A panic becomes an `Err`.
+/// A deferred worktree removal: end the agent's processes, wait for operations
+/// in the worktree, then let git remove it and its branches. Blocking; a panic
+/// becomes an `Err`, and a leading claim is finished on every exit.
 pub(crate) fn perform_deferred_removal(
     session_id: &str,
     project_path: &str,
@@ -948,25 +822,22 @@ pub(crate) fn perform_deferred_removal(
             }
             return Err(message);
         }
-        // Nor is anything else dux started (a project or standalone terminal
-        // whose shell was `cd`'d into the worktree) ended to make way: while
-        // one stands in it, the worktree is kept, before anything is ended.
+        // Nor is a shell dux started (a project or standalone terminal) ended to
+        // make way: while one stands in the worktree, it is kept.
         if let Some(message) = cwd_keeps(&live, &managed.worktree_path, processes) {
             if let crate::worktree_ops::RemovalClaim::Lead(leading) = claim {
                 lease = Some(leading);
             }
             return Err(message);
         }
-        // Nothing dux started for the agent may still be running in the
-        // worktree when git starts deleting it: a writer there turns
-        // `git worktree remove --force` into a half-done removal.
+        // Nothing dux started for the agent may still run in the worktree when
+        // git starts deleting it, or the removal is half-done.
         let processes_ended =
             end_agent_processes_before_removal(processes, &registry, &managed.worktree_path);
         let leading = match claim {
             crate::worktree_ops::RemovalClaim::Lead(leading) => lease.insert(leading),
-            // Another removal of this same worktree is already running (two
-            // agents of one project shared it): take its outcome rather than
-            // run git a second time.
+            // Another removal of this worktree is already running: take its
+            // outcome rather than run git a second time.
             crate::worktree_ops::RemovalClaim::Join(join) => {
                 processes_ended?;
                 let path = join.path().to_path_buf();
@@ -1035,9 +906,8 @@ pub(crate) fn perform_deferred_removal(
     result
 }
 
-/// Let git remove the worktree, and do what the plan says with the branches.
-/// A rename dux made while the removal waited moved a branch, so each is
-/// addressed by the name it has NOW, still only at its pinned commit.
+/// Let git remove the worktree and do what the plan says with the branches,
+/// addressing each branch by the name a rename gave it while the removal waited.
 fn remove_by_current_names(
     project_path: &str,
     managed: &crate::model::ManagedWorkspace,
@@ -1065,9 +935,9 @@ pub(crate) enum RemovalPlace {
     CreatedFolder,
 }
 
-/// The final when processes a standalone agent started are still running in
-/// (or under) the folder being removed: dux never ends them, so the folder is
-/// kept. `None` when none are running. Blocking: a worker thread's call.
+/// The final when a standalone agent's processes still run in (or under) the
+/// folder being removed: dux never ends them, so the folder is kept. `None` when
+/// none run. Blocking.
 pub(crate) fn standalone_processes_keep(
     registry: &crate::process_sessions::AgentProcessRegistry,
     folder: &str,
@@ -1127,10 +997,8 @@ pub(crate) fn standalone_processes_keep_in(
     })
 }
 
-/// What still occupies a folder once a removal has waited for everything it
-/// knew of: an agent being created in it, or a process session started there
-/// that the removal did not end (with what is running in it). `None` when the
-/// folder is free.
+/// What still occupies a folder after a removal has waited: an agent being
+/// created in it, or a process that was already running there. `None` when free.
 pub(crate) fn occupant_after_wait(
     lease: &crate::worktree_ops::RemovalLease,
     registry: &crate::process_sessions::AgentProcessRegistry,
@@ -1145,9 +1013,8 @@ pub(crate) fn occupant_after_wait(
         return Some("an agent is being created in it".to_string());
     }
     // The one occupancy rule over the agents and projects as the session
-    // database has them now: a project added inside the folder, an agent
-    // made there. `stored` names the database and the agent this removal is
-    // for, which is never in its own way.
+    // database has them now; `stored` names the database and the agent being
+    // removed, which is never in its own way.
     if let Some((db_path, removing)) = stored {
         match super::pending_removals::stored_occupant(db_path, lease.ops(), lease.path(), removing)
         {
@@ -1182,9 +1049,9 @@ pub(crate) fn occupant_after_wait(
 /// before git runs.
 const RECORD_SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The final when the registry's record could not be saved before git would
-/// run: the worktree is kept rather than deleted ahead of the record a later
-/// start would recover from. `None` once it is saved. Blocking.
+/// The final when the registry's record could not be saved before git would run:
+/// the worktree is kept rather than deleted ahead of a record a later start
+/// recovers from. `None` once saved. Blocking.
 pub(crate) fn record_not_saved(
     registries: &[&crate::process_sessions::AgentProcessRegistry],
     folder: &str,
@@ -1212,10 +1079,9 @@ pub(crate) fn record_not_saved(
     })
 }
 
-/// The final when a process dux started (and is not ending for this removal)
-/// has the folder, or a folder inside it, as its current folder: dux never
-/// ends it to make way, so the folder is kept. `None` when nothing stands
-/// there. Blocking: a worker thread's call.
+/// The final when a process dux started still has the folder, or a folder inside
+/// it, as its current directory: dux never ends it to make way, so the folder is
+/// kept. `None` when nothing stands there. Blocking.
 pub(crate) fn cwd_keeps(
     live: &crate::process_sessions::AgentProcessRegistry,
     folder: &str,
@@ -1242,26 +1108,9 @@ pub(crate) fn cwd_keeps_in(
     })
 }
 
-/// THE order every removal keeps between holding its claim and running git,
-/// so it cannot drift between the agent delete, the worktree manager and a
-/// failed create's rollback:
-///
-/// 1. HOLDS: the operations holding paths in the folder finish;
-/// 2. CLAIMS: a removal or destructive claim of a folder around or inside it
-///    finishes;
-/// 3. SPAWNS: every process dux began starting in the folder before it was
-///    claimed has its session registered;
-/// 4. FLUSH: the registry's record, those sessions included, reaches the
-///    database;
-/// 5. LAST LOOK: the whole occupancy rule, working directories included;
-/// 6. and then the caller runs git with nothing blocking in between.
-///
-/// A look taken before a wait is stale by the time git runs: a shell `cd`'d
-/// into the folder during the wait would lose it. A caller that runs git
-/// again (see [`remove_after_last_look`]) goes through all of it again first.
-/// `on_waiting` is told what the removal is waiting for, when anything.
-/// `last_look` answers what still occupies the folder. Blocking: a worker
-/// thread's call.
+/// The order every removal keeps before running git: holders finish, overlapping
+/// removals finish, spawns register, the record flushes, then one last occupancy
+/// look. git runs only after that look, since a look taken before a wait is stale.
 pub(crate) fn wait_then_last_look(
     lease: &crate::worktree_ops::RemovalLease,
     folder: &str,
@@ -1309,10 +1158,8 @@ pub(crate) fn wait_then_last_look_in(
             ),
         });
     }
-    // A removal of a folder around this one, or inside it, or an editor's or
-    // the changes pane's delete of one, never runs at the same time as this
-    // one: wait for the earlier one. If it took this folder with it, git
-    // finds it gone and only forgets its registration.
+    // A removal of a folder around this one, or inside it, never runs at the
+    // same time: wait for the earlier one.
     #[cfg(test)]
     removal_steps::note("claims");
     if !lease.wait_for_overlapping_removals(wait) {
@@ -1354,10 +1201,8 @@ pub(crate) fn wait_then_last_look_in(
     }
     #[cfg(test)]
     removal_steps::note("look");
-    // Last: nothing new can take the folder any more (every create, launch,
-    // terminal and add is refused under the claim), so whatever is found here
-    // arrived before the claim and has not gone, or is a process dux started
-    // that walked in. Anything that occupies the folder keeps it.
+    // Last: nothing new can take the folder under the claim, so whatever is
+    // found here arrived before it and has not gone, and keeps the folder.
     let looked = last_look();
     match looked {
         Some(occupant) => Err(kept_after_wait(place, folder, &occupant)),
@@ -1374,12 +1219,9 @@ fn kept_after_wait(place: RemovalPlace, folder: &str, occupant: &str) -> String 
     }
 }
 
-/// Run `remove` (the git step) right after `look` (a full
-/// [`wait_then_last_look`]), and when git refuses in a way worth one more try
-/// ([`crate::git::RemovalWorthRetrying`]: the worktree is still registered and
-/// still there), pause and go through the whole look again before the one
-/// retry. git never runs a second time on the strength of a look taken before
-/// the first. Blocking: a worker thread's call.
+/// Run `remove` right after `look` (a full [`wait_then_last_look`]), and when git
+/// refuses in a way worth retrying, pause and look again before the one retry.
+/// Blocking.
 pub(crate) fn remove_after_last_look<T>(
     look: impl Fn() -> Result<(), String>,
     remove: impl Fn() -> anyhow::Result<T>,
@@ -1459,8 +1301,8 @@ pub(crate) fn occupied_after_wait_message(worktree_path: &str, occupant: &str) -
 }
 
 /// Clear a pending removal's row from a worker thread, on a connection of its
-/// own. A failure is logged: the cost is the next start running a removal that
-/// is already done, which git answers as a no-op.
+/// own. A failure is logged: the next start re-runs an already-done removal,
+/// which git answers as a no-op.
 pub(crate) fn forget_pending_removal_in(db_path: &std::path::Path, session_id: &str) {
     let cleared = crate::storage::SessionStore::open_live(db_path)
         .and_then(|store| store.delete_pending_worktree_removal(session_id));
@@ -1471,18 +1313,13 @@ pub(crate) fn forget_pending_removal_in(db_path: &std::path::Path, session_id: &
     }
 }
 
-/// How long a removal waits for the delete's own snapshot of the agent's
-/// processes, which a thread takes the moment the delete begins. A look at the
-/// process table takes milliseconds; this only bounds a thread that never ran.
+/// How long a removal waits for the delete's own process snapshot. Only bounds a
+/// thread that never ran; taking the snapshot takes milliseconds.
 const REMOVAL_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// End everything dux started for a deleted agent before its worktree is
-/// removed, or say why the removal is not going ahead. Blocking: runs on the
-/// removal worker, never the UI thread.
-///
-/// An `Err` keeps the worktree: removing a folder something is still writing
-/// into is exactly the half-done removal this exists to prevent, and the
-/// message names what refused to die.
+/// removed, or say why the removal is not going ahead. An `Err` keeps the
+/// worktree, naming what refused to die. Blocking: runs on the removal worker.
 pub(crate) fn end_agent_processes_before_removal(
     processes: &crate::engine::RemovalProcesses,
     registry: &crate::process_sessions::AgentProcessRegistry,
@@ -1502,10 +1339,8 @@ pub(crate) fn end_agent_processes_before_removal(
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    // What dux saw still running in each session when it saw its leader exit:
-    // with the leader gone, the only evidence a member is dux's. A recording
-    // of a leader's exit that started before this removal is waited for, so it
-    // is never read before it has been written.
+    // What dux saw still running in each session when its leader exited: with
+    // the leader gone, that is the only evidence a member is dux's.
     registry.wait_for_recordings(&processes.sessions, REMOVAL_SNAPSHOT_WAIT);
     snapshot.extend(registry.survivors_of(&processes.sessions));
     let outcome = crate::process_sessions::purge(
@@ -1565,12 +1400,8 @@ pub fn survivors_kept_worktree_message(
 }
 
 /// The refusal for a delete that asked dux to remove a standalone agent's
-/// folder. Shared by the synchronous and graceful delete paths so the two can
-/// never word the same refusal differently.
-///
-/// It names the folder, because the whole point is to reassure the user that
-/// the directory they pointed dux at is still theirs, and it says what to do
-/// instead rather than only saying no.
+/// folder, shared by both delete paths so they word it the same. It names the
+/// folder and says what to do instead of only saying no.
 pub(crate) fn standalone_delete_directory_refusal(
     agent_name: &str,
     right: &crate::model::FolderRemovalRight<'_>,
@@ -1642,9 +1473,8 @@ pub enum FolderOnDelete {
     Remove,
     /// Leave the folder where it is.
     Keep,
-    /// Nobody was asked, so who made the folder decides, as it decides a
-    /// branch: a folder dux created goes with the agent, and a folder the
-    /// user chose stays.
+    /// Nobody was asked, so who made the folder decides: a folder dux created
+    /// goes with the agent, and one the user chose stays.
     Unasked,
 }
 
@@ -1670,10 +1500,9 @@ pub enum FolderFate {
     Deleting,
 }
 
-/// What happened to the session's worktree during deletion. Each variant maps
-/// 1:1 to a user-facing status message; the illegal "delete requested, no
-/// siblings, but no result" state has no representation. Replaces the former
-/// `(delete_worktree: bool, remove_outcome: Option<bool>)` pair.
+/// What happened to the session's worktree during deletion. Each variant maps to
+/// a user-facing status message, and the illegal "delete requested, no siblings,
+/// no result" state has no representation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorktreeRemoval {
     /// Deletion NOT requested; worktree shared with sibling sessions.
@@ -1682,20 +1511,15 @@ pub enum WorktreeRemoval {
     PreservedOrphan,
     /// Deletion requested but skipped because siblings still use the worktree.
     SkippedForSiblings,
-    /// Worktree removed. `branches` says what became of the branches: git's
-    /// report for BOTH branches the removal targeted (the one the worktree was
-    /// on and, when the agent drifted, the one it was born on), or that they
-    /// were deliberately kept because they were not dux's to delete.
+    /// Worktree removed. `branches` carries git's report for every branch the
+    /// removal targeted, or that they were kept as not dux's to delete.
     Performed {
         /// What became of each branch the removal targeted.
         branches: RemovedBranches,
     },
-    /// There was no worktree, because this was a STANDALONE agent: it ran in a
-    /// folder the user already had, and deleting the agent removed dux's record
-    /// of it and nothing else. Its own variant rather than one of the
-    /// "preserved" ones above, because those all describe a worktree dux
-    /// decided not to remove, and there was never one here to decide about.
-    /// The folder is carried so the message can name it.
+    /// There was no worktree because this was a STANDALONE agent: deleting it
+    /// removed dux's record and nothing else. The folder is carried so the
+    /// message can name it.
     NothingToRemove {
         /// The folder the agent ran in, home-shortened.
         folder_label: String,
@@ -1714,11 +1538,8 @@ impl WorktreeRemoval {
         )
     }
 
-    /// Derive the removal outcome for a synchronous (inline / `do_delete`)
-    /// decision, given user intent and whether siblings share the worktree.
-    /// `performed` is `Some(result)` when git actually removed the worktree,
-    /// `None` when it was not run. The caller guarantees `performed.is_some()`
-    /// exactly when the worktree was to be removed and no other agent shares it.
+    /// Derive the removal outcome for an inline decision. `performed` is `Some`
+    /// exactly when git removed the worktree and no other agent shares it.
     fn from_decision(
         session: &AgentSession,
         worktree: WorktreeOnDelete,
@@ -1726,10 +1547,9 @@ impl WorktreeRemoval {
         sharing: WorktreeSharing,
         performed: Option<RemovedBranches>,
     ) -> Self {
-        // A standalone agent never had a worktree, so none of the worktree
-        // outcomes below can describe what happened. Answered off the workspace
-        // rather than inferred from `performed.is_none()`, which is also true
-        // of every managed delete that merely declined to remove one.
+        // A standalone agent never had a worktree, so answer off the workspace
+        // rather than infer it from `performed.is_none()`, which is also true of
+        // every managed delete that declined to remove one.
         if let crate::model::AgentWorkspace::Folder(folder) = &session.workspace {
             let fate = match (folder.origin, folder_on_delete) {
                 (crate::model::FolderOrigin::Chosen, _) => FolderFate::KeptChosen,
@@ -1758,8 +1578,7 @@ impl WorktreeRemoval {
             }
             // A kept worktree with no siblings is an orphan. A delete requested
             // with no siblings where git did not run is impossible by the
-            // caller's contract; it defaults to the most truthful preserved
-            // state rather than panicking.
+            // caller's contract, so answer the most truthful preserved state.
             (WorktreeOnDelete::Keep | WorktreeOnDelete::Remove, WorktreeSharing::Alone, None) => {
                 WorktreeRemoval::PreservedOrphan
             }
@@ -1785,11 +1604,8 @@ enum WorktreeSharing {
     Alone,
 }
 
-/// Result of `Engine::finish_delete_session`. Carries the deleted session
-/// and project context the App needs to apply view follow-up
-/// (`pty_activity` clear, `clear_companion_terminals_for_session`,
-/// `rebuild_left_items`, `selected_left` adjustment, `reload_changed_files`)
-/// and to format the 4-branch status message.
+/// Result of `Engine::finish_delete_session`: the deleted session and project
+/// the App needs for its view follow-up and status message.
 #[derive(Debug)]
 pub struct FinishDeleteSessionOutcome {
     /// The agent deleted.
@@ -1802,8 +1618,7 @@ pub struct FinishDeleteSessionOutcome {
     pub project_still_has_sessions: bool,
 }
 
-/// Result of `Engine::begin_delete_session`. The four branches mirror the
-/// original App method's control flow.
+/// Result of `Engine::begin_delete_session`: how the delete began.
 #[derive(Debug)]
 pub enum BeginDeleteSessionOutcome {
     /// `pending_deletions` already contains this session: App emits the
@@ -1812,35 +1627,26 @@ pub enum BeginDeleteSessionOutcome {
     /// Session or project lookup failed: silent no-op (preserves the
     /// original early-return behaviour).
     NotFound,
-    /// A tab of this session still has a launch in flight (marked in-flight but
-    /// not yet registered in `providers`). Such a tab is invisible to the
-    /// live-tab check, so deleting now could remove the worktree out from under
-    /// the still-spawning process. The caller shows a "try again" error and does
-    /// NOT delete.
+    /// A tab of this session still has a launch in flight, invisible to the
+    /// live-tab check, so deleting now could remove the worktree from under the
+    /// still-spawning process. The caller shows a "try again" error.
     TabLaunching,
-    /// Worktree-removing delete: the Engine has already `SIGTERMed` the agent PTY
-    /// and the session's terminals and moved them to the terminating set,
-    /// capturing the worktree removal to run once the agent exits. The caller
-    /// vanishes the session now, through `finish_delete_session` with
-    /// `update_status=false`, and mints its own keyed `HandlerStatusOp` from
-    /// `busy_message`. Once the PTY is reaped, `reap_terminating_ptys` hands the
-    /// removal to `dispatch_deferred_worktree_removal`, whose worker posts
-    /// `WorktreeRemoveCompleted` and resolves that op.
+    /// Worktree-removing delete: the Engine has signalled the agent and its
+    /// terminals and captured the removal to run once they exit. The caller
+    /// vanishes the session now and mints its keyed busy from `busy_message`.
     AsyncStarted {
         /// The busy the caller shows while the removal waits.
         busy_message: StatusText,
     },
-    /// Inline path: no worktree removal needed (no `delete_worktree` request
-    /// or shared with siblings). App should call the existing
-    /// `finish_delete_session` wrapper to complete cleanup + emit status.
+    /// Inline path: no worktree removal is needed, so the caller completes the
+    /// delete through `finish_delete_session`.
     Inline {
         /// What happened to the worktree.
         removal: WorktreeRemoval,
     },
-    /// The caller asked to remove a directory dux may not remove: a standalone
-    /// agent's folder. Nothing was deleted, not even the agent record, and the
-    /// message says why. Distinct from every other arm because it is the one
-    /// where the DELETE ITSELF did not happen.
+    /// The caller asked to remove a folder dux may not remove, so nothing was
+    /// deleted, not even the agent record. The one arm where the delete itself
+    /// did not happen.
     Refused {
         /// Why the delete was refused.
         message: StatusText,
@@ -1861,9 +1667,8 @@ pub struct FinishDeleteSessionView {
     pub update_status: bool,
 }
 
-/// View follow-up data for a `Command::BeginDeleteSession`. Wraps the
-/// engine outcome with the App-context fields needed for status
-/// formatting and the inline cleanup follow-up.
+/// View follow-up for `Command::BeginDeleteSession`: the engine outcome plus the
+/// App-context fields for status and the inline cleanup.
 #[derive(Debug)]
 pub struct BeginDeleteSessionView {
     /// The agent being deleted.
@@ -1872,11 +1677,9 @@ pub struct BeginDeleteSessionView {
     pub outcome: BeginDeleteSessionOutcome,
 }
 
-/// View follow-up for `Command::DispatchAgentLaunch`. The Engine does the
-/// in-flight check and the spawn; the caller reads `launched` to decide its
-/// site-specific follow-up. `status` is `Some` only on the already-in-flight
-/// path. `session_id` is populated on both branches, so an observer can
-/// correlate the dispatch with its session without re-deriving it.
+/// View follow-up for `Command::DispatchAgentLaunch`: `launched` says whether a
+/// worker started, `status` is set only on the already-in-flight path, and
+/// `session_id` is populated either way.
 #[derive(Debug)]
 pub struct DispatchAgentLaunchView {
     /// The agent the launch was for.
@@ -1889,10 +1692,8 @@ pub struct DispatchAgentLaunchView {
     pub status: Option<StatusUpdate>,
 }
 
-/// View follow-up for `Command::DeleteTerminal`. `label` is `Some(label)`
-/// if the terminal existed; `None` if it was already gone. The App caller
-/// clears `active_terminal_id` if it matches and clamps the terminal
-/// cursor.
+/// View follow-up for `Command::DeleteTerminal`: `label` is `Some` when the
+/// terminal existed, and the App clears `active_terminal_id` if it matches.
 #[derive(Debug)]
 pub struct DeleteTerminalView {
     /// The terminal closed.
@@ -1901,16 +1702,13 @@ pub struct DeleteTerminalView {
     pub label: Option<String>,
 }
 
-/// Display name for a session: title if present, branch name otherwise.
-/// (Engine-internal helper; the binary keeps `App::session_label` for the
-/// ~8 view-side callers in `sessions.rs`.)
+/// Display name for a session: its title, else its branch name.
 fn session_label(session: &AgentSession) -> String {
     session.display_label()
 }
 
-/// Ends, when dropped, the reservations a launch of one tab holds against
-/// attaching to the agents it stops: its report has come back, and whatever
-/// it was going to stop is stopped by then.
+/// Ends, when dropped, the reservations a launch holds against attaching to the
+/// agents it stops: its report has come back by then.
 struct LaunchReservations {
     attachments: crate::attachments::Attachments,
     key: String,
@@ -1932,11 +1730,9 @@ impl Drop for LaunchReservations {
 }
 
 impl Engine {
-    /// Find any other session that owns `worktree_path` and has a running
-    /// provider, and detach it so the incoming launch can take over. Returns the
-    /// detached session's id and label, so the caller can clear the engine's
-    /// `pty_activity` and `pty_input` entries for that id and name it in status
-    /// messages.
+    /// Find another session that owns `worktree_path` and has a running provider,
+    /// and detach it so the incoming launch can take over. Returns the detached
+    /// session's id and label for the caller's `pty_activity` clear and status.
     pub fn detach_conflicting_worktree_session(
         &mut self,
         worktree_path: &str,
@@ -1947,16 +1743,12 @@ impl Engine {
             .iter()
             .find(|s| {
                 s.id != exclude_id
-                    // Canonical comparison, like every other place dux asks
-                    // whether two agents occupy one directory (the
-                    // occupied-directory refusal at create, the worktree
-                    // manager). A raw string compare misses a symlinked
-                    // spelling of the same worktree, and then both agents run a
-                    // provider in it and resume each other's conversation.
+                    // Canonical comparison, like every other occupancy question:
+                    // a raw string compare misses a symlinked spelling of the same
+                    // worktree, and both agents then resume each other.
                     && crate::project_browser::same_directory(s.directory(), worktree_path)
-                    // Tab-aware: a conflicting session may have its session-slot tab dead
-                    // while an extra tab is still live in the shared worktree.
-                    // `providers` is tab-keyed, so check every tab, not just `s.id`.
+                    // Tab-aware: a conflicting session's slot tab may be dead
+                    // while an extra tab is still live, and `providers` is tab-keyed.
                     && self
                         .tab_ids_for_session(&s.id)
                         .iter()
@@ -1966,11 +1758,9 @@ impl Engine {
 
         let label = session_label(&conflicting);
         let provider = conflicting.provider.as_str().to_string();
-        // Tear down EVERY tab of the conflicting agent (Main + Support): a
-        // extra tab left running would keep holding the contested worktree.
-        // Keep its `agent_tabs` rows: the session still exists, just detached.
-        // This also drops the tabs' `pty_activity`/`pty_input` entries, so the
-        // callers no longer need their own follow-up clear.
+        // Tear down every tab of the conflicting agent: one left running would
+        // keep holding the contested worktree. Keep its `agent_tabs` rows, since
+        // the session still exists, and drop the tabs' `pty_activity`/`pty_input`.
         self.clear_session_tab_runtime(&conflicting.id);
         if self.mark_session_status(&conflicting.id, SessionStatus::Detached) {
             self.update_pr_sync_sessions();
@@ -1987,11 +1777,8 @@ impl Engine {
 }
 
 /// What became of the client `insert_launched_provider` was handed: it took the
-/// tab, or it was dropped because a live process was already holding it.
-///
-/// Named rather than a bare `bool` so the caller's follow-up reads as the
-/// question it is ("did the process we just launched actually join this tab?")
-/// instead of an unlabelled flag at the call site.
+/// tab, or it was dropped because a live process already held it. Named rather
+/// than a bare `bool` so the caller's follow-up reads as its question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaunchedProviderInsert {
     /// The launched client is the tab's provider now.
@@ -2008,11 +1795,8 @@ impl LaunchedProviderInsert {
 }
 
 impl Engine {
-    /// Combine a launch View reaction with the create op's resolved final (when
-    /// the launch was a create-kind, whose shared op is resolved engine-side). The
-    /// final rides ALONGSIDE the View as a `Multi`, so whichever surface is running
-    /// applies the View's non-status work AND the same keyed final. Non-create
-    /// launches carry no final here (their reconnect op is resolved per-surface).
+    /// Combine a launch View reaction with the create op's resolved final, which
+    /// rides alongside it as a `Multi` so both surfaces apply the same keyed final.
     fn launch_view_with_final(
         view: EventReaction,
         create_final: Option<ResolvedFinal>,
@@ -2028,8 +1812,7 @@ impl Engine {
     ) -> Option<crate::status_text::StatusText> {
         let missing = request.replaced_missing_provider.as_deref()?;
         // A start-up reopen follows the load, whose missing-provider warning
-        // already names this agent; a second, unkeyed one would replace that
-        // warning in what waits for the first browser.
+        // already names this agent; a second, unkeyed one would replace it.
         if matches!(
             request.kind,
             AgentLaunchKind::Create { .. }
@@ -2081,25 +1864,9 @@ impl Engine {
             .map(|op| op.resolve(outcome))
     }
 
-    /// Put a freshly launched provider under its tab id, unless a LIVE one is
-    /// already there.
-    ///
-    /// A bare insert would replace the entry, and dropping the displaced client
-    /// SIGKILLs the child it names, so a late launch could kill a working agent.
-    /// Here the new client is the intruder: it is dropped along with its
-    /// just-spawned child, the running one is kept, and the refusal is logged.
-    ///
-    /// A backstop, not the gate: `Command::DispatchAgentLaunch` refuses a launch
-    /// over a live provider before any process is spawned, and the per-tab
-    /// in-flight lock stops two launches racing for one tab. The launch's own
-    /// view is left to say whatever it ordinarily says, since there is a live
-    /// process in the tab either way.
-    ///
-    /// The outcome is returned rather than swallowed, because the caller's
-    /// follow-up bookkeeping is all about the process this call may have just
-    /// killed. Arming a resume-fallback candidate for a child that never joined
-    /// the tab is actively destructive: the survivor is the old child, and if it
-    /// stays quiet past its resume wait the sweep SIGKILLs it.
+    /// Put a freshly launched provider under its tab id unless a live one is
+    /// already there: the new client and its child are dropped rather than
+    /// displacing the process already running. Answers whether it joined the tab.
     #[must_use]
     fn insert_launched_provider(
         &mut self,
@@ -2161,8 +1928,7 @@ impl Engine {
         let session = request.session.clone();
         let pty_size = request.pty_size;
         // Runtime PTY/provider state is keyed by tab id (the slot tab id for the
-        // session-slot tab). Use it for the in-flight clear, the providers insert, and
-        // the resume-fallback candidate so an extra tab tracks under its own key.
+        // session-slot tab), so an extra tab tracks under its own key.
         let tab_id = request.tab_id.clone();
         let wants_fullscreen = request.wants_fullscreen;
         let status_quiet = request.status_quiet;
@@ -2196,14 +1962,9 @@ impl Engine {
             );
         }
 
-        // Ghost-launch guard: an extra tab whose row was deleted while its
-        // launch was in flight must not resurrect a live PTY under a dead tab
-        // id, so dropping `client` here terminates the freshly spawned process.
-        // The session-slot tab is exempt, because the in-memory `agent_tabs` map
-        // holds only the extras. Asked of the live session, never of the
-        // snapshot the request was built from: a promotion during this launch
-        // moves the slot, and by the snapshot the promoted tab looks like an
-        // extra whose row has gone, so the guard would kill what it just began.
+        // Ghost-launch guard: an extra tab whose row was deleted while its launch
+        // was in flight must not resurrect a PTY under a dead tab id. Asked of the
+        // live session, since a promotion moves the slot during the launch.
         let is_slot_tab = self.is_slot_tab_of(SessionIdRef::new(&session.id), &tab_id);
         if !is_slot_tab && !self.agent_tabs.contains_key(&tab_id) {
             logger::info(&format!(
@@ -2224,17 +1985,9 @@ impl Engine {
             );
         }
 
-        // The insert decides and the bookkeeping below follows it. A launch
-        // landing on a tab a live process already holds is dropped, so anything
-        // speaking for the just-launched process would describe a child that no
-        // longer exists: the drop-paste form would be republished for a dead
-        // pid, and the resume-fallback candidate would let the sweep call the
-        // old child's quiet a hung resume and SIGKILL a healthy agent. The
-        // detach sits below the insert for the same reason: it is done on behalf
-        // of the launch, so a launch that never took the tab must not do it.
-        //
-        // Unconditional below is only what stays true either way: a live process
-        // is in this tab, so the agent is Active.
+        // The insert decides and the bookkeeping follows it: a launch that did
+        // not take the tab must not speak for, detach for, or arm a fallback for
+        // a child it dropped. Only "a live process is in the tab" holds either way.
         let inserted = self.insert_launched_provider(&tab_id, client);
         let detached = inserted
             .kept()
@@ -2247,26 +2000,19 @@ impl Engine {
                 self.note_resume_launch(&tab_id);
             }
         }
-        // AUTO-REOPEN INTENT follows the SLOT tab only: an extra-tab launch must
-        // not persist desired_running, or the agent comes back running the
-        // provider of a tab nobody asked to be the agent.
+        // Auto-reopen intent follows the SLOT tab only; an extra-tab launch must
+        // not persist `desired_running` and make the agent come back running it.
         if is_slot_tab {
             self.mark_session_desired_running(&session.id, crate::model::DesiredRunning::Running);
         }
-        // STATUS is an any-tab rollup, exactly like liveness and attention, so
-        // any tab coming up makes the agent active. Adding a tab to a dormant
-        // agent launches it, so it must not leave the agent sitting under Inactive
-        // on both surfaces, with a live provider in it and nothing saying so.
-        // The exit path already agrees: it detaches the agent only once its LAST
-        // live tab is gone.
+        // Status is an any-tab rollup: any tab coming up makes the agent active,
+        // matching liveness, attention and the exit path's last-tab rule.
         if self.mark_session_status(&session.id, SessionStatus::Active) {
             self.update_pr_sync_sessions();
         }
-        // Record the provider that actually launched (the effective per-tab
-        // provider), so directory-scoped resume state stays correct even when a
-        // extra tab ran a different provider than the session default. "Actually
-        // launched" is the whole point, so a dropped client records nothing: the
-        // provider running in the tab is still the surviving child's.
+        // Record the provider that actually launched, so directory-scoped resume
+        // state is right even when an extra tab ran a different provider. A
+        // dropped client records nothing: the survivor's provider is in the tab.
         if inserted.kept() {
             self.mark_session_provider_started(&session.id, &request.provider);
         }
@@ -2324,9 +2070,8 @@ impl Engine {
     }
 
     /// The create half of [`Self::process_agent_launch_ready`]: commit the new
-    /// agent's rows, take over its tab and resolve the create op, or take
-    /// back what the launch made when its project is gone or its rows cannot
-    /// be written. The create keeps its folder held until this returns.
+    /// agent's rows, take over its tab and resolve the create op, or take back
+    /// what the launch made when its project is gone or its rows cannot be written.
     fn process_create_launch_ready(
         &mut self,
         request: crate::worker::AgentLaunchRequest,
@@ -2339,22 +2084,20 @@ impl Engine {
         let wants_fullscreen = request.wants_fullscreen;
         let status_quiet = request.status_quiet;
         self.clear_in_flight(&InFlightKey::CreateAgent);
-        // The create keeps its folder held until this function returns,
-        // after the agent's row is written below: a removal re-checking
-        // the folder finds the hold or the row, never neither.
+        // The create keeps its folder held until this returns, after the agent's
+        // row is written: a removal finds the hold or the row, never neither.
         let _create_hold = self.note_create_finished_holding(status_op_id);
-        // The defence behind the project deletion's wait: a create that
-        // outlasted it lands for a project that no longer exists. Nothing is
-        // committed; the process is stopped and what this launch made is
-        // taken back.
+        // A create that outlasted its project's deletion lands for a project that
+        // no longer exists: commit nothing, stop the process, take back what the
+        // launch made.
         if let Some(project_id) = session.project_id()
             && !self.projects.iter().any(|project| project.id == project_id)
         {
             return self.take_back_create_for_gone_project(&request, client, status_op_id);
         }
-        // A brand-new agent's session row, its first tab's row and the
-        // pointer between them land in one transaction: a session whose slot
-        // tab is missing has a PTY address nothing resolves.
+        // A new agent's session row, its first tab's row and the pointer between
+        // them land in one transaction; a missing slot tab leaves a PTY address
+        // nothing resolves.
         let birth_identity = match &request.kind {
             AgentLaunchKind::Create { birth_identity, .. } => birth_identity.as_deref(),
             _ => None,
@@ -2366,12 +2109,9 @@ impl Engine {
             return self.create_persist_failed(&request, status_op_id, &err);
         }
         self.refresh_branch_history(&session.id);
-        // The insert decides FIRST, and everything that speaks for the
-        // just-launched process is gated on it having actually joined the
-        // tab. See the non-create path below for the whole ordering rule; a
-        // create's tab is brand new, so its client is never the latecomer,
-        // and the two paths are written the same way so neither can be read
-        // as the exception.
+        // The insert decides first, and everything that speaks for the launched
+        // process is gated on it joining the tab; see the non-create path. A
+        // create's tab is new, so its client is never the latecomer.
         let inserted = self.insert_launched_provider(&tab_id, client);
         let detached = inserted
             .kept()
@@ -2381,26 +2121,21 @@ impl Engine {
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
         }
         self.sessions.insert(0, session.clone());
-        // Correlate this create op with the session it just produced so a REST
-        // create handler holding the op id (from `WireCommandOutcome.created_op_id`)
-        // resolves its exact session without a racy set-difference scan.
+        // Correlate the create op with its session so a REST handler resolves the
+        // exact session without a racy set-difference scan.
         self.record_created_session(status_op_id.to_string(), session.id.clone());
         self.mark_session_provider_started(&session.id, &session.provider);
-        // A brand-new STANDALONE agent's folder is classified now, so its
-        // changes panel, its mutation gate and its upload seed all know the
-        // truth from the first frame instead of starting at "not looked
-        // yet" (which fails closed). A no-op for every other kind.
+        // Classify a new standalone agent's folder now, so its changes panel, its
+        // mutation gate and its upload seed know the truth from the first frame.
         self.spawn_folder_repo_probe(&session.id);
         self.spawn_checkout_repository_read(&session.id);
         if inserted.kept() && request.resume {
             self.note_resume_launch(&tab_id);
         }
         self.update_branch_sync_sessions();
-        // The new agent joins the pull-request plan now. Nothing else is
-        // owed a rebuild by a create (its status is born Active, so the
-        // launch's status-change rebuild never fires for it), and an agent
-        // can push, open and merge a pull request long before an unrelated
-        // rebuild would have enrolled it.
+        // The new agent joins the pull-request plan now: its status is born
+        // Active, so no launch status-change rebuild would enrol it, and it can
+        // open a pull request long before an unrelated rebuild did.
         self.update_pr_sync_sessions();
 
         // Extract Create-kind payload for the view outcome.
@@ -2415,12 +2150,9 @@ impl Engine {
         else {
             unreachable!("matched AgentLaunchKind::Create above")
         };
-        // A fresh copy of a pull request is pinned to it now that its row
-        // exists, exactly as a manual attach would pin it, and only here,
-        // where the pin is actually made, does the final say it is linked.
-        // The agent is committed either way: a pin that cannot be written
-        // is logged and told in the create's own final, which becomes a
-        // warning, and the user can still attach the pull request by hand.
+        // A fresh copy of a pull request is pinned to it now that its row exists.
+        // A pin that cannot be written is logged, told in the create's final, and
+        // leaves the agent committed; the user can attach it by hand.
         if let Some(pin) = pull_request_pin {
             let told = match self.link_created_pull_request(&session.id, &pin) {
                 Ok(told) => told,
@@ -2435,10 +2167,8 @@ impl Engine {
                 None => told,
             }));
         } else {
-            // An agent created on a branch that already existed may already
-            // have a pull request, so it is asked about once now rather
-            // than at the next poll. A pinned copy was resolved moments
-            // ago and needs no second look.
+            // An agent created on an existing branch may already have a pull
+            // request, so ask once now; a pinned copy was resolved moments ago.
             self.spawn_pr_check_for_session(&session.id, crate::engine::PR_CHECK_MIN_INTERVAL);
         }
         let startup_result_error = startup_result.and_then(|r| r.status.err());
@@ -2476,11 +2206,9 @@ impl Engine {
         )
     }
 
-    /// Pin a fresh copy of a pull request to it now that the agent's row
-    /// exists, exactly as a manual attach would. Answers the sentence the
-    /// create's final adds: `Ok` when linked, `Err` (logged, and the final
-    /// becomes a warning) when the pin could not be written, in which case the
-    /// user can still attach the pull request by hand.
+    /// Pin a fresh copy of a pull request to the agent's new row. Answers the
+    /// sentence the create's final adds: `Ok` when linked, `Err` (logged, and a
+    /// warning in the final) when the pin could not be written.
     fn link_created_pull_request(
         &mut self,
         session_id: &str,
@@ -2670,8 +2398,7 @@ impl Engine {
                 project_id,
                 project_name,
             } => {
-                // A removed project takes its project terminals with it (graceful
-                // SIGTERM via the terminating set); otherwise they would be
+                // A removed project takes its terminals with it, or they would be
                 // orphaned with no sidebar row and no owner to route through.
                 self.begin_close_project_terminals(project_id);
                 self.projects.retain(|p| p.id != *project_id);
@@ -2751,29 +2478,18 @@ impl Engine {
         }
     }
 
-    /// Clear every runtime map entry for all of a session's tabs, the
-    /// session-slot tab and every extra tab alike, by looping
-    /// [`Engine::clear_tab_runtime`]. Does not remove the persisted
-    /// `agent_tabs` records: a detach keeps them, because the session lives on
-    /// disconnected, and a delete removes them separately.
-    ///
-    /// Session-slot scoped operations must not use it: they act on the slot tab
-    /// alone and have to leave the user's independent extra tabs running.
+    /// Clear every runtime map entry for all of a session's tabs, the slot tab
+    /// and extras alike; the `agent_tabs` records stay. Clearing one slot tab uses
+    /// [`Engine::clear_tab_runtime`], so the extra tabs keep running.
     fn clear_session_tab_runtime(&mut self, session_id: &str) {
         for tab_id in self.tab_ids_for_session(session_id) {
             self.clear_tab_runtime(&tab_id);
         }
     }
 
-    /// Remember what a tab launched with, so the spine answers for that tab
-    /// rather than for its provider's name: two live tabs of one provider
-    /// launched either side of a config edit need the forms they each started
-    /// with, and one name cannot carry both. It also still answers after the
-    /// user renames or removes the tab's `[providers.<name>]` block. Both halves
-    /// come from the exact [`ProviderCommandConfig`] the launch used, never
-    /// re-read from the current config, which is the whole point. The whole
-    /// settings are kept too ([`Engine::pinned_provider_configs`]). Retired by
-    /// [`Engine::clear_tab_runtime`] when the process goes.
+    /// Remember what a tab launched with, so the spine answers for that tab after
+    /// the config changed or its `[providers.<name>]` block was renamed or
+    /// removed. Both halves come from the config the launch used.
     fn record_launched_drop_paste(
         &mut self,
         tab_id: &TabIdRef,
@@ -2788,9 +2504,8 @@ impl Engine {
                 command_name: provider_config.command_file_name(),
             },
         );
-        // A reload that removed the provider while this launch was in flight
-        // found no live tab to retire, so the launch retires itself, as
-        // `Engine::pin_removed_provider_configs` would have.
+        // A reload that removed the provider while this launch was in flight found
+        // no live tab to retire, so the launch retires itself here.
         let retired = !self
             .config
             .providers
@@ -2810,15 +2525,8 @@ impl Engine {
         );
     }
 
-    /// Clear every runtime map keyed by one tab id. The body below is the list
-    /// and the single source of truth for it, so adding a tab-keyed map is a
-    /// one-line change here. Never name these maps at a call site: a partial
-    /// list leaks every map it omits whenever that call site's relaunch fails.
-    ///
-    /// The PTY maps below are keyed by the wider PTY keyspace, shared with
-    /// companion terminals, so they take the id's raw string; everything else is
-    /// tab-keyed and takes the id as itself. See
-    /// [`Engine::clear_terminal_runtime`] for the other half of that split.
+    /// Clear every runtime map keyed by one tab id; the body is the list. PTY
+    /// maps take the id's raw string.
     pub fn clear_tab_runtime(&mut self, tab_id: &TabIdRef) {
         self.providers.remove(tab_id);
         self.running_provider_pins.remove(tab_id);
@@ -2830,30 +2538,20 @@ impl Engine {
         self.pty_input.remove(tab_id.as_str());
         self.pty_pointer.remove(tab_id.as_str());
         self.pty_used.remove(tab_id.as_str());
-        // Attention/progress runtime state is torn down with the tab so a
-        // detach/relaunch/delete can never leave a stale flag or a stuck
-        // "working" progress override behind.
+        // Attention/progress state goes with the tab so a detach, relaunch or
+        // delete cannot leave a stale flag or a stuck "working" override.
         self.needs_attention.remove(tab_id);
         self.pty_progress.remove(tab_id);
         self.agent_viewed.remove(tab_id);
-        // Every OTHER caller of this is a deliberate end (a stop, a force
-        // reconnect, a close, a delete, a resume-fallback retry), and after a
-        // deliberate end the tab deserves a clean slate: selecting it should
-        // start it again rather than show the diagnosis card for a run the user
-        // already dealt with. The one caller that must NOT lose the verdict is
-        // the non-zero-exit prune, which records it AFTER calling this.
+        // Every other caller is a deliberate end; the non-zero-exit prune records
+        // its verdict after this call, so a clean slate here is safe.
         self.failed_tab_runs.remove(tab_id);
         self.clear_in_flight(&InFlightKey::AgentLaunch(tab_id.to_owned()));
     }
 
-    /// Drop the activity/input runtime entries for a companion terminal being
-    /// torn down. Terminals share `pty_activity`/`pty_input`/`pty_pointer` with agent tabs
-    /// (keyed by the disjoint `term-N` id), so a removed terminal must clear both
-    /// or a later recycled `term-N` id could inherit stale activity and read as
-    /// working/typing before it has emitted a byte. The terminal analogue of
-    /// [`Engine::clear_tab_runtime`]; call it wherever a terminal leaves
-    /// `companion_terminals`. It also takes the terminal out of its row, which
-    /// ends with its last tab.
+    /// Drop the activity and input entries for a companion terminal being torn
+    /// down, so a recycled `term-N` id cannot inherit stale activity. The
+    /// terminal analogue of [`Engine::clear_tab_runtime`].
     pub fn clear_terminal_runtime(&mut self, terminal_id: &str) {
         self.pty_activity.remove(terminal_id);
         self.terminal_activity_at.remove(terminal_id);
@@ -2864,21 +2562,12 @@ impl Engine {
     }
 
     /// Engine half of the session-deletion cascade: remove the session from the
-    /// store, the providers, the runtime maps and the sessions vector, refresh
-    /// branch-sync entries and spawn the startup-log deletion worker. `Ok(None)`
-    /// when the session was already gone, `Ok(Some(outcome))` with the context a
-    /// caller needs for its view-side follow-up, `Err` on a store failure, which
-    /// leaves in-memory state untouched so the UI keeps showing the session.
-    ///
-    /// Ordering invariant: all engine-state cleanup happens before this returns,
-    /// and the caller then does view-side cleanup. In the gap, view-only maps
-    /// still hold entries for the deleted session id, so an engine helper called
-    /// from inside here must not read them for that id.
+    /// store, providers, runtime maps and sessions vector. `Ok(None)` when it was
+    /// already gone; engine cleanup finishes before the caller's view cleanup.
     ///
     /// # Errors
     ///
-    /// Returns an error when the session database cannot delete the session; the
-    /// in-memory state is then left as it was.
+    /// A store failure leaves in-memory state as it was.
     pub fn finish_delete_session(
         &mut self,
         session_id: &str,
@@ -2887,12 +2576,9 @@ impl Engine {
             self.settle_held_folder_removal(session_id, super::folder_removal::RecordFate::Kept);
             return Ok(None);
         }
-        // Persist the deletion FIRST so a DB failure leaves in-memory state
-        // untouched and the session remains visible in the UI. If we cleared
-        // in-memory state first and the DB call then failed, the session
-        // would vanish from the UI but reappear on restart. A folder dux
-        // created that goes with the agent is written down in the same
-        // transaction, and is deleted only once that has been committed.
+        // Persist the deletion first, so a DB failure leaves in-memory state
+        // untouched and the session visible. A folder dux created that goes with
+        // the agent is written down in the same transaction.
         let folder = self.held_folder_removal_row(session_id);
         let kept_folder = self.kept_created_folder(session_id);
         if let Err(err) = self
@@ -2910,13 +2596,9 @@ impl Engine {
         Ok(outcome)
     }
 
-    /// The IN-MEMORY half of a session deletion (no DB write): tear down the
-    /// runtime maps for every tab, drop the session/companion-terminals/extra-tab
-    /// records, and refresh derived state. Infallible. `finish_delete_session`
-    /// calls this after persisting; `Command::RemoveProject` calls it directly,
-    /// because `remove_project_records` already deleted the rows transactionally.
-    /// Re-running `delete_session` there (and letting a transient DB error abort
-    /// the in-memory cleanup) would strand ghost sessions/tabs against an empty DB.
+    /// The in-memory half of a session deletion: tear down every tab's runtime,
+    /// drop the session, terminal and extra-tab records, and refresh derived
+    /// state. Infallible; `Command::RemoveProject` calls it after deleting its rows.
     pub(crate) fn finish_delete_session_memory(
         &mut self,
         session_id: &str,
@@ -2926,9 +2608,8 @@ impl Engine {
             session_id,
             crate::engine::lifecycle::RestartsStop::AgentDeleted,
         );
-        // The session is being removed now, so drop any "closing" marker set at the
-        // start of its delete (both the async and synchronous delete paths clear it
-        // here, in addition to the async worktree-removal-completed path).
+        // The session is being removed now, so drop any "closing" marker set when
+        // its delete began.
         self.closing_sessions.remove(session_id);
         let project = session.project_id().and_then(|project_id| {
             self.projects
@@ -2936,20 +2617,17 @@ impl Engine {
                 .find(|project| project.id == project_id)
                 .cloned()
         });
-        // Which agents SHARE this worktree (several agents of a project may
-        // work in one): identity, not occupancy. Whether anything lives in it
-        // or anywhere inside it is decided by the occupancy rule (containment)
-        // before the removal runs, and keeps the worktree, naming what.
+        // Which agents SHARE this worktree: identity, not occupancy. Whether
+        // anything lives in it is decided by the occupancy rule before removal,
+        // which keeps the worktree and names what.
         let other_sessions_on_worktree = self.sessions.iter().any(|s| {
             s.id != session.id
                 && crate::project_browser::same_directory(s.directory(), session.directory())
         });
 
-        // Startup-command logs are keyed by project id, and only a managed
-        // agent can ever have run a startup command (it is a worktree
-        // provisioning step). A standalone agent has no project and no logs, so
-        // there is nothing to delete; passing an empty project id would point
-        // the delete at the shared log root instead of one agent's directory.
+        // Startup-command logs are keyed by project id, and only a managed agent
+        // can have run one. A standalone agent has no project and no logs; an
+        // empty project id would point the delete at the shared log root.
         if let Some(project_id) = session.project_id() {
             crate::startup::spawn_delete_startup_command_logs(
                 self.paths.clone(),
@@ -2958,11 +2636,9 @@ impl Engine {
             );
         }
 
-        // Tear down the runtime maps for EVERY tab of this agent (Main + Support),
-        // then drop the session, its companion terminals, and its extra-tab
-        // records. The graceful `begin_delete_session` already moved live tab
-        // PTYs into the terminating set, so `providers.remove` here is a no-op for
-        // those; this cleans up the remaining pin/activity/input/in-flight entries.
+        // Tear down the runtime maps for every tab, then drop the session, its
+        // companion terminals and extra-tab records. The graceful delete already
+        // moved live PTYs to the terminating set, so `providers.remove` is a no-op.
         self.clear_session_tab_runtime(&session.id);
         self.sessions.retain(|candidate| candidate.id != session.id);
         let removed_terminals: Vec<String> = self
@@ -2977,23 +2653,18 @@ impl Engine {
         }
         self.agent_tabs.retain(|_, t| t.session_id != session.id);
         self.sync_missing_provider_warning();
-        // Drop the PR runtime state with the session: an in-flight PR check's
-        // late result is separately guarded at `PrStatusReady`, and the store
-        // rows go with the session row, so anything left here would be pure
-        // in-memory residue for an agent that no longer exists.
-        // The attached one goes with the rest; leaving it would ghost-gate the
-        // detach palette entry for a later session reusing the id.
+        // Drop the PR runtime state with the session: an in-flight check's late
+        // result is guarded at `PrStatusReady`, and the store rows go with the
+        // session. The attached row goes too, or it would ghost-gate a reused id.
         self.agent_prs.remove(&session.id);
         self.pr_own_repos.remove(&session.id);
         self.checkout_repos.remove(&session.id);
         self.branch_histories.remove(&session.id);
         self.pr_revision.remove(&session.id);
         self.pr_last_checked.remove(&session.id);
-        // The folder-repository verdict is runtime state keyed by session id,
-        // so it goes with the session too. A verdict arriving after this point
-        // is dropped by the `FolderRepoStatusReady` handler's own
-        // still-exists check; this is the other half, for the verdict already
-        // stored.
+        // The folder-repository verdict goes with the session. A verdict arriving
+        // later is dropped by the `FolderRepoStatusReady` handler's own
+        // still-exists check; this clears the one already stored.
         self.folder_repo_statuses.remove(&session.id);
         // So does the changed-files failure streak: an agent that is gone owes
         // no withdrawal of a warning about a repository nobody is watching.
@@ -3006,17 +2677,14 @@ impl Engine {
         self.pr_unsaved.remove(&session.id);
         self.pr_branch_asks.remove(&session.id);
         self.pr_branch_checks_owed.remove(&session.id);
-        // Re-derive the PR-sync plan from the surviving sessions. The periodic
-        // poller snapshots this list every cycle, so leaving the deleted
-        // agent's entry in it means dux keeps asking GitHub about a pull
-        // request nothing on either surface can show, for as long as it runs.
+        // Re-derive the PR-sync plan from the surviving sessions, or the poller
+        // keeps asking GitHub about a pull request nothing on either surface can show.
         self.update_pr_sync_sessions();
         self.update_branch_sync_sessions();
 
         // A standalone agent belongs to no project, so "does its project still
-        // have agents" is not a question about it at all. Answering `false`
-        // (which comparing two absent ids would do) would tell the caller a
-        // project just emptied out when no project was involved.
+        // have agents" is not a question about it; answering `false` would say a
+        // project emptied out when none was involved.
         let project_still_has_sessions = session.project_id().is_some_and(|project_id| {
             self.sessions
                 .iter()
@@ -3032,13 +2700,8 @@ impl Engine {
     }
 
     /// What the delete dialog needs to ask git about this agent's branch, or
-    /// `None` when there is nothing to ask: a standalone agent (no branch), or
-    /// an orphaned session whose project record is gone (no repository to run
-    /// git in).
-    ///
-    /// Lives in the engine rather than in either surface because both dialogs
-    /// ask the same question, and the answer has to be assembled from the
-    /// session and its project together.
+    /// `None` for a standalone agent or an orphaned session with no repository.
+    /// Both surfaces ask here because the answer comes from session and project.
     pub fn branch_delete_inputs(&self, session_id: &str) -> Option<BranchDeleteInputs> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let managed = session.workspace.as_managed()?;
@@ -3059,9 +2722,8 @@ impl Engine {
         })
     }
 
-    /// Record branches a delete dialog's offer found in the agent's HEAD
-    /// reflog that its list did not have yet, so the delete that follows
-    /// decides over them too.
+    /// Record branches a delete dialog's offer found in the agent's HEAD reflog
+    /// that its list did not have yet, so the delete decides over them too.
     pub fn record_offered_branches(
         &mut self,
         session_id: &str,
@@ -3099,23 +2761,19 @@ impl Engine {
             if session.workspace.as_managed().is_none() {
                 self.process_registry.mark_standalone(&session.id);
             }
-            // A startup command still running is a process dux started for
-            // this agent: forgetting the agent ends it too, like its
-            // terminals, whether or not the worktree goes.
+            // A startup command still running is a process dux started for this
+            // agent: forgetting the agent ends it too, whether the worktree goes.
             let _ = self.process_registry.forget_agent(&session.id);
             return;
         };
 
-        // The worktree is going, so EVERYTHING this agent started has to be
-        // gone first: each tab, each companion terminal, a startup command,
-        // and whatever any of them left running. The PTY barrier below waits
-        // for the leaders; the removal worker then ends the rest of their
-        // sessions before git touches a file.
+        // The worktree is going, so everything this agent started must be gone
+        // first: each tab, each terminal, a startup command, and whatever they
+        // left running. The PTY barrier waits for leaders; the removal ends the rest.
         let mut sessions = self.process_registry.forget_agent(&session.id);
-        // PTYs of this agent that were already terminating when the delete
-        // came in (a tab closed a moment ago, a detach still in its grace),
-        // found through the owner each entry recorded when it started, never
-        // through the tab table, which no longer lists a closed tab.
+        // PTYs of this agent that were already terminating (a tab closed a moment
+        // ago, a detach in its grace), found through the owner each entry
+        // recorded, never through the tab table that no longer lists it.
         let mut pending_ids: std::collections::HashSet<String> = self
             .terminating_ptys
             .iter()
@@ -3170,9 +2828,8 @@ impl Engine {
         self.record_and_park_removal(&session.display_label(), removal, targets, pending_ids);
     }
 
-    /// The processes a removal must end, before anything is looked at: the
-    /// sessions, sorted, and an empty snapshot slot that
-    /// [`Self::spawn_removal_snapshot`] fills.
+    /// The processes a removal must end: the sessions, sorted, and an empty
+    /// snapshot slot that [`Self::spawn_removal_snapshot`] fills.
     pub(crate) fn removal_processes_for(
         &self,
         mut sessions: Vec<crate::process_sessions::ProcessSession>,
@@ -3186,16 +2843,9 @@ impl Engine {
         }
     }
 
-    /// Look at what runs in the removal's sessions, THEN send the polite
-    /// signals to `targets`, both on a thread of their own because the look
-    /// walks the process table. The order matters: a child that called
-    /// `setsid` is tied to the agent only by its parent, and the signal is what
-    /// makes that parent exit. What was found is also written to the removal's
-    /// pending row, so a later start that finishes it can tell those processes
-    /// from an unrelated program that reused a session number. The row must
-    /// already be recorded, and the PTYs must already be in the terminating
-    /// set, unsignalled, so the reaper force-kills them at their deadline
-    /// whatever happens here.
+    /// Look at what runs in the removal's sessions, then signal `targets`, on a
+    /// thread of its own. The order matters: a child that called `setsid` is tied
+    /// to the agent only by its parent, and the signal is what makes it exit.
     pub(crate) fn spawn_removal_snapshot(
         &self,
         processes: &super::RemovalProcesses,
@@ -3225,10 +2875,9 @@ impl Engine {
                 let _ = snapshot_slot.set(found);
             });
         if let Err(err) = spawned {
-            // Without the thread nothing has been signalled either; the reaper
-            // force-kills each PTY at its deadline, and the removal worker
-            // still purges every session it knows. Only the setsid'd children
-            // go unseen, and the leftover-folder final says so if they write.
+            // Without the thread nothing was signalled either; the reaper still
+            // force-kills each PTY, and the removal still purges every session it
+            // knows. Only `setsid`'d children go unseen.
             logger::warn(&format!(
                 "could not start the process snapshot for agent {agent_id}: {err}"
             ));
@@ -3245,17 +2894,15 @@ impl Engine {
         targets: Vec<crate::pty::SignalTargets>,
         pending_ids: std::collections::HashSet<String>,
     ) {
-        // Written down before anything else can go wrong, so a quit or a crash
-        // from here on leaves a removal the next start finishes rather than a
-        // worktree and a branch no agent owns.
+        // Written down before anything else can go wrong, so a quit or crash from
+        // here leaves a removal the next start finishes.
         self.record_pending_removal(label, &removal);
         self.spawn_removal_snapshot(&removal.processes, targets, &removal.session_id);
         self.park_removal(removal, pending_ids);
     }
 
-    /// Dispatch a recorded removal at once when there is nothing to wait for,
-    /// or park it on a barrier over the PTYs in `pending_ids`, which
-    /// the reaper dispatches exactly once when the last of them has gone.
+    /// Dispatch a recorded removal at once when nothing is left to wait for, or
+    /// park it on a barrier over `pending_ids` that the reaper dispatches once.
     pub(crate) fn park_removal(
         &mut self,
         removal: super::DeferredWorktreeRemoval,
@@ -3272,11 +2919,9 @@ impl Engine {
         }
     }
 
-    /// Engine half of the modal "begin delete" action. Branches between the
-    /// async path (spawns `git::remove_worktree` worker, posts
-    /// `WorktreeRemoveCompleted` back to `worker_tx`) and the inline path
-    /// (lets the App caller invoke `finish_delete_session` synchronously).
-    /// Never returns `Err`: failures route through the worker callback.
+    /// Engine half of the "begin delete" action: the async path spawns the worktree
+    /// removal worker, and the inline path lets the App finish the delete itself.
+    /// Never returns `Err`; failures route through the worker callback.
     pub fn begin_delete_session(
         &mut self,
         session_id: &str,
@@ -3290,9 +2935,8 @@ impl Engine {
         )
     }
 
-    /// The agent's branch list as the delete decides over it: what the
-    /// session database recorded, with the birth branch and the current one
-    /// always present even when a write to it failed.
+    /// The agent's branch list as the delete decides over it, with the birth and
+    /// current branches always present even when a store write failed.
     pub(crate) fn branch_history_for(
         &self,
         session_id: &str,
@@ -3379,9 +3023,8 @@ impl Engine {
         )
     }
 
-    /// [`Self::begin_delete_session`] with both delete-dialog boxes' answers.
-    /// The branch decision is made HERE, at request time, as an immutable
-    /// plan the removal carries to the worker unchanged.
+    /// [`Self::begin_delete_session`] with both delete-dialog boxes' answers. The
+    /// branch plan is made here, at request time, and carried to the worker.
     pub fn begin_delete_session_with(
         &mut self,
         session_id: &str,
@@ -3392,9 +3035,8 @@ impl Engine {
     }
 
     /// [`Self::begin_delete_session_with`] with the answer about a standalone
-    /// agent's folder. Asking to delete a folder dux did not create refuses the
-    /// whole delete; a folder dux created is deleted once every process of the
-    /// agent has gone (see [`Self::hold_created_folder_removal`]).
+    /// agent's folder: asking to delete a folder dux did not create refuses the
+    /// delete; one dux created goes once every process has gone.
     pub fn begin_delete_session_full(
         &mut self,
         session_id: &str,
@@ -3409,9 +3051,8 @@ impl Engine {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id).cloned() else {
             return BeginDeleteSessionOutcome::NotFound;
         };
-        // The explicit wire contract: a worktree-removing
-        // delete of a standalone agent is refused rather than silently
-        // downgraded to an ordinary one.
+        // The explicit wire contract: a worktree-removing delete of a standalone
+        // agent is refused rather than silently downgraded.
         if worktree == WorktreeOnDelete::Remove
             && !session.workspace.deletion_may_remove_directory()
         {
@@ -3431,12 +3072,9 @@ impl Engine {
         } else {
             FolderOnDelete::Keep
         };
-        // Blanket precondition: refuse while ANY tab of this session has a launch
-        // in flight. Such a tab is marked in-flight but not yet in `providers`, so
-        // it is invisible to the `live_tabs` check below. A worktree-removing
-        // delete could otherwise dispatch `git worktree remove` while the provider
-        // is mid-spawn in that worktree (git-lock / cwd-deleted-under-fork). Must
-        // run before ANY removal branch is selected.
+        // Refuse while any tab has a launch in flight: it is not yet in
+        // `providers`, so the live-tab check cannot see it, and a worktree
+        // removal could race the mid-spawn provider. Before any removal branch.
         if self
             .tab_ids_for_session(&session.id)
             .iter()
@@ -3444,20 +3082,18 @@ impl Engine {
         {
             return BeginDeleteSessionOutcome::TabLaunching;
         }
-        // The project may be ABSENT for an orphaned session (its project was
-        // removed but the session record outlived it). We can still delete the
-        // session record; we just cannot run `git worktree remove` without the
-        // project repo, so an orphan keeps its worktree and takes the inline path.
+        // The project may be absent for an orphaned session. Its record can still
+        // be deleted, but without the repository there is no worktree removal, so
+        // it takes the inline path and keeps its worktree.
         let project = session.project_id().and_then(|project_id| {
             self.projects
                 .iter()
                 .find(|project| project.id == project_id)
                 .cloned()
         });
-        // Which agents SHARE this worktree (several agents of a project may
-        // work in one): identity, not occupancy. Whether anything lives in it
-        // or anywhere inside it is decided by the occupancy rule (containment)
-        // before the removal runs, and keeps the worktree, naming what.
+        // Which agents SHARE this worktree: identity, not occupancy. Whether
+        // anything lives in it is decided by the occupancy rule before removal,
+        // which keeps the worktree and names what.
         let other_sessions_on_worktree = self.sessions.iter().any(|s| {
             s.id != session.id
                 && crate::project_browser::same_directory(s.directory(), session.directory())
@@ -3479,10 +3115,8 @@ impl Engine {
             branches,
         );
         let busy_message = worktree_removal.as_ref().map(|r| r.busy_message.clone());
-        // Announced NOW, at the start of the delete: from this moment nothing
-        // new may start in the folder (a pull, an editor save, an agent
-        // created on it), while whatever is already running there is waited
-        // for by the removal worker once the agent's processes are gone.
+        // Announced now, at the start of the delete: from here nothing new may
+        // start in the folder, while the removal waits for what already runs there.
         if let Some(removal) = &worktree_removal {
             self.announce_session_removal(
                 &removal.session_id,
@@ -3497,10 +3131,9 @@ impl Engine {
             &session.id,
             crate::engine::lifecycle::RestartsStop::AgentDeleted,
         );
-        // The processes that run in a folder dux created, gathered before the
-        // shutdown moves them into the terminating set. The folder is claimed
-        // now and deleted only once `finish_delete_session` has deleted the
-        // record and those processes have gone.
+        // The processes in a folder dux created, gathered before the shutdown moves
+        // them to the terminating set; the folder goes once the record is deleted
+        // and they have gone.
         if let Some(removal) = folder_removal {
             let pty_ids = self.session_pty_ids(&session.id);
             self.hold_created_folder_removal(removal, pty_ids);
@@ -3514,9 +3147,7 @@ impl Engine {
                 session.directory()
             ));
             // The caller vanishes the session now and mints a keyed op from
-            // `busy_message`; the reaper spawns the worktree worker once the
-            // agent PTY is reaped, and its `WorktreeRemoveCompleted` resolves
-            // that op.
+            // `busy_message`; the reaper spawns the worker once the PTY is reaped.
             BeginDeleteSessionOutcome::AsyncStarted { busy_message }
         } else {
             logger::info(&format!(
@@ -3541,11 +3172,9 @@ impl Engine {
         }
     }
 
-    /// The removal of the folder dux created for `session`, when this delete
-    /// takes it; the refusal when the request names a folder dux may not
-    /// delete. The record decides, never the request, so such a request is
-    /// refused whole rather than downgraded to a delete that keeps it, and a
-    /// request that asks nobody leaves it to who made the folder.
+    /// The removal of the folder dux created for `session`, when this delete takes
+    /// it; the refusal when the request names a folder dux may not delete. The
+    /// record decides, never the request, so the request is refused whole.
     fn folder_removal_for_delete(
         session: &crate::model::AgentSession,
         folder_on_delete: FolderOnDelete,
@@ -3579,10 +3208,8 @@ impl Engine {
         }
     }
 
-    /// The deferred worktree removal of `session`, when it has a managed
-    /// working copy and `project`, the project to remove it from, is given.
-    /// The typed managed payload keeps standalone folders out of the deferred
-    /// removal pipeline.
+    /// The deferred worktree removal of `session`, when it has a managed working
+    /// copy and `project` is given; a standalone folder never enters this pipeline.
     fn deferred_worktree_removal(
         &self,
         session: &crate::model::AgentSession,
@@ -3594,9 +3221,8 @@ impl Engine {
                 session_id: session.id.clone(),
                 project_path: project.path.clone(),
                 managed: managed.clone(),
-                // Decided at REQUEST time, not at dispatch time. The removal
-                // runs seconds later, once the agent's PTYs reap, and the
-                // dialog that asked the question is long gone by then.
+                // Decided at request time: the removal runs seconds later, when the
+                // agent's PTYs reap and the dialog that asked is gone.
                 branches: self.branch_plan_for(&session.id, managed, branches),
                 busy_message: crate::status_text![
                     "Removing worktree for agent ",
@@ -3611,14 +3237,9 @@ impl Engine {
         }
     }
 
-    /// Spawn the background worker that removes a deleted agent's worktree, now
-    /// that its PTY has been reaped by `reap_terminating_ptys`. Deferred from the
-    /// delete itself (see `begin_delete_session`) so files are never removed out
-    /// from under a still-running process. Mirrors the async branch of
-    /// `begin_delete_session`: marks the in-flight guard, stashes the Busy message
-    /// for status correlation, spawns the worker, and posts
-    /// `WorktreeRemoveCompleted` on completion. Returns the Busy message so the
-    /// caller can mint its keyed status op.
+    /// Spawn the worker that removes a deleted agent's worktree, now that its PTY
+    /// has been reaped, so files are never removed from under a running process.
+    /// Returns the busy message so the caller can mint its keyed status op.
     pub fn dispatch_deferred_worktree_removal(
         &mut self,
         req: super::DeferredWorktreeRemoval,
@@ -3632,21 +3253,13 @@ impl Engine {
             processes,
         } = req;
         let worktree_path = managed.worktree_path.clone();
-        // Re-check the occupancy the decision was made on: this removal was
-        // planned when the delete began and runs seconds later, once the
-        // agent's PTYs reap, and another agent can occupy the directory in that
-        // window, or be on its way to it (an agent being created on this very
-        // worktree holds it in the registry until its launch lands in
-        // `sessions`). Preserving the directory is the safe direction to be
-        // wrong in: the worst case is a leftover the worktree manager can still
-        // remove, against `git worktree remove --force` on a live provider's
-        // directory. See `worktree_occupied_message`.
+        // Re-check occupancy: the removal was planned when the delete began and
+        // runs seconds later, and another agent can occupy the directory in that
+        // window. Keeping it is the safe direction to be wrong in.
         if let Some(message) = self.worktree_occupied_message(&session_id, &worktree_path) {
             logger::warn(&message);
-            // Withdraw the announcement (the folder stays in use), forget the
-            // recorded request, and answer the delete's spinner rather than
-            // leave it to time out: dispatched once, with every exit path
-            // releasing what the delete took.
+            // Withdraw the announcement, forget the recorded request, and answer
+            // the delete's spinner rather than leave it to time out.
             self.forget_pending_removal(&session_id);
             self.removal_coordination.claims.remove(&session_id);
             let _ = self
@@ -3675,10 +3288,9 @@ impl Engine {
             .insert(session_id.clone(), busy_message.clone());
         let wait = self.removal_wait();
         let tx = self.worker_tx.clone();
-        // Every process session on the path, whoever started it: a sibling
-        // agent sharing the folder that is still stopping, an agent deleted
-        // with its worktree kept a moment ago, a terminal. The removal ends
-        // them all before git runs, not only its own agent's.
+        // Every process session on the path, whoever started it: a stopping
+        // sibling agent, an agent whose worktree was kept, a terminal. All end
+        // before git runs, not only this agent's.
         let mut processes = processes;
         processes
             .sessions
@@ -3706,9 +3318,8 @@ impl Engine {
                     db_path: db_path.clone(),
                 },
             );
-            // Finished one way or the other: a failure has told the user what
-            // is left, and running it again at the next start would only say
-            // it twice. Nothing keeps the row current any more, on any exit.
+            // Finished either way: a failure has told the user what is left, and
+            // running it again at the next start would say it twice.
             forget_pending_removal_in(&db_path, &session_id);
             unwatch.unwatch_pending(&session_id);
             let _ =
@@ -3718,10 +3329,9 @@ impl Engine {
         match spawned {
             Ok(handle) => self.removal_workers.push(handle),
             Err(err) => {
-                // The claim went down with the closure and nothing ran, so the
-                // removal ends the way the worker ends a failed one: the pending
-                // row is forgotten and the failure lands behind the busy this
-                // returns, which keeps the agent so the user can retry.
+                // The claim went with the closure and nothing ran, so end the
+                // removal as a failed worker would: forget the row and report behind
+                // the busy, keeping the agent so the user can retry.
                 let (session_id, db_path) = unstarted;
                 let message = format!("Could not start background worker: {err}");
                 crate::logger::error(&message);
@@ -3743,9 +3353,8 @@ impl Engine {
         data: AgentLaunchFailedData,
     ) -> (AgentLaunchFailedOutcome, Option<ResolvedFinal>) {
         let AgentLaunchFailedData { request, message } = data;
-        // The spawn error is the whole diagnosis for a launch that never came
-        // up, and every arm below consumes `message` into its own outcome, so
-        // the tab's verdict takes its copy before the match.
+        // The spawn error is the whole diagnosis for a launch that never came up,
+        // and every arm consumes `message`, so the tab's verdict takes a copy.
         let launch_error = message.clone();
         // Clear the tab-keyed in-flight lock (the slot tab id for the session-slot tab),
         // mirroring the success path in `process_agent_launch_ready`.
@@ -3794,14 +3403,10 @@ impl Engine {
                 )
             }
             AgentLaunchKind::Tab { is_fresh, .. } => {
-                // Ghost-launch guard, mirroring `process_agent_launch_ready`:
-                // an extra tab whose row was deleted while its launch was in
-                // flight is not a real failure, and treating it as one logs an
-                // error, deletes an already-gone row and warns the user about a
-                // tab they closed. The session-slot tab is exempt because the
-                // in-memory map holds only the extras. Asked of the live
-                // session, since the request's snapshot predates any promotion
-                // this launch raced.
+                // Ghost-launch guard, as on the success path: a tab whose row was
+                // deleted while its launch was in flight is not a real failure.
+                // The slot tab is exempt, and the live session is asked because a
+                // promotion may have moved the slot.
                 let is_slot_tab = self.is_slot_tab_of(SessionIdRef::new(&session.id), &tab_id);
                 if !is_slot_tab && !self.agent_tabs.contains_key(&tab_id) {
                     self.drop_launch_failure_of_closed_tab(&session.id, &tab_id);
@@ -3813,18 +3418,12 @@ impl Engine {
                     message,
                 ));
                 // A brand-new tab whose first spawn failed never had a
-                // conversation, so its row goes rather than lingering as a
-                // permanently broken dormant tab; an explicit relaunch of an
-                // already-persisted dormant tab keeps its row so the user can
-                // retry. Gated on the tab not being the slot at arrival, by the
-                // same live read as the guard above: a promotion mid-launch can
-                // have handed the slot to the failing tab, and deleting that row
-                // would leave the agent's pointer naming a row that is gone.
+                // conversation, so its row goes; an explicit relaunch of a dormant
+                // tab keeps it for a retry. A promotion mid-launch moves the slot.
                 if is_fresh && !is_slot_tab {
-                    // Persist-first (mirrors close_tab): only drop the in-memory
-                    // entry once the row is actually gone, so a failed DB delete
-                    // leaves a visible/closeable tab rather than an invisible
-                    // ghost that still consumes a cap slot.
+                    // Persist first, as `close_tab` does: drop the in-memory entry
+                    // only once the row is gone, so a failed delete leaves a
+                    // visible, closeable tab rather than an invisible ghost.
                     match self.session_store.delete_agent_tab(tab_id.as_str()) {
                         Ok(()) => {
                             self.agent_tabs.remove(&tab_id);
@@ -3845,13 +3444,9 @@ impl Engine {
                 )
             }
         };
-        // A launch that never came up is the tab's last run ending badly, and it
-        // is recorded for every kind of launch alike: the surfaces decide what to
-        // do about it, and a rule that held for some launches and not others
-        // would be a rule nobody could predict. The guard is existence, not kind:
-        // a create that failed has no session behind it and the ghost-tab paths
-        // above have just deleted the row, and an entry for a tab nothing can
-        // ever ask about again is a leak.
+        // A launch that never came up is the tab's last run ending badly, for
+        // every kind of launch. The guard is existence, not kind: a failed create
+        // and a deleted ghost tab leave nothing to record.
         if self.owning_session_for_tab(tab_id.as_str()).is_some() {
             // No excerpt: nothing ran, so there is no screen to read. The error
             // IS the output here, and it rides the ending itself.
@@ -3863,10 +3458,9 @@ impl Engine {
                 Vec::new(),
             );
         }
-        // A failure reported by agent rather than by tab: move the records
-        // following the tab that failed to the agent's failure key now, while
-        // this is still known to be the tab, so a promotion meanwhile cannot
-        // hand them another tab's report.
+        // A failure reported by agent, not tab: move the records following the
+        // failed tab to the agent's failure key now, while this is known to be the
+        // tab, so a promotion cannot hand them another tab's report.
         if let (
             AgentLaunchFailedOutcome::Reconnect { session_id, .. }
             | AgentLaunchFailedOutcome::ForceReconnect { session_id, .. }
@@ -3882,9 +3476,8 @@ impl Engine {
         outcome
     }
 
-    /// A launch failure for an extra tab closed while it was launching is not a
-    /// real failure: nothing reaches the screen, but a client following the
-    /// tab is told its launch did not come up.
+    /// A launch failure for an extra tab closed while launching is not a real
+    /// failure: nothing reaches the screen, but a client following it is told.
     fn drop_launch_failure_of_closed_tab(&mut self, session_id: &str, tab_id: &TabId) {
         logger::info(&format!(
             "dropping launch-failed event for closed extra tab {tab_id} of session {session_id}",
@@ -3899,8 +3492,7 @@ impl Engine {
     }
 
     /// A create whose launch failed: the create op resolves to its keyed error
-    /// final, so both surfaces replace the create busy in place with the same
-    /// message.
+    /// final so both surfaces replace the create busy with the same message.
     fn create_launch_failed(
         &mut self,
         status_op_id: &str,
@@ -3925,9 +3517,8 @@ impl Engine {
         )
     }
 
-    /// A resume fallback's fresh launch failed too: the agent is left detached
-    /// and a client following the tab is told its launch did not come up,
-    /// while nothing reaches the screen.
+    /// A resume fallback's fresh launch failed too: the agent is left detached and
+    /// a client following the tab is told, while nothing reaches the screen.
     fn resume_fallback_launch_failed(
         &mut self,
         session: &AgentSession,
@@ -3954,12 +3545,9 @@ impl Engine {
         );
     }
 
-    /// Log a pull-request badge move for one session, if it moved.
-    ///
-    /// Raised here rather than in the sync worker because this is the point a
-    /// result becomes what the user sees; a result dropped for a deleted
-    /// session logs its own reason at debug instead. A session with no branch
-    /// to name logs nothing.
+    /// Log a pull-request badge move for one session, if it moved. Raised here
+    /// because this is where a result becomes what the user sees; a session with
+    /// no branch to name logs nothing.
     fn log_pr_badge_change(
         session: Option<&AgentSession>,
         previous: Option<&crate::model::PrInfo>,
@@ -3977,34 +3565,10 @@ impl Engine {
         logger::info(&crate::gh::format_pr_change(branch, previous, fresh));
     }
 
-    /// Close the reload barrier opened by `Command::ReloadConfig`: drop the
-    /// writer quiesce guard, clear `reloading`, and drain the commands deferred
-    /// while the reload was in flight.
-    ///
-    /// Ordering matters. On success the reloaded config is applied to engine
-    /// state, then the barrier flags clear, then the deferred commands drain,
-    /// each re-mutating the now-current config and eager-writing, so a deferred
-    /// command's write is the last write to disk and the final on-disk state.
-    /// The `ApplyReloadedConfig` reaction therefore carries the final config,
-    /// reloaded plus drained, whenever deferred commands ran, so the surface's
-    /// richer apply cannot revert a deferred change to the pre-deferral state.
-    ///
-    /// Either way the surface does the final swap and must see the pre-swap
-    /// config to diff old against new. With no deferral the engine leaves
-    /// `self.config` alone; with one it swaps the reloaded config in for the
-    /// drain and then puts the old one back before returning, so a deferral
-    /// (a queued follow-up reload included) never hides a `[server]` change
-    /// from the Tailscale switch, the restart warning or the bind check.
-    ///
-    /// The deferred commands are re-applied rather than dropped whatever the
-    /// outcome. A reload that could not be read or parsed changes nothing: the
-    /// commands re-apply against the config in force and the reload-failed
-    /// modal reports it. A reload that parsed but could not be fully applied
-    /// is adopted anyway (see [`Engine::keep_reloaded_config`]): the commands
-    /// re-apply against the new config, and the surface is told so with
-    /// [`EventReaction::ConfigAdopted`]. Either failure goes last in the
-    /// returned `Multi` so it wins the status line over a deferred save's
-    /// success message.
+    /// Close the reload barrier opened by `Command::ReloadConfig`: apply the
+    /// reloaded config where a deferred command must re-save it, clear the barrier,
+    /// then re-apply those commands so their write is the last on disk. The
+    /// reaction carries the pre-swap config, and any failure goes last.
     fn process_config_reload_ready(
         &mut self,
         result: Result<crate::worker::ReloadedConfig, String>,
@@ -4020,9 +3584,8 @@ impl Engine {
         if result.is_err() {
             self.reloaded_projects = None;
         }
-        // The GitHub integration's state before the reload. The drain below
-        // applies the reloaded config, which moves it; it goes back with the
-        // old config, so every surface's apply compares with the true state.
+        // The integration's state before the reload, put back with the old config
+        // so every surface's apply compares with the true state.
         let github_before = self.github_integration_enabled;
         // The reload that read the file is over; how it ended is its owner's to
         // say once the reaction below reaches it.
@@ -4031,41 +3594,27 @@ impl Engine {
         let mut deferred_operations = std::mem::take(&mut self.deferred_operations).into_iter();
         let mut deferred_policies = std::mem::take(&mut self.deferred_policies).into_iter();
         let has_deferred = !deferred.is_empty();
-        // Pre-swap `self.config` to the reloaded config (rather than leaving the
-        // surface to do the swap) whenever we must base a follow-up write on the
-        // reloaded config: a deferred command drain. With no deferral the engine
-        // leaves `self.config` untouched so the surface can still diff old vs new.
+        // Pre-swap `self.config` to the reloaded config whenever a deferred command
+        // must base a follow-up write on it; with no deferral the engine leaves it
+        // alone so the surface can diff old against new.
         let must_preswap = has_deferred;
 
-        // Step 1: compute the primary reaction and, on success, apply the
-        // reloaded config to engine state before clearing the barrier, but only
-        // when deferred commands must drain, since they re-mutate and re-save
-        // the config and need the reloaded one as their base. `failure` carries
-        // the reload's failure: the reload-failed modal for a file that could
-        // not be read, or `ConfigAdopted` for one adopted although engine state
-        // could not take all of it, never a silent success.
+        // Step 1: compute the primary reaction, applying the reloaded config
+        // first when deferred commands must drain. `failure` is the reload-failed
+        // modal, or `ConfigAdopted` when engine state could not take all of it.
         let mut failure: Option<EventReaction> = None;
-        // The config before this reload. When the engine pre-swaps, it is put
-        // back before the surfaces see the result, so each surface still
-        // compares the config before the reload with the one after it and
-        // runs what a change asks of it (the Tailscale switch, the restart
-        // warning, the bind-change check), even when a follow-up reload or a
-        // deferred command rode along.
+        // The config before this reload, put back before the surfaces see the
+        // result so each still diffs old against new and runs what a change asks
+        // of it (the Tailscale switch, the restart warning, the bind check).
         let mut before_reload: Option<Config> = None;
         self.reload_origin.reload_finished();
         let bare_apply: Option<EventReaction> = match result {
             Ok(config) => {
                 if must_preswap {
                     before_reload = Some(self.config.clone());
-                    // Apply the reloaded config so the deferred drain re-mutates it
-                    // (and the surfaced config carries those edits).
-                    // If applying it FAILS, the engine still keeps the new config
-                    // (`apply_reloaded_config` falls back to
-                    // `keep_reloaded_config`), so memory, the writer's base and
-                    // the file agree, and the deferred commands below re-apply
-                    // against it, so they are never dropped. The surface is told
-                    // the config was adopted and what failed, never that it was
-                    // refused.
+                    // Apply the reloaded config so the deferred drain re-mutates it.
+                    // A failure keeps the new config anyway, so memory, the writer's
+                    // base and the file agree, and the commands re-apply against it.
                     if let Err(err) = self.apply_reloaded_config_for_drain(config) {
                         failure = Some(EventReaction::ConfigAdopted {
                             before: Box::new(
@@ -4088,30 +3637,23 @@ impl Engine {
             }
         };
 
-        // Step 2: clear the barrier (resume the writer and stop deferring). Done
-        // AFTER applying the reloaded config (so deferred re-applies write the
-        // reloaded-plus-change config) and BEFORE the drain (so the re-applied
-        // commands take the normal, non-deferred path).
+        // Step 2: clear the barrier after applying the reloaded config and before
+        // the drain, so re-applied commands take the normal, non-deferred path.
         self.reload_guard = None;
         self.reloading = false;
 
         if !must_preswap {
-            // No pre-swap needed (no deferral): the bare reloaded config is
-            // surfaced for the surface to swap. Exactly one of `bare_apply`
-            // (success) / `failure` (parse error) is set; fall back to Nothing.
+            // No deferral: the bare reloaded config is surfaced for the surface to
+            // swap (or the parse error's reaction).
             return bare_apply.or(failure).unwrap_or(EventReaction::Nothing);
         }
 
-        // Step 3: re-apply each deferred command now that the barrier is closed.
-        // Their saves change the file after the reload read it, so the count
-        // of writes is noted to learn below whether they wrote.
+        // Step 3: re-apply each deferred command now that the barrier is closed,
+        // noting the write count so step 4 can tell whether they wrote.
         let writes_before = self.config_writer.last_written().0;
-        // Each re-mutates the current config and eager-writes. The deferred write
-        // is therefore the LAST write to disk. The current config is the one in
-        // force whatever happened (the old one for a refused file, the new one
-        // for an adopted reload), so re-applying against it is correct: deferred
-        // commands are never dropped. Collect status reactions so the surface
-        // still reports each save's success/failure.
+        // Each re-mutates the current config and eager-writes, so the deferred
+        // write is the last one on disk. Whatever happened, the current config is
+        // the one in force, so re-applying against it is correct.
         let mut deferred_reactions = Vec::new();
         for command in deferred {
             let operation = deferred_operations.next().flatten();
@@ -4139,10 +3681,8 @@ impl Engine {
         // Step 4: assemble the final reaction list.
         let mut reactions = Vec::new();
         if failure.is_none() {
-            // Success: surface the FINAL config (reloaded + the deferred changes
-            // that JUST landed) FIRST so the surface's config swap matches the
-            // engine + disk state and never reverts a deferred change. Snapshot
-            // `self.config` AFTER the drain above so it carries the deferred edits.
+            // Success: surface the final config first, so the surface's swap
+            // matches engine and disk state and never reverts a deferred change.
             let mut reloaded = match before_reload {
                 Some(before) => {
                     self.github_integration_enabled = github_before;
@@ -4150,11 +3690,9 @@ impl Engine {
                 }
                 None => self.config.clone(),
             };
-            // When the deferred commands wrote, the file now holds the text of
-            // their last write, not the text the reload read: that is the
-            // text the surfaced config agrees with, so it is the base a later
-            // save compares memory with (a `dux config set` of one of those
-            // same settings is then not undone).
+            // When deferred commands wrote, the file now holds their last write,
+            // not the text the reload read, so that text is the base a later save
+            // compares memory with.
             let (writes_after, written) = self.config_writer.last_written();
             if writes_after != writes_before
                 && let Some(source) = written
@@ -4171,10 +3709,8 @@ impl Engine {
         }
         reactions.extend(deferred_reactions);
         if let Some(failure) = failure {
-            // Failure: append it LAST so it wins the surface's status line
-            // instead of being overwritten by a deferred save's success message
-            // (the deferred saves did land, against the config in force, but the
-            // headline the user needs is the reload's own outcome).
+            // Failure goes last so it wins the surface's status line over a
+            // deferred save's success message: the reload's outcome is the headline.
             reactions.push(failure);
         }
 
@@ -4193,9 +3729,8 @@ impl Engine {
         worktree: &std::path::Path,
         read: u64,
     ) -> EventReaction {
-        // Poll results can outlive their watch and must not replace another
-        // worktree's files, nor report a failure about a watch that has moved
-        // on.
+        // Poll results can outlive their watch: they must not replace another
+        // worktree's files, nor report a failure about a watch that has moved on.
         let still_watched = self
             .watched_worktree_path()
             .is_some_and(|current| current == worktree);
@@ -4217,9 +3752,7 @@ impl Engine {
             Ok(lists) => lists,
             Err(message) => {
                 // A read git could not answer must not be flattened into "no
-                // changes": blanking the pane would say the worktree is clean
-                // when dux has no idea what is in it. What the user gets
-                // instead is the shared streak's sentence, the same one the
+                // changes": the user gets the shared streak's sentence, the one the
                 // browser gets, on the same key.
                 crate::logger::error(&format!(
                     "changed-files poll failed for {}: {message}",
@@ -4282,9 +3815,8 @@ impl Engine {
         }
     }
 
-    /// Record what a branch-sync pass saw in an agent's HEAD reflog, and the
-    /// identity of its birth branch when the pass read one. A failed write asks
-    /// the loop to read the reflog again on its next pass.
+    /// Record what a branch-sync pass saw in an agent's HEAD reflog, and the birth
+    /// branch's identity when it read one. A failed write asks for another read.
     fn record_branch_sync_history(&mut self, update: &crate::worker::BranchSyncUpdate) {
         if !self.sessions.iter().any(|s| s.id == update.session_id) {
             return;
@@ -4369,9 +3901,8 @@ impl Engine {
                 };
                 let previous = managed.branch_name.clone();
                 let original = managed.initial_branch.clone();
-                // A drift dux could not save is met again on every branch
-                // check; it is logged and reported once, until it saves or
-                // moves on.
+                // A drift dux could not save is met on every branch check; log and
+                // report it once, until it saves or moves on.
                 let reported = self.unsaved_branch_drifts.get(&session_id) == Some(&actual_branch);
                 if !reported {
                     logger::warn(&branch_drift_log_line(
@@ -4386,9 +3917,8 @@ impl Engine {
                 managed.branch_name.clone_from(&actual_branch);
                 session.updated_at = Utc::now();
                 if let Err(err) = self.session_store.upsert_session(session) {
-                    // Memory keeps what the database holds, so the next branch
-                    // check sees the drift again and saves it once the
-                    // database takes writes again.
+                    // Memory keeps what the database holds, so the next check sees
+                    // the drift again and saves it once writes work.
                     if let Some(managed) = session.workspace.as_managed_mut() {
                         managed.branch_name = previous;
                     }
@@ -4428,10 +3958,8 @@ impl Engine {
         }
         if !moved.is_empty() {
             self.update_branch_sync_sessions();
-            // The pull-request plan names the branch too, and would otherwise
-            // keep asking GitHub about the one the agent has left. The branch it
-            // moved to may already have a pull request, so it is asked about
-            // once now.
+            // The pull-request plan names the branch too, and the branch moved to
+            // may already have a pull request, so ask about it once now.
             self.update_pr_sync_sessions();
             for session_id in moved {
                 self.request_branch_pr_check(&session_id);
@@ -4522,10 +4050,9 @@ impl Engine {
                         ));
                         managed.branch_name = new_branch.to_string();
                     }
-                    // The optimistic title was the new branch name. Kept as a
-                    // custom title it would pin the label to a copy of that
-                    // name, so a later rename of the branch would leave the
-                    // label behind; without one the label follows the branch.
+                    // The optimistic title was the new branch name; kept as a custom
+                    // title it would pin the label, so a later branch rename would
+                    // leave the label behind. Without one it follows the branch.
                     if session.title.as_deref() == Some(new_branch) {
                         session.title = None;
                     }
@@ -4535,9 +4062,8 @@ impl Engine {
                             "failed to persist branch rename for {} (new branch: {}): {err}",
                             session.id, new_branch,
                         ));
-                        // Memory keeps what the database holds, so the branch
-                        // check sees the branch under its new name as a change
-                        // and saves it once the database takes writes again.
+                        // Memory keeps what the database holds, so the branch check
+                        // saves the new name once the database takes writes again.
                         let old_branch = saved.branch_name().unwrap_or_default().to_string();
                         *session = saved;
                         status.outcome = crate::engine::Final::warning(crate::status_text![
@@ -4571,9 +4097,8 @@ impl Engine {
                 );
             }
         }
-        // A removal of this worktree that began while the rename ran captured
-        // the old name; record the new one for it before the hold is released,
-        // so it deletes the branch by the name it has now.
+        // A removal that began while the rename ran captured the old name; record
+        // the new one before the hold is released, so it deletes the right branch.
         if result.is_ok()
             && let Some(expected) = self.rename_expected.get(session_id)
         {
@@ -4618,13 +4143,10 @@ impl Engine {
         ])
     }
 
-    /// Record whether the renamed branch is still the one dux minted. A rename
-    /// moves a branch rather than switching to another one, so the minted
-    /// branch stays minted under its new name; a failed write is logged.
+    /// Record whether the renamed branch is still the one dux minted: a rename
+    /// moves the branch, so it stays minted under its new name and the
+    /// pull-request age guard keeps holding. A failed write is logged.
     fn record_minted_branch_rename(&self, session_id: &str, new_branch: &str) {
-        // A rename moves a branch rather than switching to another one, so
-        // the branch dux minted is still the one dux minted under its new
-        // name, and the pull-request age guard must keep holding for it.
         let renamed_from = self.minted_branch_rename(session_id);
         let was_minted = self
             .sessions
@@ -4647,9 +4169,8 @@ impl Engine {
         }
     }
 
-    /// A branch rename git refused: the optimistic title goes back to what it
-    /// was, and when even that cannot be saved, `status` says the agent keeps
-    /// showing the new name.
+    /// A branch rename git refused: the optimistic title goes back, and when even
+    /// that cannot be saved, `status` says the agent keeps showing the new name.
     fn revert_failed_branch_rename(
         &mut self,
         session_id: &str,
@@ -4702,10 +4223,9 @@ impl Engine {
             return EventReaction::Nothing;
         }
         let decisive = !matches!(outcome, crate::gh::GhProbe::Transient(_));
-        // What the surfaces publish is the COMPOSITE (integration on and `gh`
-        // usable), so the transition is measured on that and not on the raw
-        // status: a probe that moves NotInstalled to Unreachable changes
-        // nothing anybody can see.
+        // What the surfaces publish is the composite (integration on and `gh`
+        // usable), so the transition is measured on that, not the raw status: a
+        // probe moving NotInstalled to Unreachable changes nothing visible.
         let was_available = self.pr_agent_command_available();
         let hosts_before = self.clone_github_hosts();
         let (status, unreachable_reason) = self.adopt_gh_probe(outcome);
@@ -4742,13 +4262,9 @@ impl Engine {
         } else if self.clone_github_hosts() != hosts_before {
             reactions.push(EventReaction::GithubFactsChanged);
         }
-        // Silent on success. A status goes out when the user asked, whatever the
-        // answer, or when availability was lost; a gain says nothing, because a
-        // working `gh` is the expected state and only a failure is news. It also
-        // has to be silent because the boot probe starts from Unknown, and a
-        // happy outcome posting an Info line would cover an earlier warning on a
-        // most-recent-wins status line. `GhAvailabilityChanged` still fires on a
-        // gain, and the GitHub controls lighting up is the visible signal.
+        // Silent on success: a status goes out when the user asked, whatever the
+        // answer, or when availability was lost; a working `gh` is the expected
+        // state. Silence also stops a happy boot probe covering an earlier warning.
         if asked_for || (changed && !now_available) {
             reactions.push(EventReaction::Status(
                 self.gh_availability_status(unreachable_reason.as_deref()),
@@ -4775,10 +4291,9 @@ impl Engine {
                     "[gh-integration] gh host probe did not decide ({reason}); \
                      keeping the last known host policy, and dux will retry",
                 ));
-                // A transient answer never overwrites a decision dux already
-                // holds. It only names the state dux is genuinely in when it
-                // has never had one: unreachable, not logged out. Recording it
-                // as NotAuthenticated is the bug this variant exists for.
+                // A transient answer never overwrites a decision dux already holds;
+                // it only names the state dux is genuinely in when it has none:
+                // unreachable, not logged out.
                 let status = if matches!(self.gh_status, GhStatus::Unknown) {
                     GhStatus::Unreachable
                 } else {
@@ -4803,9 +4318,9 @@ impl Engine {
         }
     }
 
-    /// The clause `dux.log` gets about whether dux will ask `gh` again, so a
-    /// reader never has to guess whether a bad answer is permanent. Empty when
-    /// the integration is off, which is not a failure to retry.
+    /// The clause `dux.log` gets about whether dux will ask `gh` again, so a reader
+    /// need not guess whether a bad answer is permanent. Empty when integration is
+    /// off.
     fn gh_probe_log_retry_clause(&self) -> String {
         if !self.github_integration_enabled {
             return String::new();
@@ -4822,14 +4337,8 @@ impl Engine {
         )
     }
 
-    /// The user-facing sentence for the state GitHub integration is in now,
-    /// carried on the one shared key so a later transition replaces it rather
-    /// than stacking a second toast.
-    ///
-    /// Verbose on purpose: the pull-request entries appearing or disappearing is
-    /// otherwise a silent change to what the interface offers, and the reason
-    /// (a rate limit, no login, no `gh` at all) is the whole point of saying
-    /// anything.
+    /// The user-facing sentence for the state GitHub integration is in now, on the
+    /// one shared key so a later transition replaces it instead of stacking.
     fn gh_availability_status(&self, unreachable_reason: Option<&str>) -> StatusUpdate {
         if self.pr_agent_command_available() {
             return StatusUpdate::info(
@@ -4838,10 +4347,9 @@ impl Engine {
             )
             .with_key(GH_AVAILABILITY_STATUS_KEY);
         }
-        // A probe that failed transiently reports THAT, whatever last-known-good
-        // status is still standing: the reason this attempt failed is the fact
-        // the user is owed, and "nobody is logged in" would be an accusation
-        // about a login gh never got far enough to look at.
+        // A probe that failed transiently reports that, whatever last-known-good
+        // status stands: the reason this attempt failed is what the user is owed.
+        // "Nobody is logged in" would accuse a login gh never looked at.
         if let Some(reason) = unreachable_reason
             && self.github_integration_enabled
         {
@@ -4851,11 +4359,9 @@ impl Engine {
             ))
             .with_key(GH_AVAILABILITY_STATUS_KEY);
         }
-        // The setting wins over anything gh said. It can be switched off while a
-        // re-check the user asked for is still in flight, and the answer that
-        // lands then must name what they just changed rather than accuse them of
-        // being logged out: the integration is off, so gh's verdict on the login
-        // is not why the features are gone.
+        // The setting wins over anything gh said: it can be switched off while a
+        // re-check is in flight, and the answer must name what the user changed,
+        // not accuse them of being logged out.
         let cause = if self.github_integration_enabled {
             match self.gh_status {
                 GhStatus::NotInstalled => {
@@ -4864,10 +4370,8 @@ impl Engine {
                 GhStatus::NotAuthenticated => {
                     "gh reports that nobody is logged in (run: gh auth login)".to_string()
                 }
-                // Available cannot actually arrive here: with the integration on
-                // it returned at the top, and with it off the branch above
-                // answered. It shares the arm rather than claiming something
-                // specific about a state this sentence is not describing.
+                // Available cannot arrive here; sharing the arm describes the
+                // unreachable states without claiming something specific about them.
                 GhStatus::Available | GhStatus::Unreachable | GhStatus::Unknown => {
                     match unreachable_reason {
                         Some(reason) => format!("gh could not be reached ({reason})"),
@@ -4904,9 +4408,7 @@ impl Engine {
     }
 
     /// Whether a sync answer for `session_id` still has an agent to apply to,
-    /// clearing its check's in-flight guard and stamping its debounce either
-    /// way it can. Answers are about a named branch or a numbered pull request,
-    /// so they stay true after the agent drifts or is renamed.
+    /// clearing its check's guard and stamping its debounce either way.
     fn pr_status_result_is_current(&mut self, session_id: &str, checked_at: Instant) -> bool {
         self.clear_in_flight(&InFlightKey::PrCheck(session_id.to_string()));
         if !self.sessions.iter().any(|session| session.id == session_id) {
@@ -4920,11 +4422,8 @@ impl Engine {
         true
     }
 
-    /// Say that a pull request status dux just fetched did not reach SQLite.
-    ///
-    /// The database is the only thing that carries it across a restart, and the
-    /// failure was a log line, so a workspace whose PR badges quietly stopped
-    /// persisting looked exactly like one that had never had any.
+    /// Say that a pull request status dux just fetched did not reach SQLite, the
+    /// only thing that carries it across a restart.
     fn report_unsaved_pr_status(&self, session_id: &str, error: &str) {
         let label = self
             .sessions
@@ -4939,14 +4438,9 @@ impl Engine {
         ));
     }
 
-    /// Store what one sync brought back for an agent. An answer only adds a
-    /// row or updates one: nothing is ever removed, because no answer proves a
-    /// pull request is not the agent's. A row keeps whether it is attached or
-    /// hidden and its place in the manual order; a new one is hidden when the
-    /// agent had detection switched off and it was opened on GitHub before
-    /// then, or nobody can say when it was. Nothing is added while the
-    /// preferences that hold that cutoff could not be read. Reports what it
-    /// changed.
+    /// Store what one sync brought back for an agent: an answer adds or updates a
+    /// row and never removes one, keeping its attached/hidden state and order. A
+    /// new row is hidden when detection was off at its creation. Reports what changed.
     pub(crate) fn apply_pr_sync_answers(
         &mut self,
         session_id: &str,
@@ -5228,9 +4722,9 @@ impl Engine {
                         existing.current_branch.clone_from(&current_branch);
                         existing.branch_status = ProjectBranchStatus::Leading;
                     }
-                    // The user asked for the default branch, and the folder is
-                    // already there: new worktrees branch from it from now on,
-                    // exactly as if the checkout had run.
+                    // The user asked for the default branch and the folder is already
+                    // there: new worktrees branch from it from now on, as if the
+                    // checkout had run.
                     self.finish_default_branch_checkout(
                         &project,
                         current_branch,
@@ -5349,18 +4843,12 @@ impl Engine {
     }
 
     /// Take the project's folder for `action`, or answer why not: an operation
-    /// already switching that folder (see [`crate::engine::ProjectFolderAction`])
-    /// would race this one's `git switch`, and the loser would report a failure
-    /// that is not one. The refusal is an ordinary warning naming the running
-    /// operation. Every surface asks here before starting any of the three.
-    ///
-    /// `project_path` is the folder (the project's `path`), `project_name` the
-    /// name the refusal chips.
+    /// already switching it would race this one's `git switch` and report a false
+    /// failure.
     ///
     /// # Errors
     ///
-    /// Returns the warning to show when another operation already holds the
-    /// project folder.
+    /// Returns the warning to show when another operation holds the folder.
     pub fn begin_project_folder_action(
         &mut self,
         project_path: &str,
@@ -5398,10 +4886,8 @@ impl Engine {
     }
 
     /// The end of a "check out the default branch" that left the folder on
-    /// `branch` (checked out just now, or already there): make it the project's
-    /// base, then answer with the web op's final when a browser asked, or with
-    /// the local status otherwise. A failed save answers with its sticky error
-    /// instead of the confirmation, so nothing claims the base moved.
+    /// `branch`: make it the project's base, then answer with the web op's final or
+    /// the local status. A failed save answers with its sticky error instead.
     fn finish_default_branch_checkout(
         &mut self,
         project: &Project,
@@ -5433,8 +4919,7 @@ impl Engine {
     }
 
     /// Make `branch` the base new worktrees of `project` branch from: saved to
-    /// SQLite first (never config: the base is derived state), and moved in
-    /// memory only once saved, so the two never disagree.
+    /// SQLite first (never config: the base is derived state), then moved in memory.
     pub(crate) fn adopt_project_base(
         &mut self,
         project: &Project,
@@ -5492,13 +4977,9 @@ impl Engine {
             },
             crate::worker::PrLookupPurpose::Attach { session_id } => {
                 self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
-                // An answer about an agent that no longer exists is nobody's
-                // news: there is nothing to attach it to, no row it could
-                // describe, and no action the sentence could invite. It is
-                // dropped here for BOTH purposes and both results, so neither
-                // surface reports a gh failure about a pull request the user
-                // stopped tracking when they deleted the agent. The log line is
-                // where it goes instead.
+                // An answer about an agent that no longer exists is nobody's news:
+                // there is nothing to attach it to, so drop it for both purposes
+                // and both results. The log line is where it goes instead.
                 let session_gone = !self.sessions.iter().any(|session| session.id == session_id);
                 let outcome = if session_gone {
                     crate::logger::debug(&format!(
@@ -5591,33 +5072,24 @@ impl Engine {
         }
     }
 
-    /// Settle the engine's own state after a working copy came back, and say
-    /// how it went.
-    ///
-    /// Three things the worker cannot reach. The verdict about the directory is
-    /// stale the moment the checkout lands, so it is asked again rather than
-    /// left saying the copy is gone; a branch dux minted again from the
-    /// project's source branch is now dux's, which the record still denies
-    /// (nothing here is the user's branch: the mint happened because the old one
-    /// was gone from the repository); and the final's last sentence is about the
-    /// tabs running NOW, which is why the op resolves here rather than at
-    /// dispatch. A tab stopped while the checkout ran must not be handed
-    /// instructions for stopping it.
+    /// Settle the engine's own state after a working copy came back, and say how it
+    /// went: the folder verdict is re-asked because it went stale, a branch dux
+    /// minted again from the source branch is recorded as dux's, and the final's
+    /// last sentence is about the tabs running now, so the op resolves here.
     fn process_working_copy_recreated(
         &mut self,
         session_id: &str,
         outcome: Result<crate::working_copy::RecreatedBranch, String>,
     ) -> EventReaction {
         self.clear_in_flight(&InFlightKey::RecreateWorkingCopy(session_id.to_string()));
-        // The copy may be back, so the Missing verdict that gated the recreate,
-        // the pollers and the changes panel has to be asked again. Asked after
-        // a failure too: it is one stat, and it re-confirms the verdict the
-        // refusal was about.
+        // The copy may be back, so re-ask the folder verdict that gated the
+        // recreate, the pollers and the changes panel. Asked after a failure too:
+        // it re-confirms what the refusal was about.
         self.spawn_folder_repo_probe(session_id);
         self.spawn_checkout_repository_read(session_id);
-        // Only the source-branch arm mints a branch. One rebuilt from the
-        // remote still exists there, and a local copy of somebody else's branch
-        // is not one dux may force-delete.
+        // Only the source-branch arm mints a branch: one rebuilt from the remote
+        // still exists there, and a local copy of somebody else's branch is not
+        // dux's to force-delete.
         if matches!(
             outcome,
             Ok(crate::working_copy::RecreatedBranch::RecreatedFrom(_))
@@ -5657,8 +5129,7 @@ impl Engine {
     }
 
     /// Branch sync's answer to whether a branch is checked out in an agent's
-    /// worktree. An agent that has gone since the pass read it is ignored, so
-    /// nothing is kept for it.
+    /// worktree. An agent that has gone since the pass read it is ignored.
     fn process_branch_checkout_changed(
         &mut self,
         session_id: String,
@@ -5685,18 +5156,16 @@ impl Engine {
         if !self.sessions.iter().any(|session| session.id == session_id) {
             return EventReaction::Nothing;
         }
-        // Compared against the EFFECTIVE previous verdict, not the raw map
-        // entry: a managed agent answers WorkingRepo before its first probe
-        // lands, so comparing against an absent entry would report a change on
-        // every first probe and re-arm the watch for nothing.
+        // Compared against the effective previous verdict, not the raw map entry: a
+        // managed agent answers WorkingRepo before its first probe, so an absent
+        // entry would report a change on every first probe and re-arm the watch.
         let changed = self.folder_repo_status(session_id) != status;
         self.folder_repo_statuses
             .insert(session_id.to_string(), status);
         if changed {
-            // Both enumerators gate on this verdict, so a change to it is what
-            // takes an agent out of them or puts it back. Without this the
-            // pollers keep running git in a directory that is gone until
-            // something else happens to rebuild their plans.
+            // Both enumerators gate on this verdict, so a change takes an agent out
+            // of them or puts it back; without this the pollers keep running git in
+            // a directory that is gone.
             self.update_branch_sync_sessions();
             self.update_pr_sync_sessions();
         }
@@ -5709,9 +5178,8 @@ impl Engine {
         EventReaction::ClampFilesCursor
     }
 
-    /// Store the repository a checkout's `origin` named, or forget it when
-    /// there is none, and redraw the agent list when that changed. Dropped
-    /// for an agent deleted while git was read.
+    /// Store the repository a checkout's `origin` named, or forget it when there is
+    /// none, and redraw the agent list when that changed. Dropped for a deleted agent.
     fn process_checkout_repository_read(
         &mut self,
         session_id: &str,
