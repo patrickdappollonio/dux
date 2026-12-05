@@ -33,7 +33,6 @@ describe("the docked flap's silhouette", () => {
 
   it("never strokes across the top, which is where the band is", () => {
     const shape = buildFlapShape({ width: 180, height: 50 })
-    // An OPEN path: one move, and no close.
     expect(shape?.stroke.startsWith("M ")).toBe(true)
     expect(shape?.stroke).not.toContain("Z")
     // Both ends sit on the band's hairline, half a pixel down so a 1px stroke
@@ -139,7 +138,6 @@ describe("the silhouette, read back as geometry", () => {
     const { points } = readPath(shape?.stroke ?? "")
     const xs = points.map((p) => p.x)
     const ys = points.map((p) => p.y)
-    // Nothing hangs outside the SVG, which would be clipped away on screen.
     for (const p of points) {
       expect(p.x).toBeGreaterThanOrEqual(0)
       expect(p.x).toBeLessThanOrEqual(shape?.width ?? 0)
