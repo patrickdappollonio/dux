@@ -60,9 +60,7 @@ pub enum StartupCommandLogScope {
         session_id: String,
     },
     /// Every run under one project, across its agents.
-    Project {
-        project_id: String,
-    },
+    Project { project_id: String },
 }
 
 /// Every run recorded for one scope, newest first, plus the newest run's

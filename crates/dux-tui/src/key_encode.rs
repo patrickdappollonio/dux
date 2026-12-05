@@ -100,9 +100,7 @@ pub(crate) fn encode_key(
     let unmodified = csi_modifier_param(mods) == 1;
 
     match code {
-        KeyCode::Char(c) if has_ctrl && has_alt => {
-            ctrl_byte(c).map(|b| vec![0x1b, b])
-        }
+        KeyCode::Char(c) if has_ctrl && has_alt => ctrl_byte(c).map(|b| vec![0x1b, b]),
         KeyCode::Char(c) if has_ctrl => {
             // Shift changes nothing here: the control byte has no case.
             ctrl_byte(c).map(|b| vec![b])

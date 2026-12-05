@@ -32,13 +32,9 @@ pub(crate) const VERDICT_EXCERPT_MAX_CHARS: usize = 200;
 pub enum TabRunEnding {
     /// The provider never started: the spawn itself failed, and this is what it
     /// said. Nothing ran, so there is no status and usually no output.
-    LaunchFailed {
-        error: String,
-    },
+    LaunchFailed { error: String },
     /// The child was reaped and its status was non-zero.
-    ExitedWithStatus {
-        status: u32,
-    },
+    ExitedWithStatus { status: u32 },
     /// The child's PTY ended without dux seeing a status: a read error, or a
     /// child that closed its descriptors and was never reapable.
     ExitedUnknownStatus,

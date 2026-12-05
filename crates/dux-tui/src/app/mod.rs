@@ -33,14 +33,14 @@ use crate::keybindings::{
 };
 use crate::lockfile::SingleInstanceLock;
 use crate::logger;
+#[cfg(test)]
+use crate::model::SessionStatus;
 use crate::model::{
     AgentSession, ChangedFile, CompanionTerminalStatus, Project, ProviderKind, SessionSurface,
 };
-use components::FocusStep;
-#[cfg(test)]
-use crate::model::SessionStatus;
 #[cfg(test)]
 use chrono::Utc;
+use components::FocusStep;
 
 use crate::pty::PtyClient;
 use crate::pty::TerminalSnapshot;
