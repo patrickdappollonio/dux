@@ -1,42 +1,29 @@
 //! What dux knows about how far beyond its own listeners it is published: a
 //! Tailscale Funnel, a raw TCP forward onto its port, and the `tailscale serve`
-//! routes that end at it.
+//! routes that end at it. This does not decide whether dux serves; it feeds
+//! request classification (`crate::auth::provenance`): while loopback may carry a
+//! stream nobody on this machine sent, a loopback request with no trustworthy
+//! origin is classed as the NETWORK, and a forwarded one counts as the tailnet
+//! only through a confirmed, non-Funnel route whose name and port its `Host`
+//! matches.
 //!
-//! Whether dux sees (or cannot rule out) a Funnel to its port does not decide
-//! whether it serves; that knowledge feeds request classification
-//! (`crate::auth::provenance`):
-//!
-//! - While anything might hand dux a bare stream from loopback that nobody on
-//!   this machine sent (a Funnel to dux, a raw TCP forward to dux, or a state in
-//!   which nobody knows yet), a loopback request with no trustworthy origin is
-//!   classed as the NETWORK, so a configured password applies to it.
-//! - A forwarded loopback request counts as the tailnet only through a
-//!   confirmed, non-Funnel `tailscale serve` route to dux whose name and port
-//!   its `Host` matches.
-//! - With no password, dux serves whatever it sees and says loudly what that
-//!   exposes (`crate::auth::warnings`).
-//!
-//! The serve loop is the only writer of an [`ExposureCell`]; the Host guard,
-//! the auth layer and every open socket read it. It is a watch channel so a
-//! socket that classified its client when it opened is told the moment the
-//! answer may have changed.
+//! The serve loop is the only writer of an [`ExposureCell`]; the Host guard, the
+//! auth layer and every open socket read it. It is a watch channel so a socket
+//! that classified its client when it opened is told the moment the answer may
+//! have changed.
 
 use std::sync::Arc;
 
 use dux_core::tailscale::{ServeRoute, TailscaleIdentity};
 
-/// What dux knows about a Tailscale Funnel to its port.
-///
-/// Every state but [`FunnelState::Open`] is one in which a request from
-/// loopback may have come from the public internet, so such a request is not
-/// taken for this machine: whenever dux cannot check, it does not trust.
+/// What dux knows about a Tailscale Funnel to its port. Every state but
+/// [`FunnelState::Open`] means loopback may be public, so loopback is not taken for this machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FunnelState {
     /// No Funnel forwards to dux, as far as the last look could tell.
     Open,
     /// dux does not consult Tailscale (`[server] tailscale = "no"` or
-    /// `--no-tailscale`), so it cannot rule out a Funnel or forward relaying
-    /// the internet onto its port, and loopback is not trusted.
+    /// `--no-tailscale`), so a Funnel or forward onto its port cannot be ruled out.
     Unchecked,
     /// The serve has started and its first look at Tailscale has not answered
     /// yet. Unknown is not clear.
@@ -64,8 +51,8 @@ pub struct IdentityFacts {
     pub forward_to_dux: bool,
     /// The `tailscale serve` web routes that end at dux.
     pub routes: Vec<ServeRoute>,
-    /// This machine's own Tailscale addresses. A connection FROM one of them is
-    /// this machine, possibly a relay on it, and never the tailnet.
+    /// This machine's own Tailscale addresses. A connection from one of them is
+    /// this machine, possibly a relay on it, and not the tailnet.
     pub own_ips: Vec<std::net::IpAddr>,
 }
 
@@ -104,8 +91,7 @@ impl Default for Exposure {
 
 impl Exposure {
     /// Whether a loopback request with no trustworthy origin may have come from
-    /// somewhere other than this machine: any Funnel state but open, or a raw
-    /// TCP forward onto dux's port.
+    /// somewhere other than this machine.
     pub fn loopback_possibly_public(&self) -> bool {
         self.funnel != FunnelState::Open
             || self
@@ -114,18 +100,13 @@ impl Exposure {
                 .is_some_and(|facts| facts.forward_to_dux)
     }
 
-    /// The exposure gate every trusted classification passes: why NO request
-    /// may be taken for this machine or the tailnet right now, or `None` when
-    /// the gate is open. It is closed while dux knows of a raw TCP forward onto
-    /// its port (a forward hands over whatever bytes, headers included, its
-    /// sender chose, and may be aimed at loopback or the Tailscale listener),
-    /// and while dux cannot confirm what reaches its port at all (decided,
-    /// after review). A Funnel that serves dux over HTTP does not close it:
-    /// Tailscale marks every such request, so it is told apart by the marker.
+    /// Why no request may be taken for this machine or the tailnet right now, or
+    /// `None` when the gate is open: a raw TCP forward onto the port, or any state
+    /// in which dux cannot see what reaches it. A Funnel over HTTP does not close
+    /// it, because Tailscale marks every such request.
     pub fn trust_gate(&self) -> Option<&'static str> {
-        // A reason marks its names in backticks for the sign-in page's
-        // inline-code chips (`required_reason`); a status reads it through
-        // `auth::warnings::marked`, which makes each one a chip.
+        // A reason marks its names in backticks for the sign-in page's inline-code
+        // chips (`required_reason`); `auth::warnings::marked` turns each into a chip.
         if self.forward_known() {
             // backtick-ok: names marked for the chips, as above.
             return Some("a `tailscale serve` TCP forward reaches dux's port");
@@ -145,10 +126,8 @@ impl Exposure {
     }
 
     /// Why a loopback request with no forwarding header is not taken for this
-    /// machine, in words for the person on it, or `None` when it is: the
-    /// exposure gate, and also any Funnel to dux, because a Funnel request
-    /// stripped of its marker by something on the way would look exactly
-    /// like this machine.
+    /// machine, in words for the person on it, or `None` when it is: the exposure
+    /// gate, or a Funnel whose marker something stripped on the way.
     pub fn loopback_distrust_reason(&self) -> Option<&'static str> {
         self.trust_gate().or(match self.funnel {
             FunnelState::Funnel | FunnelState::FunnelSaved => {
@@ -158,10 +137,8 @@ impl Exposure {
         })
     }
 
-    /// Whether dux KNOWS it is published beyond this machine and its own
-    /// listeners: a Funnel to it (live or saved) or a raw forward onto its port.
-    /// Unknown states are not counted here; they are what classification fails
-    /// closed on, not what a warning claims as a fact.
+    /// Whether dux knows it is published beyond this machine and its own listeners:
+    /// a Funnel to it (live or saved) or a raw forward onto its port.
     pub fn known_published(&self) -> bool {
         matches!(self.funnel, FunnelState::Funnel | FunnelState::FunnelSaved)
             || self
@@ -170,9 +147,8 @@ impl Exposure {
                 .is_some_and(|facts| facts.forward_to_dux)
     }
 
-    /// Whether dux knows of a raw TCP forward onto its port. Such a forward may
-    /// be aimed at the Tailscale listener as well as at loopback, so both are
-    /// distrusted while it stands.
+    /// Whether dux knows of a raw TCP forward onto its port; it may be aimed at the
+    /// Tailscale listener as well as loopback, so neither is trusted while it stands.
     pub fn forward_known(&self) -> bool {
         self.identity
             .as_ref()
@@ -195,9 +171,8 @@ impl Exposure {
         self.identity.as_ref().is_some_and(|facts| facts.funnel_any)
     }
 
-    /// The confirmed, non-Funnel `tailscale serve` route to dux that a request
-    /// with this `Host` header came through, if any: its name, and its port
-    /// (the scheme's default when the header names none), must both match.
+    /// The confirmed, non-Funnel `tailscale serve` route this `Host` came through:
+    /// its name and its port (the scheme's default when absent) must match.
     pub fn confirmed_route(&self, host_header: &str) -> Option<&ServeRoute> {
         let facts = self.identity.as_ref()?;
         let (host, port) = split_host(host_header)?;
@@ -214,9 +189,8 @@ fn default_port(route: &ServeRoute) -> u16 {
     if route.is_https() { 443 } else { 80 }
 }
 
-/// A `Host` header as a lowercased name (one trailing dot dropped) and the port
-/// it names, if any. `None` for an IP literal or a malformed value: a serve
-/// route is always a name.
+/// A `Host` header as a lowercased name (one trailing dot dropped) and its port, if
+/// any. `None` for an IP literal or a malformed value: a serve route is always a name.
 fn split_host(header: &str) -> Option<(String, Option<u16>)> {
     let header = header.trim();
     if header.starts_with('[') {

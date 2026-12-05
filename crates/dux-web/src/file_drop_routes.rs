@@ -1,65 +1,19 @@
-//! The upload half of dropping a file onto a terminal or agent pane.
-//!
-//! This route saves bytes and never writes to a terminal. Writing is gated on
-//! being the connection that holds input, and that gate lives on the websocket in
-//! `PtySizeOwners::may_write`; a handler that pasted the path itself would be a
-//! plain HTTP request walking past it. So the route saves the file, returns where
-//! it landed, and the browser pastes that path over its own gated socket.
+//! The upload half of dropping a file onto a terminal or agent pane. The route saves
+//! bytes and never writes to a terminal, because writing is gated on holding input
+//! (`PtySizeOwners::may_write`) and a handler that pasted the path itself would walk
+//! past that gate; the browser pastes the returned path over its own gated socket.
 //!
 //! The ownership check here is a courtesy that turns "saved and then silently not
-//! pasted" into a clear refusal. It is not the protection and must never be
-//! described as one. It needs its own identifier: `X-Connection-Id` names the
-//! EVENTS socket, and input ownership is tracked against the number minted when
-//! the terminal socket connects, which the upload carries in `conn`.
+//! pasted" into a clear refusal, not the protection. `conn` carries the terminal
+//! socket's connection id, which is what input ownership is recorded against;
+//! `X-Connection-Id` names the events socket.
 //!
-//! Three destinations, for two intents:
-//!
-//! - An AGENT pane: the agent's upload directory (`ui.upload_directory`), created
-//!   on first use with a self-ignoring `.gitignore`. A file handed to an agent
-//!   must never touch git status and should die with the agent, and it sits inside
-//!   the worktree because some CLIs refuse to read outside their workspace.
-//! - A TERMINAL pane: wherever the terminal actually is, discovered live, because
-//!   a shell's directory moves the moment someone types `cd`. True of all three
-//!   kinds, a standalone terminal included, which has no worktree at all.
-//! - The EDITOR'S FILE TREE: the directory dropped on, as an ordinary visible
-//!   file. Nothing here goes near the upload directory and nothing writes a
-//!   `.gitignore`; hiding the file would defeat the intent. Marked by the `dir`
-//!   query parameter, which is present (possibly empty) for exactly this case.
-//!
-//! A tree drop naming a terminal is the one place a terminal answers with a fixed
-//! path: a terminal-rooted editor is pinned to the spawn directory the tree was
-//! drawn from, so following the live shell would land the same click elsewhere
-//! after a `cd`.
-//!
-//! The pane cases resolve through `Engine::file_drop_destination` and the tree
-//! case through `Engine::file_drop_tree_destination`; creation, probing and
-//! writing all run on a blocking pool.
-//!
-//! A tree drop reuses this route rather than getting one of its own, because
-//! everything except the destination is the part that is easy to get wrong: the
-//! size cap, the concurrency permit taken before the body is buffered, the name
-//! validated and never rewritten (except slugified in an agent's upload folder,
-//! see [`dux_core::file_drop::slugify_drop_name`]), the create relative to a pinned directory
-//! handle, the refusal of a symlink at any candidate, and the collision suffix.
-//!
-//! On an occupied name a drop suffixes where the editor's MOVE refuses. Both
-//! promise that nothing on disk is overwritten, and they differ because a move
-//! names one exact destination while a drop names only a folder, so the next free
-//! name is the honest answer; the response reports it as `renamed`, with
-//! `requested_name` beside `saved_name`.
-//!
-//! There is one size limit, `[server] file_drop_max_bytes`, applied by the
-//! `DefaultBodyLimit` layer below. Uploads to an agent go through the same limit;
-//! do not add a second one for them.
-//!
-//! dux has no file watcher, so a successful drop ends with the same
-//! [`crate::git_routes::refresh_changed_files_now`] every mutating git route
-//! calls, on one condition: the file landed inside the owning agent's worktree,
-//! which is the only tree git is watching. That is a real check made on the FINAL
-//! path with both sides resolved and compared component-wise, because a terminal's
-//! shell may have been `cd`'d to a sibling directory whose path merely starts with
-//! the worktree's. A terminal owned by a project or by nothing refreshes nothing,
-//! and neither does a refusal or a failed write.
+//! An agent pane gets the agent's upload directory (`ui.upload_directory`, with a
+//! self-ignoring `.gitignore`); a terminal pane gets the live shell's directory; an
+//! editor-tree drop gets the directory dropped on, or a terminal's pinned spawn
+//! directory. One size limit, `[server] file_drop_max_bytes`, sits on the layer below,
+//! and a drop refreshes the changed files only when it landed inside the owning
+//! agent's worktree.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -74,29 +28,21 @@ use crate::rest_common::id_within_bound;
 use crate::server::AppState;
 use dux_core::engine::RowChange;
 
-/// Query parameters of a file-drop upload. The bytes are the raw request body:
-/// one file per request, which is what the paste rule wants anyway (a pasted
-/// path is only treated as an attachment when it parses as exactly one token, so
-/// several files means several pastes in sequence). Multipart would be a new
-/// dependency for no gain.
+/// Query parameters of a file-drop upload; the bytes are the raw request body, one file
+/// per request, which is what the paste rule wants (a path is one attachment only as one token).
 #[derive(Deserialize)]
 struct DropQuery {
-    /// The PTY the pane is attached to, as the PANE addresses it: a terminal
-    /// id, a tab id, or the bare agent id a client uses for whichever tab holds
-    /// the session slot. The engine resolves all of them, and the handler
-    /// resolves this one before it asks anything else about it.
+    /// The PTY the pane is attached to, as the pane addresses it: a terminal id, a tab
+    /// id, or the bare agent id a client uses for the slot tab; the engine resolves all.
     pty: String,
-    /// The dropped filename, as the browser reported it. Validated, never
-    /// rewritten.
+    /// The dropped filename, as the browser reported it. Validated, not rewritten.
     filename: String,
-    /// The TERMINAL SOCKET's connection id (not the events-socket id in
-    /// `X-Connection-Id`). Optional: a browser that has not yet received its
-    /// first frame simply skips the courtesy check.
+    /// The terminal socket's connection id, not the events-socket id in
+    /// `X-Connection-Id`; optional, since a browser without its first frame skips the check.
     conn: Option<u64>,
-    /// Present means the drop came from the editor's file tree, and the value is the
-    /// root-relative directory dropped on (`""` for the root). Absent means a drop
-    /// on the agent or terminal pane. This one parameter carries both intents rather
-    /// than a second route, because only the destination differs between them.
+    /// Present means an editor-tree drop, and the value is the root-relative directory
+    /// (`""` for the root); absent means an agent or terminal pane. One parameter carries
+    /// either intent because only the destination differs.
     dir: Option<String>,
 }
 
@@ -113,32 +59,25 @@ struct SavedDropBody {
     requested_name: String,
     /// The absolute directory it landed in.
     folder: String,
-    /// The directory shortened with `~`, for the toast. Shortened here because
-    /// the SERVER is the machine whose home directory it is; the browser has no
-    /// way to know.
+    /// The directory shortened with `~` for the toast; shortened here because this is
+    /// the machine whose home directory it is.
     folder_label: String,
     /// True when the saved name differs from the dropped one.
     renamed: bool,
 }
 
-/// The file-drop route, with both of its limits attached.
-///
-/// Takes `state` rather than being state-generic like the other route modules,
-/// because both layers need configured values: the body limit needs the
-/// configured size cap, and the permit layer needs the shared semaphore.
+/// The file-drop route, with both of its limits attached. It takes `state` rather than
+/// being state-generic because both layers need configured values.
 pub fn routes(state: &AppState) -> Router<AppState> {
     let max_bytes = state.file_drop_max_bytes;
     Router::new().route(
         "/api/v1/file-drop",
         post(upload_dropped_file)
-            // Set EXPLICITLY, because the framework's own default is 2 MB and
-            // would reject an ordinary screenshot from a high-resolution
-            // display. A `0` cap is handled inside the handler as "file drop is
-            // off" rather than as a zero-byte limit, so the refusal can say so.
+            // Set explicitly: the framework's 2 MB default would reject an ordinary
+            // screenshot. A `0` cap is handled in the handler as "file drop is off".
             .layer(DefaultBodyLimit::max(max_bytes.max(1)))
-            // Outermost is the point: the permit is held for the whole body read,
-            // so a request beyond the concurrency limit has spent no memory on its
-            // body yet. It waits up to `PERMIT_WAIT` and is then refused.
+            // Outermost is the point: the permit is held for the whole body read, so a
+            // request past the concurrency limit has spent no memory on its body yet.
             .layer(axum::middleware::from_fn_with_state(
                 state.clone(),
                 hold_a_file_drop_permit,
@@ -146,30 +85,13 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     )
 }
 
-/// How long a drop waits for a free upload slot before it is refused.
-///
-/// The wait exists because slots turn over, so a drop arriving a moment too early
-/// still works. It must not be unbounded: the permit is held across the whole body
-/// read and a client may trickle its body, so two slow requests would otherwise
-/// hold both default slots indefinitely with every later drop queued behind them.
-///
-/// The window covers somebody ELSE'S transfer, not the waiter's own. Nothing here
-/// times a transfer: `DefaultBodyLimit` bounds a body's size and the server puts
-/// no deadline on reading it, so this bounds only how long a waiter sits before
-/// being told no. A drop behind a genuinely slow large upload can be refused while
-/// nothing is stalled.
-///
-/// The value is a tradeoff, not a measurement: shorter refuses drops that would
-/// have gone through, and longer just extends the silence, since a refusal at
-/// least names the problem. It is tolerable only because the browser raises a
-/// spinner naming the file for the whole in-flight window and turns the 503 into
-/// "try again in a moment". If that indication is ever removed, this is too long.
+/// How long a drop waits for a free upload slot before it is refused. The permit is
+/// held across the whole body read and a client may trickle its body, so the wait is
+/// bounded; the value is a tradeoff, not a measurement.
 const PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Hold one file-drop permit for the whole request, body included. The binding must
-/// be named, never `_`, or the permit drops immediately and the layer bounds
-/// nothing. An expired wait answers 503; the websocket caps refuse immediately
-/// instead, because a socket is long-lived where an upload is not.
+/// Hold one file-drop permit for the whole request, body included; the named binding keeps
+/// it alive. An expired wait answers 503.
 async fn hold_a_file_drop_permit(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -195,11 +117,8 @@ async fn hold_a_file_drop_permit(
     next.run(req).await
 }
 
-/// The refusal for a pane id nothing answers to. It names the id, so a refusal
-/// about a pane the user is looking at is distinguishable from one about a missing
-/// agent. The id is echoed back char-truncated, never byte-sliced, which would
-/// panic inside a multi-byte character; the over-length case is one of the callers,
-/// so this cannot lean on the caller's length bound.
+/// The refusal for a pane id nothing answers to, naming the id char-truncated so a
+/// refusal about a live pane is distinguishable from one about a missing agent.
 fn unknown_pane(pane_id: &str) -> String {
     const SHOWN: usize = 64;
     let mut shown: String = pane_id.chars().take(SHOWN).collect();
@@ -215,9 +134,8 @@ fn unknown_pane(pane_id: &str) -> String {
     )
 }
 
-/// The pty a drop is for, resolved from the pane's id, or the refusal that
-/// answers before the body is kept: file drop switched off, a pane id nothing
-/// answers to, or a terminal another device is driving.
+/// The pty a drop is for, resolved from the pane's id, or the refusal that answers before
+/// the body is kept: file drop switched off, an unknown id, or a terminal another device drives.
 async fn drop_pty(
     state: &AppState,
     query: &DropQuery,
@@ -239,12 +157,9 @@ async fn drop_pty(
             .into());
     }
 
-    // Canonicalized once, before anything is asked about it. A pane addresses its
-    // PTY with whichever id its surface holds, and for an agent's slot tab that is
-    // the session id, which the PTY socket route resolves the same way. Resolving
-    // here rather than inside each lookup keeps the courtesy check honest: input
-    // ownership is recorded against the real pty key, so a check asked with the
-    // placeholder would find nothing and pass a drop it should have refused.
+    // Canonicalized once, before anything is asked about it: a pane addresses its PTY by
+    // whichever id its surface holds, so resolving here keeps the courtesy check on the
+    // real pty key rather than a placeholder that would find nothing and pass.
     let Some(pty) = state.engine.pty_key_for_pane_id(query.pty.clone()).await else {
         return Err((StatusCode::NOT_FOUND, unknown_pane(&query.pty))
             .into_response()
@@ -255,15 +170,9 @@ async fn drop_pty(
     Ok(pty)
 }
 
-/// The courtesy check: the websocket's own write check enforces input authority,
-/// and this only tells a viewer who cannot paste before the file is written. An
-/// editor tree drop pastes nothing, so it is skipped explicitly, or a browser
-/// carrying a `conn` from the pane it came from could have a durable save
-/// refused by a check that does not apply to it.
-///
-/// Asked twice: before the body is read, so a viewer is told at once, and again
-/// once the body has arrived, because another device can take over while a slow
-/// upload is still arriving, and the file would then be saved and never pasted.
+/// The courtesy check: the websocket enforces input authority, so this only tells a viewer
+/// who cannot paste before the file is written; a tree drop is skipped, since it pastes
+/// nothing. Asked before the body and again after it, because a takeover can happen mid-upload.
 fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Response> {
     if query.dir.is_none()
         && let Some(conn) = query.conn
@@ -281,10 +190,8 @@ fn held_elsewhere(state: &AppState, pty: &str, query: &DropQuery) -> Option<Resp
     None
 }
 
-/// The refusal for a drop that may not land: [`held_elsewhere`]'s for a viewer
-/// who could not paste, then the engine's while another device drives the row.
-/// Otherwise the folders the saved file must not land in, which only the
-/// write itself can check: a terminal's drop lands wherever its shell stands.
+/// The refusal for a drop that may not land: `held_elsewhere`'s, then the engine's while
+/// another device drives the row; and the folders the saved file must not land in.
 async fn admit_drop(
     state: &AppState,
     pty: &str,
@@ -299,11 +206,8 @@ async fn admit_drop(
         .await
 }
 
-/// Read and discard what is left of a refused drop's body, up to `limit` bytes,
-/// holding none of it. Answering with the body unread makes the server close the
-/// connection under data the client is still sending, and the browser can then
-/// see a reset rather than the refusal. A body past the limit, or one that
-/// fails, is abandoned there: the answer is sent either way.
+/// Read and discard what is left of a refused drop's body, up to `limit` bytes, because
+/// answering with it unread makes the server close the connection under the client's upload.
 async fn drain_body(body: axum::body::Body, limit: usize) {
     use futures_util::StreamExt;
 
@@ -317,10 +221,8 @@ async fn drain_body(body: axum::body::Body, limit: usize) {
     }
 }
 
-/// The answer to a body that could not be read. The limit is enforced by the
-/// body-limit layer, which rejects with its own terse message; that one is
-/// replaced with one naming the setting. Any other failure is a body that did
-/// not arrive in full, which no setting would have changed.
+/// The answer to a body that could not be read: the limit is reworded to name the setting,
+/// and any other failure is a body that did not arrive in full.
 fn body_refusal(rejection: &BytesRejection, max_bytes: usize) -> Response {
     if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return (
@@ -343,13 +245,9 @@ fn body_refusal(rejection: &BytesRejection, max_bytes: usize) -> Response {
         .into_response()
 }
 
-/// The answer to a drop that was not saved. A refusal (an unusable name, a
-/// symlink in the way, a destination that cannot be written) is a client
-/// condition and names its reason, so the browser can put that reason in the
-/// toast rather than a generic one. Two have a status of their own: the folder
-/// it would land in is being removed (the `409` the worktree hold answers
-/// with), and that folder is inside the folder of an agent another device
-/// drives (the `423` every such change gets).
+/// The answer to a drop that was not saved: a refusal names its reason so the browser can
+/// put it in the toast; a folder being removed is a 409, and one inside the folder of an
+/// agent another device drives is the 423 every such change gets.
 fn unsaved_drop_response(e: &std::io::Error) -> Response {
     if e.kind() == std::io::ErrorKind::ResourceBusy {
         return (StatusCode::CONFLICT, e.to_string()).into_response();
@@ -363,11 +261,9 @@ fn unsaved_drop_response(e: &std::io::Error) -> Response {
     }
 }
 
-/// Takes the raw request rather than a body extractor, because an extractor is
-/// run before the handler's first line: the refusals in [`drop_pty`] would then
-/// come only after the whole body had been buffered. A refusal still reads the
-/// body to its end, discarding it, so the answer reaches the browser; and the
-/// ownership check is asked again once the body is in, just before the write.
+/// Takes the raw request rather than a body extractor, so the `drop_pty` refusals come
+/// before the whole body is buffered; a refusal still drains the body, and the ownership
+/// check is asked again once the body is in.
 async fn upload_dropped_file(
     State(state): State<AppState>,
     Query(query): Query<DropQuery>,
@@ -409,15 +305,12 @@ async fn upload_dropped_file(
         return (StatusCode::NOT_FOUND, unknown_pane(&query.pty)).into_response();
     };
 
-    // Which agent, if any, would want to hear that its files changed. Asked
-    // BEFORE the write so the containment check can run inside the same blocking
-    // task as the write itself, rather than costing the response a second hop.
+    // Which agent, if any, wants to hear that its files changed. Asked before the write
+    // so the containment check runs inside the same blocking task as the write.
     let refresh_target = state.engine.file_drop_refresh_target(pty.clone()).await;
     let worktree = refresh_target.as_ref().map(|(_, w)| w.clone());
-    // A drop that lands in an agent's worktree holds it while it writes, so a
-    // removal of that worktree waits for it, and is refused once the removal
-    // has begun rather than creating the upload directory in a folder that is
-    // going.
+    // A drop into an agent's worktree holds it while it writes, so a removal waits for it
+    // and a begun removal refuses the drop instead of creating the upload directory.
     let hold = match &worktree {
         // Who drives was asked just above, once the body was in.
         Some(worktree) => match crate::git_routes::hold_paths(
@@ -436,15 +329,12 @@ async fn upload_dropped_file(
 
     let filename = query.filename.clone();
     let ops = state.engine.worktree_ops().clone();
-    // Everything from here is filesystem work: pinning the directory (a /proc
-    // read, or a kernel query on macOS) and writing the file. Off the async
-    // reactor, exactly like the editor's file routes.
+    // Everything from here is filesystem work: pinning the directory (a /proc read, or a
+    // kernel query on macOS) and writing the file, off the async reactor.
     let saved = tokio::task::spawn_blocking(move || {
         let _hold = hold;
-        // A destination that cannot be used is a refusal in its OWN words: a
-        // path that could not be sent to the terminal, or a process dux is not
-        // allowed to read. Flattening those into "could not write the file"
-        // would describe the wrong problem.
+        // A destination that cannot be used is a refusal in its own words: a path that
+        // could not be sent, or a process dux cannot read, is not "could not write".
         let dir = destination
             .open()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -453,10 +343,8 @@ async fn upload_dropped_file(
         if let Some(driven) = driven_folders.refusal_inside(dir.path()) {
             return Err(std::io::Error::other(driven.clone()));
         }
-        // The folder the file actually lands in is held too, whatever pane the
-        // drop came from: a terminal's shell can stand inside an agent's
-        // worktree that is being removed, and the drop must neither land there
-        // nor bring the folder back.
+        // Hold the folder the file actually lands in too, whatever pane it came from: a
+        // shell can stand inside an agent's worktree that is being removed.
         let _target_hold = ops
             .hold(dir.path(), dux_core::worktree_ops::WorktreeOpKind::Upload)
             .map_err(|refused| {
@@ -469,9 +357,8 @@ async fn upload_dropped_file(
         let saved =
             dux_core::file_drop::save_drop(&dir, &filename, destination.naming(), &bytes, &stamp)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-        // On the final path, once it exists, and resolved on both sides: a
-        // terminal's shell may have been `cd`'d to a sibling directory whose path
-        // merely starts with the worktree's.
+        // On the final path, once it exists, with the worktree and the saved path both
+        // resolved: a sibling whose path merely starts with the worktree's is not inside it.
         let inside = worktree
             .as_deref()
             .is_some_and(|w| dux_core::file_drop::saved_file_is_within(w, &saved.path));
@@ -481,10 +368,9 @@ async fn upload_dropped_file(
 
     match saved {
         Ok(Ok((saved, folder, inside_worktree))) => {
-            // dux has no file watcher, so a file written outside the git routes
-            // is invisible in the Changes pane until the next poll (up to ten
-            // seconds). Tell the pane now. A drop that landed outside the
-            // worktree changes nothing git is watching, so it says nothing.
+            // dux has no file watcher, so without this a file written outside the git
+            // routes stays invisible in the Changes pane until the next poll. A drop that
+            // landed outside the worktree changes nothing git watches, so it says nothing.
             if inside_worktree && let Some((session_id, worktree)) = refresh_target {
                 crate::git_routes::refresh_changed_files_now(&state, session_id, &worktree);
             }

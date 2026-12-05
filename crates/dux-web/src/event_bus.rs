@@ -1,44 +1,28 @@
-//! The web-layer event bus: a tiny `tokio::sync::broadcast` fan-out plus a
-//! global per-topic interest refcount.
+//! The web-layer event bus: a `tokio::sync::broadcast` fan-out plus a global
+//! per-topic interest refcount, held in [`crate::server::AppState`].
 //!
-//! A pure web concern held in [`crate::server::AppState`] beside the engine
-//! handle, touching neither dux-core nor the engine actor.
-//!
-//! The bus carries resource-change signals only ([`Event::Resource`]): an event
-//! names what changed, and a monotonic `rev` where the client needs ordering,
-//! never the changed value; the client decides whether to GET. Status and toast
-//! events share the `/ws/events` socket but ride the engine's status broadcast.
-//!
-//! The one value pushed to clients on that socket, the workspace document, rides a
-//! dedicated `tokio::sync::watch` (`engine_actor::WorkspaceDoc`) the socket selects
-//! on: a watch coalesces, so a slow connection gets the latest document rather than
-//! a queue of superseded ones, and it cannot lag.
-//!
-//! There is deliberately no bus variant for lag recovery. A lagged connection
-//! synthesizes its own catch-up frames to its own sink, because a "resync" on the
-//! broadcast would fan one slow connection's recovery out to every connection and
-//! could itself fill the buffer.
-//!
-//! Each connection registers interest in the fine topics it subscribed to. The
-//! interest map is a global refcount, so the changed-files poller does background
-//! git work only for sessions some client is showing.
+//! It carries resource-change signals only ([`Event::Resource`]): an event names
+//! what changed and its monotonic `rev`, not the value, so the client decides
+//! whether to GET. The workspace document rides a dedicated `watch`, which
+//! coalesces so a slow connection gets the latest document, and a lagged
+//! connection synthesizes its own catch-up frames rather than resyncing the
+//! broadcast for everyone. The interest refcount makes the changed-files poller
+//! do git work only for sessions a client is showing.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use tokio::sync::broadcast;
 
-/// Capacity of the broadcast channel. Large enough that a briefly-slow connection
-/// rarely lags; a connection that does lag arms `RecvError::Lagged` with
-/// log-and-continue and synthesizes its own catch-up (see `server.rs`).
+/// Capacity of the broadcast channel: large enough that a briefly-slow connection
+/// rarely lags, and a lagged one synthesizes its own catch-up (see `server.rs`).
 pub const EVENT_BUS_CAPACITY: usize = 1024;
 
 /// A server -> client change signal carrying resource-change events only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// A named resource changed. `id` scopes it to one resource instance and
-    /// `rev` carries the monotonic revision where the client needs ordering/dedup
-    /// (e.g. `session.changes`).
+    /// A named resource changed. `id` scopes it to one resource instance and `rev`
+    /// carries the monotonic revision where the client orders or deduplicates.
     Resource {
         /// The event's name, such as `session.changes`.
         event: String,
@@ -47,19 +31,13 @@ pub enum Event {
         /// The resource's revision, for an event a client orders or deduplicates.
         rev: Option<u64>,
         /// The claiming connection's `PtySizeOwners` id for a `pty.owner` handover,
-        /// `None` for every other event. A viewer compares it against its own
-        /// PTY-socket connection id to tell its own claim from a foreign takeover.
+        /// `None` for any other event; a viewer matches it to tell its own claim from a takeover.
         owner: Option<String>,
-        /// The monotonic ownership epoch for a `pty.owner` handover, bumped under the
-        /// [`PtySizeOwners`](crate::server) owners lock that serializes owner writes,
-        /// so epochs are true claim order. The broadcast leaves after the lock
-        /// releases and can be reordered, so a client keeps only the highest epoch it
-        /// has seen per pty. `None` for every other event.
+        /// The monotonic ownership epoch for a `pty.owner` handover, `None` for any
+        /// other event; broadcasts can be reordered, so a client keeps the highest per pty.
         epoch: Option<u64>,
         /// The claiming connection's raw `User-Agent` for a `pty.owner` handover,
-        /// captured at that connection's PTY upgrade because only the server knows
-        /// the other device. A viewer parses it into a label for the take-over
-        /// placeholder. `None` for every other event and for a claimer that sent none.
+        /// captured at its PTY upgrade; a viewer parses it into the take-over label.
         device: Option<String>,
     },
 }
@@ -69,9 +47,8 @@ pub fn changes_topic(session_id: &str) -> String {
     format!("session:{session_id}:changes")
 }
 
-/// Extract the session id from a `session:<id>:changes` topic, or `None` if the
-/// topic is not a session-changes topic. `<id>` may itself contain colons, so we
-/// strip the fixed prefix/suffix rather than splitting on `:`.
+/// Extract the session id from a `session:<id>:changes` topic. `<id>` may itself
+/// contain colons, so the fixed prefix and suffix are stripped, not split.
 pub fn session_id_from_changes_topic(topic: &str) -> Option<&str> {
     topic
         .strip_prefix("session:")
@@ -87,7 +64,6 @@ pub struct EventBus {
 }
 
 impl EventBus {
-    /// A bus with no subscriber and no interest counted.
     pub fn new() -> Self {
         let (tx, _rx) = broadcast::channel(EVENT_BUS_CAPACITY);
         Self {
@@ -101,14 +77,13 @@ impl EventBus {
         self.tx.subscribe()
     }
 
-    /// Publish an event to every connected subscriber. A send error means there
-    /// are no live receivers, which is normal (nobody connected), so ignore it.
+    /// Publish an event to every subscriber; a send error means nobody is
+    /// connected and is ignored.
     pub fn emit(&self, ev: Event) {
         let _ = self.tx.send(ev);
     }
 
-    /// Increment the interest refcount for `topic` (a connection just subscribed
-    /// to a topic it was not already holding).
+    /// Increment the interest refcount for `topic`.
     pub fn add_interest(&self, topic: &str) {
         let mut map = self
             .interest
@@ -117,9 +92,8 @@ impl EventBus {
         *map.entry(topic.to_string()).or_insert(0) += 1;
     }
 
-    /// Decrement the interest refcount for `topic`, removing it at zero. Saturating
-    /// and underflow-logged: dropping interest in a topic that was never counted is
-    /// a bookkeeping bug, so it is logged rather than panicking or wrapping.
+    /// Decrement the interest refcount for `topic`, removing it at zero. An
+    /// underflow is a bookkeeping bug: saturating, and logged rather than panicking.
     pub fn drop_interest(&self, topic: &str) {
         let mut map = self
             .interest
@@ -140,9 +114,8 @@ impl EventBus {
         }
     }
 
-    /// The session ids that currently have at least one `:changes` subscriber.
-    /// Drives the changed-files poller: idle sessions (no subscriber) are never
-    /// polled.
+    /// The session ids with at least one `:changes` subscriber; the changed-files
+    /// poller does no git work for a session without one.
     pub fn interested_sessions(&self) -> Vec<String> {
         let map = self
             .interest
