@@ -1951,11 +1951,9 @@ impl Engine {
                     slot.push(
                         session.provider.as_str(),
                         &self.provider_command_file_name(&session.provider),
-                        if self.provider_resumes(&session.provider) {
-                            crate::working_copy::ConversationResume::Resumes
-                        } else {
-                            crate::working_copy::ConversationResume::StartsFresh
-                        },
+                        crate::working_copy::ConversationResume::from_resumes(
+                            self.provider_resumes(&session.provider),
+                        ),
                     );
                     slot
                 }
@@ -1997,11 +1995,9 @@ impl Engine {
                 running.push(
                     provider.as_str(),
                     &runs.command_file_name(),
-                    if runs.supports_session_resume() {
-                        crate::working_copy::ConversationResume::Resumes
-                    } else {
-                        crate::working_copy::ConversationResume::StartsFresh
-                    },
+                    crate::working_copy::ConversationResume::from_resumes(
+                        runs.supports_session_resume(),
+                    ),
                 );
             }
         }
@@ -2027,11 +2023,9 @@ impl Engine {
                 );
                 crate::working_copy::RunningTabFate::of(
                     &runs.command_file_name(),
-                    if runs.supports_session_resume() {
-                        crate::working_copy::ConversationResume::Resumes
-                    } else {
-                        crate::working_copy::ConversationResume::StartsFresh
-                    },
+                    crate::working_copy::ConversationResume::from_resumes(
+                        runs.supports_session_resume(),
+                    ),
                 ) == crate::working_copy::RunningTabFate::Restartable
             })
             .map(|id| {

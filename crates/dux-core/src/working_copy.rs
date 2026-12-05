@@ -248,6 +248,18 @@ pub enum ConversationResume {
     StartsFresh,
 }
 
+impl ConversationResume {
+    /// The resume answer for a provider that does or does not pick its
+    /// conversation back up in the same directory.
+    pub fn from_resumes(resumes: bool) -> Self {
+        if resumes {
+            Self::Resumes
+        } else {
+            Self::StartsFresh
+        }
+    }
+}
+
 /// The providers of the tabs running in a deleted working copy, one entry per tab,
 /// sorted by what each does once the copy is back.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -694,11 +706,7 @@ mod tests {
             running.push(
                 provider,
                 provider,
-                if *resumes {
-                    crate::working_copy::ConversationResume::Resumes
-                } else {
-                    crate::working_copy::ConversationResume::StartsFresh
-                },
+                crate::working_copy::ConversationResume::from_resumes(*resumes),
             );
         }
         running
