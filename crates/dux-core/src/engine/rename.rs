@@ -90,9 +90,7 @@ impl Engine {
     /// which name: its worktree and branch, or `None` for an agent without one.
     pub fn rename_pushed_probe(&self, session_id: &str) -> Option<(String, String)> {
         let managed = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)?
+            .session_by_id(session_id)?
             .workspace
             .as_managed()?;
         Some((managed.worktree_path.clone(), managed.branch_name.clone()))
@@ -116,9 +114,7 @@ impl Engine {
         branch_rename: BranchRename,
     ) -> anyhow::Result<EventReaction> {
         let Some(branch) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .map(|s| s.branch_name().map(str::to_string))
         else {
             anyhow::bail!("unknown session: {session_id}");
@@ -131,9 +127,7 @@ impl Engine {
             BranchRenamePlan::Noop => return Ok(EventReaction::RebuildLeftItems),
             BranchRenamePlan::Unchanged => {
                 let label = self
-                    .sessions
-                    .iter()
-                    .find(|s| s.id == session_id)
+                    .session_by_id(session_id)
                     .map_or_default(super::super::model::AgentSession::display_label);
                 crate::status_text![
                     "Agent ",
@@ -179,9 +173,7 @@ impl Engine {
                     ]
                 } else {
                     let label = self
-                        .sessions
-                        .iter()
-                        .find(|s| s.id == session_id)
+                        .session_by_id(session_id)
                         .map_or_default(super::super::model::AgentSession::display_label);
                     crate::status_text![
                         "Cleared the custom name. Agent shows its folder's name ",
