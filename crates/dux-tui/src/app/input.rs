@@ -8,7 +8,7 @@ use super::pty_ownership::PtyWrite;
 use super::row_card::changes_agent_row;
 use super::*;
 use crate::numeric::{u32_to_u16_wrapping, usize_to_u16_wrapping};
-use dux_core::engine::{Command, EventReaction, StatusUpdate};
+use dux_core::engine::{Command, EventReaction, StatusUpdate, WaitedSave};
 use dux_core::project_browser::AddPathProbe;
 use dux_core::statusline::StatusTone;
 use dux_core::text::count_of;
@@ -7150,16 +7150,18 @@ impl App {
         self.macro_editor_version =
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
-        if let Err(err) = self
+        let subject = dux_core::status_text!["macro ", q(name)];
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), subject)
         {
-            self.set_error(format!(
+            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" saved.")),
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("Macro \"{name}\" saved."));
+            )),
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+            }
         }
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
     }
@@ -7223,16 +7225,18 @@ impl App {
         self.macro_editor_version =
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
-        if let Err(err) = self
+        let subject = dux_core::status_text!["macro ", q(name)];
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), subject)
         {
-            self.set_error(format!(
+            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" deleted.")),
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("Macro \"{name}\" deleted."));
+            )),
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+            }
         }
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         false

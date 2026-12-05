@@ -53,7 +53,7 @@ use dux_core::clone_project::Clones;
 use dux_core::engine::{
     BranchSyncWait, GhProbeState, PrSyncControl, ReloadOrigin, RemovalCoordination,
 };
-use dux_core::engine::{Command, Engine};
+use dux_core::engine::{Command, Engine, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 pub(crate) use dux_core::model::CompanionTerminal;
 pub(crate) use dux_core::model::{TerminalOwner, TerminalOwnerRef};
@@ -1143,6 +1143,9 @@ pub(crate) enum PersistFinalOutcome {
     /// SQLite succeeded but the post-worker config.toml write failed; carries
     /// the formatted error.
     ConfigWriteFailed(String),
+    /// SQLite succeeded and the config.toml write is still running; its own
+    /// busy follows it.
+    StillWriting,
 }
 
 /// A flip whose pre-flight succeeded, waiting for the run loop to hand it over.
@@ -4905,6 +4908,7 @@ impl App {
             last_foreground_refresh: None,
             pending_web_checkout_ops: HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: std::collections::HashMap::new(),
             pending_change_base_ops: HashMap::new(),
             pending_web_add_project_ops: HashMap::new(),
             pending_web_pr_lookup_ops: HashMap::new(),
@@ -6880,16 +6884,17 @@ impl App {
         } else {
             "disabled"
         };
-        if let Err(err) = self
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), "the GitHub integration switch")
         {
-            self.set_error(format!(
+            WaitedSave::Saved => self.set_info(format!("GitHub integration {state}.")),
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "GitHub integration toggled this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("GitHub integration {state}."));
+            )),
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+            }
         }
         // Browsers hold the switch, GitHub availability and the clone dialog's hosts in their
         // bootstrap document, and turning the integration off starts no probe, so they refetch it here.

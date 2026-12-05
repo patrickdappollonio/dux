@@ -545,6 +545,12 @@ async fn patch_project(
                 ProjectSaveFailure::HalfSaved(error) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
                 }
+                // Accepted, not failed: the busy toast it raised gets the outcome.
+                ProjectSaveFailure::StillWriting(sentence) => {
+                    let message =
+                        with_the_other_fields(sentence, &settings[..index], &settings[index + 1..]);
+                    return (StatusCode::ACCEPTED, message).into_response();
+                }
                 ProjectSaveFailure::NoAnswer => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     project_no_answer_sentence(settings[index]),

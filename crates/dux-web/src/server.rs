@@ -4001,6 +4001,50 @@ mod tests {
         );
     }
 
+    /// A field whose config.toml write is still running when the wait ends is
+    /// accepted with the sentence that says so, not failed, and is then written.
+    #[tokio::test]
+    async fn project_patch_still_being_written_is_accepted_and_then_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let mut reloads = handle.subscribe_config_reloads();
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make"}"#,
+        )
+        .await;
+        drop(held);
+
+        let message = String::from_utf8_lossy(&reply.body).into_owned();
+        assert_eq!(reply.status, 202, "{message}");
+        assert!(
+            message.starts_with(
+                "dux is still writing the startup command for project \"p1\" to config.toml"
+            ),
+            "{message}"
+        );
+        assert_eq!(Stated::read(&reply), None);
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let _ = reloads.recv().await;
+                let text = std::fs::read_to_string(&config).unwrap_or_default();
+                if text.contains("startup_command = \"make\"") {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the late write lands and dux reloads it");
+    }
+
     /// A save the engine took and never answered is the browser's 503 with
     /// its advice, as it always was, and a program reads that its outcome is
     /// unknown and which field was saved before it.
@@ -4521,6 +4565,12 @@ mod tests {
     /// paths need not exist: the spine projection reads in-memory engine state, not
     /// the filesystem.
     fn seeded_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
+        let (handle, _join) = crate::test_support::spawn_test_engine(seeded_engine(tmp));
+        handle
+    }
+
+    /// The engine [`seeded_engine_handle`] runs, before an actor owns it.
+    fn seeded_engine(tmp: &std::path::Path) -> dux_core::engine::Engine {
         use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
@@ -4569,9 +4619,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        handle
+        crate::test_support::bootstrap_test_engine(&paths).unwrap()
     }
 
     /// `GET /api/v1/workspace` returns the projects, sessions, and sidebar projection

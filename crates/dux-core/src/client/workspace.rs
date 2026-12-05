@@ -1486,6 +1486,13 @@ pub fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<Stri
     if reply.status == 200 {
         return Ok(format!("{}\n", change.success));
     }
+    // Accepted but still being written: the reply says so, and dux says how it ended.
+    if reply.status == 202 {
+        return Ok(format!(
+            "{}\n",
+            String::from_utf8_lossy(&reply.body).trim_end()
+        ));
+    }
     Err(client
         .server_error(&reply)
         .unwrap_or_else(|| client.refusal(&reply)))

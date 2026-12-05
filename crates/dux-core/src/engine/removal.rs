@@ -495,12 +495,16 @@ impl Engine {
             .project_deletions
             .get(project_id)
             .is_some_and(|deletion| deletion.was_real);
-        let config_failure = if was_real {
-            self.persist_projects_to_config()
-                .err()
-                .map(|error| ("config.toml".to_string(), format!("{error:#}")))
-        } else {
-            None
+        let mut still_writing = None;
+        let config_failure = match was_real.then(|| self.persist_projects_to_config()) {
+            Some(Err(crate::config_queue::EagerSaveError::NotSaved(error))) => {
+                Some(("config.toml".to_string(), error))
+            }
+            Some(Err(crate::config_queue::EagerSaveError::StillWriting(pending))) => {
+                still_writing = Some(pending);
+                None
+            }
+            Some(Ok(())) | None => None,
         };
         if let Some(deletion) = self
             .removal_coordination
@@ -513,8 +517,34 @@ impl Engine {
             deletion.persist_failure = records_failure.or(config_failure);
         }
         let mut reactions = vec![EventReaction::RebuildLeftItems];
+        if let Some(pending) = still_writing {
+            reactions.push(self.follow_project_removal_save(project_id, pending));
+        }
         reactions.extend(self.finish_project_deletion_if_done(project_id));
         reactions
+    }
+
+    /// Follow the `config.toml` write of a project removal that outlasted the wait.
+    fn follow_project_removal_save(
+        &mut self,
+        project_id: &str,
+        pending: crate::config_queue::PendingConfigSave,
+    ) -> EventReaction {
+        let subject = self
+            .removal_coordination
+            .project_deletions
+            .get(project_id)
+            .map_or_else(
+                || crate::status_text::StatusText::from("the project removal"),
+                |deletion| {
+                    crate::status_text!["the removal of project ", q(deletion.project_name.clone())]
+                },
+            );
+        EventReaction::Status(self.follow_config_save(
+            pending,
+            subject,
+            crate::engine::LateSaveFollowUp::Reload,
+        ))
     }
 
     fn finish_project_deletion_if_done(&mut self, project_id: &str) -> Option<EventReaction> {

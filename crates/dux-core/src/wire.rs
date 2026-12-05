@@ -1335,6 +1335,10 @@ pub struct WireCommandOutcome {
     /// The effective global default provider after [`WireCommand::SaveProviders`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
+    /// The command's `config.toml` write outlasted the wait and is followed under
+    /// `status`'s key, so the change is accepted but not yet saved.
+    #[serde(skip)]
+    pub still_writing: bool,
 }
 
 impl WireCommandOutcome {
@@ -2515,17 +2519,13 @@ impl Engine {
             }
             WireCommand::SetInstanceIdentity { title, favicon } => {
                 let status = self.set_instance_identity(title, favicon)?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                Ok(WireDispatch::handled(self.config_save_answer(Some(status))))
             }
             WireCommand::SetSettings(patch) => {
                 // `set_settings` decides its own status presence: a quiet
                 // accessory-bar-only patch succeeds with `None` (no toast).
                 let status = self.set_settings(patch)?;
-                Ok(WireDispatch::handled(
-                    WireCommandOutcome::with_optional_status(status),
-                ))
+                Ok(WireDispatch::handled(self.config_save_answer(status)))
             }
             WireCommand::SaveProviders {
                 providers,
@@ -2534,9 +2534,7 @@ impl Engine {
             } => {
                 let status =
                     self.save_providers_wire(&providers, default_provider, version.as_deref())?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                Ok(WireDispatch::handled(self.config_save_answer(Some(status))))
             }
             WireCommand::ToggleRandomizedPetNameDefault {} => {
                 let status = self.toggle_randomized_pet_name_default();
@@ -2586,9 +2584,7 @@ impl Engine {
             }
             WireCommand::ToggleGithubIntegration {} => {
                 let status = self.toggle_github_integration();
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                Ok(WireDispatch::handled(self.config_save_answer(Some(status))))
             }
             WireCommand::RecheckGithub {} => {
                 let update = self.request_gh_recheck();
@@ -2700,6 +2696,37 @@ impl Engine {
         )
     }
 
+    /// Save a settings candidate memory has not taken: `None` once it is saved, the
+    /// busy while it is still being written, and dux's own failure to write as one.
+    fn save_settings_candidate(
+        &mut self,
+        candidate: crate::config::Config,
+        subject: &str,
+    ) -> anyhow::Result<Option<WireStatus>> {
+        match self.save_config_waited(candidate, subject) {
+            crate::engine::WaitedSave::Saved => Ok(None),
+            crate::engine::WaitedSave::NotSaved(why) => {
+                Err(PersistenceError(format!("saving to config failed: {why}")).into())
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                Ok(Some(WireStatus::from_update(&busy)))
+            }
+        }
+    }
+
+    /// The answer to a command that waited for a `config.toml` save, marked
+    /// still writing when its status is the busy of a followed save.
+    fn config_save_answer(&self, status: Option<WireStatus>) -> WireCommandOutcome {
+        let still_writing = status
+            .as_ref()
+            .and_then(|status| status.key.as_deref())
+            .is_some_and(|key| self.late_config_saves.contains_key(key));
+        WireCommandOutcome {
+            still_writing,
+            ..WireCommandOutcome::with_optional_status(status)
+        }
+    }
+
     /// Persist the browser tab title and favicon color, writing a candidate first so the
     /// endpoint answers success or failure synchronously. An empty body is a no-op; a bad
     /// favicon is rejected.
@@ -2730,9 +2757,11 @@ impl Engine {
         }
         // Persist eagerly so a disk failure is surfaced before the endpoint
         // replies; only commit to the running config once the write succeeds.
-        self.config_writer
-            .save_eager(candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+        if let Some(busy) =
+            self.save_settings_candidate(candidate.clone(), "the instance name and favicon")?
+        {
+            return Ok(busy);
+        }
         self.config.server.title = candidate.server.title;
         self.config.server.favicon = candidate.server.favicon;
         // Loud: a tab title and a favicon are about as small as an indicator
@@ -2843,9 +2872,9 @@ impl Engine {
 
         // Persist eagerly so a disk failure is reported before the endpoint replies, then adopt
         // the candidate whole: it differs from `self.config` only in the patched fields.
-        self.config_writer
-            .save_eager(candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+        if let Some(busy) = self.save_settings_candidate(candidate.clone(), "your Preferences")? {
+            return Ok(Some(busy));
+        }
         self.config = candidate;
         if default_changed {
             self.reconcile_missing_providers();
@@ -3020,12 +3049,18 @@ impl Engine {
         // once the write succeeds.
         let mut candidate = self.config.clone();
         candidate.ui.github_integration = next;
-        if let Err(err) = self.config_writer.save_eager(candidate) {
-            let verb = if next { "enable" } else { "disable" };
-            return WireStatus::new(
-                "error",
-                format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
-            );
+        match self.save_config_waited(candidate, "the GitHub integration switch") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(err) => {
+                let verb = if next { "enable" } else { "disable" };
+                return WireStatus::new(
+                    "error",
+                    format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
+                );
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                return WireStatus::from_update(&busy);
+            }
         }
         self.github_integration_enabled = next;
         self.config.ui.github_integration = next;

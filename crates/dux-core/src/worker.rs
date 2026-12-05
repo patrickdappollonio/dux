@@ -737,6 +737,13 @@ pub enum WorkerEvent {
         /// The final to show.
         resolved: crate::engine::ResolvedFinal,
     },
+    /// A config save followed after its caller stopped waiting has ended.
+    ConfigSaveEnded {
+        /// The key of the busy that follows it.
+        key: String,
+        /// How the write ended.
+        result: Result<(), String>,
+    },
     /// A worker changed a worktree's files (a discard) and has sent its final:
     /// the changed-files listing is read again.
     WorktreeFilesChanged,

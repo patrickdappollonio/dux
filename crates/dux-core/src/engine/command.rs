@@ -1374,11 +1374,18 @@ impl Engine {
         // Eager save through the queue, with rollback: persist synchronously and
         // restore the previous env if the write fails.
         let previous = std::mem::replace(&mut self.config.env, env);
-        if let Err(e) = self.config_writer.save_eager(self.config.clone()) {
-            self.config.env = previous;
-            return EventReaction::Status(StatusUpdate::error(format!(
-                "Couldn't save global environment variables: {e}"
-            )));
+        match self.save_config_waited(self.config.clone(), "the global environment variables") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(e) => {
+                self.config.env = previous;
+                return EventReaction::Status(StatusUpdate::error(format!(
+                    "Couldn't save global environment variables: {e}"
+                )));
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                self.config.env = previous;
+                return EventReaction::Status(busy);
+            }
         }
         let msg = if self.config.env.is_empty() {
             "Global environment variables cleared.".to_string()
@@ -1530,10 +1537,16 @@ impl Engine {
         // reverting the user's change.
         self.config.macros = macros;
         let count = self.config.macros.entries.len();
-        if let Err(e) = self.config_writer.save_eager(self.config.clone()) {
-            return EventReaction::Status(StatusUpdate::error(format!(
-                "Macros updated this session, but saving to config failed: {e}"
-            )));
+        match self.save_config_waited(self.config.clone(), "the macros") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(e) => {
+                return EventReaction::Status(StatusUpdate::error(format!(
+                    "Macros updated this session, but saving to config failed: {e}"
+                )));
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                return EventReaction::Status(busy);
+            }
         }
         let msg = if count == 0 {
             "All macros removed. The macro list is now empty.".to_string()
@@ -1802,26 +1815,39 @@ impl Engine {
         }
         self.remove_project_from_runtime(project_id);
         let detail = crate::engine::removal::removed_agents_detail(removed.len());
-        if was_real && let Err(error) = self.persist_projects_to_config() {
-            return Ok(EventReaction::Status(StatusUpdate::error(
-                crate::status_text![
+        let removed_status = StatusUpdate::info(crate::status_text![
+            "Removed project ",
+            q(project_name),
+            format!("{}. Worktrees were kept on disk.", detail)
+        ]);
+        if !was_real {
+            return Ok(EventReaction::Status(removed_status));
+        }
+        match self.persist_projects_to_config() {
+            Ok(()) => Ok(EventReaction::Status(removed_status)),
+            Err(crate::config_queue::EagerSaveError::NotSaved(error)) => Ok(EventReaction::Status(
+                StatusUpdate::error(crate::status_text![
                     "Removed ",
                     q(project_name),
                     format!(
                         "{} from dux, but updating config.toml failed: \
-                 {}. The project may reappear on restart. Check the file is writable.",
+                     {}. The project may reappear on restart. Check the file is writable.",
                         detail, error
                     )
-                ],
-            )));
+                ]),
+            )),
+            Err(crate::config_queue::EagerSaveError::StillWriting(pending)) => {
+                let busy = self.follow_config_save(
+                    pending,
+                    crate::status_text!["the removal of project ", q(project_name)],
+                    crate::engine::LateSaveFollowUp::Reload,
+                );
+                Ok(EventReaction::Multi(vec![
+                    EventReaction::Status(removed_status),
+                    EventReaction::Status(busy),
+                ]))
+            }
         }
-        Ok(EventReaction::Status(StatusUpdate::info(
-            crate::status_text![
-                "Removed project ",
-                q(project_name),
-                format!("{}. Worktrees were kept on disk.", detail)
-            ],
-        )))
     }
 
     fn project_has_pending_deletion(&self, project_id: &str) -> bool {
@@ -1924,8 +1950,24 @@ impl Engine {
         self.projects.push(project.clone());
         match self.persist_projects_to_config() {
             Ok(()) => Ok(project_added_reaction(project, project_id, status_message)),
-            Err(error) => {
-                Ok(self.rollback_project_add(&project_id, previous_config_projects, &error))
+            Err(crate::config_queue::EagerSaveError::NotSaved(error)) => Ok(self
+                .rollback_project_add(
+                    &project_id,
+                    previous_config_projects,
+                    &anyhow::anyhow!(error),
+                )),
+            // Kept: a reload after the write adopts it whichever way it ends,
+            // since a project only the database holds is written back to the file.
+            Err(crate::config_queue::EagerSaveError::StillWriting(pending)) => {
+                let busy = self.follow_config_save(
+                    pending,
+                    crate::status_text!["project ", q(project.name.clone())],
+                    crate::engine::LateSaveFollowUp::Reload,
+                );
+                Ok(EventReaction::Multi(vec![
+                    project_added_reaction(project, project_id, status_message),
+                    EventReaction::Status(busy),
+                ]))
             }
         }
     }

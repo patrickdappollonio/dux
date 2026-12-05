@@ -13,6 +13,7 @@ mod events;
 mod folder_removal;
 mod followup;
 mod in_flight;
+mod late_config_save;
 mod lifecycle;
 mod pending_removals;
 mod pr_sync_control;
@@ -108,6 +109,7 @@ pub use in_flight::{
     BranchRenameDispatch, BranchRenamePlan, BranchRenameRejection, InFlightKey, InFlightSet,
     ProjectFolderAction, RenameExpectation,
 };
+pub use late_config_save::{LateConfigSave, LateSaveFollowUp, WaitedSave, still_writing_sentence};
 pub use lifecycle::{
     ClosedTabExit, DeferredWorktreeRemoval, DetachSessionOutcome, ForceDetachOutcome,
     GroupWorktreeRemoval, PendingDetach, PendingTabRestart, PrunedPty, PrunedPtyKind, PtyGone,
@@ -724,6 +726,9 @@ pub struct Engine {
     /// Project settings a browser asked for, by the id their completion carries; the
     /// web layer removes them when it answers, and routing reads them.
     pub pending_web_project_saves: HashSet<String>,
+    /// Config saves still being written after their caller stopped waiting, by
+    /// the key of the busy that follows each.
+    pub late_config_saves: HashMap<String, LateConfigSave>,
     /// Repository clones for either surface: each one's op waiting on its worker,
     /// and the git processes quitting dux stops.
     pub clones: crate::clone_project::Clones,
@@ -2630,20 +2635,20 @@ impl Engine {
     }
 
     /// Rebuild config.toml's `[[projects]]` from the runtime projects and persist
-    /// through the shared writer, blocking until it confirms or times out.
+    /// through the shared writer, blocking until it confirms or the wait ends.
     ///
     /// # Errors
     ///
-    /// Returns an error when the config writer does not confirm the save.
-    pub fn persist_projects_to_config(&mut self) -> anyhow::Result<()> {
+    /// As [`crate::config_queue::ConfigWriteQueue::save_eager`].
+    pub fn persist_projects_to_config(
+        &mut self,
+    ) -> Result<(), crate::config_queue::EagerSaveError> {
         self.config.projects = self
             .projects
             .iter()
             .map(project_to_project_config)
             .collect();
-        self.config_writer
-            .save_eager(self.config.clone())
-            .map_err(|e| anyhow::anyhow!(e))
+        self.config_writer.save_eager(self.config.clone())
     }
 
     /// Apply a freshly reloaded config to the running engine: refresh the GitHub flag,

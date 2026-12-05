@@ -26,7 +26,9 @@ use crate::{git, logger};
 use anyhow::Result;
 use dux_core::clone_project::UpfrontReviewCopy;
 use dux_core::engine::status_op::PendingStatusOp;
-use dux_core::engine::{Command, EventReaction, FinishDeleteSessionOutcome, WorktreeRemoval};
+use dux_core::engine::{
+    Command, EventReaction, FinishDeleteSessionOutcome, WaitedSave, WorktreeRemoval,
+};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::CompanionTerminal;
 use dux_core::model::TerminalOwner;
@@ -3423,16 +3425,23 @@ impl App {
         self.engine
             .config
             .set_default_provider(selected.provider.as_str());
-        if let Err(err) = self
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), "the global default provider")
         {
-            self.engine.config = previous;
-            self.set_error(format!(
-                "Couldn't persist the global default provider change: {err}"
-            ));
-            return;
+            WaitedSave::Saved => {}
+            WaitedSave::NotSaved(err) => {
+                self.engine.config = previous;
+                self.set_error(format!(
+                    "Couldn't persist the global default provider change: {err}"
+                ));
+                return;
+            }
+            WaitedSave::StillWriting(busy) => {
+                self.engine.config = previous;
+                self.apply_reaction(EventReaction::Status(busy));
+                return;
+            }
         }
         self.engine.reconcile_missing_providers();
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
@@ -3528,6 +3537,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Provider preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let op_id = op.id().to_string();
         // Begun only once the engine took the change: a provider removed while
@@ -3589,6 +3599,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Auto-reopen preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -3710,6 +3721,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Startup command saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -3866,6 +3878,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Environment variables saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -4491,11 +4504,16 @@ impl App {
         };
         let previous = self.engine.config.ui.theme.clone();
         self.engine.config.ui.theme.clone_from(&selected.id);
-        if let Err(err) = self
+        let saved = self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
-        {
+            .save_config_waited(self.engine.config.clone(), "the theme");
+        if let WaitedSave::StillWriting(busy) = saved {
+            self.engine.config.ui.theme = previous;
+            self.apply_reaction(EventReaction::Status(busy));
+            self.theme = theme;
+            return;
+        }
+        if let WaitedSave::NotSaved(err) = saved {
             self.engine.config.ui.theme = previous;
             self.set_error(format!(
                 "Couldn't persist the theme change: {err}. The new theme is loaded for this session only."
@@ -4778,6 +4796,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Project was removed from the database, but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -6030,6 +6049,7 @@ mod tests {
             last_foreground_refresh: None,
             pending_web_checkout_ops: std::collections::HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: std::collections::HashMap::new(),
             pending_change_base_ops: std::collections::HashMap::new(),
             pending_web_add_project_ops: std::collections::HashMap::new(),
             pending_web_pr_lookup_ops: std::collections::HashMap::new(),
@@ -6488,6 +6508,7 @@ mod tests {
             last_foreground_refresh: None,
             pending_web_checkout_ops: std::collections::HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: std::collections::HashMap::new(),
             pending_change_base_ops: std::collections::HashMap::new(),
             pending_web_add_project_ops: std::collections::HashMap::new(),
             pending_web_pr_lookup_ops: std::collections::HashMap::new(),

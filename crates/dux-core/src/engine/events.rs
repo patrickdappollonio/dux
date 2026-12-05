@@ -5226,6 +5226,9 @@ impl Engine {
                 self.process_checkout_repository_read(&session_id, remote)
             }
             WorkerEvent::StatusOpCompleted { resolved } => resolved.into_reaction(),
+            WorkerEvent::ConfigSaveEnded { key, result } => {
+                self.finish_late_config_save(&key, &result)
+            }
             WorkerEvent::WorktreeFilesChanged => EventReaction::ReloadChangedFiles,
             WorkerEvent::PullCompleted {
                 repo_path,

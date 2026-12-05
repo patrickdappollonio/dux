@@ -27,7 +27,7 @@ use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::{git, logger};
 use anyhow::Result;
-use dux_core::engine::Engine;
+use dux_core::engine::{Engine, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::{TerminalOwner, TerminalOwnerRef};
 use dux_core::project_browser::leading_branch_for_project;
@@ -1096,15 +1096,19 @@ impl App {
         match saved {
             Some(Ok(BaseSaved::Saved)) => {
                 self.rebuild_config_projects();
-                if let Err(error) = self
+                let subject = dux_core::status_text!["the branch of project ", q(project_name)];
+                match self
                     .engine
-                    .config_writer
-                    .save_eager(self.engine.config.clone())
+                    .save_config_waited(self.engine.config.clone(), subject)
                 {
-                    self.set_error(format!(
+                    WaitedSave::Saved => {}
+                    WaitedSave::NotSaved(error) => self.set_error(format!(
                         "Project branch was detected, but config.toml could not be updated: \
                          {error}"
-                    ));
+                    )),
+                    WaitedSave::StillWriting(busy) => {
+                        self.apply_reaction(EventReaction::Status(busy));
+                    }
                 }
             }
             Some(Err(error)) => self.set_error(format!(
@@ -1818,22 +1822,25 @@ impl App {
         self.update_config_projects_from_runtime();
         match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), "the project change")
         {
-            Ok(()) => {
+            WaitedSave::Saved => {
                 if !self.resolve_persist_op(status_op_id, &PersistFinalOutcome::Saved) {
                     self.set_info(success_message);
                 }
             }
-            Err(error) => {
-                let error = error.clone();
+            WaitedSave::NotSaved(error) => {
                 if !self.resolve_persist_op(
                     status_op_id,
                     &PersistFinalOutcome::ConfigWriteFailed(error.clone()),
                 ) {
                     self.set_error(format!("{config_error_prefix}: {error}"));
                 }
+            }
+            // The save's own busy takes over from the operation's, which ends quietly.
+            WaitedSave::StillWriting(busy) => {
+                self.resolve_persist_op(status_op_id, &PersistFinalOutcome::StillWriting);
+                self.apply_reaction(EventReaction::Status(busy));
             }
         }
     }

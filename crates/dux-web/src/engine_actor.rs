@@ -961,6 +961,9 @@ pub(crate) enum ProjectSaveFailure {
     /// The session database holds the change and memory follows it, but
     /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
+    /// The session database holds the change and `config.toml` is still being
+    /// written; its outcome follows as a status.
+    StillWriting(String),
     /// The engine stopped answering after the request was sent, so nobody can say
     /// whether the change was saved.
     NoAnswer,
@@ -3074,11 +3077,35 @@ impl EngineService {
             ProjectPersistenceView::Added { .. } => Ok(()),
             _ => engine.persist_projects_to_config(),
         };
-        let Err(e) = config_written else {
-            if let Some(waiting) = waiting {
-                let _ = waiting.reply.send(Ok(()));
+        let e = match config_written {
+            Ok(()) => {
+                if let Some(waiting) = waiting {
+                    let _ = waiting.reply.send(Ok(()));
+                }
+                return;
             }
-            return;
+            Err(dux_core::config_queue::EagerSaveError::NotSaved(e)) => e,
+            Err(dux_core::config_queue::EagerSaveError::StillWriting(pending)) => {
+                let subject = match named {
+                    Some((setting, project_name)) => {
+                        dux_core::status_text!["the ", setting, " for project ", q(project_name)]
+                    }
+                    None => StatusText::plain("the project change"),
+                };
+                let busy = engine.follow_config_save(
+                    pending,
+                    subject,
+                    dux_core::engine::LateSaveFollowUp::Reload,
+                );
+                let busy = WireStatus::from_update(&busy);
+                let _ = self.status.send(busy.clone());
+                if let Some(waiting) = waiting {
+                    let _ = waiting
+                        .reply
+                        .send(Err(ProjectSaveFailure::StillWriting(busy.message)));
+                }
+                return;
+            }
         };
         let message = match named {
             Some((setting, project_name)) => dux_core::status_text![
@@ -3088,10 +3115,10 @@ impl EngineService {
                 q(project_name),
                 " was saved to the database, but config.toml could not be updated, so it can \
                  revert the next time dux starts: ",
-                format!("{e:#}"),
+                e.clone(),
             ],
             None => StatusText::plain(format!(
-                "Saved to the database, but config.toml could not be updated: {e:#}"
+                "Saved to the database, but config.toml could not be updated: {e}"
             )),
         };
         // The browser that asked raises this sticky itself, so no status here

@@ -383,17 +383,25 @@ async fn save_providers(
         .await
     {
         Ok(outcome) => {
+            let code = if outcome.still_writing {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
             let (message, segments) = match outcome.status {
                 Some(status) => (status.message, status.segments),
                 None => ("Saved provider settings.".to_string(), None),
             };
-            Json(SaveProvidersReply {
-                version: outcome.version,
-                default_provider: outcome.default_provider,
-                message,
-                segments,
-            })
-            .into_response()
+            (
+                code,
+                Json(SaveProvidersReply {
+                    version: outcome.version,
+                    default_provider: outcome.default_provider,
+                    message,
+                    segments,
+                }),
+            )
+                .into_response()
         }
         Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
         Err(e) => config_refusal(e.message),
@@ -857,15 +865,24 @@ async fn set_tailscale_mode(
 // ── Shared dispatch ─────────────────────────────────────────────────────────────
 
 /// Dispatch a config-mutating wire command, scoping its status toasts to the
-/// originating connection: `200 OK` on success, `400` with the engine's message otherwise.
+/// originating connection: `200 OK` on success, `202` with the busy's sentence while its
+/// `config.toml` write is still running, `500` for dux's own failure to write, `400` otherwise.
 async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
-        .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
+        .apply_wire_scoped_err(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
+        Ok(outcome) if outcome.still_writing => (
+            StatusCode::ACCEPTED,
+            outcome
+                .status
+                .map_or_else(String::new, |status| status.message),
+        )
+            .into_response(),
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.message).into_response(),
     }
 }
 
@@ -876,6 +893,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::test_support::router_no_auth;
+    use dux_core::test_scratch::ScratchDir;
 
     fn json_req(method: &str, uri: &str, body: &str) -> Request<axum::body::Body> {
         Request::builder()
@@ -1877,6 +1895,78 @@ mod tests {
     }
 
     // ── Settings PATCH (grouped Settings modal) ──────────────────────────────
+
+    /// Preferences whose config.toml write outlasts the wait are accepted with the
+    /// sentence that says so, never answered as failed, and are then written.
+    #[tokio::test]
+    async fn set_settings_still_being_written_is_accepted_and_then_written() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let config = engine.paths.config_path.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "PATCH",
+                "/api/v1/config/settings",
+                r#"{"ui":{"status_clear_seconds":9}}"#,
+            ))
+            .await
+            .unwrap();
+        drop(held);
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert!(
+            body.starts_with("dux is still writing your Preferences to config.toml"),
+            "{body}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !read_raw_config_text(&app)
+                .await
+                .contains("status_clear_seconds = 9")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the late write lands");
+    }
+
+    /// Preferences dux itself could not write are its failure, not the request's.
+    #[tokio::test]
+    async fn set_settings_dux_could_not_write_is_a_500() {
+        let (tmp, app) = router_no_auth();
+        let config = tmp.path().join("config.toml");
+        let _ = std::fs::remove_file(&config);
+        std::fs::create_dir(&config).unwrap();
+        let resp = app
+            .oneshot(json_req(
+                "PATCH",
+                "/api/v1/config/settings",
+                r#"{"ui":{"status_clear_seconds":9}}"#,
+            ))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+    }
 
     #[tokio::test]
     async fn set_settings_accepts_a_valid_ui_patch() {
