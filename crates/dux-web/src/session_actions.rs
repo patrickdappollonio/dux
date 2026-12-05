@@ -1440,6 +1440,15 @@ async fn recreate_working_copy(
         return unknown_session();
     }
     let restart_tabs = body.is_some_and(|Json(body)| body.restart_tabs);
+    if operation.asked() {
+        // The other followed agent changes answer an unknown id at their
+        // `resolve_worktree`, which this route cannot call.
+        match state.engine.session(id.clone()).await {
+            None => return engine_unavailable(),
+            Some(None) => return unknown_session(),
+            Some(Some(_)) => {}
+        }
+    }
     let command = WireCommand::RecreateWorkingCopy {
         session_id: id,
         restart_tabs,
@@ -1844,6 +1853,32 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// Followed, a recreate of an agent dux does not know answers as a followed
+    /// rerun does: the same status and the same body.
+    #[tokio::test]
+    async fn a_followed_recreate_of_an_unknown_agent_answers_as_a_followed_rerun() {
+        let (_tmp, app) = router_no_auth();
+        let mut answers = Vec::new();
+        for action in ["rerun-startup-command", "recreate-working-copy"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/sessions/ghost/{action}?operation=1"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            answers.push((status, String::from_utf8_lossy(&body).into_owned()));
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert_eq!(answers[1], answers[0]);
     }
 
     #[tokio::test]
