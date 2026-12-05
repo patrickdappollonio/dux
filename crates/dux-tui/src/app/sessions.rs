@@ -1604,6 +1604,23 @@ impl App {
         }
     }
 
+    /// Begin the keyed status op a checkout inspection runs under, register it
+    /// for the worker's outcome, and return its id. Its final is the inspector's
+    /// outcome, cleared on `Done`.
+    fn begin_checkout_inspect_op(&mut self, busy: String) -> String {
+        let op = dux_core::engine::status_op(busy).resolve_in_handler(
+            |o: &TuiCheckoutInspectOutcome| match o {
+                TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
+            },
+        );
+        let pending = self.engine.begin_status_op(&op);
+        let status_op_id = op.id().to_string();
+        self.pending_checkout_inspect_ops
+            .insert(status_op_id.clone(), op);
+        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        status_op_id
+    }
+
     /// Spawn a worker that switches the source repo to `target_branch`;
     /// `carried_op_id` forwards an existing op or mints a keyed one.
     pub(crate) fn dispatch_non_default_branch_checkout(
@@ -1748,17 +1765,9 @@ impl App {
         };
         // The keyed busy is dismissed by the op's final; the visible final is the
         // add view's message or the engine's error.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Creating an initial commit in {path} before adding the project..."
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1810,17 +1819,9 @@ impl App {
         };
         // The keyed busy is dismissed by the op's final; the visible final is the
         // add view's message or the engine's error.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Initializing a git repository in {path} before adding the project..."
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1846,18 +1847,10 @@ impl App {
     pub(crate) fn dispatch_create_agent_branch_inspection(&mut self, project: Project) {
         // The keyed busy is dismissed by the op's final; the visible final comes
         // from the continuation handler or the engine's error.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Checking the current branch for project \"{}\" before creating an agent...",
             project.name
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1932,18 +1925,10 @@ impl App {
         }
         // One op spans the whole chain: short-circuit terminals clear it, and the
         // Known case forwards this id through the switch worker.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Checking the default branch for project \"{}\"...",
             project.name
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
