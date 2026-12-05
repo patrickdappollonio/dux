@@ -31,6 +31,7 @@ use axum::{
 use dux_core::viewmodel::{ProjectView, SessionView, TerminalOwnerView, TerminalView};
 use serde::Serialize;
 
+use crate::rest_common::{id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// A `SessionView` with its terminals nested under it, the shape the thin session
@@ -109,9 +110,6 @@ fn nest_terminals_by_owner(
     }
     (by_session, by_project)
 }
-
-/// Upper bound on the `:id` path segment, checked before any lookup.
-const MAX_ID_LEN: usize = 128;
 
 /// The 503 returned when the engine actor is gone, so a dead engine is
 /// distinguishable from a real (possibly empty) payload.
@@ -264,8 +262,8 @@ async fn get_sessions(State(state): State<AppState>) -> Response {
 async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     // Length-bound the id before any lookup. Count characters, not bytes, so a
     // multi-byte id is not rejected early by its UTF-8 length.
-    if id.chars().count() > MAX_ID_LEN {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    if !id_within_bound(&id) {
+        return unknown_session();
     }
     // Project ONLY the requested session, not the whole spine. The outer `None`
     // is a dead engine (503); the inner `None` is an unknown session id (404).

@@ -18,11 +18,8 @@ use dux_core::viewmodel::ChangedFileView;
 
 use crate::changes::GitError;
 use crate::git_routes::resolve_worktree;
+use crate::rest_common::{id_within_bound, unknown_session};
 use crate::server::AppState;
-
-/// Upper bound on the `:id` path segment before any lookup, matching the
-/// length-bounding convention for path params elsewhere.
-const MAX_ID_LEN: usize = 128;
 
 /// `Retry-After` seconds returned with a 409 so a client backs off before
 /// refetching during a transient git lock or rebase.
@@ -144,8 +141,8 @@ async fn get_children(
     Path(id): Path<String>,
     Query(query): Query<ChildrenQuery>,
 ) -> Response {
-    if id.chars().count() > MAX_ID_LEN {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    if !id_within_bound(&id) {
+        return unknown_session();
     }
     let side = match query.side.as_str() {
         "staged" => dux_core::git::ChangesSide::Staged,
@@ -219,8 +216,8 @@ async fn get_children(
 async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     // Length-bound the id before any lookup. Count characters, not bytes, so a
     // multi-byte id is not rejected early by its UTF-8 length.
-    if id.chars().count() > MAX_ID_LEN {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    if !id_within_bound(&id) {
+        return unknown_session();
     }
     // 404 if the session is unknown (reuse the shared worktree resolver).
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
