@@ -1493,7 +1493,7 @@ function applyChangesError(
   }
   if (!opensWindow || state.changes.phase !== "loading") return
   const message =
-    err instanceof Error ? err.message : "Could not load changed files."
+    errorText(err, "Could not load changed files.")
   setState({
     changes: { ...state.changes, sessionId, phase: "error", error: message },
   })
@@ -4430,7 +4430,7 @@ export function createTerminal(sessionId: string): void {
     })
     .catch((e) =>
       notifyError(
-        e instanceof Error ? e.message : "Could not create the terminal.",
+        errorText(e, "Could not create the terminal."),
       ),
     )
 }
@@ -4446,7 +4446,7 @@ export function createProjectTerminal(projectId: string): void {
     })
     .catch((e) =>
       notifyError(
-        e instanceof Error ? e.message : "Could not create the project terminal.",
+        errorText(e, "Could not create the project terminal."),
       ),
     )
 }
@@ -4462,9 +4462,7 @@ export function createStandaloneTerminal(): void {
     })
     .catch((e) =>
       notifyError(
-        e instanceof Error
-          ? e.message
-          : "Could not create the standalone terminal.",
+        errorText(e, "Could not create the standalone terminal."),
       ),
     )
 }
@@ -4506,7 +4504,7 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     })
     .catch((e) => {
       settled()
-      notifyError(e instanceof Error ? e.message : "Could not add a tab to the terminal.")
+      notifyError(errorText(e, "Could not add a tab to the terminal."))
     })
 }
 
@@ -4538,7 +4536,7 @@ export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
         const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
         setState({ pendingRowTabOrder: rest })
       }
-      notifyError(e instanceof Error ? e.message : "Could not reorder the terminal's tabs.")
+      notifyError(errorText(e, "Could not reorder the terminal's tabs."))
     },
   )
 }
@@ -4557,7 +4555,7 @@ export function deleteTerminalRow(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(terminalsApi.removeRow(rowId, accepted), (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not close the terminal."),
+    notifyError(errorText(e, "Could not close the terminal.")),
   )
 }
 
@@ -4616,7 +4614,7 @@ export function deleteTerminal(
   if (owner === undefined) return Promise.resolve(null)
   return guardedChange(terminalDeleteRequest(owner, terminalId, accepted), (e) =>
     notifyError(
-      e instanceof Error ? e.message : "Could not close the terminal.",
+      errorText(e, "Could not close the terminal."),
     ),
   )
 }
@@ -4663,7 +4661,7 @@ export function addTab(sessionId: string, provider?: string): void {
     })
     .catch((e) => {
       clearInFlight()
-      notifyError(e instanceof Error ? e.message : "Could not create the tab.")
+      notifyError(errorText(e, "Could not create the tab."))
     })
 }
 
@@ -4690,7 +4688,7 @@ export function stopTab(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(tabsApi.stop(sessionId, tabId, accepted), (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not stop the tab."),
+    notifyError(errorText(e, "Could not stop the tab.")),
   )
 }
 
@@ -4771,7 +4769,7 @@ export function closeTab(
       fallBackTo(() => selectTab(sessionId, landing, { urlMode: "replace" }))
     })
   return guardedChange(closing, (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not close the tab."),
+    notifyError(errorText(e, "Could not close the tab.")),
   )
 }
 
@@ -4802,7 +4800,7 @@ export function reorderTabs(sessionId: string, orderedIds: string[]): void {
     },
     (e) => {
       drop()
-      notifyError(e instanceof Error ? e.message : "Could not reorder the tabs.")
+      notifyError(errorText(e, "Could not reorder the tabs."))
     },
   )
 }
@@ -4821,7 +4819,7 @@ export async function retargetTab(
     await tabsApi.patch(sessionId, tabId, provider)
     return true
   } catch (e) {
-    notifyError(e instanceof Error ? e.message : "Could not change the provider.")
+    notifyError(errorText(e, "Could not change the provider."))
     return false
   }
 }
@@ -4831,7 +4829,7 @@ export function makeTabFirst(sessionId: string, tabId: string): void {
   tabsApi
     .makeFirst(sessionId, tabId)
     .catch((e) =>
-      notifyError(e instanceof Error ? e.message : "Could not make the tab the first tab."),
+      notifyError(errorText(e, "Could not make the tab the first tab.")),
     )
 }
 
@@ -4842,7 +4840,7 @@ export function startDormantTab(sessionId: string, tabId: string): void {
     .start(sessionId, tabId)
     .then(() => markTabStarted(tabId))
     .catch((e) =>
-      notifyError(e instanceof Error ? e.message : "Could not start the tab."),
+      notifyError(errorText(e, "Could not start the tab.")),
     )
 }
 
@@ -4879,7 +4877,7 @@ export function discardFile(sessionId: string, row: ChangedFileView): void {
     .then((went) =>
       notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
     )
-    .catch((e) => notifyError(e instanceof Error ? e.message : "discard failed"))
+    .catch((e) => notifyError(errorText(e, "discard failed")))
 }
 
 export function openCommit(sessionId: string): void {
@@ -5192,7 +5190,7 @@ export function deleteSession(
       // 409 refusals already surface over `/ws/events`; avoid duplicating the toast.
       if (e instanceof SessionsApiError && e.status === 409) return
       notifyError(
-        e instanceof Error ? e.message : "Could not delete the session.",
+        errorText(e, "Could not delete the session."),
       )
     },
   )
@@ -5235,7 +5233,7 @@ export async function renameSession(
     await sessionsApi.patch(sessionId, { title, rename_branch: renameBranch })
     return true
   } catch (e) {
-    notifyError(e instanceof Error ? e.message : "Could not rename the session.")
+    notifyError(errorText(e, "Could not rename the session."))
     return false
   }
 }
@@ -5285,7 +5283,7 @@ export function submitAttachPullRequest(): void {
   closeAttachPullRequest()
   sessionsApi.attachPullRequest(id, pr).catch((e) => {
     notifyError(
-      e instanceof Error ? e.message : "Could not attach the pull request.",
+      errorText(e, "Could not attach the pull request."),
     )
   })
 }
@@ -5299,7 +5297,7 @@ export function closePullRequests(): void {
 }
 
 function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
-  return (e) => notifyError(e instanceof Error ? e.message : fallback)
+  return (e) => notifyError(errorText(e, fallback))
 }
 
 export function toggleHideFinishedPullRequests(): void {
@@ -5356,7 +5354,7 @@ export function reorderPullRequests(
 export function detachPullRequest(sessionId: string, pr: PrKeyView): void {
   sessionsApi.detachPullRequest(sessionId, pr).catch((e) => {
     notifyError(
-      e instanceof Error ? e.message : "Could not detach the pull request.",
+      errorText(e, "Could not detach the pull request."),
     )
   })
 }
@@ -5395,7 +5393,7 @@ export async function changeAgentProvider(
     await sessionsApi.patch(sessionId, { provider })
     return true
   } catch (e) {
-    notifyError(e instanceof Error ? e.message : "Could not change the provider.")
+    notifyError(errorText(e, "Could not change the provider."))
     return false
   }
 }
@@ -5408,7 +5406,7 @@ export function toggleSessionAutoReopen(
     .patch(sessionId, { auto_reopen: enabled })
     .catch((e) =>
       notifyError(
-        e instanceof Error ? e.message : "Could not update auto-reopen.",
+        errorText(e, "Could not update auto-reopen."),
       ),
     )
 }
@@ -5425,7 +5423,7 @@ export function reconnectSession(
     (e) => {
       went = false
       notifyError(
-        e instanceof Error ? e.message : "Could not reconnect the session.",
+        errorText(e, "Could not reconnect the session."),
       )
     },
   ).then((blockers) => {
@@ -5492,7 +5490,7 @@ export function saveGlobalEnv(env: Record<string, string>): void {
       return
     }
     notifyError(
-      e instanceof Error ? e.message : "Could not save the global environment.",
+      errorText(e, "Could not save the global environment."),
     )
   })
 }
@@ -5582,9 +5580,7 @@ function loadStartupLogs(scope: StartupLogsScope, id: string): void {
       setState({
         startupLogsLoading: false,
         startupLogsError:
-          e instanceof Error
-            ? e.message
-            : "Could not load the startup command logs.",
+          errorText(e, "Could not load the startup command logs."),
       })
     })
 }
@@ -5613,9 +5609,7 @@ export function selectStartupLog(name: string): void {
       setState({
         startupLogsLoading: false,
         startupLogsError:
-          e instanceof Error
-            ? e.message
-            : "Could not read the startup command log.",
+          errorText(e, "Could not read the startup command log."),
       })
     })
 }
@@ -5636,9 +5630,7 @@ export function rerunStartupCommand(sessionId: string): void {
     .rerunStartupCommand(sessionId)
     .catch((e) =>
       notifyError(
-        e instanceof Error
-          ? e.message
-          : "Could not rerun the startup command.",
+        errorText(e, "Could not rerun the startup command."),
       ),
     )
 }
@@ -5693,7 +5685,7 @@ function runBrowse(path: string | null): Promise<string | null> {
       if (!current()) return null
       setState({ browseEntries: [], browseLoading: false })
       notifyError(
-        e instanceof Error ? e.message : "Could not browse the directory.",
+        errorText(e, "Could not browse the directory."),
       )
       return null
     })
@@ -5742,9 +5734,7 @@ export function createStandaloneAgent(folder: string, name: string, provider?: s
     .create({ kind: "standalone", folder, name, provider })
     .catch((e) =>
       notifyError(
-        e instanceof Error
-          ? e.message
-          : "Could not create the standalone agent.",
+        errorText(e, "Could not create the standalone agent."),
       ),
     )
 }
@@ -5756,9 +5746,7 @@ export function createStandaloneAgentInNewFolder(name: string, provider?: string
     .create({ kind: "standalone_new_folder", name, provider })
     .catch((e) =>
       notifyError(
-        e instanceof Error
-          ? e.message
-          : "Could not create the standalone agent.",
+        errorText(e, "Could not create the standalone agent."),
       ),
     )
 }
@@ -6189,7 +6177,7 @@ function postCloneProject(
         cloneProject: {
           ...current,
           submitting: false,
-          error: e instanceof Error ? e.message : "Could not start the clone.",
+          error: errorText(e, "Could not start the clone."),
         },
       })
     })
@@ -6256,7 +6244,7 @@ export function inspectProjectPath(path: string): void {
           currentBranch: null,
           warning: null,
           hasCommits: true,
-          error: e instanceof Error ? e.message : "Could not inspect the path.",
+          error: errorText(e, "Could not inspect the path."),
           loading: false,
         },
       })
@@ -6303,7 +6291,7 @@ export function removeProject(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(projectsApi.remove(projectId, accepted), (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not remove the project."),
+    notifyError(errorText(e, "Could not remove the project.")),
   )
 }
 
@@ -6321,7 +6309,7 @@ export function deleteProject(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(projectsApi.deleteWithWorktrees(projectId, accepted), (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not delete the project."),
+    notifyError(errorText(e, "Could not delete the project.")),
   )
 }
 
@@ -6357,7 +6345,7 @@ export async function updateProjectSettings(
     // Sticky only on 500, where SQLite updated but config.toml failed (requires manual config fix).
     const halfSaved = e instanceof ProjectsApiError && e.status === 500
     notifyError(
-      e instanceof Error ? e.message : "Could not update project settings.",
+      errorText(e, "Could not update project settings."),
       { sticky: halfSaved },
     )
     return false
@@ -6367,7 +6355,7 @@ export async function updateProjectSettings(
 export function pullProject(projectId: string): void {
   projectsApi
     .pull(projectId)
-    .catch((e) => notifyError(e instanceof Error ? e.message : "pull failed"))
+    .catch((e) => notifyError(errorText(e, "pull failed")))
 }
 
 export function openCheckoutDefaultBranch(projectId: string): void {
@@ -6382,7 +6370,7 @@ export function checkoutDefaultBranch(projectId: string): void {
   projectsApi
     .checkoutDefault(projectId)
     .catch((e) =>
-      notifyError(e instanceof Error ? e.message : "checkout failed")
+      notifyError(errorText(e, "checkout failed"))
     )
 }
 
@@ -6418,7 +6406,7 @@ export function openChangeBaseBranch(projectId: string): void {
         changeBaseBranchListing: {
           kind: "failed",
           message:
-            e instanceof Error ? e.message : "Could not list the branches.",
+            errorText(e, "Could not list the branches."),
         },
       })
     })
@@ -6437,7 +6425,7 @@ export function changeBaseBranch(projectId: string, branch: string): void {
     .changeBaseBranch(projectId, branch)
     .catch((e) =>
       notifyError(
-        e instanceof Error ? e.message : "Could not change the base branch.",
+        errorText(e, "Could not change the base branch."),
       ),
     )
 }
@@ -6484,7 +6472,7 @@ function loadProjectWorktrees(projectId: string): void {
         attachWorktreeLoading: false,
       })
       notifyError(
-        e instanceof Error ? e.message : "Could not list the worktrees.",
+        errorText(e, "Could not list the worktrees."),
       )
     })
 }
@@ -6527,7 +6515,7 @@ export function deleteProjectWorktree(
     })
     .catch((e) =>
       notifyError(
-        e instanceof Error ? e.message : "Could not remove the worktree.",
+        errorText(e, "Could not remove the worktree."),
       ),
     )
 }
@@ -6728,7 +6716,7 @@ function toastUnlessOnTheStatusStream(
   fallback: string,
 ): void {
   if (status !== undefined && suppressed.includes(status)) return
-  notifyError(e instanceof Error ? e.message : fallback)
+  notifyError(errorText(e, fallback))
 }
 
 function toastCreateError(e: unknown, fallback: string): void {
@@ -6925,7 +6913,7 @@ export function setAgentSort(sort: FlatSortKey): void {
   configApi.setAgentSort(sort).catch((e) => {
     setState({ agentSort: null })
     notifyError(
-      e instanceof Error ? e.message : "Could not change the agent sort.",
+      errorText(e, "Could not change the agent sort."),
     )
   })
 }
@@ -7243,9 +7231,7 @@ function submitPrReferenceFirst(reference: string, name: string): void {
       if (state.createAgentPrRequestId !== generation) return
       setState({ createAgentPrResolving: false, createAgentPrRequestId: null })
       notifyError(
-        e instanceof Error
-          ? e.message
-          : "Could not work out which project that pull request is in.",
+        errorText(e, "Could not work out which project that pull request is in."),
       )
     })
 }
@@ -7291,7 +7277,7 @@ export function reorderAgents(orderedIds: string[]): void {
   setState({ pendingAgentOrder: orderedIds })
   sessionsApi.reorderGlobal(orderedIds).catch((e) => {
     if (state.pendingAgentOrder === orderedIds) setState({ pendingAgentOrder: null })
-    notifyError(e instanceof Error ? e.message : "Could not reorder the agents.")
+    notifyError(errorText(e, "Could not reorder the agents."))
   })
 }
 
@@ -7307,7 +7293,7 @@ export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
   const send = () =>
     terminalsApi.reorder(orderedIds).then(
       () => true,
-      (e) => fail(e instanceof Error ? e.message : "Could not reorder the terminals."),
+      (e) => fail(errorText(e, "Could not reorder the terminals.")),
     )
   // Wait for any in-flight take-over on affected rows before sending.
   const held = takeoverRefusalForRows(rows)
@@ -7348,7 +7334,7 @@ export function placeTerminalsInList(placements: Record<string, string | null>):
         delete rest[terminalId]
         setState({ pendingTerminalPlacement: rest })
       }
-      notifyError(e instanceof Error ? e.message : "Could not move the terminal in the list.")
+      notifyError(errorText(e, "Could not move the terminal in the list."))
     })
   }
 }
@@ -7524,7 +7510,7 @@ export function saveMacros(edit: MacrosEdit): void {
   configApi.updateMacros(macros, edit.version ?? undefined).catch((e) => {
     const stale = e instanceof SetChangedError
     if (!stale) {
-      notifyError(e instanceof Error ? e.message : "Could not save the macros.")
+      notifyError(errorText(e, "Could not save the macros."))
     }
     if (state.macrosDialogOpen && state.macrosEditSession !== session) {
       if (stale) {
@@ -7586,7 +7572,7 @@ function fetchProvidersIntoDialog(): void {
       setState({
         providersLoading: false,
         providersLoadError:
-          e instanceof Error ? e.message : "Could not load the providers. Try again in a moment.",
+          errorText(e, "Could not load the providers. Try again in a moment."),
       })
     })
 }
@@ -7742,7 +7728,7 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
       return
     }
     setState({ providersSaving: false })
-    notifyError(e instanceof Error ? e.message : "Could not save the providers.")
+    notifyError(errorText(e, "Could not save the providers."))
   }
 }
 
@@ -8077,7 +8063,7 @@ export function setChangesPaneVisibility(next: boolean): Promise<boolean> {
     .catch((e) => {
       setState({ changesPaneOverride: null })
       notifyError(
-        e instanceof Error ? e.message : "Could not toggle the Changes pane.",
+        errorText(e, "Could not toggle the Changes pane."),
       )
       return false
     })
@@ -8113,9 +8099,7 @@ export function setAccessoryBarVisibility(next: boolean): Promise<boolean> {
       if (state.mobileAccessoryBarOverride === next)
         setState({ mobileAccessoryBarOverride: prev })
       notifyError(
-        e instanceof Error
-          ? e.message
-          : "Could not save the terminal-keys bar preference.",
+        errorText(e, "Could not save the terminal-keys bar preference."),
       )
       return false
     })
@@ -8500,7 +8484,7 @@ export async function stopAllRunning(
         return "attached"
       }
       if (isRowDriven(e)) return { said: e.message }
-      notifyError(e instanceof Error ? e.message : fallback)
+      notifyError(errorText(e, fallback))
       return "failed"
     }
   }
@@ -8699,7 +8683,7 @@ export function openReleaseNotes(): void {
     })
     .catch((e) => {
       const message =
-        e instanceof Error ? e.message : "Could not load the release notes."
+        errorText(e, "Could not load the release notes.")
       notifyError(message)
       if (state.firstLoad === null) return
       if (state.firstLoad.screen !== "whats_new") return
@@ -8723,9 +8707,7 @@ export function closeFirstLoad(): void {
   firstLoadApi.dismiss().catch((e) => {
     setState({ firstLoadDismissed: false })
     notifyError(
-      e instanceof Error
-        ? e.message
-        : "Could not record this screen as seen; it may appear again.",
+      errorText(e, "Could not record this screen as seen; it may appear again."),
     )
   })
 }
@@ -8740,7 +8722,7 @@ export function setInstanceIdentity(body: {
     .then(() => true)
     .catch((e) => {
       notifyError(
-        e instanceof Error ? e.message : "Could not rename this instance.",
+        errorText(e, "Could not rename this instance."),
       )
       return false
     })
@@ -8754,7 +8736,7 @@ export function saveSettings(
     .patchSettings(patch)
     .then(() => true)
     .catch((e) => {
-      notifyError(e instanceof Error ? e.message : "Could not save settings.")
+      notifyError(errorText(e, "Could not save settings."))
       return false
     })
 }
@@ -8769,7 +8751,7 @@ export function recreateWorkingCopy(
     sessionsApi.recreateWorkingCopy(sessionId, restartTabs, accepted),
     (e) =>
       notifyError(
-        e instanceof Error ? e.message : "Could not recreate the working copy.",
+        errorText(e, "Could not recreate the working copy."),
       ),
   )
 }
@@ -8781,7 +8763,7 @@ export function killSessionPty(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(sessionsApi.kill(sessionId, force, accepted), (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not kill the agent."),
+    notifyError(errorText(e, "Could not kill the agent.")),
   )
 }
 
@@ -8828,7 +8810,7 @@ export function openConfigEditor(): void {
       setState({
         configEditorLoading: false,
         configEditorError:
-          e instanceof Error ? e.message : "Could not read config.toml.",
+          errorText(e, "Could not read config.toml."),
       })
     })
 }
@@ -8865,7 +8847,7 @@ export function saveConfigEditor(content: string): void {
       }
       setState({
         configEditorError:
-          e instanceof Error ? e.message : "Could not save config.toml.",
+          errorText(e, "Could not save config.toml."),
       })
     })
 }
