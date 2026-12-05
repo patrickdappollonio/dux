@@ -1328,10 +1328,7 @@ eventsSocket.onOpen = () => {
     const recover = () => {
       loadBootstrap()
       loadWorkspace()
-      const id = state.selectedSessionId
-      if (id === null) return
-      setState({ changes: loadingChanges(id) })
-      void restartChanges(id)
+      refreshChanges()
     }
     if (openedInstance() !== null) {
       // Hold frames and recovery until the identity probe confirms this is the same dux instance.
@@ -1350,10 +1347,7 @@ eventsSocket.onOpen = () => {
   // Revisions restart from 1 on a new server run, so drop the watermark on every socket open.
   resetAppliedWorkspaceRev()
   if (!skippedBootLoad) return
-  const id = state.selectedSessionId
-  if (id === null) return
-  setState({ changes: loadingChanges(id) })
-  void restartChanges(id)
+  refreshChanges()
 }
 
 // Recovers state after sign-in; refetches directly if the socket stayed open without an `onOpen`.
@@ -1366,10 +1360,7 @@ function resumeAfterSignIn(): void {
   armReconnectDeepLink()
   loadBootstrap()
   loadWorkspace()
-  const id = state.selectedSessionId
-  if (id === null) return
-  setState({ changes: loadingChanges(id) })
-  void restartChanges(id)
+  refreshChanges()
 }
 
 function switchChangesSubscription(
