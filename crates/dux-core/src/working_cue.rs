@@ -1,16 +1,6 @@
-//! The pure math behind the one "working" cue both surfaces paint.
-//!
-//! While an agent or a terminal is busy, its state word ("Working", "Running")
-//! pulses between full brightness and a floor, and a cycling ellipsis runs after
-//! it in a slot the width of three dots so nothing behind the word ever shifts.
-//! The web pulses its glyph on the same clock, and the glyph also
-//! bounces four times per period; the terminal UI keeps its spinner.
-//!
-//! Everything here is a function of wall-clock elapsed milliseconds, so the
-//! cadence does not depend on how often either surface ticks. It lives in
-//! core because both surfaces read the same period, the same
-//! step and the same floor, and a second copy of those numbers is exactly how
-//! the two cues drift apart.
+//! The pure math behind the one "working" cue both surfaces paint: a pulse and a
+//! cycling ellipsis that run on wall-clock elapsed milliseconds, so the cadence
+//! does not depend on how often either surface ticks.
 
 /// One full brightness cycle of the pulse, in milliseconds: bright, down to the
 /// floor at the halfway point, back to bright.
@@ -20,26 +10,16 @@ pub(crate) const WORKING_CUE_PERIOD_MS: u64 = 1600;
 /// is what keeps the dots and the pulse on a single clock.
 pub const ELLIPSIS_STEP_MS: u64 = 400;
 
-/// The dimmest the pulse ever gets, as a fraction of full brightness. The word
-/// must stay readable at the bottom of the cycle, so this is a dip and not a
-/// blink.
+/// The dimmest the pulse ever gets, as a fraction of full brightness: a dip, not a
+/// blink, so the word stays readable at the bottom of the cycle.
 pub(crate) const PULSE_FLOOR: f32 = 0.4;
 
 /// How far toward the surrounding muted tone the word travels at the bottom of
 /// the pulse, on a surface that has no opacity to dip.
-///
-/// A pixel can simply become 40% as bright as it was, so [`PULSE_FLOOR`] is the
-/// whole answer there. A terminal cell cannot: it has one foreground color and
-/// no alpha, so the same dip has to be expressed as a blend between the working
-/// color and the quiet tone it sits beside, and how far along that line the
-/// floor lands is a separate judgement from how much light is left. Two thirds
-/// keeps a visible third of the working hue, which still reads as that hue next
-/// to the grey around it.
 pub const PULSE_MUTE_FRACTION: f32 = 2.0 / 3.0;
 
 /// How far toward the muted tone a [`pulse_step`] cell sits, in `[0.0, 1.0]`:
-/// `0.0` is the untouched working color and [`PULSE_MUTE_FRACTION`] is the
-/// floor. The quantized cells give `0`, `1/3`, `2/3`, `1/3`.
+/// `0.0` is the working color and [`PULSE_MUTE_FRACTION`] the floor.
 pub fn mute_blend(step: usize) -> f32 {
     PULSE_MUTE_FRACTION * (1.0 - step_level(step)) / (1.0 - PULSE_FLOOR)
 }
@@ -66,18 +46,15 @@ pub(crate) fn ellipsis_at(elapsed_ms: u64) -> &'static str {
     }
 }
 
-/// The same ellipsis padded out to [`ELLIPSIS_SLOT_WIDTH`] cells, so the slot is
-/// a constant width and whatever follows the state word (a tab count, a viewer
-/// count) never moves as the dots cycle.
+/// The same ellipsis padded out to [`ELLIPSIS_SLOT_WIDTH`] cells, so whatever
+/// follows the state word never moves as the dots cycle.
 pub fn ellipsis_slot(elapsed_ms: u64) -> String {
     let dots = ellipsis_at(elapsed_ms);
     format!("{dots:<ELLIPSIS_SLOT_WIDTH$}")
 }
 
-/// The continuous brightness level at `elapsed_ms`, in `[PULSE_FLOOR, 1.0]`:
-/// `1.0` at the start of the period, [`PULSE_FLOOR`] at its midpoint, back to
-/// `1.0` at its end. A triangle wave shaped by a smoothstep, which is the same
-/// curve the web gets from `ease-in-out` on a two-keyframe opacity animation.
+/// The continuous brightness level at `elapsed_ms`, in `[PULSE_FLOOR, 1.0]`, as a
+/// triangle wave shaped by a smoothstep.
 pub(crate) fn pulse_level(elapsed_ms: u64) -> f32 {
     let u = crate::numeric::u64_to_f32(elapsed_ms % WORKING_CUE_PERIOD_MS)
         / crate::numeric::u64_to_f32(WORKING_CUE_PERIOD_MS);
@@ -89,17 +66,13 @@ pub(crate) fn pulse_level(elapsed_ms: u64) -> f32 {
 }
 
 /// Which [`ELLIPSIS_STEP_MS`] cell of the period `elapsed_ms` falls in, `0..4`.
-/// A terminal cell has no opacity, so the pulse is quantized to these four cells
-/// and each one picks a shade. Sampled at the cell's start, the levels run
-/// bright, mid, floor, mid: cell 0 is full brightness, cells 1 and 3 sit halfway
-/// down, and cell 2 is the floor.
+/// A terminal cell has no opacity, so the pulse is quantized to these cells.
 pub fn pulse_step(elapsed_ms: u64) -> usize {
     crate::numeric::u64_to_usize((elapsed_ms / ELLIPSIS_STEP_MS) % ELLIPSIS_STATES)
 }
 
 /// The brightness level a [`pulse_step`] cell paints at: [`pulse_level`] sampled
-/// at the cell's own start, so the quantized shades sit on the continuous curve
-/// rather than beside it.
+/// at the cell's own start, so the shades sit on the continuous curve.
 pub(crate) fn step_level(step: usize) -> f32 {
     pulse_level(crate::numeric::usize_to_u64(step) % ELLIPSIS_STATES * ELLIPSIS_STEP_MS)
 }
