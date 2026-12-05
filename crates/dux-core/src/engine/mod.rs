@@ -3515,7 +3515,7 @@ impl Engine {
     /// The live repository verdict for the directory an agent lives in: a managed agent
     /// answers `WorkingRepo` until its working copy is gone, an unprobed folder `Unprobed`, an unknown id `Indeterminate`.
     pub fn folder_repo_status(&self, session_id: &str) -> crate::git::FolderRepoStatus {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             return crate::git::FolderRepoStatus::Indeterminate;
         };
         let default = match &session.workspace {
@@ -3575,7 +3575,7 @@ impl Engine {
     /// The sentence a surface owes before it touches an agent's directory, or `None`
     /// when it is there; one question for every door onto that directory.
     pub fn missing_directory_reason(&self, session_id: &str) -> Option<String> {
-        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let session = self.session_by_id(session_id)?;
         let status = self.folder_repo_status(session_id);
         if status != crate::git::FolderRepoStatus::Missing {
             return None;
@@ -3590,9 +3590,7 @@ impl Engine {
     /// Whether a managed agent's working copy is gone from disk; always false for a
     /// standalone agent, whose missing-folder sentence names a different remedy.
     pub fn working_copy_missing(&self, session_id: &str) -> bool {
-        self.sessions
-            .iter()
-            .find(|s| s.id == session_id)
+        self.session_by_id(session_id)
             .is_some_and(|s| s.workspace.as_managed().is_some())
             && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
     }
@@ -3658,7 +3656,7 @@ impl Engine {
     /// Ask, off the engine thread, what is at the directory an agent lives in, and post the
     /// answer as [`WorkerEvent::FolderRepoStatusReady`]; a no-op for an unknown id or one already probing.
     pub fn spawn_folder_repo_probe(&mut self, session_id: &str) {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             return;
         };
         let managed = session.workspace.as_managed().is_some();
@@ -4790,7 +4788,7 @@ impl Engine {
         }
         self.pr_last_checked
             .insert(session_id.to_string(), Instant::now());
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             return false;
         };
         // The workspace gate above already refused a standalone id, so a
@@ -4978,9 +4976,7 @@ impl Engine {
         // A worktree being removed takes no rename, and a branch rename holds its worktree
         // until completion; a title-only rename starts nothing and holds nothing.
         let managed = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .and_then(|s| s.workspace.as_managed())
             .cloned();
         if let Some(managed) = &managed {
@@ -5004,9 +5000,7 @@ impl Engine {
         // Capture the previous title before mutating, in case a failed branch
         // rename has to revert it.
         let previous_title = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .and_then(|s| s.title.clone());
 
         // Always write the title immediately; an empty name stores no custom title,
@@ -5043,7 +5037,7 @@ impl Engine {
             };
         }
 
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             // The session vanished before we could resolve its branch (the
             // optimistic write above also found nothing). Nothing to dispatch.
             return BranchRenamePlan::Noop;
@@ -5096,9 +5090,7 @@ impl Engine {
         branch: BranchRename,
     ) -> Option<BranchRenameRejection> {
         let branch_named = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .is_none_or(crate::model::AgentSession::supports_branch_git);
         if name.is_empty() {
             // An empty name resets the label to the branch (or folder); a branch cannot be
@@ -5130,7 +5122,7 @@ impl Engine {
             session.title = title;
             session.updated_at = Utc::now();
         }
-        if let Some(session) = self.sessions.iter().find(|s| s.id == session_id) {
+        if let Some(session) = self.session_by_id(session_id) {
             self.session_store.upsert_session(session)?;
         }
         Ok(())
@@ -5303,7 +5295,7 @@ impl Engine {
         state: &str,
         url: &str,
     ) -> anyhow::Result<StatusText> {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
         // The stored state column is constrained to the values
@@ -5392,7 +5384,7 @@ impl Engine {
                  gh CLI."
             );
         }
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
         let agent_name = session.display_label();
@@ -5696,7 +5688,7 @@ impl Engine {
     /// Resolve what git dux may do for one agent, or `None` for an unknown id (so a route can
     /// answer 404); the companion to [`Self::branch_git_workspace`], answering all parts at once.
     pub fn session_git_access(&self, session_id: &str) -> Option<SessionGitAccess> {
-        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let session = self.session_by_id(session_id)?;
         let status = self.folder_repo_status(session_id);
         Some(match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -5748,7 +5740,7 @@ impl Engine {
         feature: &str,
         remedy: &str,
     ) -> anyhow::Result<&crate::model::ManagedWorkspace> {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
         match session.workspace.as_managed() {
@@ -5876,9 +5868,7 @@ impl Engine {
     ) -> anyhow::Result<ReconnectPlan> {
         let force = mode == ReconnectMode::Force;
         let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
 
@@ -6408,9 +6398,7 @@ impl Engine {
         pty_size: (u16, u16),
     ) -> anyhow::Result<String> {
         let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
 
@@ -6764,9 +6752,7 @@ impl Engine {
         // Graceful PTY teardown, then clear every runtime map the tab keyed through
         // `clear_tab_runtime`; `begin_close_provider` only drops `providers`.
         let label = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .map_or_else(
                 || tab_id.to_string(),
                 super::model::AgentSession::display_label,
@@ -6839,9 +6825,7 @@ impl Engine {
         // Resume eligibility for a retarget follows the launch rule: the selected provider
         // must be resume-eligible and no other live or launching tab may own it.
         let resume_available = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .is_some_and(|session| {
                 self.tab_resume_decision(
                     session,
