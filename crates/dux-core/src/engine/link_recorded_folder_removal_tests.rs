@@ -322,7 +322,7 @@ fn destructive_commands_never_read_the_store_or_the_process_table_on_the_engine_
         }
         assert!(
             std::fs::symlink_metadata(worktree.join(path)).is_err(),
-            "{path} was deleted"
+            "{path} was not deleted"
         );
     }
     assert!(real.exists(), "the link's target stays");

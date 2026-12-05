@@ -519,6 +519,28 @@ pub(super) mod tests {
         assert!(prompt_text_inputs(&PromptState::None).is_empty());
     }
 
+    #[test]
+    fn the_dual_mode_rule_only_bites_multiline_modals() {
+        let single_line_no_button = ModalSpec {
+            family: ModalFamily::Form,
+            multiline_field: false,
+            confirm_button: false,
+        };
+        let multiline_no_button = ModalSpec {
+            family: ModalFamily::Form,
+            multiline_field: true,
+            confirm_button: false,
+        };
+        let multiline_with_button = ModalSpec {
+            family: ModalFamily::Form,
+            multiline_field: true,
+            confirm_button: true,
+        };
+        assert!(single_line_no_button.satisfies_dual_mode_rule());
+        assert!(!multiline_no_button.satisfies_dual_mode_rule());
+        assert!(multiline_with_button.satisfies_dual_mode_rule());
+    }
+
     /// The resource monitor is a Picker, not a Report. It was declared Report
     /// while its handler moved a `selected_row` and its confirm key expanded
     /// the selected row, which is a Picker in this registry's own terms. The
