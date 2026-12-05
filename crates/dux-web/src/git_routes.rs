@@ -1321,13 +1321,16 @@ mod tests {
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {
-        let ok = dux_core::test_git::fixture_git()
+        let out = dux_core::test_git::fixture_git()
             .args(args)
             .current_dir(cwd)
-            .status()
-            .expect("spawn git")
-            .success();
-        assert!(ok, "git {args:?} failed");
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     fn sample_session(id: &str, worktree: &str) -> dux_core::model::AgentSession {
@@ -2696,7 +2699,14 @@ mod tests {
             ("stage", r#"{"path":"vendor"}"#),
             ("stage-files", r#"{"paths":["vendor"]}"#),
         ] {
-            run_git(&worktree, &["reset", "-q"]);
+            // The engine's own listing of the worktree holds `index.lock` in its lane turn.
+            let unstage_in = worktree.clone();
+            tokio::task::spawn_blocking(move || {
+                let _turn = dux_core::changes_lane::ticket(&unstage_in).wait();
+                run_git(&unstage_in, &["reset", "-q"]);
+            })
+            .await
+            .unwrap();
             let resp = app
                 .clone()
                 .oneshot(json_req(
