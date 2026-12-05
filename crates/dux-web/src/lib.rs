@@ -2368,7 +2368,8 @@ impl ServeCore {
         // Read everything the router and the watcher need before the conversion
         // loop below moves the listeners into the tokio set.
         let bound_addrs = bound_addresses(&listeners);
-        let bound_ips: Vec<std::net::IpAddr> = bound_addrs.iter().map(|a| a.ip()).collect();
+        let bound_ips: Vec<std::net::IpAddr> =
+            bound_addrs.iter().map(std::net::SocketAddr::ip).collect();
         // Both in-app serves are LOCAL MODE: loopback plus, when wanted, the
         // Tailscale leg. The primary is the loopback listener.
         let tailscale = config.server.tailscale_mode();

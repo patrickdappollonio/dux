@@ -3,16 +3,17 @@
 //! the corpus says it changed on purpose), with no `--bind` or `--port`, and
 //! the one list of start checks agrees with it.
 
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
+
 #[test]
 fn dux_server_starts_exactly_as_the_start_corpus_says() {
     let mut wrong = Vec::new();
-    #[path = "support/paths.rs"]
-    mod paths;
-    use paths::paths_in;
     for case in dux_core::start_check_fixtures::start_corpus() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path();
-        let paths = paths_in(&root);
+        let paths = paths_in(root);
         std::fs::write(&paths.config_path, &case.text).expect("seed");
         // As `dux server` starts: the config read, the listener plan with no
         // command-line overrides, then the engine.
