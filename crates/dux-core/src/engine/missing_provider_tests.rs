@@ -47,8 +47,8 @@ fn missing_provider_resolves_to_default_never_bare_command() {
         .expect("codex configured")
         .command = "sh".to_string();
 
-    // `echo` is a real binary on PATH, not a configured provider. Rule F must
-    // resolve it to the default provider (`codex`), never run `echo`.
+    // `echo` is a real binary on PATH but not a configured provider: a lookup
+    // by that name resolves to the default provider, never to `echo` itself.
     let resolved = provider_config(&config, &ProviderKind::new("echo"));
     assert_eq!(resolved.command, "sh");
 }
