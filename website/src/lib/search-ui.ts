@@ -1,7 +1,5 @@
-// Pure, framework-free logic for the docs search modal. Kept separate from the
-// DOM glue in DocsSearch.astro so it can be unit-tested without a browser. The
-// `.astro` script imports these helpers and only handles wiring (events, focus,
-// rendering).
+// Framework-free logic for the docs search modal: DocsSearch.astro's script imports
+// these helpers and handles only the DOM wiring, so they stay unit-testable.
 
 /** A single sub-result Pagefind returns, anchored to a heading on the page. */
 export interface PagefindSubResult {
@@ -36,12 +34,8 @@ export interface SearchResult {
 }
 
 /**
- * Normalize a built-output URL into a clean site path.
- *
- * Pagefind indexes the generated HTML, so URLs can arrive as
- * `/docs/themes/index.html` or `/docs/themes.html`. We strip the `.html`
- * artifact while preserving any `#anchor` (used by sub-results to deep-link to
- * a heading) and any query string. The result always starts with `/`.
+ * Normalize a built-output URL into a clean site path: strips the `.html`
+ * artifact, keeps any query string and `#anchor`, and always starts with `/`.
  */
 export function normalizeUrl(raw: string | undefined): string {
   if (!raw) return "/";
@@ -57,23 +51,19 @@ export function normalizeUrl(raw: string | undefined): string {
   if (!path.startsWith("/")) path = `/${path}`;
   // Collapse any accidental double slashes introduced by stripping.
   path = path.replace(/\/{2,}/g, "/");
-  // Keep a trailing slash off unless the path is just the root.
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
 
   return `${path}${query}${hash}`;
 }
 
-/** Trim and collapse whitespace in a Pagefind excerpt's surrounding text while
- *  preserving the `<mark>` highlight tags Pagefind injects. */
+/** Trim and collapse whitespace, preserving Pagefind's `<mark>` highlight tags. */
 function cleanExcerpt(excerpt: string | undefined): string {
   return (excerpt ?? "").replace(/\s+/g, " ").trim();
 }
 
 /**
  * Convert a raw Pagefind `result.data()` payload into a render-ready
- * `SearchResult`. De-duplicates sub-results by normalized URL (Pagefind can
- * emit the page-top result and a heading result that resolve to the same
- * place) and drops a sub-result that just points back at the page itself.
+ * `SearchResult`, dropping sub-results that resolve to the same place.
  *
  * @param data   the object from `await result.data()`
  * @param maxSub maximum heading sub-results to keep (default 3)
@@ -87,8 +77,7 @@ export function mapResult(data: PagefindData, maxSub = 3): SearchResult {
   const subResults: SearchSubResult[] = [];
   for (const sub of data.sub_results ?? []) {
     const subUrl = normalizeUrl(sub.url);
-    // Skip sub-results that resolve to the page itself (no anchor) or that we
-    // have already added under a different raw form.
+    // Skip the page-top result and any sub-result already seen under another raw form.
     if (seen.has(subUrl)) continue;
     seen.add(subUrl);
     subResults.push({
@@ -112,8 +101,7 @@ export function mapResult(data: PagefindData, maxSub = 3): SearchResult {
  */
 export function nextIndex(current: number, delta: number, length: number): number {
   if (length <= 0) return -1;
-  // From "nothing selected", ArrowDown picks the first item and ArrowUp the
-  // last, the conventional command-palette behavior.
+  // From nothing selected, ArrowDown picks the first item and ArrowUp the last.
   if (current < 0) return delta > 0 ? 0 : length - 1;
   return (current + delta + length) % length;
 }

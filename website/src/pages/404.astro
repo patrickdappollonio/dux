@@ -1,15 +1,6 @@
 ---
-// Astro emits this route as dist/404.html, the file GitHub Pages serves for any
-// unknown path, so no extra config is needed.
-//
-// The general Layout, deliberately not DocsLayout: a 404 is reachable from
-// anywhere, so a docs sidebar would be both wrong context and a false promise
-// that the missing page was a docs page. It needs no sitemap filter either
-// (@astrojs/sitemap hard-excludes the 404 and 500 routes) and is absent from the
-// Pagefind index, which only covers pages carrying `data-pagefind-body`.
-//
-// The search button carries `data-open-search`, the attribute DocsSearch's
-// document-level click handler listens for, rather than re-implementing search.
+// Astro emits this route as dist/404.html, the file GitHub Pages serves for an
+// unknown path; the general Layout, not DocsLayout, since a 404 is reachable anywhere.
 import Layout from "../layouts/Layout.astro";
 import Header from "../components/Header.astro";
 import Footer from "../components/Footer.astro";
@@ -23,8 +14,7 @@ const description =
 <Layout title={title} description={description} noIndex emitStructuredData={false}>
   <Header />
   <main>
-    {/* Reuses the newsletter status pages' shell as-is rather than growing a
-        second one: a 404 is the same kind of page. */}
+    {/* A 404 is the same kind of page as the newsletter status pages. */}
     <NewsletterStatus pill="▸ error 404">
       <Fragment slot="title">
         There's no <span class="text-[color:var(--color-accent)]">office</span> at
@@ -32,11 +22,6 @@ const description =
       </Fragment>
 
       <Fragment slot="body">
-        {/* The aside is not a second gag, it is the translation. The heading is
-            a pun on "address" that only lands if you already know what a 404
-            is, and the person most likely to be reading this page is exactly
-            the person who does not. Say the plain thing once, in the same
-            voice, so nobody has to decode a joke to find out what went wrong. */}
         <p class="text-[color:var(--color-dim)]">
           (yeah, that's a 404, page not found, okay?)
         </p>
@@ -45,9 +30,6 @@ const description =
           likely a typo, a link that aged badly, or a page that has since moved.
         </p>
 
-        {/* The recovery path: the docs and the blog are both searchable, so a
-            moved page is usually one query away. Styled as a search field, not a
-            button, so it reads as the primary thing to do here. */}
         <button
           type="button"
           data-open-search
@@ -75,9 +57,6 @@ const description =
         </button>
       </Fragment>
 
-      {/* Three escape hatches, chosen because they are where someone who
-          landed here actually wants to go next. The wrapper already wraps and
-          centers them, so they stack cleanly on a phone. */}
       <Fragment slot="actions">
         <a href="/docs" class="btn-primary">Documentation</a>
         <a href="/" class="btn-ghost">Home page</a>

@@ -1,16 +1,5 @@
-// The version the site advertises and the "what's new" stamp beside it: both are
-// release-cycle values, so a release has one file to think about.
-//
-// The version is read from the release itself at build time rather than written
-// down anywhere: the version in Cargo.toml and package.json are placeholders the
-// release process does not bump, and `git describe` needs tags the deploy
-// workflow's checkout does not guarantee. The site deploys on `release:
-// published`, so the latest release is always the one this page announces.
-//
-// A failed lookup drops the version segment from the pill entirely: the pill can
-// be missing a version, never display a wrong one, and never fail the build.
-// GitHub's `releases/latest` skips drafts and prereleases, so publishing a
-// prerelease keeps the previous stable version on the page.
+// The version the site advertises comes from GitHub's latest release at build time
+// (Cargo.toml and package.json hold placeholders); `releases/latest` skips prereleases.
 import { fetchJson, githubHeaders } from "./remote-json";
 // @ts-expect-error - plain .mjs helper, shared with the plain-Node build scripts
 import { unexpectedShapeWarning } from "./remote-failure.mjs";
@@ -19,9 +8,8 @@ import { unexpectedShapeWarning } from "./remote-failure.mjs";
 const TAG_SHAPE = /^v\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/;
 
 /**
- * The latest published release tag for `repo` (e.g. `"v0.7.0"`), or `null` on
- * any failure. The shape check keeps a surprising `tag_name` from being rendered
- * as a version string.
+ * The latest published release tag for `repo` (e.g. `"v0.7.0"`), or `null` when
+ * the lookup fails or the tag is not version-shaped.
  */
 export async function getLatestVersion(repo: string): Promise<string | null> {
   const url = `https://api.github.com/repos/${repo}/releases/latest`;
@@ -51,10 +39,8 @@ export async function getLatestVersion(repo: string): Promise<string | null> {
 }
 
 /**
- * The "what's new in this release" stamp on the hero headline. It names the
- * surface a release added, never how the surface is reached. `null` retires the
- * badge from every place it renders with no markup changes, which is the exit
- * once "now with …" stops being true.
+ * The "what's new in this release" stamp on the hero headline; `null` retires the
+ * badge from every place it renders.
  */
 export const WHATS_NEW_BADGE: string | null = "now with a web UI";
 

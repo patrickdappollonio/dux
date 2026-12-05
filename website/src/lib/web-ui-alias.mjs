@@ -1,40 +1,19 @@
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 
-// The homepage figure imports the real React components out of
-// `crates/dux-web/web/src`, and two things must hold for that to resolve the way
-// it does inside the web app itself:
-//
-//   1. `@/…`, the web app's own alias for its `src` directory, which every one of
-//      its components imports through.
-//   2. One React, and specifically the WEB APP's copy. Its dependencies sit in
-//      its own `node_modules` and resolve React from there by plain Node
-//      resolution, which an alias declared here does not reach; two live copies
-//      set the hook dispatcher on one and read it from the other, surfacing as
-//      "cannot read properties of null (reading 'useContext')".
-//
-// The Astro build and the drift-guard test runner both read this, so the figure
-// cannot render one way in the test and another on the site.
+// Aliases that let the homepage figure import the web app's real React components
+// from `crates/dux-web/web/src` under the app's own `@/…` alias and one React copy.
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url))
 
 export const WEB_UI_SRC = here("../../../crates/dux-web/web/src")
 export const WEB_UI_MODULES = here("../../../crates/dux-web/web/node_modules")
-// The app's project root. The dev server must be allowed to READ from here, not
-// just resolve into it: the components pull real assets out of the app's
-// dependencies, and Vite refuses to serve a file outside its root unless allowed.
+// The app's project root, which the dev server must be allowed to read: its
+// components pull real assets out of the app's dependencies.
 export const WEB_UI_ROOT = here("../../../crates/dux-web/web")
 
-/**
- * Every React import, this project's and the app's components' alike, points at
- * the APP's copy, which is what collapses them onto one React.
- *
- * Vite's dev SSR runner does not externalize an import matching an alias, so
- * aliasing these CommonJS packages straight to files makes Vite inline them as
- * ESM (`module is not defined`). The bridge modules below are ESM facades using
- * `createRequire` instead, which also preserves the singleton: externalized
- * app-side packages use Node resolution and reach these same files.
- */
+// ESM facades around the app's CommonJS React: aliasing those packages straight to
+// files makes Vite's dev SSR runner inline them as ESM and `module is not defined`.
 const BRIDGE_ROOT = here("./web-ui-react-bridge")
 
 const reactEntries = new Map([
@@ -61,11 +40,8 @@ export function webUiAlias() {
 }
 
 /**
- * Turn the site-owned bridge modules into SSR-safe ESM facades around the app's
- * CommonJS React entry points. Named exports are derived from the installed
- * entry point, so this stays in lockstep with React upgrades, and `createRequire`
- * plus every target path are embedded so Node caches the same real files for the
- * facade and for app-side packages.
+ * The Vite plugin that turns the site-owned bridge modules into SSR-safe ESM
+ * facades around the app's CommonJS React entry points.
  */
 export function webUiReactBridge() {
   const require = createRequire(import.meta.url)

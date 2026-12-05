@@ -1,7 +1,5 @@
-// Build-time project stats for the homepage: release-asset downloads (Homebrew
-// pulls these too) and all-time npm downloads, fetched once and baked into the
-// HTML. Either returns `null` on failure and the caller hides that counter, which
-// `fetchJson` announces in the build log so a skipped one is never a mystery.
+// Build-time project stats for the homepage, fetched once and baked into the HTML;
+// each returns `null` on failure so the caller hides that counter.
 import { fetchJson, githubHeaders } from "./remote-json";
 // @ts-expect-error - plain .mjs helper, shared with the plain-Node build scripts
 import { unexpectedShapeWarning } from "./remote-failure.mjs";
@@ -36,9 +34,8 @@ function isoDay(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-// First-publish day for a package, the lower bound when summing all-time
-// downloads. Falls back to the npm stats epoch, which produces the same total
-// through a few wasted empty windows, so no figure on the page moves.
+// First-publish day for a package, the lower bound when summing all-time downloads;
+// falls back to the npm stats epoch, which reaches the same total.
 async function getNpmFirstPublish(pkg: string): Promise<string> {
   const data = await fetchJson<{ time?: { created?: string } }>(
     `https://registry.npmjs.org/${pkg}`,
@@ -52,13 +49,8 @@ async function getNpmFirstPublish(pkg: string): Promise<string> {
   return created && created > NPM_STATS_EPOCH ? created : NPM_STATS_EPOCH;
 }
 
-// npm's point API caps each query at 18 months, so lifetime downloads are summed
-// over consecutive non-overlapping windows from the first-publish day. Null only
-// when no window yields data, so the caller hides the counter.
-//
-// A partial result is the hazard: some windows answering and others not gives a
-// real number that is quietly too small, which looks more trustworthy than a
-// missing counter, so this says how much of the lifetime was actually counted.
+// Sums lifetime npm downloads in consecutive non-overlapping windows, because npm's
+// point API caps each query at 18 months; `null` when no window yields data.
 export async function getNpmTotal(pkg: string): Promise<number | null> {
   const label = `all-time npm downloads for ${pkg}`;
   const effect = "The npm counter (and the combined Total) is hidden";
