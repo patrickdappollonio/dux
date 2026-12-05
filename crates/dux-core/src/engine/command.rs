@@ -4001,8 +4001,7 @@ mod tests {
         let original = "[defaults]\nprovider = \"claude\"\n\n[env]\nSEED = \"keep-me\"\n";
         std::fs::write(&engine.paths.config_path, original).expect("seed config");
 
-        engine.config_writer =
-            crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
         let mut macros = crate::config::MacrosConfig::default();
         macros.entries.insert(
             "greet".to_string(),

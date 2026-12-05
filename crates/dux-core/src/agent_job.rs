@@ -2813,6 +2813,7 @@ fn run_create_standalone_agent_job(
     folder: &Path,
     title: &str,
     provider: &crate::model::ProviderKind,
+    _paths: DuxPaths,
     config: &Config,
     worker_tx: &Sender<WorkerEvent>,
     term_size: (u16, u16),
@@ -3704,7 +3705,8 @@ pub fn run_create_agent_job(
     {
         let gate = crate::process_sessions::SpawnGate::new(registry.clone(), worktrees.clone());
         run_create_standalone_agent_job(
-            &folder, &title, &provider, config, worker_tx, term_size, create_key, identity, &gate,
+            &folder, &title, &provider, paths, config, worker_tx, term_size, create_key, identity,
+            &gate,
         );
         return;
     }

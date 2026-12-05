@@ -11519,8 +11519,7 @@ mod tests {
         // optimistic "added project" success. A dead writer fails every save.
         let (_origin, _clone, work) = clone_repo_on_feature_branch("main");
         let (mut engine, _tmp) = test_engine();
-        engine.config_writer =
-            crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
 
         // The switch worker still runs (it does not touch config), so the
         // checkout busy status is produced as usual.
@@ -12476,8 +12475,7 @@ mod tests {
     fn check_a_folder_that_cannot_be_a_project(root: &Path, gh_add: &Path, remote: &Path) {
         let (mut engine, _engine_dir) = test_engine();
         serve_pull_requests(&mut engine, gh_add, remote);
-        engine.config_writer =
-            crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
         let folder = checkout_of_widget(root, "dest-add-fails", remote, "");
         engine
             .apply_wire(pull_request_add_command("acme/widget", &folder, None))
@@ -13718,8 +13716,7 @@ mod tests {
         // an error Status; apply_wire must surface THAT, not the optimistic success.
         let repo = init_repo_with_commit();
         let (mut engine, _tmp) = test_engine();
-        engine.config_writer =
-            crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
         let outcome = engine
             .apply_wire(WireCommand::AddProject {
                 path: repo.path().to_string_lossy().into_owned(),

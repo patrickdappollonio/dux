@@ -10044,8 +10044,7 @@ mod tests {
         // so it never diverges from disk.
         let (mut engine, _tmp) = test_engine();
         engine.config.env.insert("OLD".into(), "v".into());
-        engine.config_writer =
-            crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
         let mut env = std::collections::BTreeMap::new();
         env.insert("NEW".into(), "x".into());
 
