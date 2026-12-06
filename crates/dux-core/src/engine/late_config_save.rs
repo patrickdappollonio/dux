@@ -1853,6 +1853,41 @@ mod tests {
         );
     }
 
+    /// A project change that landed and is already in use while dux cannot start
+    /// reloading config.toml warns, says the change is in use, and its record
+    /// succeeds.
+    #[test]
+    fn a_project_change_in_use_when_the_reload_cannot_start_warns_and_succeeds() {
+        let (mut engine, _tmp) = engine_with_two_projects();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let crate::engine::ProjectSave::StillWriting(busy) =
+            save_setting(&mut engine, startup_command("p1", "late"))
+        else {
+            panic!("the setting is followed");
+        };
+        let record = busy.key.expect("a record to wait on");
+        drop(held);
+        let ended = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        let status = end_without_a_reload(&mut engine, ended);
+        assert_eq!(status.tone, StatusTone::Warning, "{status:?}");
+        assert!(
+            status.message.contains(
+                "dux finished writing the change to config.toml and the change is in use, but \
+                 dux could not start reloading config.toml (config writer is busy; please \
+                 retry), so reload the config to run with everything the file holds."
+            ),
+            "{status:?}"
+        );
+        let view = record_view(&engine, &record);
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Succeeded,
+            "{view:?}"
+        );
+    }
+
     /// A change whose late write fails and is undone still says that dux could
     /// not start the reload after it, and what to do.
     #[test]

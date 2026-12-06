@@ -1514,6 +1514,83 @@ mod tests {
         assert!(view.message.contains("were put back"), "{view:?}");
     }
 
+    /// The status a save's end reaction carries.
+    fn status_in(reaction: crate::engine::EventReaction) -> crate::engine::StatusUpdate {
+        fn find(reaction: crate::engine::EventReaction) -> Option<crate::engine::StatusUpdate> {
+            match reaction {
+                crate::engine::EventReaction::Status(status) => Some(status),
+                crate::engine::EventReaction::Multi(parts) => parts.into_iter().find_map(find),
+                _ => None,
+            }
+        }
+        find(reaction).expect("the save ends on a status")
+    }
+
+    /// A provider save that landed and is already in use while dux cannot start
+    /// reloading config.toml warns, says the change is in use, and its record
+    /// succeeds.
+    #[test]
+    fn a_provider_save_in_use_when_the_reload_cannot_start_warns_and_succeeds() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+        use crate::statusline::StatusTone;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let mut entries = wire_entries_from_config(&engine.config);
+        for entry in &mut entries {
+            if entry.name == "mytool" {
+                entry.settings.command = "cat".to_string();
+            }
+        }
+        let plan = build_provider_save_plan(&engine.config, &entries, None).expect("plan");
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).expect("hold the write");
+        let written = engine
+            .persist_provider_save(&plan, Utc::now())
+            .expect("the save is still writing");
+        assert!(matches!(written, ProviderSaveWritten::StillWriting(_)));
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+        drop(held);
+        let ended = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(&event, crate::worker::WorkerEvent::ConfigSaveEnded { key: ended, .. } if *ended == key)
+            {
+                break event;
+            }
+        };
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        assert!(!engine.reloading, "the reload did not start");
+        let status = status_in(engine.process_worker_event(ended));
+        assert_eq!(status.tone, StatusTone::Warning, "{status:?}");
+        assert!(
+            status.message.contains(
+                "dux finished writing the provider settings to config.toml and the change is in \
+                 use, but dux could not start reloading config.toml (config writer is busy; \
+                 please retry), so reload the config to run with everything the file holds."
+            ),
+            "{status:?}"
+        );
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Succeeded, "{view:?}");
+    }
+
     /// A provider write that lands while its stored references fail is partly
     /// applied: the file holds it, the agents' references do not.
     #[test]
