@@ -1,7 +1,7 @@
 // Uploads one dropped file per request (raw body, filename query param). The server
 // only saves; the caller pastes the returned path over its own gated PTY socket.
 
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
+import { NO_TIMEOUT, jsonBodyOr, send, unansweredOutcome } from "./reply"
 import { ROW_DRIVEN_STATUS } from "./rowDriven"
 import { takeoverRefusalForRow } from "./takeoverFlight"
 
@@ -38,24 +38,18 @@ export async function uploadDroppedFile(
   const conn = opts.conn?.() ?? null
   if (conn) params.set("conn", conn)
   if (opts.dir !== undefined) params.set("dir", opts.dir)
-  let resp: Response
-  try {
-    resp = await apiFetch(`/api/v1/file-drop?${params.toString()}`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/octet-stream" },
-      body: file,
-    })
-  } catch (e) {
-    rethrowAuthInterruption(e)
-    throw new FileDropApiError("could not reach the server", 0)
-  }
-  if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
-    throw new FileDropApiError(
-      detail || `the server refused the upload (${resp.status})`,
-      resp.status,
-    )
-  }
-  return (await resp.json()) as SavedDropResponse
+  const outcome = await send<SavedDropResponse>("POST", `/api/v1/file-drop?${params.toString()}`, {
+    raw: file,
+    headers: { "content-type": "application/octet-stream" },
+    timeoutMs: NO_TIMEOUT,
+  })
+  return jsonBodyOr(outcome, (failed) => {
+    if (unansweredOutcome(failed)) return new FileDropApiError("could not reach the server", 0)
+    const { status, text } = failed.reply
+    const message =
+      failed.reason === null && text === ""
+        ? `the server refused the upload (${String(status)})`
+        : failed.message
+    return new FileDropApiError(message, status)
+  })
 }
