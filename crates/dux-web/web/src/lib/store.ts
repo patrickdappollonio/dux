@@ -7370,7 +7370,7 @@ export function createAgentFromPr(
     if (now - old.at > PENDING_PR_SUBMISSION_MS) pendingPrSubmissions.delete(id)
   }
   const askId = randomAskId()
-  pendingPrSubmissions.set(askId, { projectId, pr, name, at: now })
+  pendingPrSubmissions.set(askId, { projectId, pr, name, at: now, sent: createFormHolds(), late: false })
   return createdChange(
     () =>
       sessionsApi.create({
@@ -7391,15 +7391,20 @@ export function createAgentFromPr(
     const forget = (answered: ConfirmAnswer) => {
       if (answered.kind !== "went") pendingPrSubmissions.delete(askId)
     }
-    if (answer.kind === "unanswered") void answer.later.then(forget)
-    else forget(answer)
+    if (answer.kind === "unanswered") {
+      const pending = pendingPrSubmissions.get(askId)
+      if (pending) pending.late = true
+      void answer.later.then(forget)
+    } else forget(answer)
     return answer
   })
 }
 
+// `sent` is what the New agent form held when the create was sent; `late` is
+// true once the app's wait for its answer passed.
 const pendingPrSubmissions = new Map<
   string,
-  { projectId: string; pr: string; name: string; at: number }
+  { projectId: string; pr: string; name: string; at: number; sent: readonly unknown[]; late: boolean }
 >()
 
 // Uses `getRandomValues` because `crypto.randomUUID` is unavailable on plain-HTTP origins.
@@ -7505,7 +7510,10 @@ function forgetFinishedPrClone(event: EventsServerMessage): void {
   }
 }
 
-// Reopens the PR dialog on a review-copy refusal if this tab submitted `asked.request`.
+// Reopens the PR dialog on a review-copy refusal if this tab submitted
+// `asked.request`, unless the app's wait for that create passed and the New
+// agent form is open on something the person changed or opened since: then
+// the question is left to dux's status notice.
 function askReviewCopy(event: EventsServerMessage): boolean {
   const asked = readReviewCopyAsk(event.ask)
   if (!asked) return false
@@ -7513,6 +7521,9 @@ function askReviewCopy(event: EventsServerMessage): boolean {
   if (!pending) return false
   pendingPrSubmissions.delete(asked.request)
   if (Date.now() - pending.at > PENDING_PR_SUBMISSION_MS) return false
+  if (pending.late && state.createAgentTarget !== null && !createFormStillHolds(pending.sent)) {
+    return false
+  }
   if (event.key) {
     if (askedKeys.size >= 20) askedKeys.clear()
     askedKeys.add(event.key)

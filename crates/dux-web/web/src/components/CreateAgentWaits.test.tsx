@@ -257,6 +257,85 @@ describe("the New agent form's from-PR create", () => {
     expect(follows).toHaveLength(0)
   })
 
+  // dux's question about a review copy, under the create's key, for the
+  // request the create named.
+  const question = (request: string) =>
+    act(() =>
+      store.eventsSocket.onEvent({
+        event: "status",
+        key: `op-ask-${request}`,
+        tone: "error",
+        message: "The branch feat is checked out elsewhere.",
+        ask: {
+          kind: "review_copy",
+          warned: "busy:feat-review",
+          warning: ["The branch ", { name: "feat", quoted: false }, " is checked out elsewhere."],
+          request,
+        },
+      } as never),
+    )
+
+  // Sends the create, lets the app's wait pass, and returns the create's ask id.
+  async function fromPrPastTheWait() {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+    const button = await openFromPr()
+    fireEvent.click(button())
+    await waitFor(() => expect(creates()).toHaveLength(1))
+    await act(async () => vi.advanceTimersByTimeAsync(45_000))
+    await waitFor(() => expect(button().getAttribute("aria-busy")).toBeNull())
+    return JSON.parse(String(creates()[0][1]?.body)).ask_id as string
+  }
+
+  it("opens again on dux's question about a review copy that comes after dux took the create past the app's wait", async () => {
+    try {
+      const askId = await fromPrPastTheWait()
+      act(() => held[0](taken("op-late-lookup")))
+      await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+      question(askId)
+      await waitFor(() => expect(form()).not.toBeNull())
+      expect(screen.getByRole("checkbox", { name: "Create a review copy" })).not.toBeNull()
+      expect(nameField().value).toBe("feat")
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(statuses).toEqual([])
+      expect(errors).toEqual([])
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ["changed", () => fireEvent.change(nameField(), { target: { value: "feat-two" } }), "feat-two"],
+    [
+      "closed and opened again",
+      async () => {
+        act(() => store.closeCreateAgent())
+        act(() => store.openCreateAgent("p1"))
+        await waitFor(() => expect(form()).not.toBeNull())
+      },
+      "",
+    ],
+  ] as const)(
+    "tells dux's question about a review copy as a notice over a form the person %s past the app's wait",
+    async (_how, change, value) => {
+      try {
+        const askId = await fromPrPastTheWait()
+        await change()
+        act(() => held[0](taken("op-late-lookup")))
+        await waitFor(() => expect(successes).toEqual(["dux is creating the agent feat."]))
+        question(askId)
+        await waitFor(() => expect(statuses).toEqual(["The branch feat is checked out elsewhere."]))
+        expect(form()).not.toBeNull()
+        expect(nameField().value).toBe(value)
+        expect(screen.queryByRole("checkbox", { name: "Create a review copy" })).toBeNull()
+      } finally {
+        publishConnectionTiming(undefined)
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it("looks the project up once however often it is pressed or Enter is pressed meanwhile", async () => {
     render(<CreateAgentDialog />)
     act(() => store.openCreateAgentFromPr(null))
