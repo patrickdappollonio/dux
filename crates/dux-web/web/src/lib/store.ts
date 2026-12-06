@@ -6334,7 +6334,7 @@ function projectToAdd(path: string, name: string): Prose {
 /** Raises what an add that closed its dialog at once came to; a refusal that
  * says nothing is told in a full sentence rather than as its status. */
 function toastAddProjectError(e: unknown): void {
-  if (e instanceof ReplyError && e.said === null && !e.unsure && !neverSent(e)) {
+  if (e instanceof ReplyError && e.reason === null && e.said === null && !e.unsure && !neverSent(e)) {
     notifyError(confirmSentence(e, "add the project"))
     return
   }
