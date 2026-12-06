@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import type { ReactNode } from "react"
 
 import type { DuxState } from "@/lib/store"
@@ -51,6 +53,14 @@ vi.mock("@/components/SimpleTooltip", () => ({
 // provide those as bare globals, so stub them before the component loads.
 installBootStubs()
 const { WorktreesDialog } = await import("./WorktreesDialog")
+
+/** The selector of the app-wide rule in index.css that gives the pointer. */
+function pointerRuleSelector(): string {
+  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
+  const rule = /^(:is\(button[^{]*)\{\s*cursor:\s*pointer;\s*\}/m.exec(css)
+  expect(rule, "index.css gives buttons the pointer").not.toBeNull()
+  return rule![1].trim()
+}
 
 // A path and branch long enough that both would overflow the fixed-width dialog
 // without the truncation fix.
@@ -587,10 +597,17 @@ describe("WorktreesDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
     for (const row of rows()) expect(look(row)).toEqual([])
     expect(rows()[1]).toContain("hover:bg-accent/60")
+    expect(rows()[0]).toContain("bg-accent")
     fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
     for (const row of rows()) {
       expect(look(row)).toEqual(unavailable)
       expect(row).not.toContain("hover:bg-accent/60")
+      expect(row).not.toContain("bg-accent")
+    }
+    // The pointer rule in index.css outranks the row's cursor, so a row button
+    // it claimed would show the pointer over most of an unavailable row.
+    for (const name of [/acme-one/, /acme-two/]) {
+      expect(screen.getByRole("button", { name }).matches(pointerRuleSelector())).toBe(false)
     }
   })
 
