@@ -53,12 +53,14 @@ DUX_SRC=/path/to/worktree ./up.sh   # preview a different branch/worktree
 
 Then open `http://127.0.0.1:8790` (loopback only; `DUX_PORT` overrides).
 
-Two loopback ports are published: the web preview on `DUX_PORT` and the
+Three loopback ports are published: the web preview on `DUX_PORT`, the
 concurrent-TUI journey's background server on `DUX_TUI_PORT`, which defaults to
-`DUX_PORT + 208` (so 8790 pairs with 8998). Moving one moves both:
+`DUX_PORT + 208` (so 8790 pairs with 8998), and the button sample page on
+`DUX_BUTTONS_PORT`, which defaults to `DUX_PORT + 6` (8796). Moving the first
+moves the other two:
 
 ```bash
-DUX_PORT=9000 ./up.sh         # web 9000, TUI-journey 9208
+DUX_PORT=9000 ./up.sh         # web 9000, TUI-journey 9208, button page 9006
 ```
 
 ### A second stack beside a running one
@@ -77,7 +79,7 @@ script, compose command and teardown aims at the same stack:
 
 ```bash
 export COMPOSE_PROJECT_NAME=preview-b DUX_PORT=9000
-./up.sh                       # container dux-preview-preview-b, web 9000, TUI 9208
+./up.sh                       # container dux-preview-preview-b, web 9000, TUI 9208, buttons 9006
 ./shot.sh / home.png          # this stack, not the default one
 (cd screens && ./reshoot.sh no-password-banner)
 docker compose down -v        # this stack only: the project scopes it
@@ -336,8 +338,12 @@ cd tools/preview-env/screens
 
 `buttons.sh` makes sure the running preview has the checkout's web sources
 mounted read-only at `/web` and its Vite port published (`DUX_BUTTONS_PORT`,
-default 8796, loopback only), restarting the preview once when either is
-missing. It then starts Vite inside the container from `/web` with
+`DUX_PORT + 6` unless set, so 8796 beside 8790, loopback only), restarting the
+preview once when either is missing. It refuses, saying why, when the preview
+was brought up from another working copy (its dux binary or its `/web` comes
+from elsewhere), rather than photograph that copy's page or restart a preview
+someone else is using; and it stops with Vite's own output when Vite exits
+before it serves the page. It then starts Vite inside the container from `/web` with
 `src/gallery/vite.buttons.config.mjs`, waits for the page, and stops Vite again
 when the shoot is done. The page's own dependencies are the checkout's
 `node_modules`, mounted with the sources; that config puts Vite's cache and

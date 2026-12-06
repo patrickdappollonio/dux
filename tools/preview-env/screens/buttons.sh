@@ -10,16 +10,14 @@
 #   ./buttons.sh --serve    serve it in the container, print its address, and stay up until Ctrl-C
 #
 # DUX_SRC picks the checkout (this one by default) and DUX_BUTTONS_PORT the
-# loopback port (8796).
+# loopback port (DUX_PORT + 6, as up.sh derives it: 8796 beside 8790).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PREVIEW="$(cd "$HERE/.." && pwd)"
 SRC="${DUX_SRC:-$(cd "$PREVIEW/../.." && pwd)}"
 WEB="$SRC/crates/dux-web/web"
-PORT="${DUX_BUTTONS_PORT:-8796}"
 PREVIEW_PORT="${DUX_PORT:-8790}"
-URL="http://127.0.0.1:$PORT/buttons.html"
 OUT="$PREVIEW/shots/buttons"
 CONTAINER_PORT=8796
 PID_FILE=/tmp/buttons-vite.pid
@@ -30,9 +28,14 @@ fail() {
   exit 1
 }
 
-case "$PORT" in
-  '' | *[!0-9]* | 0*) fail "DUX_BUTTONS_PORT must be a plain decimal port number with no leading zero, got '$PORT'" ;;
-esac
+for setting in "DUX_PORT=$PREVIEW_PORT" "DUX_BUTTONS_PORT=${DUX_BUTTONS_PORT-unset}"; do
+  case "$setting" in
+    DUX_BUTTONS_PORT=unset) ;;
+    *='' | *=*[!0-9]* | *=0*) fail "${setting%%=*} must be a plain decimal port number with no leading zero, got '${setting#*=}'" ;;
+  esac
+done
+PORT="${DUX_BUTTONS_PORT:-$((PREVIEW_PORT + 6))}"
+URL="http://127.0.0.1:$PORT/buttons.html"
 
 # The compose command and prepare_browser, shared with the scenes and checks.
 # shellcheck source=preview.sh
@@ -46,6 +49,32 @@ buttons_ready() {
   [ "$mapped" = "$PORT" ]
 }
 
+# A directory's physical path, or the text as given when it does not exist here.
+physical() { (cd "$1" 2> /dev/null && pwd -P) || printf '%s' "$1"; }
+
+# The host path a mount of this stack's container comes from, or empty.
+mount_source() {
+  local id
+  id=$(compose ps -a -q dux 2> /dev/null | head -1 || true)
+  [ -n "$id" ] || return 0
+  docker_cmd container inspect -f "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}" "$id" 2> /dev/null || true
+}
+
+# A preview brought up from another working copy would draw that copy's page, and
+# restarting it would take it from whoever brought it up, so neither happens.
+refuse_other_checkout() {
+  local binary web
+  binary=$(mount_source /usr/local/bin/dux)
+  web=$(mount_source /web)
+  if [ -n "$binary" ] && [ "$(physical "$(dirname "$binary")")" != "$(physical "$SRC/target/release")" ]; then
+    fail "the preview on port $PREVIEW_PORT runs dux from $binary, not from this checkout ($SRC), so its page would not be this checkout's. Bring it up from here with DUX_SRC=$SRC ./up.sh --restart, or run this script from the checkout that owns it."
+  fi
+  if [ -n "$web" ] && [ "$(physical "$web")" != "$(physical "$WEB")" ]; then
+    fail "the preview on port $PREVIEW_PORT serves the web sources of $web, not this checkout's ($WEB). Bring it up from here with DUX_SRC=$SRC ./up.sh --restart, or run this script from the checkout that owns it."
+  fi
+}
+
+refuse_other_checkout
 if ! answering || ! buttons_ready; then
   echo ">> bringing the preview up with the button page's web sources mounted"
   (cd "$PREVIEW" && DUX_SRC="$SRC" ./up.sh --restart)
@@ -78,8 +107,22 @@ page_log() { compose exec -T dux cat "$LOG_FILE" 2> /dev/null | tail -5 || true;
 trap stop_page EXIT
 start_page
 
+page_alive() {
+  local pid
+  pid=$(compose exec -T dux cat "$PID_FILE" 2> /dev/null | tr -d '\r\n' || true)
+  # The detached start may not have written its pid yet in the first seconds. A
+  # dead Vite lingers as a zombie under the container's init, so its state is read.
+  case "$pid" in
+    '') [ "$seconds" -lt 5 ] ;;
+    *[!0-9]*) return 1 ;;
+    *) compose exec -T dux awk '/^State:/ { exit ($2 == "Z") }' "/proc/$pid/status" > /dev/null 2>&1 ;;
+  esac
+}
+
 seconds=0
 while ! curl -fsS -o /dev/null "$URL" 2> /dev/null; do
+  page_alive || fail "Vite stopped before it served $URL; it said:
+$(page_log)"
   seconds=$((seconds + 1))
   if [ "$seconds" -ge 60 ]; then
     fail "Vite did not serve $URL within a minute: $(page_log)"
