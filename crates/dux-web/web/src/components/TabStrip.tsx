@@ -106,6 +106,12 @@ export function TabStrip({
 // and the pane. The hover repeats under `dark:` to outrank the quiet look's own.
 const STRIP_BUTTON =
   "relative size-6 rounded-md text-muted-foreground after:absolute after:-inset-2 after:hidden hover:bg-background hover:text-foreground dark:hover:bg-background disabled:opacity-40 max-md:h-9 max-md:w-10 md:pointer-coarse:after:block"
+// What the strip's pills and their ⋯ do, in place of the quiet look's: no
+// border inside the box for the hover to stop at, no nudge when pressed, no
+// fill while the button's menu is open, the browser's own focus outline, and
+// only colours fading.
+const AS_THE_STRIP =
+  "border-0 transition-colors active:not-aria-[haspopup]:translate-y-0 aria-expanded:bg-transparent aria-expanded:text-muted-foreground data-[popup-open]:bg-transparent data-[popup-open]:text-muted-foreground aria-expanded:hover:bg-background aria-expanded:hover:text-foreground data-[popup-open]:hover:bg-background data-[popup-open]:hover:text-foreground focus-visible:ring-0 focus-visible:[outline-style:auto]"
 
 /** Trailing icon button for a `TabStrip`: its + and its arrows. */
 export function TabStripButton(
@@ -114,7 +120,7 @@ export function TabStripButton(
   // The family's purpose and size; the strip owns the box and tone its
   // controls share.
   const look = purposeLook("quiet", "xs", true)
-  return <Button {...props} variant={look.variant} size={look.size} className={STRIP_BUTTON} />
+  return <Button {...props} variant={look.variant} size={look.size} className={cn(STRIP_BUTTON, AS_THE_STRIP)} />
 }
 
 /** Wrapper hit-area classes for a disabled `TabStripButton` on tablets,

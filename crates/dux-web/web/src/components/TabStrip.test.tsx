@@ -34,6 +34,26 @@ describe("TabStrip", () => {
   })
 })
 
+describe("TabStripButton", () => {
+  // The strip's pills and their ⋯ neither move when pressed, nor fill while
+  // their menu is open, nor draw the family's ring on focus; the strip's
+  // buttons match them, and their hover fills the whole box.
+  it("takes no pressed nudge, no fill while its menu is open, no family ring and no clipped fill", () => {
+    strip()
+    const classes = screen.getByRole("button", { name: "Add" }).className.split(/\s+/)
+    for (const unwanted of [
+      "active:not-aria-[haspopup]:translate-y-px",
+      "aria-expanded:bg-muted",
+      "data-[popup-open]:bg-muted",
+      "focus-visible:ring-3",
+      "transition-all",
+      "border",
+    ]) {
+      expect(classes, unwanted).not.toContain(unwanted)
+    }
+  })
+})
+
 describe("TabPill", () => {
   it("selects on Enter or Space on the pill, and leaves a control inside it its own keys", () => {
     const onSelect = vi.fn()
