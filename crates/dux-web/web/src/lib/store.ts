@@ -7034,13 +7034,16 @@ export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswe
   )
 }
 
-/** Creates an agent from a PR reference; registers an `ask_id` so async review-copy prompts reopen the dialog. */
+/** Creates an agent from a PR reference; registers an `ask_id` so async
+ * review-copy prompts reopen the dialog. The form does not wait for it: dux
+ * answers it only once the pull request is looked up, and its own failure
+ * arrives on the status stream. */
 export function createAgentFromPr(
   projectId: string,
   pr: string,
   name: string,
   reviewCopyWarned: string | null = null,
-): Promise<ConfirmAnswer> {
+): void {
   const now = Date.now()
   for (const [id, old] of pendingPrSubmissions) {
     if (now - old.at > PENDING_PR_SUBMISSION_MS) pendingPrSubmissions.delete(id)
@@ -7051,7 +7054,7 @@ export function createAgentFromPr(
   const settle = () => {
     pendingPrSubmissions.delete(askId)
   }
-  const created = sessionsApi
+  sessionsApi
     .create({
       kind: "from_pr",
       project_id: projectId,
@@ -7062,18 +7065,13 @@ export function createAgentFromPr(
         ? {}
         : { review_copy: true, review_copy_warned: reviewCopyWarned }),
     })
-    .then(
-      (created) => {
-        if (!("op_id" in created)) settle()
-      },
-      (e: unknown) => {
-        settle()
-        throw e
-      },
-    )
-  return createdChange(created, agentToCreate(name), "created", "create the agent", {
-    project: projectNamed(projectId),
-  })
+    .then((created) => {
+      if (!("op_id" in created)) settle()
+    })
+    .catch((e: unknown) => {
+      settle()
+      notifyError(errorNotice(e, "Could not create the agent from the PR."))
+    })
 }
 
 const pendingPrSubmissions = new Map<
@@ -7254,7 +7252,8 @@ function submitPrReferenceFirst(reference: string, name: string): void {
       if (resolved.projects.length === 1) {
         const projectId = resolved.projects[0].id
         armCreateFocus({ kind: "project", projectId })
-        waitForFormCreate(() => createAgentFromPr(projectId, reference, name))
+        createAgentFromPr(projectId, reference, name)
+        closeCreateAgent()
         return
       }
       if (resolved.projects.length === 0) {
@@ -7323,14 +7322,18 @@ export function submitNameDialog(name: string): void {
     waitForFormCreate(() => forkAgent(target.sessionId, name))
   } else if (target.projectId === null) {
     // Keep dialog open until reference resolution picks a project or offers a clone.
-    submitPrReferenceFirst(state.createAgentPrInput.trim(), name)
+    if (!state.createAgentPrResolving) submitPrReferenceFirst(state.createAgentPrInput.trim(), name)
   } else {
     const ask = state.createAgentReviewCopy
     if (ask && !ask.agreed) return
-    const projectId = target.projectId
-    const pr = state.createAgentPrInput.trim()
-    armCreateFocus({ kind: "project", projectId })
-    waitForFormCreate(() => createAgentFromPr(projectId, pr, name, ask ? ask.warned : null))
+    armCreateFocus({ kind: "project", projectId: target.projectId })
+    createAgentFromPr(
+      target.projectId,
+      state.createAgentPrInput.trim(),
+      name,
+      ask ? ask.warned : null,
+    )
+    closeCreateAgent()
   }
 }
 

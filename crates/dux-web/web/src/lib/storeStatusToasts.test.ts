@@ -691,8 +691,8 @@ describe("a create that asks for a review copy", () => {
     mod.setCreateAgentPrInput("#42")
     mod.setCreateAgentDraft("my-review")
     mod.submitNameDialog("my-review")
-    // The form waits for dux's answer to its create.
-    expect(mod.getSnapshot().createAgentSubmitting).toBe(true)
+    // The form closes once the create is sent.
+    expect(mod.getSnapshot().createAgentTarget).toBeNull()
 
     const [first] = createBodies()
     mod.eventsSocket.onEvent(refusal(first.ask_id))
@@ -771,7 +771,7 @@ describe("a create that asks for a review copy", () => {
     // The command line's create, or the terminal UI's, reaches every page.
     mod.eventsSocket.onEvent({ ...refusal("elsewhere", "op-9"), scope: "all" })
     expect(toast.error).toHaveBeenCalledTimes(1)
-    expect(mod.getSnapshot().createAgentReviewCopy).toBeNull()
+    expect(mod.getSnapshot().createAgentTarget).toBeNull()
 
     // An unrelated failure of this connection does not end the wait either.
     mod.eventsSocket.onEvent({

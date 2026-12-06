@@ -7,7 +7,8 @@ import { installBrowserHistory } from "@/test/browserHistory"
 import { duxAnswer } from "@/test/duxAnswer"
 
 // The New agent form's fork and from-PR creates, on the real store, each held
-// until the test answers it as dux would.
+// until the test answers it as dux would, and so is the lookup of the project
+// a pull request is in.
 installBrowserHistory()
 
 const warnings: string[] = []
@@ -28,9 +29,13 @@ vi.mock("@/lib/notify", async (importOriginal) => {
 })
 
 const held: Array<(response: Response) => void> = []
+const lookups: Array<(response: Response) => void> = []
 const fetchMock = vi.fn((url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/sessions") && init?.method === "POST") {
     return new Promise<Response>((resolve) => held.push(resolve))
+  }
+  if (String(url).includes("/api/v1/pull-requests/resolve")) {
+    return new Promise<Response>((resolve) => lookups.push(resolve))
   }
   return Promise.reject(new Error("offline test"))
 })
@@ -67,6 +72,7 @@ async function openFromPr() {
 
 beforeEach(() => {
   held.length = 0
+  lookups.length = 0
   warnings.length = 0
   errors.length = 0
   fetchMock.mockClear()
@@ -77,10 +83,56 @@ afterEach(() => {
   act(() => store.closeCreateAgent())
 })
 
-describe.each([
-  ["fork", openFork],
-  ["from-PR", openFromPr],
-] as const)("the New agent form's %s create", (_variant, open) => {
+// dux's web server holds a from-PR create open for up to a minute and answers
+// that it took it even when the create failed, so the form does not wait.
+describe("the New agent form's from-PR create", () => {
+  const creates = () =>
+    fetchMock.mock.calls.filter(([url, init]) => String(url).includes("/api/v1/sessions") && init?.method === "POST")
+
+  it("closes once the create is sent", async () => {
+    const button = await openFromPr()
+    fireEvent.click(button())
+    await waitFor(() => expect(creates()).toHaveLength(1))
+    expect(store.getSnapshot().createAgentTarget).toBeNull()
+    act(() => held[0](taken()))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(errors).toEqual([])
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ["refused", 422, "refused"],
+    ["in the way", 409, "in-the-way"],
+    ["already being made", 409, "create-in-flight"],
+    ["failed", 500, "failed"],
+  ] as const)("says dux's sentence in a notice when %s", async (_, status, reason) => {
+    const button = await openFromPr()
+    fireEvent.click(button())
+    await waitFor(() => expect(creates()).toHaveLength(1))
+    act(() => held[0](duxAnswer(status, { "x-dux-reason": reason }, REFUSAL)))
+    await waitFor(() => expect(errors).toEqual(["The branch feat is checked out elsewhere."]))
+    expect(warnings).toEqual([])
+  })
+
+  it("looks the project up once however often it is pressed or Enter is pressed meanwhile", async () => {
+    render(<CreateAgentDialog />)
+    act(() => store.openCreateAgentFromPr(null))
+    await waitFor(() => expect(form()).not.toBeNull())
+    const reference = screen.getByRole("textbox", { name: "GitHub pull request" })
+    fireEvent.change(reference, { target: { value: "o/r#1" } })
+    const button = () => within(form()!).getAllByRole("button").at(-1)!
+    fireEvent.click(button())
+    await waitFor(() => expect(lookups).toHaveLength(1))
+    fireEvent.click(button())
+    fireEvent.keyDown(reference, { key: "Enter" })
+    fireEvent.keyDown(nameField(), { key: "Enter" })
+    act(() => store.submitNameDialog(""))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(lookups).toHaveLength(1)
+  })
+})
+
+describe.each([["fork", openFork]] as const)("the New agent form's %s create", (_variant, open) => {
   it("loads until dux answers, keeps dux's refusal once and what was typed, and closes once dux took it", async () => {
     const button = await open()
     fireEvent.click(button())
