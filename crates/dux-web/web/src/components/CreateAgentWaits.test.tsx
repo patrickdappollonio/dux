@@ -263,6 +263,24 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     }
   })
 
+  it("closes once dux's answer after the app's wait is that it took the create, and says so once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+      const button = await open()
+      fireEvent.click(button())
+      await waitFor(() => expect(posts()).toHaveLength(1))
+      await act(async () => vi.advanceTimersByTimeAsync(45_000))
+      expect(form()).not.toBeNull()
+      act(() => held[0](taken()))
+      await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+      expect(successes).toEqual(["dux is creating the agent feat."])
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
   it("raises dux's refusal as a notice for a person who left the form", async () => {
     const button = await open()
     fireEvent.click(button())

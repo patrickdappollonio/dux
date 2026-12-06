@@ -22,10 +22,15 @@ const warningIds: Array<string | undefined> = []
 const errors: string[] = []
 const errorIds: Array<string | undefined> = []
 const dismissed: string[] = []
+const successes: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
     ...actual,
+    notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
+      successes.push(actual.noticeText(args[0]))
+      actual.notifySuccess(...args)
+    },
     dismissNotification: (id: string) => {
       dismissed.push(id)
       actual.dismissNotification(id)
@@ -116,6 +121,7 @@ beforeEach(() => {
   errors.length = 0
   errorIds.length = 0
   dismissed.length = 0
+  successes.length = 0
   fetchMock.mockClear()
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 })
 })
@@ -414,4 +420,38 @@ describe("the New agent form with its create unanswered", () => {
       expect(createButton().getAttribute("aria-busy")).toBe("true")
     },
   )
+})
+
+describe("the attach to existing branch prompt with its create unanswered", () => {
+  const attachButton = () => within(question()!).getByRole("button", { name: "Attach to branch" })
+
+  async function attach() {
+    await openForm()
+    fireEvent.click(createButton())
+    await waitFor(() => expect(posts()).toBe(1))
+    act(() => held[0](conflict()))
+    await waitFor(() => expect(question()).not.toBeNull())
+    fireEvent.click(attachButton())
+    await waitFor(() => expect(posts()).toBe(2))
+    expect(attachButton().getAttribute("aria-busy")).toBe("true")
+  }
+
+  it("is freed once the app's wait has passed, saying dux has not answered and to look in the list", async () => {
+    await attach()
+    passDeadline()
+    await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
+    expect(warnings).toEqual([
+      "The server has not answered the request to create the agent feature-old after 45 seconds. It may still appear in the list, so look there before creating it again.",
+    ])
+  })
+
+  it("closes with the form under it once dux's late answer is that it took the create, and says so once", async () => {
+    await attach()
+    passDeadline()
+    await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
+    act(() => held[1](new Response(JSON.stringify({ op_id: "op-2" }), { status: 202 })))
+    await waitFor(() => expect(question()).toBeNull())
+    expect(store.getSnapshot().createAgentTarget).toBeNull()
+    expect(successes).toEqual(["dux is creating the agent feature-old."])
+  })
 })

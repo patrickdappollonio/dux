@@ -100,14 +100,46 @@ describe("a confirm dialog's wait for dux", () => {
     expect(notifyWarning).not.toHaveBeenCalled()
   })
 
-  // The notice that the app stopped waiting is the store's, raised as the wait passed.
+  // The notice that the app stopped waiting is the store's, raised as the wait
+  // passed, and so is the late answer's.
   it.each([false, true])("frees the dialog and shows nothing more when the app stopped waiting (left: %s)", async (left) => {
-    const { view, closes } = await answered({ kind: "unanswered" } as ConfirmAnswer, { left })
+    const { view, closes } = await answered({ kind: "unanswered", later: Promise.resolve(refused) }, { left })
     expect(closes).toBe(false)
     expect(view.result.current.pending).toBe(false)
     expect(view.result.current.refusal).toBeNull()
     expect(notifyError).not.toHaveBeenCalled()
     expect(notifyWarning).not.toHaveBeenCalled()
+  })
+
+  it("closes a dialog it freed once dux's late answer is that the thing was made, and not before", async () => {
+    const view = renderHook(({ open }) => useConfirmWait(open, "s1"), { initialProps: { open: true } })
+    const late = deferred<ConfirmAnswer>()
+    let closed: boolean | null = null
+    act(() => {
+      void view.result.current
+        .confirm(() => Promise.resolve({ kind: "unanswered", later: late.promise }))
+        .then((closes) => (closed = closes))
+    })
+    await act(async () => {})
+    expect(view.result.current.pending).toBe(false)
+    expect(closed).toBeNull()
+    await act(async () => late.resolve({ kind: "went", made: "dux created it." }))
+    expect(closed).toBe(true)
+  })
+
+  it("leaves a dialog the person left alone when dux's late answer is that the thing was made", async () => {
+    const view = renderHook(({ open }) => useConfirmWait(open, "s1"), { initialProps: { open: true } })
+    const late = deferred<ConfirmAnswer>()
+    let closed: boolean | null = null
+    act(() => {
+      void view.result.current
+        .confirm(() => Promise.resolve({ kind: "unanswered", later: late.promise }))
+        .then((closes) => (closed = closes))
+    })
+    await act(async () => {})
+    view.rerender({ open: false })
+    await act(async () => late.resolve({ kind: "went", made: "dux created it." }))
+    expect(closed).toBe(false)
   })
 
   // Closing alone would look like the change went.

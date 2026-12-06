@@ -12,7 +12,8 @@ import type { ConfirmAnswer } from "@/lib/store"
  * gets the on-screen blockers' keys (null on a plain confirm) and resolves
  * dux's answer. An answer that arrives after the person left the dialog is
  * raised as a notice instead, and a target dux no longer knows closes the
- * dialog with a notice that says so. */
+ * dialog with a notice that says so. A request the app stopped waiting for
+ * frees the dialog and resolves true if dux later says it took it. */
 export function useConfirmWait(open: boolean, target: string | null) {
   const [blockers, setBlockers] = useState<AttachedBlocker[] | null>(null)
   const [pending, setPending] = useState(false)
@@ -63,8 +64,12 @@ export function useConfirmWait(open: boolean, target: string | null) {
       case "refused":
         setRefusal(answer.message)
         return false
-      case "unanswered":
-        return false
+      case "unanswered": {
+        // Freed meanwhile; dux's late answer that it took the request closes
+        // the dialog still open on it, so a second press cannot make it twice.
+        const late = await answer.later
+        return late.kind === "went" && generation.current === sentIn
+      }
     }
   }
 

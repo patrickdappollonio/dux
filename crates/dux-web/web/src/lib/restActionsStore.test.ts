@@ -487,7 +487,7 @@ describe("a create dux took names what it made, for a person who left the dialog
       expect(answered).toBeNull()
       expect(alerts).toEqual([])
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(answered).toEqual({ kind: "unanswered" })
+      expect(answered).toMatchObject({ kind: "unanswered" })
       expect(alerts).toHaveLength(1)
       expect(alerts[0].tone).toBe("warning")
       expect(alerts[0].text).toMatch(
@@ -516,6 +516,33 @@ describe("a create dux took names what it made, for a person who left the dialog
     expect(answer.kind === "went" && proseText(answer.made as Prose)).toMatch(
       new RegExp(`^dux is (creating|adding) ${thing}\\.$`),
     )
+  })
+})
+
+describe("attaching a pull request that dux has not answered", () => {
+  it("frees its dialog once the app's wait passes, saying dux has not answered and where to look", async () => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+    const mod = await loadStore()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      beforeAnswer = () => new Promise<void>(() => {})
+      let answered: unknown = null
+      void mod.attachPullRequest("s1", "#7").then((answer) => (answered = answer))
+      await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(44_000)
+      expect(answered).toBeNull()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(answered).toMatchObject({ kind: "unanswered" })
+      expect(alerts).toEqual([
+        {
+          tone: "warning",
+          text: "The server has not answered the request to attach the pull request #7 to the agent after 45 seconds. It may already be attached, so look at the agent's pull requests before attaching it again.",
+          id: expect.any(String),
+        },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -879,7 +906,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
 
     actionFails = false
     actionOkStatus = 202
-    expect(await mod.confirmCreateWithExistingBranch()).toEqual({ kind: "went" })
+    expect(await mod.confirmCreateWithExistingBranch()).toMatchObject({ kind: "went" })
     expect(mod.getSnapshot().createAgentTarget).toBeNull()
   })
 
@@ -909,7 +936,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     mod.openCreateAgent("p1")
     const other = mod.getSnapshot().createAgentTarget
     answer!(new Response(null, { status: 202 }))
-    expect(await created).toEqual({ kind: "went" })
+    expect(await created).toMatchObject({ kind: "went" })
     expect(mod.getSnapshot().createAgentTarget).toBe(other)
   })
 

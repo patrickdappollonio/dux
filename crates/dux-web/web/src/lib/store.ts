@@ -5296,11 +5296,23 @@ export function setAttachPullRequestDraft(raw: string): void {
 /** Asks dux to attach `pr` to the agent; the lookup runs on and its end rides
  * the status stream. */
 export function attachPullRequest(sessionId: string, pr: string): Promise<ConfirmAnswer> {
-  return confirmedChange(
-    sessionsApi.attachPullRequest(sessionId, pr),
-    "attach the pull request",
-    { session: agentNamed(sessionId) },
+  const agent = agentNamed(sessionId)
+  const attaching = prose`the pull request ${chip(pr)} to ${lowerFirst(agent)}`
+  return outwaited(
+    confirmedChange(sessionsApi.attachPullRequest(sessionId, pr), "attach the pull request", {
+      session: agent,
+    }),
+    (seconds) =>
+      prose`The server has not answered the request to attach ${attaching} after ${seconds} seconds. It may already be attached, so look at the agent's pull requests before attaching it again.`,
+    prose`dux is attaching ${attaching}.`,
   )
+}
+
+/** A name built to open a sentence ("The agent `x`"), set inside one. */
+function lowerFirst(named: Prose): Prose {
+  const [first, ...rest] = named
+  if (typeof first !== "string") return named
+  return [first.charAt(0).toLowerCase() + first.slice(1), ...rest]
 }
 
 export function openPullRequests(sessionId: string): void {
@@ -6763,7 +6775,8 @@ export function createAgent(
   useExistingBranch?: boolean,
 ): Promise<ConfirmAnswer> {
   const project = projectNamed(projectId)
-  return sessionsApi
+  const making = agentMaking(name)
+  const answer = sessionsApi
     .create({
       kind: "new",
       project_id: projectId,
@@ -6772,7 +6785,7 @@ export function createAgent(
       use_existing_branch: useExistingBranch,
     })
     .then(
-      (): ConfirmAnswer => ({ kind: "went" }),
+      (body): ConfirmAnswer => tookIt(body, making),
       (e: unknown): ConfirmAnswer => {
         const conflict = existingBranchConflict(e)
         if (conflict) {
@@ -6789,6 +6802,7 @@ export function createAgent(
         return createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
       },
     )
+  return outwaited(answer, makingUnanswered(making))
 }
 
 function agentToCreate(name: string): Prose {
@@ -6862,27 +6876,42 @@ function createdChange(
   what: string,
   targets: GoneTargets,
 ): Promise<ConfirmAnswer> {
-  const { thing, done, doing } = making
   const answer = request.then(
-    (body): ConfirmAnswer => ({
-      kind: "went",
-      // A 201 holds what dux made; a 202 holds the operation that makes it.
-      made:
-        typeof body === "object" && body !== null && "id" in body
-          ? prose`dux ${done} ${thing}.`
-          : prose`dux is ${doing} ${thing}.`,
-    }),
-    (e: unknown) => createAnswer(e, thing, done, what, targets),
+    (body): ConfirmAnswer => tookIt(body, making),
+    (e: unknown) => createAnswer(e, making.thing, making.done, what, targets),
   )
-  return outwaited(answer, making)
+  return outwaited(answer, makingUnanswered(making))
+}
+
+/** A create dux took, saying what dux did: a 201 holds what dux made; a 202
+ * holds the operation that makes it. */
+function tookIt(body: unknown, { thing, done, doing }: Making): ConfirmAnswer {
+  return {
+    kind: "went",
+    made:
+      typeof body === "object" && body !== null && "id" in body
+        ? prose`dux ${done} ${thing}.`
+        : prose`dux is ${doing} ${thing}.`,
+  }
+}
+
+/** The notice for a create the app stopped waiting for after `seconds`. */
+function makingUnanswered(making: Making): (seconds: string) => Prose {
+  return (seconds) =>
+    prose`The server has not answered the request to ${making.verb} ${making.thing} after ${seconds} seconds. It may still appear in the list, so look there before ${making.doing} it again.`
 }
 
 let createWaits = 0
 
 /** `answer`, unless the app's wait for a new agent passes first: then the
- * dialog is freed (`unanswered`), a notice says the thing may still appear,
- * and the late answer takes that notice's place. A wait of 0 waits for ever. */
-function outwaited(answer: Promise<ConfirmAnswer>, making: Making): Promise<ConfirmAnswer> {
+ * dialog is freed (`unanswered`), the notice `unanswered` words is raised,
+ * and the late answer takes that notice's place, as `went` when dux took a
+ * request whose answer names nothing it made. A wait of 0 waits for ever. */
+function outwaited(
+  answer: Promise<ConfirmAnswer>,
+  unanswered: (seconds: string) => Prose,
+  went?: Prose,
+): Promise<ConfirmAnswer> {
   const wait = newAgentRequestTimeoutMs()
   if (wait <= 0) return answer
   const id = `create-wait:#${String(++createWaits)}`
@@ -6890,16 +6919,15 @@ function outwaited(answer: Promise<ConfirmAnswer>, making: Making): Promise<Conf
     let late = false
     const deadline = setTimeout(() => {
       late = true
-      notifyWarning(
-        prose`The server has not answered the request to ${making.verb} ${making.thing} after ${String(Math.round(wait / 1000))} seconds. It may still appear in the list, so look there before ${making.doing} it again.`,
-        { id },
-      )
-      resolve({ kind: "unanswered" })
+      notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
+      resolve({ kind: "unanswered", later: answer })
     }, wait)
     void answer.then((answered) => {
       clearTimeout(deadline)
-      if (late) raiseCreateAnswer(answered, id)
-      else resolve(answered)
+      if (!late) resolve(answered)
+      else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
+        notifySuccess(went, { id })
+      } else raiseCreateAnswer(answered, id)
     })
   })
 }
@@ -6911,11 +6939,15 @@ export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> 
   const target = state.existingBranchTarget
   if (!target) return { kind: "gone", message: null }
   const form = state.createAgentTarget
-  const answer = await createAgent(target.projectId, target.name, target.copyChanges, true)
-  if (answer.kind === "went" && form?.kind === "new" && state.createAgentTarget === form) {
-    closeCreateAgent()
+  const closeForm = (answer: ConfirmAnswer): ConfirmAnswer => {
+    if (answer.kind === "went" && form?.kind === "new" && state.createAgentTarget === form) {
+      closeCreateAgent()
+    }
+    return answer
   }
-  return answer
+  const answer = await createAgent(target.projectId, target.name, target.copyChanges, true)
+  if (answer.kind === "unanswered") return { kind: "unanswered", later: answer.later.then(closeForm) }
+  return closeForm(answer)
 }
 
 // Identity token for the active followed create; cleared on answer or request-timeout expiry.
@@ -7468,6 +7500,10 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
         return
       case "unanswered":
         setState({ createAgentSubmitting: false })
+        // A late create dux took closes the form, so a second press cannot make it twice.
+        void answer.later.then((late) => {
+          if (late.kind === "went" && state.createAgentTarget === form) closeCreateAgent()
+        })
         return
     }
   })
@@ -8972,10 +9008,11 @@ export function killSessionPty(
  * refusal for a person who left the dialog before the answer came, or null
  * when the answer opened a prompt of its own. A create's `made` says what dux
  * did, raised as a notice for a person who left the dialog first; `unanswered`
- * is a create the app stopped waiting for, whose notice is already raised. */
+ * is a request the app stopped waiting for, whose notice is already raised,
+ * and `later` is dux's answer when it comes, which raises its own notice. */
 export type ConfirmAnswer =
   | { kind: "went"; made?: Notice }
-  | { kind: "unanswered" }
+  | { kind: "unanswered"; later: Promise<ConfirmAnswer> }
   | { kind: "gone"; message: Notice | null }
   | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
   | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }
