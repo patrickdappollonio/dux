@@ -317,24 +317,27 @@ describe("store write actions route to REST", () => {
     expect(raised).toEqual([])
   })
 
-  it("updateProjectSettings keeps a half-saved field on screen until dismissed", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    actionStatus = 500
-    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
-    expect(toast.error).toHaveBeenCalledWith(
-      "the server said no",
-      expect.objectContaining({ duration: Infinity }),
-    )
-    vi.mocked(toast.error).mockClear()
-
-    actionStatus = 400
-    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
-    expect(toast.error).toHaveBeenCalledWith(
-      "the server said no",
-      expect.objectContaining({ duration: ERROR_DURATION }),
-    )
-  })
+  // A save dux could not write, or wrote only in part, needs the person to
+  // look at config.toml; any other refusal passes.
+  it.each([
+    ["half-saved", 500, Infinity],
+    ["failed", 500, Infinity],
+    ["refused", 422, ERROR_DURATION],
+    [null, 500, ERROR_DURATION],
+  ] as const)(
+    "updateProjectSettings keeps a refusal whose reason is %s (status %d) on screen for %d ms",
+    async (reason, status, duration) => {
+      const mod = await loadStore()
+      actionFails = true
+      actionReason = reason
+      actionStatus = status
+      expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
+      expect(toast.error).toHaveBeenCalledWith(
+        "the server said no",
+        expect.objectContaining({ duration }),
+      )
+    },
+  )
 
   it("attachPullRequest POSTs the reference, and leaves the dialog to close itself", async () => {
     const mod = await loadStore()

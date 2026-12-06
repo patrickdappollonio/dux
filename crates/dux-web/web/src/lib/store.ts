@@ -30,7 +30,7 @@ import {
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
 import { AttachedReplyError, ReplyError } from "./jsonRequest"
-import { REASON_KINDS, type Subject } from "./reply"
+import { type FailureKind, REASON_KINDS, type Subject } from "./reply"
 import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
@@ -6416,11 +6416,11 @@ export async function updateProjectSettings(
     notifySuccess(projectSettingsSaved(projectName, patch))
     return true
   } catch (e) {
-    // Sticky only on 500, where SQLite updated but config.toml failed (requires manual config fix).
-    const halfSaved = e instanceof ProjectsApiError && e.status === 500
+    // Sticky when dux could not write config.toml, or wrote only part of the
+    // save: the person has to look at the file.
     notifyError(
       errorText(e, "Could not update project settings."),
-      { sticky: halfSaved },
+      { sticky: e instanceof ProjectsApiError && readsAs(e, "failed") },
     )
     return false
   }
@@ -7112,9 +7112,13 @@ function noReplyCame(e: ReplyError): boolean {
  * not answering (at capacity among them). */
 function createLeftUnknown(e: unknown): boolean {
   if (!(e instanceof ReplyError) || e.unsure) return mayHaveBeenMade(e)
+  return readsAs(e, "failed") || readsAs(e, "no-answer")
+}
+
+/** True when the reason dux named reads as `kind`. */
+function readsAs(e: ReplyError, kind: FailureKind): boolean {
   if (e.reason === null || !Object.hasOwn(REASON_KINDS, e.reason)) return false
-  const kind = REASON_KINDS[e.reason as keyof typeof REASON_KINDS]
-  return kind === "failed" || kind === "no-answer"
+  return REASON_KINDS[e.reason as keyof typeof REASON_KINDS] === kind
 }
 
 /** A plain-text answer set as a sentence: a capital and a full stop. Null for
