@@ -33,6 +33,26 @@ function fileRow(wanted) {
   }
 }
 
+// A folder whose children could not be read: a status marker, its message and
+// its Retry button, with no checkbox anywhere in the row.
+function failedRow(message) {
+  const box = (el) => {
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    return { x: r.x, y: r.y, width: r.width, height: r.height }
+  }
+  const row = [...document.querySelectorAll('[role="row"]')].find((r) =>
+    (r.textContent || "").includes(message),
+  )
+  if (!row) return null
+  return {
+    row: box(row),
+    marker: box(row.querySelector("svg")),
+    text: box([...row.querySelectorAll("span")].find((el) => /min-w-0 flex-1/.test(el.className))),
+    retry: box(row.querySelector("button")),
+  }
+}
+
 function headingRow(wanted) {
   const box = (el) => {
     if (!el) return null
@@ -71,6 +91,12 @@ const markerParts = (info) => [
   ["the line counters", info.figure, true],
   ["the status marker", info.marker, false],
   ["the ⋯ button", info.ellipsis, false],
+]
+
+const failedParts = (info) => [
+  ["the status marker", info.marker, false],
+  ["the message", info.text, true],
+  ["the Retry button", info.retry, false],
 ]
 
 const headingParts = (info) => [
@@ -176,9 +202,25 @@ async function restRow(dev) {
   await H.frames(dev.page)
 }
 
+// Makes the next folder expansion fail with a short message and returns it.
+async function failFolderChildren(dev, message = "Unreadable folder.") {
+  await dev.page.setRequestInterception(true)
+  dev.page.on("request", (request) => {
+    if (request.url().includes("/changes/children")) {
+      request.respond({ status: 500, contentType: "text/plain", body: message })
+    } else {
+      request.continue()
+    }
+  })
+  return message
+}
+
 module.exports = {
   centres,
   expectCentred,
+  failedParts,
+  failedRow,
+  failFolderChildren,
   fileParts,
   fileRow,
   folderParts,
