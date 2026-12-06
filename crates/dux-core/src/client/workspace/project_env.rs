@@ -106,6 +106,7 @@ pub fn project_env_variable(
     query: &str,
     name: &str,
 ) -> Result<ProjectVariable, CliError> {
+    crate::config::check_global_env_var(name, "").map_err(|error| refused_here(&error))?;
     Ok(find_variable(client, query, name)?.0)
 }
 
@@ -123,6 +124,10 @@ pub fn project_env_rm(
 ) -> Result<AnsweredChange, CliError> {
     let (variable, set) = find_variable(client, query, name)?;
     if !set {
+        // A name that is no variable name may be a value pasted where the name
+        // goes, so it is refused unrepeated; one the project sets is removed
+        // whatever it is, since only setting a variable checks it.
+        crate::config::check_global_env_var(name, "").map_err(|error| refused_here(&error))?;
         return Err(CliError::new(
             Exit::Failed,
             format!(
@@ -148,15 +153,12 @@ pub fn project_env_rm(
     ))
 }
 
-/// The variable `name` of project `query`, and whether the project sets it. A
-/// name that is no variable name is refused unrepeated: it may be a value
-/// pasted where the name goes.
+/// The variable `name` of project `query`, and whether the project sets it.
 fn find_variable(
     client: &Client,
     query: &str,
     name: &str,
 ) -> Result<(ProjectVariable, bool), CliError> {
-    crate::config::check_global_env_var(name, "").map_err(|error| refused_here(&error))?;
     let projects = projects(client)?;
     let project = find_project(&projects, query)?;
     Ok((
@@ -200,7 +202,7 @@ mod tests {
     use crate::client::workspace::perform_answered;
 
     const PROJECTS: &str = r#"[{"id":"p1","name":"app","path":"/src/app",
-        "env":{"API_TOKEN":"s3cret","PORT":"8080"}}]"#;
+        "env":{"API_TOKEN":"s3cret","PORT":"8080","1BAD":"x"}}]"#;
 
     struct Dux {
         fake: FakeDux,
@@ -337,6 +339,24 @@ mod tests {
             assert!(!refused.message.contains("ghp_"), "{}", refused.message);
         }
         assert_eq!(changes(&dux).len(), 0, "{:?}", changes(&dux));
+    }
+
+    /// Only setting checks the name: a variable saved with a name no agent
+    /// accepts (from config.toml) can still be removed.
+    #[test]
+    fn a_saved_variable_with_an_invalid_name_can_be_removed() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("DELETE", "/api/v1/projects/p1/env/1BAD") => Reply::json(200, ""),
+            _ => Reply::json(404, "{}"),
+        });
+        let rm = project_env_rm(&dux.client, "app", "1BAD").unwrap();
+        assert_eq!(rm.question, "Remove 1BAD from project app's environment");
+        assert!(
+            perform_answered(&dux.client, &rm)
+                .unwrap()
+                .starts_with("Removed 1BAD from project app's environment.")
+        );
+        assert!(project_env_variable(&dux.client, "app", "1BAD").is_err());
     }
 
     #[test]

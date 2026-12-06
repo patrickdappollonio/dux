@@ -2127,6 +2127,23 @@ fn delete_final(o: &crate::engine::WebDeleteOutcome) -> crate::engine::Final {
     }
 }
 
+/// Whether every variable `changes` sets may be saved: an agent's launch
+/// refuses what this refuses, and the editors cannot hold a value on more than
+/// one line. A removal is not checked, so a variable saved with a name no agent
+/// accepts (from config.toml) can still be removed.
+///
+/// # Errors
+///
+/// Fails, without quoting the value, on the first variable that may not be set.
+pub fn check_project_env_changes(changes: &BTreeMap<String, Option<String>>) -> anyhow::Result<()> {
+    for (name, value) in changes {
+        if let Some(value) = value {
+            crate::client::workspace::check_project_env_var(name, value)?;
+        }
+    }
+    Ok(())
+}
+
 impl Engine {
     /// Reconstruct and dispatch a wire command, returning a wire-safe outcome.
     ///
@@ -5111,14 +5128,7 @@ impl Engine {
                 project_id,
                 changes,
             } => {
-                // An agent's launch refuses what this refuses, and the editors
-                // cannot hold a value on more than one line, so neither is saved.
-                for (name, value) in &changes {
-                    crate::client::workspace::check_project_env_var(
-                        name,
-                        value.as_deref().unwrap_or_default(),
-                    )?;
-                }
+                check_project_env_changes(&changes)?;
                 let project_name = self.project_name(&project_id)?;
                 Command::PersistProject {
                     action: Box::new(ProjectPersistenceAction::ChangeEnv {

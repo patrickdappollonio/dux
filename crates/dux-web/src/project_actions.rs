@@ -535,6 +535,41 @@ async fn patch_project(
         .iter()
         .map(|(_, field, _)| (*field).to_string())
         .collect();
+    // The environment is checked before any field is saved, so a variable the
+    // save would refuse leaves every field of this PATCH unwritten.
+    if let Some((index, error)) =
+        steps
+            .iter()
+            .enumerate()
+            .find_map(|(index, (.., command))| match command {
+                WireCommand::ChangeProjectEnv { changes, .. } => {
+                    dux_core::wire::check_project_env_changes(changes)
+                        .err()
+                        .map(|error| (index, error))
+                }
+                _ => None,
+            })
+    {
+        let others: Vec<&str> = settings
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, setting)| *setting)
+            .collect();
+        let stated = Stated {
+            failure: Failure::Refused,
+            field: Some(fields[index].clone()),
+            done: Vec::new(),
+            not_tried: fields
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, field)| field.clone())
+                .collect(),
+        };
+        let message = with_the_other_fields(error.to_string(), &[], &others);
+        return with_stated((StatusCode::BAD_REQUEST, message).into_response(), &stated);
+    }
     for (index, (.., command)) in steps.into_iter().enumerate() {
         if let Err(failure) = state
             .engine
@@ -1894,6 +1929,101 @@ mod tests {
 
         let unknown = change_variable(&app, "nope", "GOOD", Some("x")).await;
         assert_eq!(unknown.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    /// A router whose project `p1` was loaded from config.toml with two
+    /// variables no agent could start with, `1BAD` and `2BAD`, beside `KEEP`.
+    fn router_with_unstartable_variables() -> (tempfile::TempDir, axum::Router) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&repo);
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        std::fs::write(
+            &paths.config_path,
+            format!(
+                "[[projects]]\nid = \"p1\"\npath = \"{}\"\nname = \"Project\"\n\n\
+                 [projects.env]\n\"1BAD\" = \"x\"\n\"2BAD\" = \"y\"\nKEEP = \"1\"\n",
+                repo.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        (tmp, crate::server::router(handle))
+    }
+
+    /// Only setting a variable checks it: one saved with a name no agent
+    /// accepts can still be removed, from the settings save and on its own.
+    #[tokio::test]
+    async fn a_variable_saved_with_an_invalid_name_can_be_removed() {
+        let (_tmp, app) = router_with_unstartable_variables();
+        assert_eq!(
+            listed_env(&app, "p1").await,
+            serde_json::json!({ "1BAD": "x", "2BAD": "y", "KEEP": "1" })
+        );
+
+        patch_settings(&app, "p1", serde_json::json!({ "env": { "1BAD": null } })).await;
+        let removed = change_variable(&app, "p1", "2BAD", None).await;
+        assert_eq!(removed.status(), axum::http::StatusCode::OK);
+
+        assert_eq!(
+            listed_env(&app, "p1").await,
+            serde_json::json!({ "KEEP": "1" })
+        );
+    }
+
+    /// A settings save whose variables would be refused saves none of its
+    /// other fields either.
+    #[tokio::test]
+    async fn a_settings_save_with_a_refused_variable_saves_nothing() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (_tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        wait_for_settings(&app, &id, serde_json::json!([null, null, null])).await;
+
+        let refused = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/projects/{id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "auto_reopen_agents": false,
+                            "startup_command": "make setup",
+                            "env": { "GOOD": "a\nb" },
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused
+                .headers()
+                .get(dux_core::client::stated::FAILURE_HEADER)
+                .and_then(|header| header.to_str().ok()),
+            Some("refused")
+        );
+        let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(!body.contains("Already saved"), "{body}");
+
+        // A later save lands, so the refused one had its chance to be written.
+        patch_settings(&app, &id, serde_json::json!({ "env": { "LATER": "1" } })).await;
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::json!({ "LATER": "1" })
+        );
+        wait_for_settings(&app, &id, serde_json::json!([null, null, null])).await;
     }
 
     /// Add a committed repo as a project through the same router and return its id.

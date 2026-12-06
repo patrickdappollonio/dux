@@ -2665,7 +2665,7 @@ impl SessionStore {
         project_id: &str,
         changes: &BTreeMap<String, Option<String>>,
     ) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = immediate_tx(&self.conn)?;
         let Some(saved) = tx
             .query_row(
                 "select env from projects where id = ?1",
@@ -6216,6 +6216,63 @@ mod tests {
                 ]),
                 ..project
             }]
+        );
+    }
+
+    /// A variable change waits for another connection's write and then lands,
+    /// rather than being refused because that write committed after it read.
+    #[test]
+    fn a_project_env_change_waits_for_another_writer_and_lands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("sessions.sqlite3");
+        let store = SessionStore::open(&db).unwrap();
+        let project = ProjectConfig {
+            id: "project-1".to_string(),
+            path: "/repo".to_string(),
+            name: Some("dux".to_string()),
+            default_provider: None,
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::from([("A".to_string(), "1".to_string())]),
+        };
+        store.upsert_project(&project).unwrap();
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn({
+            let db = db.clone();
+            move || {
+                let other = Connection::open(&db).unwrap();
+                other.execute_batch("begin immediate").unwrap();
+                other
+                    .execute(
+                        "update projects set startup_command = 'make' where id = 'project-1'",
+                        [],
+                    )
+                    .unwrap();
+                locked_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                other.execute_batch("commit").unwrap();
+            }
+        });
+        locked_rx.recv().unwrap();
+
+        store
+            .change_project_env(
+                "project-1",
+                &BTreeMap::from([("X".to_string(), Some("shell".to_string()))]),
+            )
+            .unwrap();
+        other.join().unwrap();
+
+        let saved = store.load_projects().unwrap();
+        assert_eq!(saved[0].startup_command.as_deref(), Some("make"));
+        assert_eq!(
+            saved[0].env,
+            BTreeMap::from([
+                ("A".to_string(), "1".to_string()),
+                ("X".to_string(), "shell".to_string()),
+            ])
         );
     }
 
