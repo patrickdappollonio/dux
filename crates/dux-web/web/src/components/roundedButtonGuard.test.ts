@@ -8,21 +8,32 @@ import { sourceFilesUnder, withoutComments } from "@/test/sourceFiles"
 // A button is never fully rounded, except the floating button set: the theater
 // pill and the phone's flap. This guard reads every source file under `src`
 // (tests excluded) and fails on a fully rounded shape (`rounded-full`,
-// `rounded-4xl`, or an arbitrary radius of a thousand pixels or more) that sits
+// `rounded-4xl`, an arbitrary radius of a thousand pixels or more, of
+// `calc(infinity…)` or of 50% or more, or both radii of a side pair such as
+// `rounded-l-full rounded-r-full` in one class string) that sits
 //
 // - in the opening tag of a pressable element (`button`, `a`, or a component
-//   named for a button, toggle or trigger), or
+//   named for a button, toggle, trigger or switch), or
 // - outside any element, as a shared class string a control may use.
 //
-// A fully rounded `span`, `div` or other element is a dot, a bar, a switch's
-// track or a scroll thumb, and is left alone. Each allowed occurrence is
+// A fully rounded `span`, `div` or other element is a dot, a bar or a scroll
+// thumb, and is left alone. Each allowed occurrence is
 // matched by its file and its text, one entry to one occurrence. It reads text,
 // not the program: a radius set in a stylesheet or built at runtime is not seen.
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 
-const ROUND = /rounded-(?:full|4xl)(?![\w-])|rounded-\[(?:9{3,}|[1-9]\d{3,})px\]/g
-const PRESSABLE = /^(?:button|a|[\w.]*(?:Button|Toggle|Trigger)\w*)$/
+// Both of a side pair fully rounded, read within one class string.
+const pair = (a: string, b: string) => String.raw`rounded-${a}-full(?![\w-])(?=[^"'\x60\n]*\brounded-${b}-full(?![\w-]))`
+const ROUND = new RegExp(
+  [
+    String.raw`rounded-(?:full|4xl)(?![\w-])`,
+    String.raw`rounded(?:-[a-z]{1,2})?-\[(?:9{3,}px|[1-9]\d{3,}px|calc\(infinity[^\]]*\)|(?:[5-9]\d|[1-9]\d{2,})(?:\.\d+)?%)\]`,
+    ...[["l", "r"], ["r", "l"], ["t", "b"], ["b", "t"], ["s", "e"], ["e", "s"]].map(([a, b]) => pair(a, b)),
+  ].join("|"),
+  "g",
+)
+const PRESSABLE = /^(?:button|a|[\w.]*(?:Button|Toggle|Trigger|Switch)\w*(?:\.Root)?)$/
 
 /** Where the opening tag that starts at `from` ends, or -1 when it never does. */
 function tagEnd(source: string, from: number): number {
@@ -112,6 +123,11 @@ const ALLOWED: Allowed[] = [
     reason: "the floating button set: the theater pill's drag handle",
   },
   {
+    file: "components/ui/switch.tsx",
+    text: "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full",
+    reason: "a switch's track, not a button: its round ends are how an on/off switch reads",
+  },
+  {
     file: "components/ui/badge.tsx",
     text: "rounded-4xl",
     reason: "a label, not a control: the class string is shared and no button uses it",
@@ -154,6 +170,18 @@ describe("guard: a button is never fully rounded outside the floating button set
     expect(seen('<IconButtonGroup actions={actions} className="rounded-full" />')).toBe(1)
     expect(seen('<Button icon={<Dot className="rounded-full" />} className="rounded-full" />')).toBe(1)
     expect(seen('const PRESS = "px-2 rounded-full"')).toBe(1)
+    expect(seen('<Button className="rounded-[calc(infinity*1px)]">x</Button>')).toBe(1)
+    expect(seen('<Button className="rounded-[50%]">x</Button>')).toBe(1)
+    expect(seen('<button type="button" className="rounded-l-full rounded-r-full px-2" />')).toBe(1)
+    expect(seen('<button type="button" className="rounded-t-full px-2 rounded-b-full" />')).toBe(1)
+    expect(seen('<SwitchPrimitive.Root className="h-5 w-9 rounded-full" />')).toBe(1)
+  })
+
+  it("leaves a single rounded side and a smaller percentage alone", () => {
+    const seen = (source: string) => findRoundButtons({ "components/X.tsx": source }).length
+    expect(seen('<Button className="rounded-l-full">x</Button>')).toBe(0)
+    expect(seen('<Button className="rounded-[25%]">x</Button>')).toBe(0)
+    expect(seen('<SwitchPrimitive.Thumb className="size-4 rounded-full" />')).toBe(0)
   })
 
   it("ignores a fully rounded dot or bar, a squared button, a comment, and a name that only starts like the class", () => {

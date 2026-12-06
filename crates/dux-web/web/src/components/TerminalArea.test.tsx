@@ -786,7 +786,7 @@ describe("TerminalArea dock", () => {
   }
   const box = (part: "agent" | "dock") => screen.getByTestId(`stack-${part}-box`)
   const onScreen = (part: "agent" | "dock") => box(part).dataset.onScreen === "true"
-  const pillLabels = () =>
+  const controlLabels = () =>
     Array.from(
       screen.getByTestId("stack-layout-control").querySelectorAll("button"),
     ).map((b) => b.getAttribute("aria-label"))
@@ -902,7 +902,7 @@ describe("TerminalArea dock", () => {
       expect(screen.queryByLabelText("New agent tab")).toBeNull()
       expect(screen.queryByTestId("dock-strip")).toBeNull()
       expect(screen.getByRole("separator")).toBeTruthy()
-      expect(pillLabels()).toEqual(labels)
+      expect(controlLabels()).toEqual(labels)
     },
   )
 
@@ -921,7 +921,7 @@ describe("TerminalArea dock", () => {
     }
   })
 
-  it("shows the agent's state on the pill while its terminal is maximized", async () => {
+  it("shows the agent's state on the layout control while its terminal is maximized", async () => {
     mockState = dockState({ layout: "terminal", working: true })
     render(<TerminalArea />)
     expect(await screen.findByLabelText("The agent is working")).toBeTruthy()
@@ -1086,24 +1086,24 @@ describe("TerminalArea dock", () => {
     },
   )
 
-  it("rests the pill on the divider in the split and tucks it inside a maximized layout", async () => {
-    const pill = () => screen.getByTestId("stack-layout-control")
+  it("rests the layout control on the divider in the split and tucks it inside a maximized layout", async () => {
+    const control = () => screen.getByTestId("stack-layout-control")
     mockState = dockState({ layout: "split" })
     const { rerender } = render(<TerminalArea />)
     expect((await screen.findByTestId("stack-layout-control")).style.top).toMatch(/^calc\(\d+% \+ 0\.5px\)$/)
     mockState = dockState({ layout: "agent" })
     rerender(<TerminalArea />)
-    expect(pill().style.bottom).toBe("12px")
+    expect(control().style.bottom).toBe("12px")
     mockState = dockState({ layout: "terminal" })
     rerender(<TerminalArea />)
-    expect(pill().style.top).toBe("12px")
+    expect(control().style.top).toBe("12px")
   })
 
   // The stopped agent's band holds the top of a maximized terminal, with Start
-  // at its right end. A pill tucked 12px into the stack would sit over Start
-  // and its focus ring. A browser must show Start whole, with the pill below
-  // the band.
-  it("tucks the pill under a stopped agent's band rather than over its Start", async () => {
+  // at its right end. A layout control tucked 12px into the stack would sit
+  // over Start and its focus ring. A browser must show Start whole, with the
+  // control below the band.
+  it("tucks the layout control under a stopped agent's band rather than over its Start", async () => {
     const rect = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement) {
@@ -1120,14 +1120,14 @@ describe("TerminalArea dock", () => {
     }
   })
 
-  it("puts the attention look on the pill's dot over the working one", async () => {
+  it("puts the attention look on the layout control's dot over the working one", async () => {
     const state = dockState({ layout: "terminal", working: true })
     state.spine!.sessions[0].needs_attention = true
     mockState = state
     render(<TerminalArea />)
-    const pill = await screen.findByTestId("stack-layout-control")
-    expect(pill.querySelector("[aria-label='Needs attention']")).toBeTruthy()
-    expect(pill.querySelector("[aria-label='The agent is working']")).toBeNull()
+    const control = await screen.findByTestId("stack-layout-control")
+    expect(control.querySelector("[aria-label='Needs attention']")).toBeTruthy()
+    expect(control.querySelector("[aria-label='The agent is working']")).toBeNull()
   })
 
   it("keeps a running agent's dormant extra tab on its own card, whose Start is that tab's", async () => {
