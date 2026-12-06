@@ -508,7 +508,7 @@ const FileRow = memo(function FileRow({
         <div role="gridcell" className="shrink-0 px-2">
           <SimpleTooltip content={refreshError}>
             <RetryButton
-              size="quiet"
+              size="cell"
               warning
               label="Couldn't refresh · Retry"
               tabIndex={inTabOrder ? undefined : -1}

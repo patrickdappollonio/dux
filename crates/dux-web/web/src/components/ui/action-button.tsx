@@ -34,13 +34,35 @@ const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg" } as
 export const TOUCH_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-11"
 const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
 
+/** How a button reaches a finger's size on a phone and under a finger.
+ * - `grow`: the button itself is 44px tall.
+ * - `overhang`: the button keeps its height and its press area reaches 40px
+ *   above and below it; the call site names the neighbours on that axis that
+ *   leave the room, which must be inert or measurably clear. */
+export type ButtonTouch = "grow" | "overhang"
+
+// The press area overhangs the padding box (the border is 1px) by half of what
+// it lacks of 40px: xs 22px, sm 26px, md 30px and lg 34px inside the border.
+const OVERHANG = {
+  xs: "after:-inset-y-[9px]",
+  sm: "after:-inset-y-[7px]",
+  md: "after:-inset-y-[5px]",
+  lg: "after:-inset-y-[3px]",
+} as const satisfies Record<ButtonSize, string>
+const OVERHANG_AREA = "relative after:absolute after:inset-x-0 after:hidden max-md:after:block pointer-coarse:after:block"
+
 /** The look of a button purpose at `size`, touch floor included, for the family's own pieces. */
-export function purposeLook(purpose: Exclude<ButtonPurpose, "link">, size: ButtonSize, iconOnly: boolean) {
+export function purposeLook(
+  purpose: Exclude<ButtonPurpose, "link">,
+  size: ButtonSize,
+  iconOnly: boolean,
+  touch: ButtonTouch = "grow",
+) {
   return {
     variant: VARIANT[purpose],
     size: iconOnly ? ICON_SIZE[size] : WORDS_SIZE[size],
     className: cn(
-      TOUCH_HEIGHT,
+      touch === "grow" ? TOUCH_HEIGHT : cn(OVERHANG_AREA, OVERHANG[size]),
       iconOnly && TOUCH_WIDTH,
       // A fill stops inside its transparent border unless it paints the border
       // box, and would sit 2px shorter than an outlined button beside it.
@@ -138,7 +160,7 @@ type Shared = {
  * words wrap, at least a finger tall at any width: a phone's stacked buttons. */
 export type ButtonWidth = "fit" | "fill"
 
-type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth }
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth; touch?: ButtonTouch }
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
 // An address makes the button an anchor that opens it, keeping the purpose's
 // look; while disabled or loading it is a button, since an anchor cannot be.
@@ -187,6 +209,7 @@ type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
 // An icon-only button says its words to a screen reader only.
 type IconOnly = {
   width?: undefined
+  touch?: undefined
   iconOnly: true
   icon: ButtonIcon
   purpose: Exclude<ButtonPurpose, "link">
@@ -212,12 +235,13 @@ export function ActionButton(props: ActionButtonProps) {
     quietIn: _quietIn,
     loading,
     width = "fit",
+    touch = "grow",
     href,
     newTab = false,
     children,
     ...rest
   } = props
-  const look = purposeLook(purpose, size, iconOnly)
+  const look = purposeLook(purpose, size, iconOnly, touch)
   const { lead, room } = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
   const className = cn(look.className, room, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)

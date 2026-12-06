@@ -34,6 +34,7 @@ import { Modal, type ModalCloseReason, type ModalLeadingAction } from "@/compone
 import { isTextEntry } from "@/components/modal/focus"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
+import { ActionButton } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -761,14 +762,16 @@ export function ListDetailDialog<
             </ErrorLine>
           </div>
           {problemOnScreen ? null : (
-            <Button
-              variant="link"
+            // It goes to the entry with the problem, on its own beside the sentence.
+            <ActionButton
+              purpose="link"
+              linkIn="standalone"
+              size="xs"
               disabled={locked}
-              className="h-auto shrink-0 p-0 text-xs max-md:min-h-10 pointer-coarse:min-h-10"
               onClick={() => showProblem(problem.key)}
             >
               {problem.showLabel}
-            </Button>
+            </ActionButton>
           )}
         </div>
       ) : null}

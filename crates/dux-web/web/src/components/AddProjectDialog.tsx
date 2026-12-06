@@ -10,6 +10,7 @@ import { notifyError } from "@/lib/notify"
 import { LoadingSentence } from "@/components/Spinner"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { ActionButton } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -82,16 +83,9 @@ function NewFolderControl({
 
   if (!editing) {
     return (
-      <Button
-        ref={buttonRef}
-        variant="ghost"
-        size="sm"
-        className="max-md:min-h-10 pointer-coarse:min-h-10 shrink-0"
-        onClick={() => setEditing(true)}
-      >
-        <FolderPlus />
+      <ActionButton ref={buttonRef} purpose="standard" size="sm" icon={FolderPlus} onClick={() => setEditing(true)}>
         New folder
-      </Button>
+      </ActionButton>
     )
   }
   return (

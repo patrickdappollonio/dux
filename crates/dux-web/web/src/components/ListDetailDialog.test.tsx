@@ -736,7 +736,10 @@ describe("ListDetailDialog Save, unsaved count, notices and discard", () => {
     const problemLine = screen.getByText(/needs a command/)
     expect(problemLine.textContent).toBe("Tool aider needs a command.")
     expect(within(problemLine).getByText("aider").getAttribute("data-slot")).toBe("inline-code")
-    await click(screen.getByRole("button", { name: "Show the tool" }))
+    const show = screen.getByRole("button", { name: "Show the tool" })
+    // A standing-alone link: underlined in the link colour at rest.
+    expect(show.className.split(" ")).toEqual(expect.arrayContaining(["underline", "text-primary"]))
+    await click(show)
     await settle()
 
     expect(row("aider").getAttribute("aria-selected")).toBe("true")

@@ -275,29 +275,9 @@ export function ghostButtonUses(code: string): GhostUse[] {
  * the reason each is still here; an entry that no longer matches fails. */
 const ALLOWED: { file: string; words: string; reason: string }[] = [
   {
-    file: "components/StandaloneAgentDialog.tsx",
-    words: "Use an existing folder or project…",
-    reason: "alone under the dialog's form; it becomes a standard ActionButton",
-  },
-  {
-    file: "components/AddProjectDialog.tsx",
-    words: "New folder",
-    reason: "beside the path field; it becomes a quiet ActionButton in that control strip",
-  },
-  {
     file: "components/AddProjectDialog.tsx",
     words: "Cancel",
     reason: "beside Create; it becomes a quiet ActionButton in that control strip",
-  },
-  {
-    file: "components/CustomizeWebappDialog.tsx",
-    words: "Edit agent providers…",
-    reason: "a row in the Preferences rail; it becomes a quiet ActionButton in that list",
-  },
-  {
-    file: "components/CustomizeWebappDialog.tsx",
-    words: "Open config.toml…",
-    reason: "a row in the Preferences rail; it becomes a quiet ActionButton in that list",
   },
   {
     file: "components/EditorStatusBar.tsx",
@@ -313,11 +293,6 @@ const ALLOWED: { file: string; words: string; reason: string }[] = [
     file: "components/EditorStatusBar.tsx",
     words: "Open local editor",
     reason: "a control in the editor's status strip; it becomes a quiet ActionButton",
-  },
-  {
-    file: "components/StoppedAgentParts.tsx",
-    words: "Last output",
-    reason: "beside Start in the stopped-agent band; it becomes a quiet ActionButton",
   },
   {
     file: "components/modal/Modal.tsx",

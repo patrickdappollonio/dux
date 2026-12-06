@@ -92,7 +92,10 @@ describe("stopped agent band", () => {
       expect(classes, `${name} must not grow its tap area sideways`).not.toContain(
         "after:-inset-[7px]",
       )
+      expect(classes, `${name} keeps its height in the band`).not.toContain("max-md:min-h-11")
     }
+    // A standard button beside the filled Start: outlined at rest.
+    expect(classesOf(screen.getByRole("button", { name: "Last output" }))).toContain("border-border")
   })
 
   it("is 44px tall under a coarse pointer so both 40px tap areas sit inside it (a browser must measure each inside the band, clear of the divider)", () => {

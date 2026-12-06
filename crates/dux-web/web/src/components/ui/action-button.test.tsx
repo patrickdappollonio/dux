@@ -404,6 +404,26 @@ describe("ActionButton", () => {
     })
   })
 
+  // The overhang is measured from the padding box, inside the 1px border.
+  it("reaches a 40px press area by overhang at every size, keeping its drawn height", () => {
+    for (const size of BUTTON_SIZES) {
+      render(
+        <ActionButton purpose="standard" size={size} touch="overhang">
+          Go
+        </ActionButton>,
+      )
+      const found = tokens(screen.getByRole("button", { name: "Go" }))
+      expect(found.filter((t) => t.includes("min-h-")), size).toEqual([])
+      const height = Number(found.find((t) => /^h-\d+$/.test(t))!.slice(2)) * 4
+      const inset = found.map((t) => /^after:-inset-y-\[(\d+)px\]$/.exec(t)?.[1]).find(Boolean)
+      expect(height - 2 + 2 * Number(inset), size).toBe(40)
+      expect(found, size).toEqual(
+        expect.arrayContaining(["relative", "after:absolute", "after:hidden", "max-md:after:block", "pointer-coarse:after:block"]),
+      )
+      cleanup()
+    }
+  })
+
   // A transparent border around a fill clipped to the padding paints the fill
   // 2px shorter than an outlined button's border box beside it.
   it("paints a filled button's fill under its border, at every size", () => {

@@ -323,7 +323,10 @@ describe("AddProjectDialog picker", () => {
     const sentence = screen.getByText("The project is added from this folder.")
     expect((chosen.getAttribute("aria-describedby") ?? "").split(/\s+/)).toEqual([sentence.id])
     expect(Boolean(sentence.compareDocumentPosition(chosen) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-    fireEvent.click(screen.getByRole("button", { name: /new folder/i }))
+    const newFolder = screen.getByRole("button", { name: /new folder/i })
+    // A standard button: outlined at rest.
+    expect(newFolder.className.split(" ")).toContain("border-border")
+    fireEvent.click(newFolder)
     expect(screen.getByRole("textbox", { name: "New folder name" })).toBeTruthy()
   })
 

@@ -44,6 +44,7 @@ import { MatchHighlight } from "@/components/MatchHighlight"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { SearchField } from "@/components/ui/search-field"
 import { FormGroup, FormSection, type FieldWiring, type NoteLine, type TextBoxWiring } from "@/components/ui/form-group"
+import { ActionButton } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
@@ -865,8 +866,6 @@ async function persist(
 }
 
 
-const CONTROL_HEIGHT = "h-8 max-md:h-10 pointer-coarse:h-10"
-
 function TopicNav({
   view,
   changedCount,
@@ -1466,30 +1465,18 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         hint={providersHint}
         className="flex w-full rounded-lg"
       >
-        <Button
-          variant="ghost"
-          disabled={unsavedCount > 0}
-          className={cn("w-full justify-start px-2", phone ? "h-12" : CONTROL_HEIGHT)}
-          onClick={openProviders}
-        >
-          <Bot />
+        <ActionButton purpose="standard" icon={Bot} disabled={unsavedCount > 0} onClick={openProviders}>
           Edit agent providers…
-        </Button>
+        </ActionButton>
       </ExplainedWhenDisabled>
       <ExplainedWhenDisabled
         disabled={unsavedCount > 0}
         hint={configHint}
         className="flex w-full rounded-lg"
       >
-        <Button
-          variant="ghost"
-          disabled={unsavedCount > 0}
-          className={cn("w-full justify-start px-2", phone ? "h-12" : CONTROL_HEIGHT)}
-          onClick={openConfig}
-        >
-          <FileCode />
+        <ActionButton purpose="standard" icon={FileCode} disabled={unsavedCount > 0} onClick={openConfig}>
           Open config.toml…
-        </Button>
+        </ActionButton>
       </ExplainedWhenDisabled>
     </div>
   )

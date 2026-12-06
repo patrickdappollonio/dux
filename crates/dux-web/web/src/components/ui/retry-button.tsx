@@ -3,26 +3,23 @@ import { RotateCw, TriangleAlert } from "lucide-react"
 import type { Button as ButtonPrimitive } from "@base-ui/react/button"
 
 import { ErrorLine } from "@/components/ErrorLine"
+import { TOUCH_HEIGHT } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import { ListLine } from "@/components/ui/empty"
 
 /** Presentation preset for RetryButton: pane/list (default), list row (row),
- * compact inline control (quiet), full tree-row fill (fill), or gate screen (page). */
-export type RetryButtonSize = "default" | "row" | "quiet" | "fill" | "page"
+ * compact control in a row's cell (cell), a file tree's row (treeRow), or gate screen (page). */
+export type RetryButtonSize = "default" | "row" | "cell" | "treeRow" | "page"
 
-const SIZE: Record<RetryButtonSize, { variant: "outline" | "ghost"; className: string }> = {
+const SIZE: Record<RetryButtonSize, { variant: "outline" | "ghost"; size?: "xs" | "sm"; className: string }> = {
   default: { variant: "outline", className: "max-md:min-h-10 pointer-coarse:min-h-10" },
   row: { variant: "outline", className: "h-8 max-md:h-11 pointer-coarse:min-h-11" },
-  quiet: {
-    variant: "ghost",
-    className: "h-7 px-2 text-xs text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11",
-  },
-  // Takes its height from the row it fills, which is the tree's own (32px
-  // under a finger), so it has no touch floor of its own to outgrow it.
-  fill: {
-    variant: "ghost",
-    className: "w-full justify-start gap-1 rounded px-1 font-normal text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5",
-  },
+  // The button family's standard look and touch floor.
+  cell: { variant: "outline", size: "sm", className: TOUCH_HEIGHT },
+  // 24px inside the tree's own row (28px, 32px under a finger), with no touch
+  // floor of its own to outgrow it: the virtualized rows above and below are
+  // the tree's other entries, and the row is the tree's touch size.
+  treeRow: { variant: "outline", size: "xs", className: "" },
   page: { variant: "outline", className: "h-10" },
 }
 
@@ -47,13 +44,14 @@ export function RetryButton({
   onClick,
   ...buttonProps
 }: RetryButtonProps) {
-  const { variant, className } = SIZE[size]
+  const { variant, size: buttonSize, className } = SIZE[size]
   const Icon = warning ? TriangleAlert : RotateCw
   return (
     <Button
       {...buttonProps}
       type="button"
       variant={variant}
+      size={buttonSize}
       className={className}
       onClick={(event) => {
         onClick?.(event)

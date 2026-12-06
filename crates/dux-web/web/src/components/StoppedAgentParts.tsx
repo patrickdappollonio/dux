@@ -1,6 +1,6 @@
 import { NotRunningCard, RunOutput } from "@/components/NotRunningCard"
 import { StartAgentButton } from "@/components/StartAgentButton"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Popover,
   PopoverContent,
@@ -44,11 +44,15 @@ export function StoppedAgentBand({
       </p>
       {excerpt.length > 0 ? (
         <Popover>
+          {/* Its press area overhangs as Start's does: above and below it lies only
+            * the band's own padding, clear of the dock divider. */}
           <PopoverTrigger
-            render={<Button variant="ghost" size="sm" className={BAND_BUTTON} />}
-          >
-            Last output
-          </PopoverTrigger>
+            render={
+              <ActionButton purpose="standard" size="sm" touch="overhang">
+                Last output
+              </ActionButton>
+            }
+          />
           <PopoverContent align="end" className="w-[min(36rem,90vw)]">
             <RunOutput lines={excerpt} where="popover" />
           </PopoverContent>

@@ -121,7 +121,9 @@ describe("CreateAgentDialog", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "That repository is not open.",
     )
-    expect(screen.getByText("or choose an existing project")).toBeTruthy()
+    const choose = screen.getByRole("button", { name: "or choose an existing project" })
+    // A standing-alone link: underlined in the link colour at rest.
+    expect(choose.className.split(" ")).toEqual(expect.arrayContaining(["underline", "text-primary"]))
   })
 
   it("names its one box for a screen reader and reads the branch rules with it", async () => {

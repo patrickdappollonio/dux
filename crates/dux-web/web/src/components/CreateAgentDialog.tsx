@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   AgentNameInput,
   RandomizeNameCheckbox,
@@ -204,13 +204,10 @@ function PrReferenceFields({
       </FormGroup>
       {dialog.showProjectPicker && (
         <div className="flex justify-start">
-          <Button
-            variant="link"
-            className="h-auto px-0 max-md:min-h-10 pointer-coarse:min-h-10 text-muted-foreground"
-            onClick={() => chooseExistingProject(value)}
-          >
+          {/* It leads to the project picker, alone under the form. */}
+          <ActionButton purpose="link" linkIn="standalone" onClick={() => chooseExistingProject(value)}>
             or choose an existing project
-          </Button>
+          </ActionButton>
         </div>
       )}
     </>
