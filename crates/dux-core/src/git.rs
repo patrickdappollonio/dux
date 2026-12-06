@@ -216,7 +216,8 @@ pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
 }
 
 /// [`remote_default_branch`] for a check that must tell an absent
-/// `origin/HEAD` (`Ok(None)`) from a git that could not read it.
+/// `origin/HEAD` (`Ok(None)`) from a git that could not read it. Like it, this
+/// names the branch `origin/HEAD` points at even when that branch is gone.
 ///
 /// # Errors
 ///
@@ -225,17 +226,17 @@ pub(crate) fn remote_default_branch_checked(repo_path: &Path) -> Result<Option<S
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .args([
-            "for-each-ref",
-            "--format=%(symref)",
-            "refs/remotes/origin/HEAD",
-        ])
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
         .stdin(Stdio::null())
         .output()
         .context("dux could not run git")?;
+    // `--quiet` turns an absent or non-symbolic ref into a silent exit 1.
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
     if !output.status.success() {
         return Err(anyhow!(
-            "git for-each-ref failed: {}",
+            "git symbolic-ref failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }

@@ -288,6 +288,28 @@ async fn adding_with_the_checkout_branches_new_worktrees_from_the_default_branch
     );
 }
 
+/// `origin/HEAD` still names `main` after the remote's `main` is gone (a
+/// fetch that pruned it), and the box checks out the branch it names.
+#[tokio::test]
+async fn adding_with_the_checkout_uses_the_default_that_origin_head_names_when_its_branch_is_gone()
+{
+    let f = boot().await;
+    git(&f.repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(
+        git(&f.repo, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main"
+    );
+
+    let project_id = add_project(&f, Checkout::Default).await;
+
+    assert_eq!(
+        git(&f.repo, &["symbolic-ref", "--short", "HEAD"]),
+        "main",
+        "a ticked box checks out the branch origin/HEAD names"
+    );
+    assert_eq!(stored_base(&f, &project_id).as_deref(), Some("main"));
+}
+
 #[tokio::test]
 async fn checking_out_the_default_branch_later_moves_the_project_base_to_it() {
     let f = boot().await;
