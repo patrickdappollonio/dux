@@ -4186,8 +4186,17 @@ mod tests {
             Some(stale),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "refused");
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "changed");
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "list");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("changed while you were dragging")),
+            "{body}"
+        );
     }
 
     /// While an attach is resolving for the agent, every one of its

@@ -632,7 +632,8 @@ async fn make_first_moves_the_pin_to_a_running_tab_without_reordering() {
 
 /// A reorder names every tab of the agent. The strip the spine publishes then
 /// follows it with the slot tab anywhere, the slot pointer stays where it was,
-/// and a list that is not the exact set is refused.
+/// and a list that is not the exact set is answered as one sent against a strip
+/// that changed.
 #[tokio::test]
 async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
     let (addr, _tmp) = boot().await;
@@ -683,7 +684,12 @@ async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
         .send()
         .await
         .unwrap();
-    assert_eq!(partial.status(), 422);
+    assert_eq!(partial.status(), 409);
+    assert_eq!(
+        partial.headers()[dux_core::answer::REASON_HEADER],
+        "changed"
+    );
+    assert_eq!(partial.headers()[dux_core::answer::SUBJECT_HEADER], "list");
 }
 
 /// The agent's ONLY tab still cannot be closed: an agent always has a slot, and

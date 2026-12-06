@@ -2184,7 +2184,11 @@ impl Engine {
             crate::logger::warn(&format!(
                 "refused a tab reorder for agent {session_id}: {detail}"
             ));
-            anyhow::bail!("The agent's tabs changed while you were moving one; try again.");
+            return Err(crate::answer::Refused::changed(
+                crate::answer::Subject::List,
+                "The agent's tabs changed while you were moving one; try again.",
+            )
+            .into());
         }
         if current == tab_ids {
             return Ok(());

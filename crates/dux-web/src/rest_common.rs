@@ -248,9 +248,14 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
     use dux_core::answer::Reason;
     use dux_core::wire::NotMade;
     let mut operation = None;
+    let mut subject = None;
     let reason = match outcome.not_made {
         Some(NotMade::Refused) => Reason::Refused,
         Some(NotMade::InTheWay) => Reason::InTheWay,
+        Some(NotMade::ListChanged) => {
+            subject = Some(dux_core::answer::Subject::List);
+            Reason::Changed
+        }
         Some(NotMade::CreateInFlight { operation: holder }) => {
             operation = holder;
             Reason::CreateInFlight
@@ -273,6 +278,7 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
         .map_or_default(|status| (status.message, status.segments));
     crate::engine_actor::WireError {
         reason,
+        subject,
         operation,
         segments: segments.map(Vec::into_boxed_slice),
         ..message.into()

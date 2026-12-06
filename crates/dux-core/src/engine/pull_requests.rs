@@ -733,7 +733,7 @@ impl Engine {
                 " are already in that order; nothing changed."
             ])),
             ArrangeOutcome::Stale | ArrangeOutcome::OutOfRange { .. } => {
-                self.declined = Some(crate::wire::NotMade::Refused);
+                self.declined = Some(crate::wire::NotMade::ListChanged);
                 Ok(StatusUpdate::warning(crate::status_text![
                     "The pull requests on ",
                     q(agent),

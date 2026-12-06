@@ -1409,6 +1409,9 @@ pub enum NotMade {
         /// The record that follows the create holding the guard, when one does.
         operation: Option<String>,
     },
+    /// Declined because the list it was made against has changed since: the
+    /// request can succeed once sent again against the list as it is now.
+    ListChanged,
     /// Tried, and it failed part of the way.
     Failed,
     /// Made where dux keeps it now and not wholly saved: in the session

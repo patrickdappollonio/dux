@@ -286,6 +286,16 @@ impl Refused {
         }
     }
 
+    /// A change based on a `subject` that has changed since it was read.
+    pub fn changed(subject: Subject, message: impl Into<String>) -> Self {
+        Self {
+            reason: Reason::Changed,
+            subject: Some(subject),
+            field: None,
+            message: message.into(),
+        }
+    }
+
     /// A change dux will not make as asked, [`Reason::Refused`].
     pub fn new(message: impl Into<String>) -> Self {
         Self {
