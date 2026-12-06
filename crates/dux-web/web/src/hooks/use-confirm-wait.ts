@@ -52,9 +52,15 @@ export function useConfirmWait(open: boolean, target: string | null, draft = "")
     const sentDraft = held.current
     setPending(true)
     setRefusal(null)
-    const answer = await send(
-      blockers === null ? null : blockers.map((blocker) => blocker.key),
-    )
+    let answer: ConfirmAnswer
+    try {
+      answer = await send(blockers === null ? null : blockers.map((blocker) => blocker.key))
+    } catch (fault) {
+      // A fault in the app is no answer from dux: the dialog is freed and the
+      // fault goes on to whoever reports it.
+      if (generation.current === sentIn) setPending(false)
+      throw fault
+    }
     if (generation.current !== sentIn) {
       raiseForLeft(answer)
       return false

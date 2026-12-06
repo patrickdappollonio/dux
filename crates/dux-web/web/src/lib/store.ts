@@ -9082,46 +9082,28 @@ function goneSentence(target: Prose): Prose {
   return prose`${target} no longer exists, so nothing was done.`
 }
 
-/** `name()`, or `plain` when the workspace holds too little to work the name
- * out: a name is for a notice, and must never stop a request's answer. */
-function namedOr(plain: Prose, name: () => Prose): Prose {
-  try {
-    return name()
-  } catch {
-    return plain
-  }
-}
-
 function agentNamed(sessionId: string): Prose {
-  return namedOr(prose`The agent`, () => {
-    const session = state.spine?.sessions.find((s) => s.id === sessionId)
-    return session ? prose`The agent ${chip(sessionLabel(session))}` : prose`The agent`
-  })
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  return session ? prose`The agent ${chip(sessionLabel(session))}` : prose`The agent`
 }
 
 function projectNamed(projectId: string): Prose {
-  return namedOr(prose`The project`, () => {
-    const project = state.spine?.projects.find((p) => p.id === projectId)
-    return project ? prose`The project ${chip(project.name)}` : prose`The project`
-  })
+  const project = state.spine?.projects.find((p) => p.id === projectId)
+  return project ? prose`The project ${chip(project.name)}` : prose`The project`
 }
 
 function tabNamed(sessionId: string, tabId: string): Prose {
-  return namedOr(prose`The tab`, () => {
-    const tabs = state.spine?.sessions.find((s) => s.id === sessionId)?.tabs ?? []
-    const label = tabProseLabel(tabs, tabId)
-    return label === undefined ? prose`The tab` : prose`The tab ${chip(label)}`
-  })
+  const tabs = state.spine?.sessions.find((s) => s.id === sessionId)?.tabs ?? []
+  const label = tabProseLabel(tabs, tabId)
+  return label === undefined ? prose`The tab` : prose`The tab ${chip(label)}`
 }
 
 function terminalNamed(terminalId: string): Prose {
-  return namedOr(prose`The terminal`, () => {
-    const terminals = state.spine?.terminals ?? []
-    const terminal = terminals.find((t) => t.id === terminalId)
-    return terminal
-      ? prose`The terminal ${chip(terminalTitle(terminal, terminals))}`
-      : prose`The terminal`
-  })
+  const terminals = state.spine?.terminals ?? []
+  const terminal = terminals.find((t) => t.id === terminalId)
+  return terminal
+    ? prose`The terminal ${chip(terminalTitle(terminal, terminals))}`
+    : prose`The terminal`
 }
 
 function terminalRowNamed(rowId: string): Prose {

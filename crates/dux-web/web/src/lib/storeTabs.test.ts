@@ -519,37 +519,6 @@ describe("store agent-tab lifecycle", () => {
     expect(del).toBeDefined()
   })
 
-  it("answers a stop and a close of a tab whose name cannot be worked out", async () => {
-    spineBody = {
-      projects: [{ id: "p1", name: "Repo" }],
-      sessions: [
-        {
-          id: "s1",
-          slot_tab_id: "t1",
-          workspace: {
-            kind: "managed",
-            project_id: "p1",
-            branch_name: "",
-            initial_branch: "",
-            branch_provenance: "created",
-            source_branch: "",
-            worktree_path: "",
-          },
-          terminals: [],
-          tabs: [
-            { id: "t1", has_live_process: true },
-            { id: "t2", has_live_process: true },
-          ],
-        },
-      ],
-      sidebar: { groups: [] },
-    }
-    const mod = await loadStore()
-    await vi.waitFor(() => expect(mod.getSnapshot().spine?.sessions[0].tabs).toHaveLength(2))
-    await expect(mod.stopTab("s1", "t1")).resolves.toMatchObject({ kind: "went" })
-    await expect(mod.closeTab("s1", "t1")).resolves.toMatchObject({ kind: "went" })
-  })
-
   // ── Closing the tab on screen lands beside it, like a browser tab ────────
 
   it("closing the focused tab lands on the tab to its right", async () => {

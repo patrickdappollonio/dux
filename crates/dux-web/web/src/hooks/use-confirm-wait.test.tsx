@@ -161,6 +161,17 @@ describe("a confirm dialog's wait for dux", () => {
     expect(notifyWarning).not.toHaveBeenCalled()
   })
 
+  it("frees the dialog and passes the fault on when sending the request throws", async () => {
+    const view = renderHook(() => useConfirmWait(true, "s1"))
+    const fault = new TypeError("a fault in the app")
+    let thrown: unknown = null
+    await act(async () => {
+      await view.result.current.confirm(() => Promise.reject(fault)).catch((e: unknown) => (thrown = e))
+    })
+    expect(thrown).toBe(fault)
+    expect(view.result.current.pending).toBe(false)
+  })
+
   // Closing alone would look like the change went.
   it.each([false, true])("closes, and says the target is gone in a notice, when dux no longer knows it (left: %s)", async (left) => {
     const gone: ConfirmAnswer = {
