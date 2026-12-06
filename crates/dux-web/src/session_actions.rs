@@ -2960,6 +2960,33 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("still launching"));
     }
 
+    /// A delete dux tried whose agent record could not be cleaned up is
+    /// answered as dux's failure, with the engine's sentence.
+    #[tokio::test]
+    async fn session_delete_whose_cleanup_fails_answers_failed() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("DROP TABLE session_prs", [])
+                .unwrap();
+        });
+
+        let response = send_json(&app, "DELETE", "/api/v1/sessions/s1", None).await;
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()["x-dux-reason"], "failed");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], "failed");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("Session cleanup failed")),
+            "{body}"
+        );
+    }
+
     /// An attach on an id no session has is the truthful 404, not the gh-gate 400
     /// (the handler checks existence before dispatching).
     #[tokio::test]

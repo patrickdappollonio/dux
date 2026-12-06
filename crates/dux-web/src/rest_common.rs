@@ -255,15 +255,23 @@ pub(crate) fn refusal(failure: impl Into<crate::engine_actor::WireFailure>) -> R
     crate::answer::Answer::from(failure.into()).into_response()
 }
 
-/// The answer to a change whose outcome came back as an error status rather
-/// than an engine error, said in the status's sentence: refused when the
-/// engine declined it for good, and otherwise in the way, as the engine
-/// declines while something it needs is still starting or stopping.
+/// The answer to a delete whose outcome came back as an error status rather
+/// than an engine error, said in the status's sentence, by why the engine
+/// says it was not made. One it gives no why for is answered as a failure.
 pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
-    let reason = if outcome.refused {
-        dux_core::answer::Reason::Refused
-    } else {
-        dux_core::answer::Reason::InTheWay
+    use dux_core::answer::Reason;
+    use dux_core::wire::NotMade;
+    let reason = match outcome.not_made {
+        Some(NotMade::Refused) => Reason::Refused,
+        Some(NotMade::InTheWay) => Reason::InTheWay,
+        Some(NotMade::Failed) => Reason::Failed,
+        None => {
+            dux_core::logger::warn(&format!(
+                "a delete came back error-toned with no reason it was not made: {:?}",
+                outcome.status
+            ));
+            Reason::Failed
+        }
     };
     let message = outcome.status.map_or_default(|status| status.message);
     crate::answer::Answer::new(reason, message).into_response()

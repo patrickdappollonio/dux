@@ -1853,6 +1853,15 @@ impl Engine {
         }
     }
 
+    /// Whether project `project_id` holds something its removal must wait
+    /// for: an agent still being removed, a tab still launching, or an agent
+    /// still being created.
+    pub(crate) fn project_removal_waits(&self, project_id: &str) -> bool {
+        self.project_has_pending_deletion(project_id)
+            || self.project_has_launching_tab(project_id)
+            || self.project_has_create_in_flight(project_id)
+    }
+
     fn project_has_pending_deletion(&self, project_id: &str) -> bool {
         self.sessions.iter().any(|session| {
             session.project_id() == Some(project_id) && self.pending_deletions.contains(&session.id)
