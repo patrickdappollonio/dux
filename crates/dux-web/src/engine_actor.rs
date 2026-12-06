@@ -540,6 +540,9 @@ pub(crate) struct ActorLoopEnds {
     status_snapshot_tx: watch::Sender<Vec<KeyedWireStatus>>,
     /// The same counter as [`EngineHandle::events_watchers`].
     events_watchers: Arc<AtomicUsize>,
+    /// The connection registry of the router serving now, filled by each
+    /// router as it is built, which starts after the loop.
+    serving_connections: ServingConnections,
     /// Fires `()` once per successful config reload so the web layer can emit a
     /// `config.changed` event on its event bus.
     config_reload_tx: broadcast::Sender<()>,
@@ -846,6 +849,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
     // How many `/ws/events` connections are up, built here because the loop starts
     // before the router and both sides need the same Arc.
     let events_watchers = Arc::new(AtomicUsize::new(0));
+    let serving_connections = ServingConnections::default();
     // The input-ownership registry bridges the loop and the web layer: the PTY socket
     // handlers write claims into it and the loop's spine check reads them back out.
     let pty_input_owners = Arc::new(PtySizeOwners::default());
@@ -880,6 +884,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             status_clear_tx: status_clear_tx.clone(),
             status_snapshot_rx,
             events_watchers: Arc::clone(&events_watchers),
+            serving_connections: serving_connections.clone(),
             config_reload_tx: config_reload_tx.clone(),
             spine_change_tx: spine_change_tx.clone(),
             workspace_rx,
@@ -903,6 +908,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             status_clear_tx,
             status_snapshot_tx,
             events_watchers,
+            serving_connections,
             config_reload_tx,
             spine_change_tx,
             workspace_tx,
@@ -1200,6 +1206,8 @@ pub struct EngineHandle {
     /// How many `/ws/events` connections are up, bumped and dropped beside the
     /// connection registry, so the count and the registry cannot come apart.
     events_watchers: Arc<AtomicUsize>,
+    /// The same slot as [`ActorLoopEnds::serving_connections`].
+    serving_connections: ServingConnections,
     /// Notifies on each successful config reload; the web layer re-emits a
     /// `config.changed` event so clients refetch `/api/v1/bootstrap`.
     config_reload_tx: broadcast::Sender<()>,
@@ -1339,6 +1347,12 @@ impl EngineHandle {
     /// The counter the events socket keeps up to date; see the field.
     pub(crate) fn events_watchers(&self) -> Arc<AtomicUsize> {
         Arc::clone(&self.events_watchers)
+    }
+
+    /// Hand the actor the connection registry of the router being built, the
+    /// one its status emitter asks whether a connection is still up.
+    pub(crate) fn serve_connections(&self, registry: &Arc<crate::rest_common::ConnectionRegistry>) {
+        self.serving_connections.serve(registry);
     }
 
     /// The warning and the error raised while no browser was connected, taken out of
@@ -2771,6 +2785,7 @@ impl EngineService {
             status_clear_tx,
             status_snapshot_tx,
             events_watchers,
+            serving_connections,
             config_reload_tx,
             spine_change_tx,
             workspace_tx,
@@ -2791,7 +2806,8 @@ impl EngineService {
                 engine.live_status_keys.clone(),
                 engine.operations.clone(),
             )
-            .ending_reservations_of(engine.attachments.clone()),
+            .ending_reservations_of(engine.attachments.clone())
+            .asking_connections_of(serving_connections),
             config_reload_tx,
             spine_change_tx,
             workspace_tx,
@@ -3641,6 +3657,30 @@ fn peek_apply_reloaded_config(reaction: &EventReaction) -> Option<&dux_core::con
     }
 }
 
+/// The connection registry of the router serving now. Each router built over
+/// the engine puts its own here, and a router that is gone leaves nobody up.
+#[derive(Clone, Default)]
+pub(crate) struct ServingConnections(
+    Arc<std::sync::Mutex<std::sync::Weak<crate::rest_common::ConnectionRegistry>>>,
+);
+
+impl ServingConnections {
+    fn serve(&self, registry: &Arc<crate::rest_common::ConnectionRegistry>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(registry);
+    }
+
+    fn is_live(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade()
+            .is_some_and(|registry| registry.is_live(id))
+    }
+}
+
 /// Wraps the WS status channels so every status flows through one shared
 /// [`KeyedStatusController`], which upserts, snapshots and broadcasts it.
 struct StatusEmitter {
@@ -3657,6 +3697,9 @@ struct StatusEmitter {
     /// The engine's attachment registry: a final also ends the reservations
     /// waiting on its key (see [`dux_core::attachments::Life::Key`]).
     attachments: dux_core::attachments::Attachments,
+    /// Which connections are still up, so the outcome a route answers to the
+    /// connection that asked is shown as a status once that connection is gone.
+    connections: ServingConnections,
     /// Statuses for the terminal UI's status line while one services this emitter (`None` for
     /// `dux server`): those raised for every surface by a client with no connection here.
     for_terminal: Option<Vec<WireStatus>>,
@@ -3677,6 +3720,7 @@ impl StatusEmitter {
         Self {
             operations,
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             tx,
             clear_tx,
@@ -3713,6 +3757,12 @@ impl StatusEmitter {
     /// lands here.
     fn ending_reservations_of(mut self, attachments: dux_core::attachments::Attachments) -> Self {
         self.attachments = attachments;
+        self
+    }
+
+    /// Ask `connections` whether a connection is still up.
+    fn asking_connections_of(mut self, connections: ServingConnections) -> Self {
+        self.connections = connections;
         self
     }
 
@@ -4416,7 +4466,12 @@ fn handle_apply_wire_request(
         let _ = config_reload_tx.send(());
     }
     if let Ok(outcome) = &result {
-        let answered = answered_to_asker(outcome, asker.as_deref());
+        // A connection that closed or reloaded before this outcome is not
+        // there to read its answer, so the status is shown as it would be anyway.
+        let listening = asker
+            .as_deref()
+            .filter(|id| status_tx.connections.is_live(id));
+        let answered = answered_to_asker(outcome, listening);
         if let Some(status) = answered {
             status_tx.finish_records(status);
         }
@@ -4434,6 +4489,7 @@ fn handle_apply_wire_request(
 /// The status of a create, delete or project removal the engine declined, when
 /// it is meant for the connection `asker` alone: the route answers that
 /// connection with the same sentence, so its stream is not told it again.
+/// `asker` is that connection only while it is still up.
 fn answered_to_asker<'a>(
     outcome: &'a WireCommandOutcome,
     asker: Option<&str>,
@@ -7636,6 +7692,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals(),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         };
@@ -7656,6 +7713,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals(),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         }
@@ -7846,6 +7904,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals(),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         };
@@ -7908,6 +7967,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals(),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         };
@@ -8005,6 +8065,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals(),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         };
@@ -8093,6 +8154,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals().with_live_keys(live.clone()),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         };
@@ -8138,6 +8200,7 @@ mod tests {
             controller: KeyedStatusController::emitting_finals(),
             operations: dux_core::operations::Operations::default(),
             attachments: dux_core::attachments::Attachments::default(),
+            connections: ServingConnections::default(),
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         };

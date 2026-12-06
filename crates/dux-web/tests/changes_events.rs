@@ -950,9 +950,9 @@ async fn a_held_failure_reaches_the_page_that_opens_and_is_then_gone() {
 }
 
 /// A create, a delete and a project removal the engine declines are answered
-/// to the connection that asked, so that connection's stream does not tell it
-/// the same thing again; asked by a client with no connection here (the
-/// command line), every connection still hears it as a status.
+/// to the connection that asked, so while it is open neither its stream nor
+/// another connection's tells it; asked by a client with no connection here
+/// (the command line), every connection still hears it as a status.
 #[tokio::test]
 async fn a_declined_change_is_told_to_the_asker_once_and_to_the_others_as_a_status() {
     let (addr, _tmp, (going, _removal)) = boot_with(|engine, root| {
@@ -1033,6 +1033,11 @@ async fn a_declined_change_is_told_to_the_asker_once_and_to_the_others_as_a_stat
         assert!(
             again.is_none(),
             "the asker is not told again on its stream: {again:?}"
+        );
+        let leaked = wait_for_frame(&mut b, 1, told).await;
+        assert!(
+            leaked.is_none(),
+            "another connection is not told what was meant for the asker still open: {leaked:?}"
         );
 
         let response = send(None).await.unwrap();

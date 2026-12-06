@@ -886,6 +886,11 @@ pub fn build_app(
     let guard_allowed_hosts = live_limits.allowed_hosts();
     let live_auth = live_limits.auth();
     let auth = start_auth(&engine, &params, &live_auth);
+    let connections = Arc::new(match params.connections_gauge {
+        Some(gauge) => crate::rest_common::ConnectionRegistry::with_events_gauge(gauge),
+        None => crate::rest_common::ConnectionRegistry::new(),
+    });
+    engine.serve_connections(&connections);
     let state = AppState {
         engine,
         console: params.console,
@@ -928,10 +933,7 @@ pub fn build_app(
         // so every client learns which connection drives each agent PTY.
         pty_size_owners: engine_pty_owners,
         pty_grid_bus: Arc::clone(&pty_grid_bus),
-        connections: Arc::new(match params.connections_gauge {
-            Some(gauge) => crate::rest_common::ConnectionRegistry::with_events_gauge(gauge),
-            None => crate::rest_common::ConnectionRegistry::new(),
-        }),
+        connections,
         first_load,
         tailscale_mode: params.tailscale_mode_control.clone(),
         tailscale_forced_no: params.tailscale_forced_no,
@@ -7221,6 +7223,159 @@ mod tests {
         let live = live_connections(&["B"]);
         let scope = StatusScope::Connection("A".to_string());
         assert!(scope_delivers(&scope, "B", &live));
+    }
+
+    /// A served engine that declines a standalone create in `folder`, which
+    /// it is removing.
+    struct DecliningServer {
+        _tmp: tempfile::TempDir,
+        folder: std::path::PathBuf,
+        _removal: dux_core::worktree_ops::RemovalClaim,
+        handle: EngineHandle,
+        addr: SocketAddr,
+    }
+
+    async fn declining_server() -> DecliningServer {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let folder = tmp.path().join("going");
+        std::fs::create_dir_all(&folder).unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let removal = engine.worktree_ops().announce_removal(&folder);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = router(handle.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        DecliningServer {
+            _tmp: tmp,
+            folder,
+            _removal: removal,
+            handle,
+            addr,
+        }
+    }
+
+    type EventsSocket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn open_events(addr: SocketAddr) -> EventsSocket {
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// The first text frame of `ws` within `secs` that `pred` accepts.
+    async fn frame_within(
+        ws: &mut EventsSocket,
+        secs: u64,
+        pred: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while let Ok(Some(Ok(message))) = tokio::time::timeout_at(deadline, ws.next()).await {
+            if let Ok(text) = message.into_text()
+                && pred(text.as_str())
+            {
+                return Some(text.to_string());
+            }
+        }
+        None
+    }
+
+    async fn events_connection_id(ws: &mut EventsSocket) -> String {
+        let frame = frame_within(ws, 5, |t| t.contains("\"event\":\"connected\""))
+            .await
+            .expect("the events socket says its id first");
+        let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        frame["id"].as_str().unwrap().to_string()
+    }
+
+    /// Close `ws` and wait until the engine counts `left` events sockets.
+    async fn close_events(ws: EventsSocket, handle: &EngineHandle, left: usize) {
+        drop(ws);
+        let watchers = handle.events_watchers();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while watchers.load(std::sync::atomic::Ordering::Relaxed) != left {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the closed socket never left"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Decline the standalone create in `server`'s folder for `asker`, as the
+    /// create route hands it to the engine.
+    async fn decline_create_for(server: &DecliningServer, asker: &str) {
+        let outcome = server
+            .handle
+            .apply_wire_recorded(
+                dux_core::wire::WireCommand::CreateStandaloneAgent {
+                    folder: server.folder.to_string_lossy().into_owned(),
+                    name: "mine".to_string(),
+                    provider: None,
+                },
+                StatusScope::Connection(asker.to_string()),
+                dux_core::operations::OperationKind::AgentCreate,
+            )
+            .await
+            .expect("the engine answers");
+        assert!(outcome.not_made.is_some(), "the create is declined");
+    }
+
+    fn is_declined_status(frame: &str) -> bool {
+        frame.contains("\"event\":\"status\"") && frame.contains("dux is removing the worktree at")
+    }
+
+    /// A declined create whose asking page closed before the engine reached it
+    /// is told to the page still open and replayed to a page that opens later.
+    #[tokio::test]
+    async fn a_declined_create_whose_asker_closed_reaches_the_pages_still_open_and_later() {
+        let server = declining_server().await;
+        let mut asker = open_events(server.addr).await;
+        let asker_id = events_connection_id(&mut asker).await;
+        let mut other = open_events(server.addr).await;
+        let _ = events_connection_id(&mut other).await;
+        close_events(asker, &server.handle, 1).await;
+
+        decline_create_for(&server, &asker_id).await;
+
+        assert!(
+            frame_within(&mut other, 5, is_declined_status)
+                .await
+                .is_some(),
+            "the page still open is told"
+        );
+        let mut later = open_events(server.addr).await;
+        assert!(
+            frame_within(&mut later, 5, is_declined_status)
+                .await
+                .is_some(),
+            "a page that opens later is told"
+        );
+    }
+
+    /// With no page left open, the declined create of a page that closed is
+    /// held for the next page, like any failure nobody watched.
+    #[tokio::test]
+    async fn a_declined_create_whose_asker_closed_with_nobody_left_is_held() {
+        let server = declining_server().await;
+        let mut asker = open_events(server.addr).await;
+        let asker_id = events_connection_id(&mut asker).await;
+        close_events(asker, &server.handle, 0).await;
+
+        decline_create_for(&server, &asker_id).await;
+
+        assert_eq!(server.handle.late_status_finals_waiting().await, 1);
     }
 
     /// The on-connect snapshot drops another connection's in-progress `Busy`: a
