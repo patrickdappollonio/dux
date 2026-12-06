@@ -32,13 +32,6 @@ pub const MAX_ID_LEN: usize = 128;
 /// one; short enough that a reused key does not collide.
 pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(600);
 
-/// The `202` body of a pull-request attach not asked to be followed: the id of
-/// the record that follows it.
-#[derive(serde::Serialize)]
-pub(crate) struct Accepted {
-    pub(crate) op_id: Option<String>,
-}
-
 /// The class of a live WebSocket connection; only an Events id may scope a REST
 /// status toast, and PTY-class ids are never disclosed to clients.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -37,7 +37,7 @@ use dux_core::wire::WireCommand;
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    Accepted, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
+    ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
     dispatch_guarded_unrecorded, followed_change, id_within_bound, idempotency_key,
     operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
     unknown_session,
@@ -1512,10 +1512,11 @@ struct AttachPullRequestBody {
 
 /// Attach a pull request to a session beside the ones it has; dispatch only, with
 /// the outcome riding the status stream and the next pushed workspace document.
+/// It answers `202` with its record whether or not `?operation=1` asks for it.
 async fn attach_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    Query(_): Query<OperationQuery>,
     headers: HeaderMap,
     Json(raw): Json<serde_json::Value>,
 ) -> Response {
@@ -1546,17 +1547,9 @@ async fn attach_pull_request(
         )
         .await
     {
-        // The handler must not block on the `gh` lookup; the record, or the keyed
-        // op id it shares, is how a client learns how it ended.
-        Ok(record) if operation.asked() => operation_accepted(&record),
-        Ok(Some(record)) => (
-            StatusCode::ACCEPTED,
-            Json(Accepted {
-                op_id: Some(record.id),
-            }),
-        )
-            .into_response(),
-        Ok(None) => operation_accepted(None),
+        // The handler must not block on the `gh` lookup; the record, which
+        // shares the lookup's keyed op id, is how a client learns how it ended.
+        Ok(record) => operation_accepted(&record),
         Err(e) => refusal(e),
     }
 }
@@ -3201,52 +3194,39 @@ mod tests {
         (tmp, crate::server::router(handle))
     }
 
-    /// The happy HTTP path: a PUT on a real session with gh available replies
-    /// `202 Accepted` immediately (no blocking on the lookup) with the keyed
-    /// status op id in the body, the codebase's documented deferred shape.
+    /// The happy HTTP path: a POST on a real session with gh available replies
+    /// `202 Accepted` immediately (no blocking on the lookup) with the attach's
+    /// own record, waiting on its lookup under the same id, followed or not.
     #[tokio::test]
-    async fn attach_pull_request_202_carries_the_op_id() {
-        let (_tmp, app) = router_with_seeded_session_and_gh("s1");
-        let resp = send_json(
-            &app,
-            "POST",
+    async fn attach_pull_request_answers_its_record() {
+        for uri in [
             "/api/v1/sessions/s1/pull-requests",
-            Some(serde_json::json!({ "pr": "#42" })),
-        )
-        .await;
-        let st = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(
-            st,
-            StatusCode::ACCEPTED,
-            "body {}",
-            String::from_utf8_lossy(&bytes)
-        );
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let op_id = json["op_id"].as_str().expect("op_id in the 202 body");
-        assert!(op_id.starts_with("op-"), "got {op_id:?}");
-
-        // Followed, the answer is the attach's own record, waiting on its
-        // lookup under the same id.
-        let (_tmp, app) = router_with_seeded_session_and_gh("s1");
-        let resp = send_json(
-            &app,
-            "POST",
             "/api/v1/sessions/s1/pull-requests?operation=1",
-            Some(serde_json::json!({ "pr": "#42" })),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::ACCEPTED);
-        let location = resp.headers()[axum::http::header::LOCATION]
-            .to_str()
-            .unwrap()
-            .to_string();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(record["kind"], "pr.attach");
-        let id = record["id"].as_str().expect("the record's id");
-        assert!(id.starts_with("op-"), "got {id:?}");
-        assert_eq!(location, format!("/api/v1/operations/{id}"));
+        ] {
+            let (_tmp, app) = router_with_seeded_session_and_gh("s1");
+            let resp = send_json(&app, "POST", uri, Some(serde_json::json!({ "pr": "#42" }))).await;
+            let status = resp.status();
+            let header = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .map(|value| value.to_str().unwrap().to_string())
+            };
+            let location = header("location");
+            let operation = header(dux_core::client::stated::OPERATION_HEADER);
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record["kind"], "pr.attach", "{uri}: {record}");
+            let id = record["id"].as_str().expect("the record's id");
+            assert!(id.starts_with("op-"), "got {id:?}");
+            assert_eq!(location, Some(format!("/api/v1/operations/{id}")), "{uri}");
+            assert_eq!(operation.as_deref(), Some(id), "{uri}");
+        }
     }
 
     /// With a real session but no usable gh (the test engine never probes gh,
