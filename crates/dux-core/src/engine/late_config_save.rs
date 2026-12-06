@@ -453,23 +453,7 @@ impl Engine {
         } else {
             key.to_string()
         };
-        let now = std::time::Instant::now();
-        match state {
-            Some(state) => self.operations.finish_awaiting_as(
-                &record_key,
-                state,
-                text.message(),
-                text.segments(),
-                now,
-            ),
-            None => self.operations.finish_by_key(
-                &record_key,
-                tone,
-                text.message(),
-                text.segments(),
-                now,
-            ),
-        }
+        self.finish_late_records(&record_key, tone, state, &text);
         if stalled {
             let status = match tone {
                 StatusTone::Info => StatusUpdate::info(text),
@@ -502,6 +486,33 @@ impl Engine {
             );
         }
         EventReaction::Multi(reactions)
+    }
+
+    /// End every record waiting on `key`: by `state` where the change knows more
+    /// than its tone, else by the tone and each record's own notes.
+    fn finish_late_records(
+        &self,
+        key: &str,
+        tone: StatusTone,
+        state: Option<OperationState>,
+        text: &StatusText,
+    ) {
+        let now = std::time::Instant::now();
+        match state {
+            Some(state) => {
+                self.operations.finish_awaiting_as(
+                    key,
+                    state,
+                    text.message(),
+                    text.segments(),
+                    now,
+                );
+            }
+            None => {
+                self.operations
+                    .finish_by_key(key, tone, text.message(), text.segments(), now);
+            }
+        }
     }
 
     fn late_saved_sentence(&self, subject: &StatusText) -> StatusText {
