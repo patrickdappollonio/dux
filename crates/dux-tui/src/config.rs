@@ -1616,13 +1616,19 @@ fn config_schema() -> Vec<ConfigEntry> {
                  # dux knows no such change. Outcomes live in memory only, so a restart\n\
                  # forgets them all. Default 1800 (30 minutes).\n\
                  # An agent create or project add sent with an Idempotency-Key is remembered\n\
-                 # under that key for 10 minutes from when dux took it, whatever this says.\n\
-                 # The same request sent again within them answers the first one rather\n\
-                 # than making a second: the agent or project it made, or, when the first\n\
-                 # one was answered with its outcome to follow, that outcome while it runs,\n\
-                 # if it failed, or when the repeat asks to follow it. Once what it made is\n\
-                 # gone, the same request makes a new one, as it does when dux refused the\n\
-                 # first one or after the 10 minutes. Keys live in memory too.\n\
+                 # under that key, and its outcome kept, for 10 minutes from when dux took\n\
+                 # it, whatever this says. The same request sent again within them:\n\
+                 # - while dux is still taking the first, is told so and does nothing;\n\
+                 # - when the first was answered with the agent or project it made,\n\
+                 #   answers that agent or project, or makes a new one once it is gone;\n\
+                 # - when the first was answered with its outcome to follow, answers that\n\
+                 #   outcome while the change runs, once it ended in whole or part failed or\n\
+                 #   made nothing, and whenever the repeat asks to follow it, even after\n\
+                 #   what it made was removed; otherwise it answers what the change made,\n\
+                 #   or makes a new one once that is gone.\n\
+                 # A first request dux refused or that failed at once leaves no key, so the\n\
+                 # same request sent again is a new attempt, as it is after the 10 minutes.\n\
+                 # Keys live in memory too.\n\
                  # A config reload applies this to the changes started after it.",
             )),
             value_fn: |c| FieldValue::Usize(u64_to_usize(c.server.operation_retention_seconds)),

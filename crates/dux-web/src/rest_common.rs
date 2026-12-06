@@ -27,9 +27,10 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// length-bounding convention used across the read routes).
 pub const MAX_ID_LEN: usize = 128;
 
-/// How long a created resource's id, or the record of a create still running,
-/// stays addressable under its `Idempotency-Key`, so a retry answers the same
-/// one; short enough that a reused key does not collide.
+/// How long a create's or add's `Idempotency-Key` is remembered, pointing at
+/// what it made or at the record it was answered with, and how long the
+/// engine keeps the record of every keyed create or add it took, so a retry
+/// answers the first request; short enough that a reused key does not collide.
 pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(600);
 
 /// The class of a live WebSocket connection; only an Events id may scope a REST

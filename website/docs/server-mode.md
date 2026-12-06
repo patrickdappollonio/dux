@@ -705,12 +705,19 @@ open tab picks them up on its own within a moment, so you do not have to refresh
 - **`operation_retention_seconds`**: so the program that asked for it can still look it up.
   Outcomes are kept in memory only, so restarting dux forgets them. A config reload applies
   it to the changes started after it. An agent create or project add sent with an
-  `Idempotency-Key` is remembered under that key for 10 minutes from when dux took it,
-  whatever this says. The same request sent again within them answers the first one rather
-  than making a second: the agent or project it made, or, when the first one was answered
-  with its outcome to follow, that outcome while it runs, if it failed, or when the repeat
-  asks to follow it. Once what it made is gone, the same request makes a new one, as it does
-  when dux refused the first one or after the 10 minutes. Keys live in memory too, so
+  `Idempotency-Key` is remembered under that key, and its outcome kept, for 10 minutes from
+  when dux took it, whatever this says. The same request sent again within them:
+  - while dux is still taking the first, is answered `409` (something in the way) with a
+    sentence saying so, and does nothing;
+  - when the first was answered with the agent or project it made, answers that agent or
+    project, or makes a new one once it is gone;
+  - when the first was answered with its outcome to follow, answers that outcome while the
+    change runs, once it ended in whole or part failed or made nothing, and whenever the
+    repeat asks to follow it (`?operation=1`), even after what it made was removed; otherwise
+    it answers what the change made, or makes a new one once that is gone.
+
+  A first request dux refused, or that failed at once, leaves no key, so the same request
+  sent again is a new attempt, as it is after the 10 minutes. Keys live in memory too, so
   restarting dux forgets them.
 - **`presence_grace_seconds`**: applies to a browser tab whose connection to a terminal was
   lost (not closed) while the tab was driving and showing it, such as a phone in a pocket. It is counted
