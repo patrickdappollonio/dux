@@ -67,6 +67,39 @@ describe("ActionButton", () => {
     expect(screen.getByRole("button", { name: "Open the docs" }).tagName).toBe("BUTTON")
   })
 
+  it("does not navigate from a disabled link and says so to a screen reader", () => {
+    const press = vi.fn()
+    render(
+      <ActionButton purpose="link" href="https://example.com/docs" disabled onClick={press}>
+        Open the docs
+      </ActionButton>,
+    )
+    const link = screen.getByRole("link", { name: "Open the docs" })
+    expect(link.getAttribute("aria-disabled")).toBe("true")
+    expect(fireEvent.click(link)).toBe(false)
+    expect(press).not.toHaveBeenCalled()
+  })
+
+  it("opens a link in a new tab when the caller asks for one", () => {
+    render(
+      <ActionButton purpose="link" href="https://example.com/docs" newTab>
+        Open the docs
+      </ActionButton>,
+    )
+    const link = screen.getByRole("link", { name: "Open the docs" })
+    expect(link.getAttribute("target")).toBe("_blank")
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer")
+    cleanup()
+    render(
+      <ActionButton purpose="link" href="https://example.com/docs">
+        Open the docs
+      </ActionButton>,
+    )
+    const sameTab = screen.getByRole("link", { name: "Open the docs" })
+    expect(sameTab.getAttribute("target")).toBeNull()
+    expect(sameTab.getAttribute("rel")).toBeNull()
+  })
+
   it("keeps a link on the line it sits in, with or without an address", () => {
     const tokensFor = (href: string | undefined) => {
       render(

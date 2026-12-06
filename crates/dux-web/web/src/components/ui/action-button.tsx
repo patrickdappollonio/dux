@@ -50,13 +50,13 @@ type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "child
 export type QuietPlace = "toolbar" | "menu" | "tabStrip" | "list" | "controlStrip"
 export const QUIET_PLACES = ["toolbar", "menu", "tabStrip", "list", "controlStrip"] as const satisfies readonly QuietPlace[]
 
-type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined }
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined; newTab?: undefined }
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace }
 type OtherWords = WordsBase & { purpose: Exclude<ButtonPurpose, "link" | "quiet">; quietIn?: undefined }
 // A link is words, and an address makes it a real link.
-type Link = { iconOnly?: false; icon?: ButtonIcon; purpose: "link"; href?: string; quietIn?: undefined }
+type Link = { iconOnly?: false; icon?: ButtonIcon; purpose: "link"; href?: string; newTab?: boolean; quietIn?: undefined }
 // An icon-only button says its words to a screen reader only.
-type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined; quietIn?: undefined }
+type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined; newTab?: undefined; quietIn?: undefined }
 type Words = QuietWords | OtherWords
 
 export type ActionButtonProps = Passed & (Words | Link | IconOnly) & {
@@ -66,16 +66,27 @@ export type ActionButtonProps = Passed & (Words | Link | IconOnly) & {
 }
 
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
-export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, children, href, ...props }: ActionButtonProps) {
+export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, children, href, newTab = false, disabled = false, ...props }: ActionButtonProps) {
   const look = purposeLook(purpose, size, iconOnly)
   const icon = Icon ? <Icon data-icon="inline-start" /> : null
   if (purpose === "link" && href !== undefined) {
+    const anchor = props as ComponentProps<"a">
     return (
       <a
+        {...anchor}
         data-slot="button"
         href={href}
+        target={newTab ? "_blank" : undefined}
+        rel={newTab ? "noopener noreferrer" : undefined}
+        aria-disabled={disabled || undefined}
+        onClick={(event) => {
+          if (disabled) {
+            event.preventDefault()
+            return
+          }
+          anchor.onClick?.(event)
+        }}
         className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className)}
-        {...(props as ComponentProps<"a">)}
       >
         {icon}
         {children}
@@ -83,7 +94,7 @@ export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = fals
     )
   }
   return (
-    <Button {...props} {...look} aria-label={iconOnly ? children : props["aria-label"]}>
+    <Button {...props} {...look} disabled={disabled} aria-label={iconOnly ? children : props["aria-label"]}>
       {icon}
       {iconOnly ? null : children}
     </Button>

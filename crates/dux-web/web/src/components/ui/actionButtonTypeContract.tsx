@@ -12,6 +12,9 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="quiet" quietIn="toolbar" icon={X}>Close</ActionButton>
       <ActionButton purpose="quiet" icon={X} iconOnly>Close</ActionButton>
       <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
+      <ActionButton purpose="link" href="https://example.com/docs" newTab>Open the docs</ActionButton>
+      {/* @ts-expect-error a new tab is a named choice, never a raw target */}
+      <ActionButton purpose="link" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
       {/* @ts-expect-error a quiet button with words names where it sits */}
       <ActionButton purpose="quiet" icon={X}>Close</ActionButton>
       {/* @ts-expect-error the place is one of the named kinds, not a class */}
