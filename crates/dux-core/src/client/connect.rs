@@ -383,8 +383,12 @@ impl Client {
     }
 
     /// The error a non-success reply means: the dux's own sentence, and the
-    /// exit code what it stated about the change, else its status, calls for.
+    /// exit code its reason, else what it stated about the change, else its
+    /// status, calls for.
     pub fn refusal(&self, reply: &Response) -> CliError {
+        if let Some(answered) = super::stated::Answered::read(reply) {
+            return self.answered_refusal(reply, &answered);
+        }
         if reply.status == 401
             && let Some(name) = &self.remote
         {
@@ -419,6 +423,55 @@ impl Client {
             _ => Exit::Failed,
         };
         CliError::new(exit, reply_sentence(reply))
+    }
+
+    /// The error a reply whose reason header names `answered.reason` means.
+    fn answered_refusal(&self, reply: &Response, answered: &super::stated::Answered) -> CliError {
+        use crate::answer::Reason;
+        let sentence = || reply_sentence(reply) + &answered.others_sentence();
+        let exit = match answered.reason {
+            Reason::AuthRequired => {
+                return match &self.remote {
+                    Some(name) => login_needed(name),
+                    None => CliError::new(Exit::Failed, sentence()),
+                };
+            }
+            Reason::Attached => {
+                return match attached_blockers(reply) {
+                    Some(blockers) => attached(&blockers),
+                    None => CliError::new(Exit::Refused, sentence()),
+                };
+            }
+            Reason::ExistingBranch => {
+                return match existing_branch(reply) {
+                    Some(message) => CliError::new(Exit::Refused, message),
+                    None => CliError::new(Exit::Refused, sentence()),
+                };
+            }
+            Reason::Driven => return driven(&sentence()),
+            Reason::NotSent if answered.done.is_empty() => Exit::NotRunning,
+            Reason::NoAnswer => Exit::Unknown,
+            Reason::InTheWay
+            | Reason::CreateInFlight
+            | Reason::Changed
+            | Reason::RateLimited
+            | Reason::AtCapacity => Exit::Refused,
+            Reason::Invalid
+            | Reason::WrongPassword
+            | Reason::Blocked
+            | Reason::Forbidden
+            | Reason::Unknown
+            | Reason::TooLarge
+            | Reason::Refused
+            | Reason::Unmappable
+            | Reason::Failed
+            | Reason::HalfSaved
+            | Reason::NotSent
+            | Reason::Unavailable
+            | Reason::AuthConfigInvalid => Exit::Failed,
+        };
+        let message = answered.sentence(&self.target).unwrap_or_else(sentence);
+        CliError::new(exit, message)
     }
 
     /// Whether `reply` is the `409 {"error":"changed"}` a move answers when its
@@ -500,6 +553,26 @@ fn attached_blockers(reply: &Response) -> Option<Vec<crate::attachments::Blocker
     }
     let refusal: Refusal = serde_json::from_slice(&reply.body).ok()?;
     (refusal.error == "attached").then_some(refusal.blockers)
+}
+
+/// The sentence for an agent whose branch already exists, from the
+/// `existing_branch` an answer carries.
+fn existing_branch(reply: &Response) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Existing {
+        name: String,
+        location: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        existing_branch: Existing,
+    }
+    let Refusal { existing_branch } = serde_json::from_slice(&reply.body).ok()?;
+    Some(format!(
+        "A branch named {} already exists ({}); add --existing-branch to create the agent on it, \
+         or pick another --name",
+        existing_branch.name, existing_branch.location
+    ))
 }
 
 fn attached(blockers: &[crate::attachments::Blocker]) -> CliError {
@@ -994,6 +1067,163 @@ mod tests {
             error.message
         );
         assert_eq!(fake.seen().len(), before, "nothing was sent");
+    }
+
+    fn client_of(remote: Option<&str>) -> Client {
+        Client {
+            transport: Box::new(UnixTransport::new("/nonexistent/dux.sock")),
+            token: None,
+            target: "work (http://box:3890)".to_string(),
+            remote: remote.map(str::to_string),
+        }
+    }
+
+    fn answered(status: u16, headers: &[(&str, &str)], body: &str) -> Response {
+        Response {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn envelope(reason: &str, message: &str) -> String {
+        serde_json::json!({ "error": reason, "message": message }).to_string()
+    }
+
+    /// Each reason, sent alone with its status and a sentence, exits as the
+    /// shared fixture says the command line does.
+    #[test]
+    fn every_reason_exits_as_the_fixture_says() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            reasons: Vec<Row>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Row {
+            token: String,
+            status: u16,
+            exit: i32,
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/answer_reasons.json");
+        let fixture: Fixture =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(fixture.reasons.len(), crate::answer::Reason::ALL.len());
+        let client = client_of(Some("work"));
+        for row in fixture.reasons {
+            let error = client.refusal(&answered(
+                row.status,
+                &[(crate::answer::REASON_HEADER, &row.token)],
+                &envelope(&row.token, "Said."),
+            ));
+            assert_eq!(
+                error.exit.code(),
+                row.exit,
+                "{}: {}",
+                row.token,
+                error.message
+            );
+        }
+    }
+
+    /// The exit code and sentence of every reason, and of every answer without
+    /// one that a dux gives today.
+    #[test]
+    fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
+        use crate::answer::REASON_HEADER as REASON;
+        use crate::client::stated::{DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER};
+        let blocker = serde_json::json!({
+            "surface": "browser",
+            "device": null,
+            "address": null,
+            "verified": false,
+            "driving": true,
+            "target": { "kind": "tab", "id": "t1" },
+        });
+        let attached_body = |error: &str| {
+            serde_json::json!({ "error": error, "message": "In use.", "blockers": [blocker] })
+                .to_string()
+        };
+        let blockers: Vec<crate::attachments::Blocker> =
+            vec![serde_json::from_value(blocker.clone()).unwrap()];
+        let attached_message = attached(&blockers).message;
+        let take_over = "\nThe command line cannot take over. Add --dangerously-ignore-connected \
+                         to make the change anyway.";
+        let not_sent = "Work (http://box:3890) could not hand the request to its engine, so the \
+                        provider was not changed.\nRestart dux, then run the command again.";
+        let no_answer = "Work (http://box:3890) stopped answering before it said whether the \
+                         provider was changed, so it may or may not have been.\nCheck what is \
+                         set now before running the command again.";
+        let remote = Some("work");
+        let login = "work asks for its password; run \"dux remote login work\"";
+        #[rustfmt::skip]
+        let cases: Vec<(Option<&str>, u16, Vec<(&str, &str)>, String, Exit, String)> = vec![
+            // Reasons.
+            (remote, 400, vec![(REASON, "invalid")], envelope("invalid", "Bad sort."), Exit::Failed, "Bad sort.".into()),
+            (remote, 401, vec![(REASON, "auth-required")], envelope("auth_required", "Sign in."), Exit::PasswordNeeded, login.into()),
+            (None, 401, vec![(REASON, "auth-required")], envelope("auth_required", "Sign in."), Exit::Failed, "Sign in.".into()),
+            (remote, 401, vec![(REASON, "wrong-password")], envelope("wrong_password", "Wrong."), Exit::Failed, "Wrong.".into()),
+            (remote, 403, vec![(REASON, "blocked")], envelope("banned", "Banned."), Exit::Failed, "Banned.".into()),
+            (remote, 403, vec![(REASON, "forbidden")], envelope("forbidden", "Not here."), Exit::Failed, "Not here.".into()),
+            (remote, 404, vec![(REASON, "unknown"), ("x-dux-subject", "tab")], envelope("unknown", "No tab."), Exit::Failed, "No tab.".into()),
+            (remote, 409, vec![(REASON, "in-the-way"), (DONE_HEADER, "title")], envelope("in-the-way", "Busy."), Exit::Refused, "Busy. Already saved before that: the name.".into()),
+            (remote, 409, vec![(REASON, "create-in-flight")], envelope("create-in-flight", "Creating."), Exit::Refused, "Creating.".into()),
+            (remote, 409, vec![(REASON, "changed"), ("x-dux-subject", "list")], envelope("changed", "Moved."), Exit::Refused, "Moved.".into()),
+            (remote, 409, vec![(REASON, "attached")], attached_body("attached"), Exit::Refused, attached_message.clone()),
+            (remote, 409, vec![(REASON, "attached")], envelope("attached", "In use."), Exit::Refused, "In use.".into()),
+            (
+                remote, 409, vec![(REASON, "existing-branch")],
+                serde_json::json!({ "error": "existing-branch", "message": "Exists.", "existing_branch": { "name": "feat", "location": "on origin" } }).to_string(),
+                Exit::Refused,
+                "A branch named feat already exists (on origin); add --existing-branch to create the agent on it, or pick another --name".into(),
+            ),
+            (remote, 409, vec![(REASON, "existing-branch")], envelope("existing-branch", "Exists."), Exit::Refused, "Exists.".into()),
+            (remote, 413, vec![(REASON, "too-large")], envelope("too-large", "Too big."), Exit::Failed, "Too big.".into()),
+            (remote, 422, vec![(REASON, "refused")], envelope("refused", "No."), Exit::Failed, "No.".into()),
+            (remote, 422, vec![(REASON, "unmappable")], envelope("unmappable", "No ✓."), Exit::Failed, "No ✓.".into()),
+            (remote, 423, vec![(REASON, "driven")], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
+            (remote, 423, vec![(REASON, "driven"), (DONE_HEADER, "title")], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone. Already saved before that: the name.{take_over}")),
+            (remote, 429, vec![(REASON, "rate-limited"), ("retry-after", "4")], envelope("rate_limited", "Wait 4 seconds."), Exit::Refused, "Wait 4 seconds.".into()),
+            (remote, 500, vec![(REASON, "failed")], envelope("failed", "Disk full."), Exit::Failed, "Disk full.".into()),
+            (remote, 500, vec![(REASON, "half-saved")], envelope("half-saved", "Half."), Exit::Failed, "Half.".into()),
+            (remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider")], envelope("not-sent", "Gone."), Exit::NotRunning, not_sent.into()),
+            (
+                remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider"), (DONE_HEADER, "title")], envelope("not-sent", "Gone."), Exit::Failed,
+                "Work (http://box:3890) could not hand the request to its engine, so the provider was not changed. Already changed before that: the name.\nRestart dux, then run the command again.".into(),
+            ),
+            (remote, 503, vec![(REASON, "no-answer"), (FIELD_HEADER, "provider")], envelope("no-answer", "Gone."), Exit::Unknown, no_answer.into()),
+            (remote, 503, vec![(REASON, "at-capacity")], envelope("at-capacity", "Full."), Exit::Refused, "Full.".into()),
+            (remote, 503, vec![(REASON, "unavailable")], envelope("unavailable", "Git is slow."), Exit::Failed, "Git is slow.".into()),
+            (remote, 503, vec![(REASON, "auth-config-invalid")], envelope("auth_config_invalid", "Broken."), Exit::Failed, "Broken.".into()),
+            // Answers a dux gives today, without a reason.
+            (remote, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::PasswordNeeded, login.into()),
+            (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "auth_required".into()),
+            (remote, 409, vec![], attached_body("attached"), Exit::Refused, attached_message.clone()),
+            (remote, 423, vec![], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
+            (remote, 400, vec![(FAILURE, "refused")], "No.".into(), Exit::Failed, "No.".into()),
+            (remote, 500, vec![(FAILURE, "half-saved")], "Half.".into(), Exit::Failed, "Half.".into()),
+            (remote, 503, vec![(FAILURE, "not-sent"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Failed, not_sent.into()),
+            (remote, 503, vec![(FAILURE, "no-answer"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Unknown, no_answer.into()),
+            (remote, 409, vec![(FAILURE, "in-the-way")], "Busy.".into(), Exit::Refused, "Busy.".into()),
+            (remote, 202, vec![(FAILURE, "still-writing")], "Writing.".into(), Exit::Unknown, "Writing.".into()),
+            (remote, 409, vec![(FAILURE, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
+            (remote, 409, vec![(REASON, "later")], "Held.".into(), Exit::Refused, "Held.".into()),
+            (remote, 409, vec![], r#"{"error":"changed","message":"Moved."}"#.into(), Exit::Refused, "Moved.".into()),
+            (remote, 503, vec![], "the engine is unavailable; retry shortly".into(), Exit::NotRunning, "the engine is unavailable; retry shortly".into()),
+            (remote, 400, vec![], "cannot close the only tab".into(), Exit::Failed, "cannot close the only tab".into()),
+            (remote, 404, vec![], "unknown session".into(), Exit::Failed, "unknown session".into()),
+            (remote, 500, vec![], String::new(), Exit::Failed, "dux answered with HTTP status 500".into()),
+        ];
+        for (remote, status, headers, body, exit, message) in cases {
+            let error = client_of(remote).refusal(&answered(status, &headers, &body));
+            assert_eq!(
+                (error.exit, error.message.as_str()),
+                (exit, message.as_str()),
+                "{status} {headers:?} {body}"
+            );
+        }
     }
 
     #[test]

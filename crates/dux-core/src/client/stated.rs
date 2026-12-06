@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use super::transport::Response;
+use crate::answer::{REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
 
 /// Names what came of the change, as one of [`Failure::token`]'s values.
 pub const FAILURE_HEADER: &str = "x-dux-failure";
@@ -98,67 +99,166 @@ impl Stated {
         let failure = Failure::ALL
             .into_iter()
             .find(|failure| failure.token() == token)?;
-        let list = |name| {
-            reply.header(name).map_or_else(Vec::new, |fields: &str| {
-                fields
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|field| !field.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-        };
         Some(Self {
             failure,
             field: reply.header(FIELD_HEADER).map(str::to_string),
-            done: list(DONE_HEADER),
-            not_tried: list(NOT_TRIED_HEADER),
+            done: header_list(reply, DONE_HEADER),
+            not_tried: header_list(reply, NOT_TRIED_HEADER),
         })
     }
 
     /// What the request saved before the field it stopped at and never tried
     /// after it, as sentences to follow another; empty when neither.
     pub(crate) fn others_sentence(&self) -> String {
-        let mut sentence = String::new();
-        if let Some(done) = the_fields(&self.done) {
-            let _ = write!(sentence, " Already saved before that: {done}.");
-        }
-        if let Some(not_tried) = the_fields(&self.not_tried) {
-            let _ = write!(sentence, " Not attempted: {not_tried}.");
-        }
-        sentence
+        others_sentence(&self.done, &self.not_tried)
     }
 
     /// The sentence a command prints for a failure whose body is only the
     /// browser's, built from what the dux stated; `None` when the body is the
     /// dux's own reason and is printed as it is.
     pub(crate) fn sentence(&self, target: &str) -> Option<String> {
-        let field = self.field.as_deref().map_or("the change", field_words);
-        let mut sentence = match self.failure {
+        let lost = match self.failure {
             Failure::Refused | Failure::HalfSaved | Failure::InTheWay | Failure::StillWriting => {
                 return None;
             }
-            Failure::NoAnswer => format!(
-                "{target} stopped answering before it said whether {field} was changed, so it \
-                 may or may not have been."
-            ),
-            Failure::NotSent => format!(
-                "{target} could not hand the request to its engine, so {field} was not changed."
-            ),
+            Failure::NoAnswer => Lost::NoAnswer,
+            Failure::NotSent => Lost::NotSent,
         };
-        if let Some(done) = the_fields(&self.done) {
-            let _ = write!(sentence, " Already changed before that: {done}.");
-        }
-        if let Some(not_tried) = the_fields(&self.not_tried) {
-            let _ = write!(sentence, " Not attempted: {not_tried}.");
-        }
-        sentence.push('\n');
-        sentence.push_str(match self.failure {
-            Failure::NotSent => "Restart dux, then run the command again.",
-            _ => "Check what is set now before running the command again.",
-        });
-        Some(super::workspace::sentence_start(&sentence))
+        Some(lost_sentence(
+            lost,
+            target,
+            self.field.as_deref(),
+            &self.done,
+            &self.not_tried,
+        ))
     }
+}
+
+/// What a dux states about an answer that is not a 2xx in its reason header
+/// ([`REASON_HEADER`]) and the headers beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answered {
+    /// Why it did not answer with a 2xx.
+    pub reason: Reason,
+    /// What kind of thing the reason is about, when it names one.
+    pub subject: Option<Subject>,
+    /// The request field to blame, when one is.
+    pub field: Option<String>,
+    /// The request fields or parts applied before the stop.
+    pub done: Vec<String>,
+    /// The request fields after the stop that were never tried.
+    pub not_tried: Vec<String>,
+    /// The operation record the answer names.
+    pub operation: Option<String>,
+    /// How many seconds to wait before sending the same request again.
+    pub retry_after: Option<u64>,
+}
+
+impl Answered {
+    /// What `reply` states, when its reason header names a reason this client knows.
+    pub fn read(reply: &Response) -> Option<Self> {
+        let reason = Reason::parse(reply.header(REASON_HEADER)?)?;
+        Some(Self {
+            reason,
+            subject: reply.header(SUBJECT_HEADER).and_then(Subject::parse),
+            field: reply.header(FIELD_HEADER).map(str::to_string),
+            done: header_list(reply, DONE_HEADER),
+            not_tried: header_list(reply, NOT_TRIED_HEADER),
+            operation: reply.header(OPERATION_HEADER).map(str::to_string),
+            retry_after: reply
+                .header("retry-after")
+                .and_then(|seconds| seconds.trim().parse().ok()),
+        })
+    }
+
+    /// What the request applied before the stop and never tried after it, as
+    /// sentences to follow another; empty when neither.
+    pub(crate) fn others_sentence(&self) -> String {
+        others_sentence(&self.done, &self.not_tried)
+    }
+
+    /// The sentence a command prints for a request the engine was never handed
+    /// or stopped answering about; `None` for every other reason, whose body is
+    /// the dux's own sentence.
+    pub(crate) fn sentence(&self, target: &str) -> Option<String> {
+        let lost = match self.reason {
+            Reason::NoAnswer => Lost::NoAnswer,
+            Reason::NotSent => Lost::NotSent,
+            _ => return None,
+        };
+        Some(lost_sentence(
+            lost,
+            target,
+            self.field.as_deref(),
+            &self.done,
+            &self.not_tried,
+        ))
+    }
+}
+
+/// A request the engine did not answer about.
+#[derive(Clone, Copy)]
+enum Lost {
+    /// It took the request and stopped answering.
+    NoAnswer,
+    /// It was never handed the request.
+    NotSent,
+}
+
+fn lost_sentence(
+    lost: Lost,
+    target: &str,
+    field: Option<&str>,
+    done: &[String],
+    not_tried: &[String],
+) -> String {
+    let field = field.map_or("the change", field_words);
+    let mut sentence = match lost {
+        Lost::NoAnswer => format!(
+            "{target} stopped answering before it said whether {field} was changed, so it may \
+             or may not have been."
+        ),
+        Lost::NotSent => {
+            format!(
+                "{target} could not hand the request to its engine, so {field} was not changed."
+            )
+        }
+    };
+    if let Some(done) = the_fields(done) {
+        let _ = write!(sentence, " Already changed before that: {done}.");
+    }
+    if let Some(not_tried) = the_fields(not_tried) {
+        let _ = write!(sentence, " Not attempted: {not_tried}.");
+    }
+    sentence.push('\n');
+    sentence.push_str(match lost {
+        Lost::NotSent => "Restart dux, then run the command again.",
+        Lost::NoAnswer => "Check what is set now before running the command again.",
+    });
+    super::workspace::sentence_start(&sentence)
+}
+
+/// A comma-separated header's entries, empty when it is absent.
+fn header_list(reply: &Response, name: &str) -> Vec<String> {
+    reply.header(name).map_or_else(Vec::new, |fields| {
+        fields
+            .split(',')
+            .map(str::trim)
+            .filter(|field| !field.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+fn others_sentence(done: &[String], not_tried: &[String]) -> String {
+    let mut sentence = String::new();
+    if let Some(done) = the_fields(done) {
+        let _ = write!(sentence, " Already saved before that: {done}.");
+    }
+    if let Some(not_tried) = the_fields(not_tried) {
+        let _ = write!(sentence, " Not attempted: {not_tried}.");
+    }
+    sentence
 }
 
 /// The sentence the project settings route answers the browser with for a

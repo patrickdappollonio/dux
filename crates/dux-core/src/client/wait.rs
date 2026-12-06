@@ -166,9 +166,14 @@ impl Client {
             return Err(unknown.into());
         }
         if reply.status != 202 {
-            let operation = serde_json::from_slice::<serde_json::Value>(&reply.body)
-                .ok()
-                .and_then(|json| json.get("operation")?.as_str().map(str::to_string));
+            let operation = reply
+                .header(super::stated::OPERATION_HEADER)
+                .map(str::to_string)
+                .or_else(|| {
+                    serde_json::from_slice::<serde_json::Value>(&reply.body)
+                        .ok()
+                        .and_then(|json| json.get("operation")?.as_str().map(str::to_string))
+                });
             return Err(Refused {
                 changed: Client::changed_refusal(&reply),
                 error: self.refusal(&reply),
@@ -193,7 +198,9 @@ impl Client {
     /// it and its status is a server error, the dux's own or a proxy's in front of it,
     /// which does not prove nothing changed. A 503 is a dux not taking requests yet.
     pub(crate) fn server_error(&self, reply: &super::transport::Response) -> Option<CliError> {
-        if super::stated::Stated::read(reply).is_some() || !matches!(reply.status, 500 | 502 | 504)
+        if super::stated::Answered::read(reply).is_some()
+            || super::stated::Stated::read(reply).is_some()
+            || !matches!(reply.status, 500 | 502 | 504)
         {
             return None;
         }
@@ -708,6 +715,19 @@ mod tests {
                 409,
                 r#"{"error":"attached","blockers":[{"surface":"browser","device":null,"address":"192.168.1.5","verified":true,"driving":true,"target":{"kind":"tab","id":"t9","agent":"a2"}}]}"#,
             ),
+            "/api/v1/sessions/a4/kill?operation=1" => Reply::with_headers(
+                500,
+                &[(crate::answer::REASON_HEADER, "failed".to_string())],
+                "The disk is full.",
+            ),
+            "/api/v1/sessions/a5/kill?operation=1" => Reply::with_headers(
+                409,
+                &[
+                    (crate::answer::REASON_HEADER, "in-the-way".to_string()),
+                    (crate::client::stated::OPERATION_HEADER, "op-3".to_string()),
+                ],
+                "Another change is still running here.",
+            ),
             _ => Reply::json(
                 409,
                 r#"{"error":"busy","message":"op-1 is still deleting web"}"#,
@@ -730,6 +750,23 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.exit, Exit::Refused);
         assert_eq!(error.message, "op-1 is still deleting web");
+
+        // dux's own failure, stated as such, is a failure, not an unknown outcome.
+        let error = client
+            .change(Method::Post, "/api/v1/sessions/a4/kill", None)
+            .unwrap_err();
+        assert_eq!(
+            (error.exit, error.message.as_str()),
+            (Exit::Failed, "The disk is full.")
+        );
+        // The operation in the way is read from its header.
+        let refused = client
+            .try_change(Method::Post, "/api/v1/sessions/a5/kill", None, None)
+            .unwrap_err();
+        assert_eq!(
+            (refused.error.exit, refused.operation.as_deref()),
+            (Exit::Refused, Some("op-3"))
+        );
 
         // Somebody attached: who, and how to go ahead over them.
         let error = client
