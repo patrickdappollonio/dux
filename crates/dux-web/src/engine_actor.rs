@@ -2522,18 +2522,15 @@ impl EngineHandle {
 
     /// The raw `config.toml` text for the config editor, or a plain render when the
     /// file is missing. `Err` on a read failure, so the editor never opens blank.
-    pub(crate) async fn read_raw_config(&self) -> Result<RawConfig, String> {
+    pub(crate) async fn read_raw_config(&self) -> Result<RawConfig, NotDone> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
+        self.req_tx
             .send(EngineRequest::ReadRawConfig(tx))
             .await
-            .is_err()
-        {
-            return Err("the engine is not available".to_string());
-        }
+            .map_err(|_| NotDone::NotSent)?;
         rx.await
-            .unwrap_or_else(|_| Err("the engine did not reply".to_string()))
+            .map_err(|_| NotDone::NoAnswer)?
+            .map_err(NotDone::Said)
     }
 
     /// Validate and write raw `config.toml` text over the file the editor read;
@@ -2544,21 +2541,11 @@ impl EngineHandle {
         token: Option<String>,
     ) -> Result<(), RawWriteError> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
+        self.req_tx
             .send(EngineRequest::WriteRawConfig(content, token, tx))
             .await
-            .is_err()
-        {
-            return Err(RawWriteError::Refused(
-                "the engine is not available".to_string(),
-            ));
-        }
-        rx.await.unwrap_or_else(|_| {
-            Err(RawWriteError::Refused(
-                "the engine did not reply".to_string(),
-            ))
-        })
+            .map_err(|_| RawWriteError::NotSent)?;
+        rx.await.map_err(|_| RawWriteError::NoAnswer)?
     }
 
     /// The inputs `dux_core::first_load::plan` needs. `None` when the engine thread
@@ -2578,18 +2565,15 @@ impl EngineHandle {
 
     /// Record `version` as seen. This is the write that makes a dismissal shared
     /// between the web UI and the TUI: one SQLite row, read by both.
-    pub(crate) async fn mark_version_seen(&self, version: String) -> Result<(), String> {
+    pub(crate) async fn mark_version_seen(&self, version: String) -> Result<(), NotDone> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
+        self.req_tx
             .send(EngineRequest::MarkVersionSeen(version, tx))
             .await
-            .is_err()
-        {
-            return Err("the engine is not available".to_string());
-        }
+            .map_err(|_| NotDone::NotSent)?;
         rx.await
-            .unwrap_or_else(|_| Err("the engine did not reply".to_string()))
+            .map_err(|_| NotDone::NoAnswer)?
+            .map_err(NotDone::Said)
     }
 }
 
@@ -4701,12 +4685,41 @@ pub enum RawWriteError {
     /// Anything else: no token, invalid TOML, a change the editor may not
     /// make, an IO failure.
     Refused(String),
+    /// The save never reached the engine, so nothing was written.
+    NotSent,
+    /// The engine took the save and stopped answering, so nobody knows if it
+    /// was written.
+    NoAnswer,
 }
 
 impl std::fmt::Display for RawWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Changed(message) | Self::Refused(message) => f.write_str(message),
+            Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
+            Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
+        }
+    }
+}
+
+/// Why the engine did not do what a request asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotDone {
+    /// The engine answered that it could not, with why.
+    Said(String),
+    /// The request never reached the engine.
+    NotSent,
+    /// The engine took the request and stopped answering.
+    NoAnswer,
+}
+
+/// For the log only; a route answers with [`crate::answer::Answer`].
+impl std::fmt::Display for NotDone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Said(message) => f.write_str(message),
+            Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
+            Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
         }
     }
 }

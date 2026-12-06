@@ -800,7 +800,11 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
             token: raw.token,
         })
         .into_response(),
-        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        Err(crate::engine_actor::NotDone::Said(e)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
+        Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
+        Err(crate::engine_actor::NotDone::NoAnswer) => crate::answer::no_answer().into_response(),
     }
 }
 
@@ -821,6 +825,12 @@ async fn write_raw_config(
             Json(serde_json::json!({ "error": "config_changed", "message": message })),
         )
             .into_response(),
+        Err(crate::engine_actor::RawWriteError::NotSent) => {
+            crate::answer::not_sent().into_response()
+        }
+        Err(crate::engine_actor::RawWriteError::NoAnswer) => {
+            crate::answer::no_answer().into_response()
+        }
         Err(crate::engine_actor::RawWriteError::Refused(message)) => {
             (StatusCode::BAD_REQUEST, message).into_response()
         }

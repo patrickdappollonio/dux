@@ -4239,6 +4239,102 @@ mod tests {
         );
     }
 
+    /// Reads, the pull-request checks, the raw config editor and the
+    /// first-load dismissal answer an engine that never took or never answered
+    /// their request with the 503 of its reason, never with internal words.
+    #[tokio::test]
+    async fn routes_answer_a_lost_engine_request_with_its_reason() {
+        use crate::engine_actor::{Pass, passing_through};
+        let never_dir = tempfile::tempdir().unwrap();
+        let never_answers = passing_through(seeded_engine_handle(never_dir.path()), |_| Pass::Drop);
+        let closed_dir = tempfile::tempdir().unwrap();
+        let closed = passing_through(seeded_engine_handle(closed_dir.path()), |_| {
+            Pass::ForwardThenClose
+        });
+        assert!(closed.spine().await.is_some(), "the one request it takes");
+        // (method, uri, body, reason when never answered, reason when never sent)
+        let cases: &[(&str, &str, &'static str, &str, &str)] = &[
+            (
+                "GET",
+                "/api/v1/projects/p1/branches",
+                "",
+                "not-sent",
+                "not-sent",
+            ),
+            (
+                "GET",
+                "/api/v1/projects/worktree-counts",
+                "",
+                "not-sent",
+                "not-sent",
+            ),
+            (
+                "POST",
+                "/api/v1/pull-requests/resolve",
+                r#"{"reference":"owner/repo#1"}"#,
+                "not-sent",
+                "not-sent",
+            ),
+            (
+                "POST",
+                "/api/v1/pull-requests/clone-destination",
+                r#"{"path":"/nowhere","host":"github.com","owner_repo":"owner/repo"}"#,
+                "not-sent",
+                "not-sent",
+            ),
+            (
+                "GET",
+                "/api/v1/standalone-agent/project-shortcuts",
+                "",
+                "not-sent",
+                "not-sent",
+            ),
+            (
+                "GET",
+                "/api/v1/standalone-agents/new-folder?name=fresh",
+                "",
+                "not-sent",
+                "not-sent",
+            ),
+            ("GET", "/api/v1/config/raw", "", "no-answer", "not-sent"),
+            (
+                "PUT",
+                "/api/v1/config/raw",
+                r#"{"content":"","token":"t"}"#,
+                "no-answer",
+                "not-sent",
+            ),
+            (
+                "POST",
+                "/api/v1/first-load/dismiss",
+                "",
+                "no-answer",
+                "not-sent",
+            ),
+        ];
+        for &(method, uri, body, never, unsent) in cases {
+            for (handle, reason) in [(&never_answers, never), (&closed, unsent)] {
+                let reply = send_as_a_program(router(handle.clone()), method, uri, body).await;
+                let (_, json) = answered(&reply);
+                assert_eq!(reply.status, 503, "{method} {uri}: {json}");
+                assert_eq!(
+                    reply.header(dux_core::answer::REASON_HEADER),
+                    Some(reason),
+                    "{method} {uri}: {json}"
+                );
+                assert_eq!(json["error"], reason, "{method} {uri}");
+                let text = String::from_utf8_lossy(&reply.body);
+                for internal in [
+                    "engine unavailable",
+                    "the engine is not available",
+                    "the engine did not reply",
+                ] {
+                    assert!(!text.contains(internal), "{method} {uri}: {text}");
+                }
+            }
+        }
+    }
+
     /// The command line's own client, reading two live routes' answers, exits
     /// with the code the shared fixture gives their reasons.
     #[tokio::test]

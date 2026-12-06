@@ -683,7 +683,7 @@ async fn discard(
         None
     };
     let Some(check) = state.engine.destructive_check(target.clone()).await else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
+        return crate::rest_common::engine_unavailable();
     };
     // A folder no longer what the user confirmed is a refusal they can act on, which
     // `run_git` answers as one.
@@ -1216,6 +1216,14 @@ mod tests {
     }
 
     async fn router_at(root: PathBuf) -> (Router, AppState) {
+        router_at_through(root, |handle| handle).await
+    }
+
+    /// [`router_at`] with the engine handle passed through `wrap` first.
+    async fn router_at_through(
+        root: PathBuf,
+        wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
+    ) -> (Router, AppState) {
         // The git repo lives in its own subdir so the dux runtime files at `root`
         // never show up as untracked changes.
         let wt = root.join("wt");
@@ -1277,6 +1285,7 @@ mod tests {
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = wrap(handle);
 
         let slot: std::sync::Arc<std::sync::Mutex<Option<AppState>>> = std::sync::Arc::default();
         let captured = std::sync::Arc::clone(&slot);
@@ -1792,6 +1801,41 @@ mod tests {
             "{}",
             body_text(committed).await
         );
+    }
+
+    /// A discard whose occupancy check the engine never answers is the 503 of
+    /// a request the engine did not take, and deletes nothing.
+    #[tokio::test]
+    async fn a_discard_the_engine_never_checks_is_not_sent_and_deletes_nothing() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let (app, _state) = router_at_through(tmp.path().to_path_buf(), |handle| {
+            passing_through(handle, |request| match request {
+                EngineRequest::DestructiveCheck(..) => Pass::Drop,
+                _ => Pass::Forward,
+            })
+        })
+        .await;
+        let worktree = tmp.path().join("wt");
+        dirty_three(&worktree);
+
+        let resp = app
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/sessions/s1/git/discard",
+                r#"{"path":"second.txt","kind":"file"}"#,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("not-sent")
+        );
+        assert!(worktree.join("second.txt").exists());
     }
 
     /// A discard asked for after a stage of the same new file reads the file

@@ -74,7 +74,7 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
         return unknown_project();
     }
     let Some(spine) = state.engine.spine().await else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
+        return crate::rest_common::engine_unavailable();
     };
     let Some(project) = spine.projects.into_iter().find(|p| p.id == id) else {
         return unknown_project();
@@ -360,7 +360,7 @@ fn leftover_folder_views(
 /// the user drills in; one request, with all the git work in one `spawn_blocking`.
 async fn list_worktree_counts(State(state): State<AppState>) -> Response {
     let Some(spine) = state.engine.spine().await else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
+        return crate::rest_common::engine_unavailable();
     };
     let mut inputs = Vec::new();
     for project in spine.projects {

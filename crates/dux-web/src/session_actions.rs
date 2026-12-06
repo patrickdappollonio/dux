@@ -858,11 +858,7 @@ async fn standalone_new_folder(
             .into_response();
     }
     let Some(lookup) = state.engine.new_folder_lookup(typed.to_string()).await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "dux is shutting down, so the folder could not be looked up.",
-        )
-            .into_response();
+        return engine_unavailable();
     };
     let answer = tokio::task::spawn_blocking(move || {
         let root_label = dux_core::home_path::shorten_home(&lookup.root);
@@ -3616,7 +3612,7 @@ async fn resolve_pull_request_reference(
     }
 
     let Some(inputs) = state.engine.pull_request_resolution_inputs().await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "engine unavailable").into_response();
+        return engine_unavailable();
     };
     let crate::engine_actor::PullRequestResolutionInputs {
         projects,
@@ -3737,7 +3733,7 @@ async fn check_pull_request_clone_destination(
     Json(body): Json<PullRequestCloneDestinationBody>,
 ) -> Response {
     let Some(inputs) = state.engine.pull_request_resolution_inputs().await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "engine unavailable").into_response();
+        return engine_unavailable();
     };
     if !inputs.gh_available {
         return (

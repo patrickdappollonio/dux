@@ -181,7 +181,8 @@ async fn mark_seen_logging_failure(engine: &EngineHandle, version: &str) {
 /// `POST /api/v1/first-load/dismiss`. Records the running version as seen and drops
 /// the pending screen. The write makes dismissal shared: `last_seen_version` is one
 /// SQLite row the TUI reads too. On failure the screen stays pending and the answer
-/// is `500`, so disk and memory cannot disagree.
+/// is `500` (`503` when the engine never took or answered it), so disk and memory
+/// cannot disagree.
 async fn dismiss_first_load(State(state): State<AppState>) -> Response {
     let version = dux_core::display_version().to_string();
     match state.engine.mark_version_seen(version).await {
@@ -192,7 +193,11 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
             state.event_bus.emit(crate::server::config_changed_event());
             StatusCode::OK.into_response()
         }
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        Err(crate::engine_actor::NotDone::Said(err)) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, err).into_response()
+        }
+        Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
+        Err(crate::engine_actor::NotDone::NoAnswer) => crate::answer::no_answer().into_response(),
     }
 }
 

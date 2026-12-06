@@ -1058,9 +1058,7 @@ async fn destructive_editor_op(
             .destructive_check(root.join(target))
             .await
             .ok_or_else(|| {
-                crate::rest_common::RouteRejection::from(
-                    (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response(),
-                )
+                crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable())
             })?;
         check = Some(match check {
             Some(check) => check.and(one),
@@ -1446,6 +1444,13 @@ mod tests {
         /// directory containing `hello.txt`. Returns the temp root (kept alive
         /// for the test), the worktree path, and the router.
         fn router_with_session() -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+            router_with_session_through(|handle| handle)
+        }
+
+        /// [`router_with_session`] with the engine handle passed through `wrap`.
+        fn router_with_session_through(
+            wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
+        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().to_path_buf();
             let wt = root.join("wt");
@@ -1474,8 +1479,36 @@ mod tests {
             }
             let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
             let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-            let app = crate::server::router(handle);
+            let app = crate::server::router(wrap(handle));
             (tmp, wt, app)
+        }
+
+        /// A delete whose occupancy check the engine never answers is the 503
+        /// of a request the engine did not take, and deletes nothing.
+        #[tokio::test]
+        async fn a_delete_the_engine_never_checks_is_not_sent_and_deletes_nothing() {
+            use crate::engine_actor::{EngineRequest, Pass, passing_through};
+            let (_tmp, wt, app) = router_with_session_through(|handle| {
+                passing_through(handle, |request| match request {
+                    EngineRequest::DestructiveCheck(..) => Pass::Drop,
+                    _ => Pass::Forward,
+                })
+            });
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/delete",
+                    &serde_json::json!({ "path": "hello.txt" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                resp.headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+                Some("not-sent")
+            );
+            assert!(wt.join("hello.txt").exists());
         }
 
         /// Every editor write into a worktree whose removal has begun is

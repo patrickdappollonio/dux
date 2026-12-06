@@ -247,11 +247,7 @@ async fn agent_name(State(_state): State<AppState>) -> Response {
 /// the New standalone agent picker, built off the reactor and off the engine thread.
 async fn standalone_project_shortcuts(State(state): State<AppState>) -> Response {
     let Some(inputs) = state.engine.standalone_shortcut_inputs().await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "dux is shutting down, so the projects could not be listed.",
-        )
-            .into_response();
+        return crate::rest_common::engine_unavailable();
     };
     let built = tokio::task::spawn_blocking(move || {
         dux_core::standalone_shortcuts::project_shortcuts(&inputs)
