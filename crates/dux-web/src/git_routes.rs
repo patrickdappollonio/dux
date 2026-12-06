@@ -1149,10 +1149,12 @@ async fn pull(
 
 /// Map an `apply_wire` result to an HTTP response: `Ok` is accepted, with its status
 /// and completion arriving over the WS broadcast; `Err` is a synchronous refusal.
-fn apply_wire_response(result: Result<dux_core::wire::WireCommandOutcome, String>) -> Response {
+fn apply_wire_response(
+    result: Result<dux_core::wire::WireCommandOutcome, crate::engine_actor::WireFailure>,
+) -> Response {
     match result {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => crate::rest_common::refusal(e),
     }
 }
 

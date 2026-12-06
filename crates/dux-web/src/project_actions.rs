@@ -14,17 +14,18 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use dux_core::client::stated::{Failure, Stated, project_no_answer_sentence};
+use dux_core::answer::Reason;
+use dux_core::client::stated::project_no_answer_sentence;
 use dux_core::operations::OperationKind;
 use dux_core::wire::WireCommand;
 
+use crate::answer::Answer;
 use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
-    await_new_project, changed_or_refusal, create_failed, delete_operation_response,
-    delete_wire_response, dispatch_guarded, engine_unavailable, followed_change, id_within_bound,
-    idempotency_key, operation_accepted, require_configured_provider, scope_from_headers,
-    unknown_project, with_stated,
+    await_new_project, create_failed, delete_operation_response, delete_wire_response,
+    dispatch_guarded, engine_unavailable, followed_change, id_within_bound, idempotency_key,
+    operation_accepted, refusal, require_configured_provider, scope_from_headers, unknown_project,
 };
 use crate::server::AppState;
 
@@ -278,7 +279,7 @@ async fn add_project(
                 .await
             {
                 Ok((_, op)) => operation_accepted(&op),
-                Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+                Err(e) => refusal(e),
             };
         }
         return match state
@@ -293,7 +294,7 @@ async fn add_project(
                 }),
             )
                 .into_response(),
-            Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => refusal(e),
         };
     }
 
@@ -314,7 +315,7 @@ async fn add_project(
                 outcome.still_writing_key.as_deref(),
             ),
             Ok((_, op)) => operation_accepted(&op),
-            Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+            Err(e) => refusal(e),
         };
     }
 
@@ -328,7 +329,7 @@ async fn add_project(
         .await
     {
         Ok(outcome) => outcome,
-        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => return refusal(e),
     };
     // Not created yet: the add is undone if its config.toml write then fails.
     if outcome.still_writing {
@@ -424,11 +425,6 @@ async fn remove_project(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    if let Err(error) = &result
-        && dux_core::operations::is_in_the_way(error)
-    {
-        return crate::rest_common::in_the_way(error.clone());
-    }
     // Not removed yet: config.toml still lists the project if its write then fails.
     if let Ok(guarded) = &result
         && guarded.outcome.still_writing
@@ -613,73 +609,75 @@ fn refused_env_step(
         .filter(|(other, _)| *other != index)
         .map(|(_, setting)| *setting)
         .collect();
-    let stated = Stated {
-        failure: Failure::Refused,
-        field: Some(fields[index].clone()),
-        done: Vec::new(),
-        not_tried: fields
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, field)| field.clone())
-            .collect(),
-    };
+    let not_tried: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, field)| field.clone())
+        .collect();
     let message = with_the_other_fields(error.to_string(), &[], &others);
-    Some(with_stated(
-        (StatusCode::BAD_REQUEST, message).into_response(),
-        &stated,
-    ))
+    Some(
+        Answer::new(Reason::Refused, message)
+            .field(fields[index].clone())
+            .not_tried(not_tried)
+            .into_response(),
+    )
 }
 
-/// The status, sentence, stated failure and followed operation a project
-/// setting's failed save answers with. A field saved to the database but not
-/// config.toml is the one 500; a program reads what came of it from the stated
-/// failure, not the status.
+/// What a project setting's failed save answers with: the reason and its
+/// sentence, or, for a save accepted while its config.toml write still runs,
+/// no reason, its sentence and the operation record that ends with the write.
 fn save_failure(
     failure: ProjectSaveFailure,
     setting: &str,
-) -> (StatusCode, String, Failure, Option<String>) {
+) -> (Option<Reason>, String, Option<String>) {
     match failure {
-        ProjectSaveFailure::NotSaved(error) => {
-            (StatusCode::BAD_REQUEST, error, Failure::Refused, None)
-        }
-        ProjectSaveFailure::InTheWay(error) => {
-            (StatusCode::CONFLICT, error, Failure::InTheWay, None)
-        }
-        ProjectSaveFailure::HalfSaved(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            error,
-            Failure::HalfSaved,
-            None,
-        ),
+        ProjectSaveFailure::NotSaved(error) => (Some(Reason::Refused), error, None),
+        ProjectSaveFailure::InTheWay(error) => (Some(Reason::InTheWay), error, None),
+        ProjectSaveFailure::HalfSaved(error) => (Some(Reason::HalfSaved), error, None),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the
         // record it names ends with it.
         ProjectSaveFailure::StillWriting {
             sentence,
             operation,
-        } => (
-            StatusCode::ACCEPTED,
-            sentence,
-            Failure::StillWriting,
-            operation,
-        ),
+        } => (None, sentence, operation),
         ProjectSaveFailure::NoAnswer => (
-            StatusCode::SERVICE_UNAVAILABLE,
+            Some(Reason::NoAnswer),
             project_no_answer_sentence(setting),
-            Failure::NoAnswer,
             None,
         ),
         ProjectSaveFailure::NotSent => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            project_no_answer_sentence(setting),
-            Failure::NotSent,
+            Some(Reason::NotSent),
+            crate::answer::not_sent_sentence(),
             None,
         ),
     }
 }
 
-/// `response` with the operation a still-writing save is followed as, if any.
-fn with_operation(mut response: Response, operation: Option<String>) -> Response {
+/// The answer of a project setting's save that did not wholly succeed, for
+/// `field`, with the fields saved before it and the ones never tried.
+fn save_answer(
+    (reason, message, operation): (Option<Reason>, String, Option<String>),
+    field: String,
+    done: Vec<String>,
+    not_tried: Vec<String>,
+) -> Response {
+    if let Some(reason) = reason {
+        return Answer::new(reason, message)
+            .field(field)
+            .done(done)
+            .not_tried(not_tried)
+            .into_response();
+    }
+    let mut response = crate::rest_common::with_stated(
+        (StatusCode::ACCEPTED, message).into_response(),
+        &dux_core::client::stated::Stated {
+            failure: dux_core::client::stated::Failure::StillWriting,
+            field: Some(field),
+            done,
+            not_tried,
+        },
+    );
     if let Some(operation) = operation
         && let Ok(value) = axum::http::HeaderValue::from_str(&operation)
     {
@@ -698,17 +696,13 @@ fn stopped_at(
     settings: &[&str],
     fields: &[String],
 ) -> Response {
-    let (status, error, stated, operation) = save_failure(failure, settings[index]);
+    let (reason, error, operation) = save_failure(failure, settings[index]);
     let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
-    let stated = Stated {
-        failure: stated,
-        field: Some(fields[index].clone()),
-        done: fields[..index].to_vec(),
-        not_tried: fields[index + 1..].to_vec(),
-    };
-    with_operation(
-        with_stated((status, message).into_response(), &stated),
-        operation,
+    save_answer(
+        (reason, message, operation),
+        fields[index].clone(),
+        fields[..index].to_vec(),
+        fields[index + 1..].to_vec(),
     )
 }
 
@@ -755,19 +749,12 @@ async fn change_project_env_var(
     let scope = scope_from_headers(headers, &state.connections);
     match state.engine.save_project_setting(command, scope).await {
         Ok(()) => StatusCode::OK.into_response(),
-        Err(failure) => {
-            let (status, message, failure, operation) = save_failure(failure, "environment");
-            let stated = Stated {
-                failure,
-                field: Some("env".to_string()),
-                done: Vec::new(),
-                not_tried: Vec::new(),
-            };
-            with_operation(
-                with_stated((status, message).into_response(), &stated),
-                operation,
-            )
-        }
+        Err(failure) => save_answer(
+            save_failure(failure, "environment"),
+            "env".to_string(),
+            Vec::new(),
+            Vec::new(),
+        ),
     }
 }
 
@@ -817,16 +804,16 @@ async fn reorder_projects(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation_err(command, scope, OperationKind::ProjectMove)
+            .apply_wire_operation(command, scope, OperationKind::ProjectMove)
             .await
         {
             Ok((_, record)) => operation_accepted(&record),
-            Err(e) => changed_or_refusal(e),
+            Err(e) => refusal(e),
         };
     }
-    match state.engine.apply_wire_scoped_err(command, scope).await {
+    match state.engine.apply_wire_scoped(command, scope).await {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => changed_or_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -852,7 +839,7 @@ async fn pull_project(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -876,7 +863,7 @@ async fn checkout_default(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -941,7 +928,7 @@ async fn change_base_branch(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -1571,7 +1558,7 @@ mod tests {
             .oneshot(post_add_flags("relative/clone", flags))
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         let sentence = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
@@ -1595,7 +1582,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 resp.status(),
-                axum::http::StatusCode::BAD_REQUEST,
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
                 "{flags}"
             );
             let sentence = axum::body::to_bytes(resp.into_body(), 64 * 1024)
@@ -1709,7 +1696,7 @@ mod tests {
             .oneshot(post_add_init_repo(&sub.to_string_lossy()))
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         assert!(
             !sub.join(".git").exists(),
             "no nested repository may have been created"
@@ -1722,7 +1709,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             resp.status(),
-            axum::http::StatusCode::BAD_REQUEST,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             "an existing repo root must not be re-initialized"
         );
     }
@@ -2010,7 +1997,7 @@ mod tests {
                     assert_eq!(
                         answer
                             .headers()
-                            .get(dux_core::client::stated::FAILURE_HEADER)
+                            .get(dux_core::answer::REASON_HEADER)
                             .and_then(|header| header.to_str().ok()),
                         Some("in-the-way")
                     );
@@ -2073,11 +2060,14 @@ mod tests {
             ("GOOD", "secret-first-line\nsecond-line"),
         ] {
             let refused = change_variable(&app, &id, name, Some(value)).await;
-            assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(
+                refused.status(),
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY
+            );
             assert_eq!(
                 refused
                     .headers()
-                    .get(dux_core::client::stated::FAILURE_HEADER)
+                    .get(dux_core::answer::REASON_HEADER)
                     .and_then(|header| header.to_str().ok()),
                 Some("refused")
             );
@@ -2102,7 +2092,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(settings.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            settings.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
         let bytes = axum::body::to_bytes(settings.into_body(), 64 * 1024)
             .await
             .unwrap();
@@ -2192,11 +2185,14 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(
             refused
                 .headers()
-                .get(dux_core::client::stated::FAILURE_HEADER)
+                .get(dux_core::answer::REASON_HEADER)
                 .and_then(|header| header.to_str().ok()),
             Some("refused")
         );
@@ -2331,9 +2327,9 @@ mod tests {
         assert_eq!(
             response
                 .headers()
-                .get(dux_core::client::stated::FAILURE_HEADER)
+                .get(dux_core::answer::REASON_HEADER)
                 .and_then(|value| value.to_str().ok()),
-            Some(dux_core::client::stated::Failure::InTheWay.token())
+            Some(dux_core::answer::Reason::InTheWay.token())
         );
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await

@@ -468,10 +468,13 @@ async fn recreating_a_working_copy_that_is_there_is_refused() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 400);
-    let body = resp.text().await.unwrap();
+    assert_eq!(resp.status(), 422);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "refused", "{body}");
     assert!(
-        body.contains("only recreates a working copy it manages"),
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("only recreates a working copy it manages")),
         "{body}"
     );
 

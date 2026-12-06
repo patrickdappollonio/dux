@@ -3910,7 +3910,11 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await
             .unwrap();
-        (status, String::from_utf8_lossy(&body).into_owned())
+        let message = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|body| body["message"].as_str().map(str::to_string))
+            .unwrap_or_else(|| String::from_utf8_lossy(&body).into_owned());
+        (status, message)
     }
 
     /// A project PATCH answers 200 only once the worker has written the field:
@@ -3951,7 +3955,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(
             message.starts_with("The startup command for project \"p1\" was not saved")
                 && message.contains("disk full")
@@ -3981,8 +3985,10 @@ mod tests {
         )
         .await;
 
-        let message = String::from_utf8_lossy(&reply.body);
-        assert_eq!(reply.status, 500, "{message}");
+        let (answered, body) = answered(&reply);
+        let message = body["message"].as_str().unwrap_or_default();
+        assert_eq!(reply.status, 500, "{body}");
+        assert_eq!(body["error"], "half-saved");
         assert!(
             message.starts_with(
                 "The default provider for project \"p1\" was saved to the database, but \
@@ -3990,15 +3996,11 @@ mod tests {
             ) && message.ends_with("Not attempted: the startup command."),
             "{message}"
         );
-        assert_eq!(
-            Stated::read(&reply),
-            Some(Stated {
-                failure: Failure::HalfSaved,
-                field: Some("provider".to_string()),
-                done: Vec::new(),
-                not_tried: vec!["startup_command".to_string()],
-            })
-        );
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, dux_core::answer::Reason::HalfSaved);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, Vec::<String>::new());
+        assert_eq!(answered.not_tried, vec!["startup_command".to_string()]);
     }
 
     /// A field whose config.toml write is still running when the wait ends is
@@ -4129,12 +4131,17 @@ mod tests {
         .await;
         drop(held);
 
-        let message = String::from_utf8_lossy(&second.body).into_owned();
-        assert_eq!(second.status, 409, "{message}");
-        assert!(message.contains("still being written"), "{message}");
+        let (answered, body) = answered(&second);
+        assert_eq!(second.status, 409, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("still being written")),
+            "{body}"
+        );
         assert_eq!(
-            Stated::read(&second).map(|stated| stated.failure),
-            Some(Failure::InTheWay)
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::InTheWay)
         );
         let operation = first
             .header(dux_core::client::stated::OPERATION_HEADER)
@@ -4180,21 +4187,19 @@ mod tests {
         .await;
 
         assert_eq!(reply.status, 503);
+        let (answered, body) = answered(&reply);
+        assert_eq!(body["error"], "no-answer");
         assert_eq!(
-            String::from_utf8_lossy(&reply.body),
+            body["message"],
             "The server stopped answering before it said whether the startup command was saved, \
              so it may or may not have been. Reopen Project settings to check what is saved now. \
              Already saved before that: the default provider."
         );
-        assert_eq!(
-            Stated::read(&reply),
-            Some(Stated {
-                failure: Failure::NoAnswer,
-                field: Some("startup_command".to_string()),
-                done: vec!["provider".to_string()],
-                not_tried: Vec::new(),
-            })
-        );
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, dux_core::answer::Reason::NoAnswer);
+        assert_eq!(answered.field.as_deref(), Some("startup_command"));
+        assert_eq!(answered.done, vec!["provider".to_string()]);
+        assert_eq!(answered.not_tried, Vec::<String>::new());
     }
 
     /// A save that could not be handed to the engine answers the browser the
@@ -4214,22 +4219,155 @@ mod tests {
         .await;
 
         assert_eq!(reply.status, 503);
+        let (answered, body) = answered(&reply);
+        assert_eq!(body["error"], "not-sent");
         assert_eq!(
-            String::from_utf8_lossy(&reply.body),
-            "The server stopped answering before it said whether the startup command was saved, \
-             so it may or may not have been. Reopen Project settings to check what is saved now."
+            body["message"],
+            "dux could not hand the request to its engine, so nothing was changed. Restart it, \
+             then try again."
         );
         assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::NotSent)
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NotSent)
         );
     }
 
-    /// An agent change the engine never answered keeps the browser's 400 and
-    /// sentence, and a program reads that its outcome is unknown.
+    /// The command line's own client, reading two live routes' answers, exits
+    /// with the code the shared fixture gives their reasons.
+    #[tokio::test]
+    async fn the_command_line_exits_as_the_fixture_says_for_live_answers() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        use dux_core::client::transport::{Method, Request};
+
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            reasons: Vec<Row>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Row {
+            token: String,
+            exit: i32,
+        }
+        let fixture: Fixture = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../dux-core/tests/fixtures/answer_reasons.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let exit_of = |token: &str| {
+            fixture
+                .reasons
+                .iter()
+                .find(|row| row.token == token)
+                .map_or_else(|| panic!("{token} is in the fixture"), |row| row.exit)
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        // A provider save is never answered; the project lookup of a pull is
+        // the last request the engine takes, so the pull itself is never sent.
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::SaveProviders { .. }, ..) => {
+                Pass::Drop
+            }
+            EngineRequest::Spine(_) => Pass::ForwardThenClose,
+            _ => Pass::Forward,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(handle);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let target = dux_core::client::connect::Target::Remote {
+            name: "here".to_string(),
+            remote: dux_core::client::remotes::Remote {
+                url: format!("http://{addr}"),
+                insecure: false,
+                token: None,
+                instance: None,
+            },
+        };
+        let lock = tmp.path().join("cli").join("dux.lock");
+        let answers = tokio::task::spawn_blocking(move || {
+            let client = dux_core::client::connect::connect(&target, &lock).expect("reach the dux");
+            [
+                (
+                    Method::Put,
+                    "/api/v1/providers",
+                    Some(br#"{"providers":[]}"#.to_vec()),
+                ),
+                (Method::Post, "/api/v1/projects/p1/pull", None),
+            ]
+            .map(|(method, path, body)| {
+                let reply = client
+                    .send(Request {
+                        method,
+                        path: path.to_string(),
+                        body,
+                        bearer: None,
+                        timeout: None,
+                    })
+                    .expect("a reply");
+                let reason = reply
+                    .header(dux_core::answer::REASON_HEADER)
+                    .map(str::to_string);
+                (path, reply.status, reason, client.refusal(&reply))
+            })
+        })
+        .await
+        .unwrap();
+
+        let reasons: Vec<Option<&str>> = answers
+            .iter()
+            .map(|(_, _, reason, _)| reason.as_deref())
+            .collect();
+        assert_eq!(reasons, [Some("no-answer"), Some("not-sent")]);
+        for (path, status, reason, error) in &answers {
+            let reason = reason.as_deref().unwrap();
+            assert_eq!(*status, 503, "{path}");
+            assert_eq!(
+                error.exit.code(),
+                exit_of(reason),
+                "{path}: {}",
+                error.message
+            );
+        }
+    }
+
+    /// The answer's reason and its envelope, read as the command line reads them.
+    fn answered(
+        reply: &dux_core::client::transport::Response,
+    ) -> (
+        Option<dux_core::client::stated::Answered>,
+        serde_json::Value,
+    ) {
+        let body = serde_json::from_slice(&reply.body).unwrap_or_else(|_| {
+            serde_json::Value::String(String::from_utf8_lossy(&reply.body).into_owned())
+        });
+        (dux_core::client::stated::Answered::read(reply), body)
+    }
+
+    /// The internal words for a lost request never reach an answer's body.
+    fn assert_no_internal_words(reply: &dux_core::client::transport::Response) {
+        let body = String::from_utf8_lossy(&reply.body);
+        for internal in ["engine thread gone", "engine reply dropped"] {
+            assert!(!body.contains(internal), "{body}");
+        }
+    }
+
+    /// An agent change the engine never answered is 503 no-answer, says which
+    /// field was changed before it, and never shows the internal words.
     #[tokio::test]
     async fn session_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        use dux_core::answer::Reason;
         let tmp = tempfile::tempdir().unwrap();
         let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
             EngineRequest::ApplyWire(
@@ -4246,26 +4384,25 @@ mod tests {
         )
         .await;
 
-        assert_eq!(reply.status, 400);
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::NoAnswer);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, vec!["auto_reopen".to_string()]);
+        assert_eq!(body["error"], "no-answer");
         assert_eq!(
-            String::from_utf8_lossy(&reply.body),
+            body["message"],
             "Only part of this request was applied. dux changed whether it reopens when dux \
              starts and that stays changed; it did not change the provider. What stopped it: \
-             engine reply dropped"
-        );
-        assert_eq!(
-            Stated::read(&reply),
-            Some(Stated {
-                failure: Failure::NoAnswer,
-                field: Some("provider".to_string()),
-                done: vec!["auto_reopen".to_string()],
-                not_tried: Vec::new(),
-            })
+             dux's engine stopped answering before it said whether the change was made, so it \
+             may or may not have been. Check what is set now before trying again."
         );
     }
 
-    /// A followed rename the engine never answered keeps the browser's 400 and
-    /// sentence, and a program reads that its outcome is unknown.
+    /// A followed rename (a guarded dispatch) the engine never answered is 503
+    /// no-answer with a full sentence.
     #[tokio::test]
     async fn followed_rename_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4284,16 +4421,25 @@ mod tests {
         )
         .await;
 
-        assert_eq!(reply.status, 400);
-        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
         assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::NoAnswer)
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NoAnswer)
+        );
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "no-answer",
+                "message": "dux's engine stopped answering before it said whether the change \
+                            was made, so it may or may not have been. Check what is set now \
+                            before trying again.",
+            })
         );
     }
 
-    /// A followed rename that never reached the engine keeps the browser's 400
-    /// and sentence, and a program reads that nothing was changed.
+    /// A followed rename that never reached the engine is 503 not-sent.
     #[tokio::test]
     async fn followed_rename_never_handed_to_the_engine_is_not_sent() {
         use crate::engine_actor::{Pass, passing_through};
@@ -4307,16 +4453,69 @@ mod tests {
         )
         .await;
 
-        assert_eq!(reply.status, 400);
-        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
         assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::NotSent)
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NotSent)
+        );
+        assert_eq!(body["error"], "not-sent");
+        assert_eq!(
+            body["message"],
+            "dux could not hand the request to its engine, so nothing was changed. Restart it, \
+             then try again."
         );
     }
 
-    /// A tab change the engine never answered keeps the browser's 400 and
-    /// sentence, and a program reads that its outcome is unknown.
+    /// An unguarded action the engine never answered is 503 no-answer.
+    #[tokio::test]
+    async fn project_pull_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::PullProject { .. }, ..) => {
+                Pass::Drop
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = send_as_a_program(router(handle), "POST", "/api/v1/projects/p1/pull", "").await;
+
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
+        assert_eq!(
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NoAnswer)
+        );
+        assert_eq!(body["error"], "no-answer");
+    }
+
+    /// An unguarded action that never reached the engine is 503 not-sent.
+    #[tokio::test]
+    async fn project_pull_never_handed_to_the_engine_is_not_sent() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        // The project lookup is the last request the engine takes.
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::Spine(_) => Pass::ForwardThenClose,
+            _ => Pass::Forward,
+        });
+
+        let reply = send_as_a_program(router(handle), "POST", "/api/v1/projects/p1/pull", "").await;
+
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
+        assert_eq!(
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NotSent)
+        );
+        assert_eq!(body["error"], "not-sent");
+    }
+
+    /// A tab change the engine never answered is 503 no-answer, naming the field.
     #[tokio::test]
     async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4336,16 +4535,16 @@ mod tests {
         )
         .await;
 
-        assert_eq!(reply.status, 400);
-        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
-        assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::NoAnswer)
-        );
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, dux_core::answer::Reason::NoAnswer);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(body["error"], "no-answer");
     }
 
-    /// A provider save the engine never answered keeps the browser's 400 and
-    /// sentence, and a program reads that its outcome is unknown.
+    /// A provider save the engine never answered is 503 no-answer.
     #[tokio::test]
     async fn provider_save_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4365,16 +4564,17 @@ mod tests {
         )
         .await;
 
-        assert_eq!(reply.status, 400);
-        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
         assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::NoAnswer)
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NoAnswer)
         );
+        assert_eq!(body["error"], "no-answer");
     }
 
-    /// A provider save that never reached the engine keeps the browser's 400
-    /// and sentence, and a program reads that nothing was changed.
+    /// A provider save that never reached the engine is 503 not-sent.
     #[tokio::test]
     async fn provider_save_never_handed_to_the_engine_is_not_sent() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4390,12 +4590,14 @@ mod tests {
 
         let reply = send_as_a_program(app, "PUT", "/api/v1/providers", r#"{"providers":[]}"#).await;
 
-        assert_eq!(reply.status, 400);
-        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(reply.status, 503);
+        assert_no_internal_words(&reply);
+        let (answered, body) = answered(&reply);
         assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::NotSent)
+            answered.map(|answered| answered.reason),
+            Some(dux_core::answer::Reason::NotSent)
         );
+        assert_eq!(body["error"], "not-sent");
     }
 
     /// PATCH `uri` with `body` and read the reply the way the command line does.
@@ -5007,10 +5209,10 @@ mod tests {
         }
     }
 
-    /// Bad input on the create routes is a clean 400: a malformed create body and
-    /// an unknown project both reject before any worker spawns.
+    /// Bad input on the create routes is refused before any worker spawns: a
+    /// malformed create body is a 400, an unknown project the engine's refusal.
     #[tokio::test]
-    async fn create_routes_reject_bad_input_with_400() {
+    async fn create_routes_reject_bad_input() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let handle = test_engine_handle(tmp.path());
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
@@ -5026,7 +5228,7 @@ mod tests {
             .await,
             StatusCode::BAD_REQUEST,
         );
-        // Unknown project → 400 (wire bails before dispatch).
+        // Unknown project → the engine's refusal, 422 (wire bails before dispatch).
         assert_eq!(
             oneshot_status(
                 &app,
@@ -5035,7 +5237,7 @@ mod tests {
                 Some(r#"{"kind":"new","project_id":"nope"}"#)
             )
             .await,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         );
         // Add project with a non-repo path → 400.
         assert_eq!(

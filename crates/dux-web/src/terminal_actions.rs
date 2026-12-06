@@ -109,7 +109,7 @@ async fn create_terminal(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -147,7 +147,7 @@ async fn create_project_terminal(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -174,7 +174,7 @@ async fn create_standalone_terminal(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -280,7 +280,7 @@ async fn reorder_terminals(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -312,7 +312,7 @@ async fn place_terminal_in_list(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -353,7 +353,7 @@ async fn add_terminal_row_tab(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -400,7 +400,7 @@ async fn reorder_terminal_row_tabs(
             })
             .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -468,7 +468,7 @@ async fn dispatch_close(
     }) {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 

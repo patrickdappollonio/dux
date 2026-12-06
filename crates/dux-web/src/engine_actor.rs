@@ -94,33 +94,72 @@ pub(crate) struct Followed {
     pub(crate) requester: Option<String>,
 }
 
-/// Why the engine refused a dispatched change: its sentence, and who is
-/// attached when another device holds what the change would end.
+/// Why the engine refused or failed a dispatched change: its sentence and the
+/// reason a route answers it by, with what that reason carries.
 #[derive(Debug)]
 pub(crate) struct WireError {
     pub(crate) message: String,
+    pub(crate) reason: dux_core::answer::Reason,
+    /// What kind of thing the reason is about, when it names one.
+    pub(crate) subject: Option<dux_core::answer::Subject>,
+    /// The request field to blame, when one is.
+    pub(crate) field: Option<String>,
+    /// The operation record the refusal names: the one in the way, or the one a
+    /// half-saved change ended.
+    pub(crate) operation: Option<String>,
+    /// Who is attached to what the change would end.
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
-    pub(crate) internal: bool,
-    /// Another change is in the way; the same change can succeed shortly.
-    pub(crate) busy: bool,
-    /// The change was refused because a list it carried is no longer current
-    /// ([`dux_core::wire::StaleOrder`]).
-    pub(crate) stale_order: bool,
-    /// The record of a change that failed after part of it was saved
-    /// ([`dux_core::wire::PartlySaved`]), already ended as partly applied.
-    pub(crate) partly_saved: Option<String>,
+}
+
+impl WireError {
+    /// The refusal an engine error is answered with, its reason read from its type.
+    pub(crate) fn of(error: &anyhow::Error) -> Self {
+        let reasoned = dux_core::answer::reason_of(error);
+        let mut wire = Self {
+            message: error.to_string(),
+            reason: reasoned.reason,
+            subject: reasoned.subject,
+            field: reasoned.field,
+            operation: reasoned.operation,
+            attached: (reasoned.reason == dux_core::answer::Reason::Attached)
+                .then_some(reasoned.blockers),
+        };
+        wire.in_the_way_by_its_words();
+        wire
+    }
+
+    /// dux's own failure, said in `message`.
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
+        Self {
+            reason: dux_core::answer::Reason::Failed,
+            ..Self::from(message.into())
+        }
+    }
+
+    /// An in-the-way refusal the engine raises only as words (a project change
+    /// while an earlier one is still being saved) is answered as in the way.
+    fn in_the_way_by_its_words(&mut self) {
+        if self.reason == dux_core::answer::Reason::Refused
+            && dux_core::operations::is_in_the_way(&self.message)
+        {
+            self.reason = dux_core::answer::Reason::InTheWay;
+        }
+    }
 }
 
 impl From<String> for WireError {
+    /// A refusal the engine gave only as a sentence.
     fn from(message: String) -> Self {
-        Self {
+        let mut wire = Self {
             message,
+            reason: dux_core::answer::Reason::Refused,
+            subject: None,
+            field: None,
+            operation: None,
             attached: None,
-            internal: false,
-            busy: false,
-            stale_order: false,
-            partly_saved: None,
-        }
+        };
+        wire.in_the_way_by_its_words();
+        wire
     }
 }
 
@@ -1009,24 +1048,81 @@ pub(crate) enum WireFailure {
 }
 
 impl WireFailure {
-    /// What a client reads came of the change.
-    pub(crate) fn failure(&self) -> dux_core::client::stated::Failure {
-        use dux_core::client::stated::Failure;
+    /// The engine's own sentence, when it refused the change.
+    pub(crate) fn refusal(&self) -> Option<&str> {
         match self {
-            Self::Refused(_) => Failure::Refused,
-            Self::NoAnswer => Failure::NoAnswer,
-            Self::NotSent => Failure::NotSent,
+            Self::Refused(error) => Some(&error.message),
+            Self::NoAnswer | Self::NotSent => None,
+        }
+    }
+
+    /// The reason the change is answered with.
+    pub(crate) fn reason(&self) -> dux_core::answer::Reason {
+        match self {
+            Self::Refused(error) => error.reason,
+            Self::NoAnswer => dux_core::answer::Reason::NoAnswer,
+            Self::NotSent => dux_core::answer::Reason::NotSent,
+        }
+    }
+
+    /// The sentence the change is answered with: the engine's own, or what
+    /// came of a request it never took or never answered.
+    pub(crate) fn sentence(&self) -> String {
+        match self {
+            Self::Refused(error) => error.message.clone(),
+            Self::NoAnswer => crate::answer::NO_ANSWER_SENTENCE.to_string(),
+            Self::NotSent => crate::answer::not_sent_sentence(),
         }
     }
 }
 
-impl From<WireFailure> for WireError {
-    fn from(failure: WireFailure) -> Self {
-        match failure {
-            WireFailure::Refused(error) => error,
-            WireFailure::NoAnswer => Self::from("engine reply dropped".to_string()),
-            WireFailure::NotSent => Self::from("engine thread gone".to_string()),
+impl From<WireError> for WireFailure {
+    fn from(error: WireError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<String> for WireFailure {
+    fn from(message: String) -> Self {
+        Self::Refused(WireError::from(message))
+    }
+}
+
+/// For the log only; a route answers with [`crate::answer::Answer`].
+impl std::fmt::Display for WireFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) => f.write_str(&error.message),
+            Self::NoAnswer => f.write_str("the engine took the request and never answered"),
+            Self::NotSent => f.write_str("the request could not be handed to the engine"),
         }
+    }
+}
+
+impl From<WireFailure> for crate::answer::Answer {
+    fn from(failure: WireFailure) -> Self {
+        let error = match failure {
+            WireFailure::Refused(error) => error,
+            WireFailure::NoAnswer => return crate::answer::no_answer(),
+            WireFailure::NotSent => return crate::answer::not_sent(),
+        };
+        let mut answer = Self::new(error.reason, error.message);
+        if let Some(subject) = error.subject {
+            answer = answer.subject(subject);
+        }
+        if let Some(field) = error.field {
+            answer = answer.field(field);
+        }
+        if let Some(operation) = error.operation {
+            answer = answer.operation(operation);
+        }
+        if let Some(blockers) = error.attached {
+            answer = answer.data(
+                "blockers",
+                crate::rest_common::blockers_with_keys(&blockers),
+            );
+        }
+        answer
     }
 }
 
@@ -1254,20 +1350,22 @@ impl EngineHandle {
     pub(crate) async fn apply_wire(
         &self,
         command: WireCommand,
-    ) -> Result<WireCommandOutcome, String> {
+    ) -> Result<WireCommandOutcome, WireFailure> {
         self.apply_wire_scoped(command, StatusScope::All).await
     }
 
     /// Reload `config.toml` after dux wrote it itself, without announcing it.
-    pub(crate) async fn reload_after_own_config_write(&self) -> Result<WireCommandOutcome, String> {
+    pub(crate) async fn reload_after_own_config_write(
+        &self,
+    ) -> Result<WireCommandOutcome, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ReloadAfterOwnConfigWrite(tx))
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
+            .map_err(|_| WireFailure::NotSent)?;
         rx.await
-            .map_err(|_| "engine reply dropped".to_string())?
-            .map_err(|e| e.message)
+            .map_err(|_| WireFailure::NoAnswer)?
+            .map_err(WireFailure::Refused)
     }
 
     /// Save one project setting and answer once it is written to the session
@@ -1292,25 +1390,10 @@ impl EngineHandle {
         command: WireCommand,
         origin: StatusScope,
         kind: OperationKind,
-    ) -> Result<(WireCommandOutcome, OperationView), String> {
-        self.apply_wire_operation_err(command, origin, kind)
-            .await
-            .map_err(|e| e.message)
-    }
-
-    /// [`apply_wire_operation`](Self::apply_wire_operation), keeping what kind
-    /// of refusal it was.
-    pub(crate) async fn apply_wire_operation_err(
-        &self,
-        command: WireCommand,
-        origin: StatusScope,
-        kind: OperationKind,
-    ) -> Result<(WireCommandOutcome, OperationView), WireError> {
-        let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::ApplyWire(
+    ) -> Result<(WireCommandOutcome, OperationView), WireFailure> {
+        let outcome = self
+            .send_apply_wire(
                 command,
-                tx,
                 origin,
                 Some(Followed {
                     kind: Some(kind),
@@ -1319,18 +1402,13 @@ impl EngineHandle {
                     accepted_connected: None,
                     requester: None,
                 }),
-                RowAsker::current(),
-            ))
-            .await
-            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
-        let outcome = rx
-            .await
-            .map_err(|_| WireError::from("engine reply dropped".to_string()))??;
+            )
+            .await?;
         let record = outcome
             .operation
             .clone()
             .map(|record| *record)
-            .ok_or_else(|| WireError::from(MISSING_OPERATION_RECORD.to_string()))?;
+            .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))?;
         Ok((outcome, record))
     }
 
@@ -1341,27 +1419,19 @@ impl EngineHandle {
         command: WireCommand,
         origin: StatusScope,
         kind: OperationKind,
-    ) -> Result<WireCommandOutcome, String> {
-        let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::ApplyWire(
-                command,
-                tx,
-                origin,
-                Some(Followed {
-                    kind: Some(kind),
-                    answered: false,
-                    force_connected: false,
-                    accepted_connected: None,
-                    requester: None,
-                }),
-                RowAsker::current(),
-            ))
-            .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await
-            .map_err(|_| "engine reply dropped".to_string())?
-            .map_err(|e| e.message)
+    ) -> Result<WireCommandOutcome, WireFailure> {
+        self.send_apply_wire(
+            command,
+            origin,
+            Some(Followed {
+                kind: Some(kind),
+                answered: false,
+                force_connected: false,
+                accepted_connected: None,
+                requester: None,
+            }),
+        )
+        .await
     }
 
     /// A change that would end terminals somebody may be attached to, recorded as an
@@ -1372,13 +1442,24 @@ impl EngineHandle {
         origin: StatusScope,
         followed: Followed,
     ) -> Result<WireCommandOutcome, WireFailure> {
+        self.send_apply_wire(command, origin, Some(followed)).await
+    }
+
+    /// Hand `command` to the engine and wait for its answer, telling a request
+    /// that never reached the engine from one it stopped answering about.
+    async fn send_apply_wire(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        followed: Option<Followed>,
+    ) -> Result<WireCommandOutcome, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
                 command,
                 tx,
                 origin,
-                Some(followed),
+                followed,
                 RowAsker::current(),
             ))
             .await
@@ -1403,8 +1484,11 @@ impl EngineHandle {
         &self,
         through: RowChange,
     ) -> Result<dux_core::engine::DrivenFolders, crate::rest_common::RouteRejection> {
-        let unavailable =
-            || crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable());
+        let rejection = |answer: crate::answer::Answer| {
+            crate::rest_common::RouteRejection::from(axum::response::IntoResponse::into_response(
+                answer,
+            ))
+        };
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::AdmitRowChange(
@@ -1413,9 +1497,9 @@ impl EngineHandle {
                 tx,
             ))
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| rejection(crate::answer::not_sent()))?;
         rx.await
-            .map_err(|_| unavailable())?
+            .map_err(|_| rejection(crate::answer::no_answer()))?
             .map_err(|sentence| crate::row_asker::driven_refusal(&sentence))
     }
 
@@ -1435,43 +1519,8 @@ impl EngineHandle {
         &self,
         command: WireCommand,
         origin: StatusScope,
-    ) -> Result<WireCommandOutcome, String> {
-        self.apply_wire_scoped_err(command, origin)
-            .await
-            .map_err(|e| e.message)
-    }
-
-    pub(crate) async fn apply_wire_scoped_err(
-        &self,
-        command: WireCommand,
-        origin: StatusScope,
-    ) -> Result<WireCommandOutcome, WireError> {
-        self.apply_wire_reported(command, origin)
-            .await
-            .map_err(WireError::from)
-    }
-
-    /// Like [`apply_wire_scoped_err`](Self::apply_wire_scoped_err), telling a request
-    /// that never reached the engine from one it stopped answering about.
-    pub(crate) async fn apply_wire_reported(
-        &self,
-        command: WireCommand,
-        origin: StatusScope,
     ) -> Result<WireCommandOutcome, WireFailure> {
-        let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::ApplyWire(
-                command,
-                tx,
-                origin,
-                None,
-                RowAsker::current(),
-            ))
-            .await
-            .map_err(|_| WireFailure::NotSent)?;
-        rx.await
-            .map_err(|_| WireFailure::NoAnswer)?
-            .map_err(WireFailure::Refused)
+        self.send_apply_wire(command, origin, None).await
     }
 
     /// Bump and return the next monotonic changed-files revision for `session_id`.
@@ -1587,18 +1636,29 @@ impl EngineHandle {
         &self,
         session_id: String,
         ticket: Option<OperationTicket>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), WireFailure> {
         let (tx, rx) = oneshot::channel();
+        self.ask(
+            EngineRequest::CreateTerminal(session_id, ticket, RowAsker::current(), tx),
+            rx,
+        )
+        .await
+    }
+
+    /// Send `request`, whose reply comes back on `rx`, and wait for it: what the
+    /// engine answered, its refusal, or why it never took or answered it.
+    async fn ask<T>(
+        &self,
+        request: EngineRequest,
+        rx: oneshot::Receiver<Result<T, String>>,
+    ) -> Result<T, WireFailure> {
         self.req_tx
-            .send(EngineRequest::CreateTerminal(
-                session_id,
-                ticket,
-                RowAsker::current(),
-                tx,
-            ))
+            .send(request)
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
+            .map_err(|_| WireFailure::NotSent)?;
+        rx.await
+            .map_err(|_| WireFailure::NoAnswer)?
+            .map_err(WireFailure::from)
     }
 
     /// Create a project terminal (a plain shell at the project's repo root),
@@ -1607,13 +1667,13 @@ impl EngineHandle {
         &self,
         project_id: String,
         ticket: Option<OperationTicket>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::CreateProjectTerminal(project_id, ticket, tx))
-            .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
+        self.ask(
+            EngineRequest::CreateProjectTerminal(project_id, ticket, tx),
+            rx,
+        )
+        .await
     }
 
     /// Create a standalone terminal (a plain shell in the user's home directory),
@@ -1621,13 +1681,10 @@ impl EngineHandle {
     pub(crate) async fn create_standalone_terminal(
         &self,
         ticket: Option<OperationTicket>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::CreateStandaloneTerminal(ticket, tx))
+        self.ask(EngineRequest::CreateStandaloneTerminal(ticket, tx), rx)
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
     /// Add a terminal as the last tab of terminal row `row_id`, replying
@@ -1636,18 +1693,13 @@ impl EngineHandle {
         &self,
         row_id: String,
         ticket: Option<OperationTicket>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::CreateTerminalRowTab(
-                row_id,
-                ticket,
-                RowAsker::current(),
-                tx,
-            ))
-            .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
+        self.ask(
+            EngineRequest::CreateTerminalRowTab(row_id, ticket, RowAsker::current(), tx),
+            rx,
+        )
+        .await
     }
 
     /// The id of the row project or standalone terminal `terminal_id` is a tab of,
@@ -1687,19 +1739,13 @@ impl EngineHandle {
         session_id: String,
         provider: Option<String>,
         ticket: Option<OperationTicket>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::CreateAgentTab(
-                session_id,
-                provider,
-                ticket,
-                RowAsker::current(),
-                tx,
-            ))
-            .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
+        self.ask(
+            EngineRequest::CreateAgentTab(session_id, provider, ticket, RowAsker::current(), tx),
+            rx,
+        )
+        .await
     }
 
     /// Start dormant tab `tab_id` explicitly (the "Start session" press); see
@@ -1708,18 +1754,13 @@ impl EngineHandle {
         &self,
         tab_id: String,
         ticket: Option<OperationTicket>,
-    ) -> Result<(), String> {
+    ) -> Result<(), WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::StartAgentTab(
-                tab_id,
-                ticket,
-                RowAsker::current(),
-                tx,
-            ))
-            .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
+        self.ask(
+            EngineRequest::StartAgentTab(tab_id, ticket, RowAsker::current(), tx),
+            rx,
+        )
+        .await
     }
 
     /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
@@ -2173,26 +2214,23 @@ impl EngineHandle {
         session_id: String,
         raw: String,
         scope: StatusScope,
-    ) -> Result<OperationView, String> {
+    ) -> Result<OperationView, WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::AttachPullRequest(session_id, raw, scope, tx))
-            .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
+        self.ask(
+            EngineRequest::AttachPullRequest(session_id, raw, scope, tx),
+            rx,
+        )
+        .await
     }
 
     /// See [`EngineRequest::PullRequestBranches`].
     pub(crate) async fn pull_request_branches(
         &self,
         session_id: String,
-    ) -> Result<dux_core::viewmodel::PrBranchesView, String> {
+    ) -> Result<dux_core::viewmodel::PrBranchesView, WireFailure> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::PullRequestBranches(session_id, tx))
+        self.ask(EngineRequest::PullRequestBranches(session_id, tx), rx)
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
-        rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
     /// Resolve the session id produced by create op `op_id`. `None` while the create
@@ -4545,24 +4583,11 @@ fn handle_apply_wire_request(
         Some(Followed { kind: None, .. }) | None => engine.apply_wire(cmd),
     }
     .map_err(|e| {
-        if e.downcast_ref::<dux_core::engine::RowDriven>().is_some() {
-            origin.asker.refuse(e.to_string());
+        let error = WireError::of(&e);
+        if error.reason == dux_core::answer::Reason::Driven {
+            origin.asker.refuse(error.message.clone());
         }
-        WireError {
-            attached: e
-                .downcast_ref::<dux_core::engine::Attached>()
-                .map(|attached| attached.blockers.clone()),
-            internal: e
-                .downcast_ref::<dux_core::wire::PersistenceError>()
-                .is_some(),
-            busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some()
-                || e.downcast_ref::<dux_core::operations::InTheWay>().is_some(),
-            stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
-            partly_saved: e
-                .downcast_ref::<dux_core::wire::PartlySaved>()
-                .map(|partly| partly.record.clone()),
-            message: e.to_string(),
-        }
+        error
     });
     engine.current_origin = StatusScope::All;
     engine.dispatch_policy = None;
@@ -9568,7 +9593,8 @@ mod tests {
                 ..Default::default()
             }))
             .await
-            .expect_err("refused");
+            .expect_err("refused")
+            .to_string();
         assert!(refusal.contains("server.auth"), "{refusal}");
         assert!(refusal.contains("was not made"), "{refusal}");
         assert_eq!(std::fs::read_to_string(&paths.config_path).unwrap(), broken);
@@ -10558,7 +10584,9 @@ mod tests {
             WireCommand::PersistGlobalEnv { env, version: None }
         };
         let refused = handle.apply_wire(env()).await;
-        let message = refused.expect_err("a file dux server refuses is not adopted");
+        let message = refused
+            .expect_err("a file dux server refuses is not adopted")
+            .to_string();
         assert!(message.contains("unchanged"), "{message}");
         assert!(message.contains("will not start"), "{message}");
         assert_eq!(randomized().await, before, "the running settings stay");

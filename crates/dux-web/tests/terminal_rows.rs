@@ -202,7 +202,7 @@ async fn a_terminal_row_grows_reorders_and_keeps_its_identity_as_tabs_close() {
         None,
     )
     .await;
-    assert_eq!(status, 400, "a fourth tab is over the limit: {body}");
+    assert_eq!(status, 422, "a fourth tab is over the limit: {body}");
     assert!(body.contains("maximum of 3 tabs"), "{body}");
     assert!(body.contains("agent_tabs_max"), "{body}");
 
