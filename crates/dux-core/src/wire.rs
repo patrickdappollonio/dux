@@ -5573,6 +5573,9 @@ impl Engine {
     fn map_config_set_command(command: WireCommand) -> anyhow::Result<WireCommandMapping> {
         Ok(WireCommandMapping::Mapped(match command {
             WireCommand::PersistGlobalEnv { env, version } => {
+                for (name, value) in &env {
+                    crate::config::check_global_env_var(name, value)?;
+                }
                 Command::ChangeConfigSet(ConfigSetChange::ReplaceEnv {
                     env,
                     read_at: version,

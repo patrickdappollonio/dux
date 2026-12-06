@@ -1710,44 +1710,64 @@ mod tests {
             !record.to_string().contains("secret"),
             "a value is never echoed: {record}"
         );
-        let (status, refusal) = answer(
-            app,
-            json_req("PUT", "/api/v1/global-env/1BAD", r#"{"value":"x"}"#),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "not a variable name"
-        );
-        assert!(
-            !refusal.to_string().contains("1BAD"),
-            "a name that is no variable name is never echoed: {refusal}"
-        );
         let (status, refusal) =
             answer(app, json_req("DELETE", "/api/v1/global-env/zz%20LEAK", "")).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!refusal.to_string().contains("LEAK"), "{refusal}");
-        for bad in ["nul\u{0}inside", "${1UNCLOSED}"] {
-            let body = serde_json::json!({ "value": bad }).to_string();
-            let (status, refusal) =
-                answer(app, json_req("PUT", "/api/v1/global-env/BAD_VALUE", &body)).await;
-            assert_eq!(
-                status,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "{bad:?}: {refusal}"
+        let before = bootstrap(app).await["global_env"].clone();
+        for (name, value, secret) in [
+            ("1BAD", "x", "1BAD"),
+            ("BAD_VALUE", "nul\u{0}inside", "inside"),
+            ("BAD_VALUE", "${1UNCLOSED}", "UNCLOSED"),
+        ] {
+            let one = json_req(
+                "PUT",
+                &format!("/api/v1/global-env/{name}"),
+                &serde_json::json!({ "value": value }).to_string(),
             );
-            assert!(
-                !refusal.to_string().contains("inside")
-                    && !refusal.to_string().contains("UNCLOSED"),
-                "a refused value is never echoed: {refusal}"
+            let whole = json_req(
+                "PUT",
+                "/api/v1/global-env",
+                &serde_json::json!({ "env": { "FINE": "1", name: value } }).to_string(),
             );
+            for (route, req) in [("one", one), ("whole", whole)] {
+                let resp = app.clone().oneshot(req).await.unwrap();
+                let status = resp.status();
+                let header = |header: &str| {
+                    resp.headers()
+                        .get(header)
+                        .map(|value| value.to_str().unwrap().to_string())
+                };
+                let stated = (
+                    header(dux_core::answer::REASON_HEADER),
+                    header(dux_core::client::stated::FIELD_HEADER),
+                );
+                let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                let refusal: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {name}: {refusal}");
+                assert_eq!(
+                    stated,
+                    (Some("invalid".to_string()), Some("env".to_string())),
+                    "{route} {name}"
+                );
+                assert!(
+                    !refusal.to_string().contains(secret),
+                    "{route}: a refused name or value is never echoed: {refusal}"
+                );
+                if name == "BAD_VALUE" {
+                    assert!(
+                        refusal["message"].as_str().unwrap().contains("BAD_VALUE"),
+                        "{route}: the refusal names the variable: {refusal}"
+                    );
+                }
+            }
         }
-        assert!(
-            bootstrap(app).await["global_env"]
-                .get("BAD_VALUE")
-                .is_none(),
-            "a refused value is not kept"
+        assert_eq!(
+            bootstrap(app).await["global_env"],
+            before,
+            "a refused variable is not kept, nor any beside it"
         );
         let (status, record) = answer(
             app,

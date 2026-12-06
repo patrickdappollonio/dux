@@ -141,16 +141,22 @@ pub fn check_global_env_var(name: &str, value: &str) -> anyhow::Result<()> {
     // A name that is no variable name may be a token pasted where a name
     // goes, so it is never repeated either.
     if !is_valid_env_name(name) {
-        anyhow::bail!(
+        return Err(crate::answer::Refused::invalid(
+            Some("env"),
             "That is not a valid environment variable name: use letters, digits and \
-             underscores, not starting with a digit. Nothing was changed."
-        );
+             underscores, not starting with a digit. Nothing was changed.",
+        )
+        .into());
     }
     if value.contains('\0') || expand_env_vars(value).is_none() {
-        anyhow::bail!(
-            "The value for \"{name}\" was not saved: it holds a NUL byte or a \
-             $NAME reference that is not a valid variable name."
-        );
+        return Err(crate::answer::Refused::invalid(
+            Some("env"),
+            format!(
+                "The value for \"{name}\" was not saved: it holds a NUL byte or a \
+                 $NAME reference that is not a valid variable name."
+            ),
+        )
+        .into());
     }
     Ok(())
 }
