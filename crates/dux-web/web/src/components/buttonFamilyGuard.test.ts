@@ -2,12 +2,14 @@
 // `IconButtonGroup`) or by a named shared component built on it. This guard
 // reads every source file under `src` (tests excluded) and fails on
 //
-// - a value import of the older base `Button` or `buttonVariants`
+// - a value import or re-export of the older base `Button` or `buttonVariants`
 //   (`components/ui/button`) or of base-ui's button primitive, outside the
 //   files allowed to draw with it, and
-// - a native `<button>` element, or `createElement("button")`, that is not a
-//   named exception: a list row, a tab's own part, a tree row, a swatch, a
-//   menu's own item and the like, which are not buttons in the family's sense.
+// - a native `<button>` element, `createElement("button")`, or a base-ui
+//   trigger or close with no `render=` (which draws a native button of its
+//   own), that is not a named exception: a list row, a tab's own part, a tree
+//   row, a swatch, a menu's own item and the like, which are not buttons in
+//   the family's sense.
 //
 // Each allowed file and each exception stands for exactly what it names: an
 // exception matches one `<button>` by a text its opening tag holds, and an
@@ -50,6 +52,28 @@ const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = 
   { file: "components/ui/emptyTypeContract.tsx", contains: "<button />", what: "a type contract, never rendered" },
   { file: "components/ui/formGroupTypeContract.tsx", contains: "{...field}", what: "a type contract, never rendered" },
   { file: "components/ui/formGroupTypeContract.tsx", contains: "{...field}", what: "a type contract, never rendered" },
+  ...[
+    ["collapsible", "CollapsiblePrimitive.Trigger"],
+    ["dialog", "DialogPrimitive.Trigger"],
+    ["dropdown-menu", "MenuPrimitive.Trigger"],
+    ["popover", "PopoverPrimitive.Trigger"],
+    ["tooltip", "TooltipPrimitive.Trigger"],
+  ].map(([file, contains]) => ({
+    file: `components/ui/${file}.tsx`,
+    contains,
+    what: "the app's name for a base-ui trigger, passing its caller's props through: a caller hands it a family button with render=",
+  })),
+  {
+    file: "components/ui/context-menu.tsx",
+    contains: "ContextMenuPrimitive.Trigger",
+    what: "a context menu's trigger: the area a right-click opens the menu on, not a button",
+  },
+  { file: "components/ui/select.tsx", contains: "SelectPrimitive.Trigger", what: "a select's own field, which shows its value" },
+  {
+    file: "components/MacroPopover.tsx",
+    contains: "PopoverPrimitive.Close",
+    what: "a menu's own item: the macro popover's Edit macros… row, in the floating button set",
+  },
   { file: "components/AppMenuSheet.tsx", contains: 'role="menuitem"', what: "a menu's own item: a row of the phone's app menu sheet" },
   { file: "components/ChangeBaseBranchDialog.tsx", contains: 'data-testid="branch-row"', what: "a list row: a branch to pick" },
   {
@@ -110,9 +134,9 @@ const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = 
 ]
 
 const BASE_IMPORT =
-  /^\s*import\s+(?!type\b)(?:(?!\bimport\b)[^;])*?from\s+["'](?:@\/components\/ui\/button|\.{1,2}\/(?:[\w.-]+\/)*button|@base-ui\/react\/button)["']/gm
+  /^\s*(?:import|export)\s+(?!type\b)(?:(?!\b(?:import|export)\b)[^;])*?from\s+["'](?:@\/components\/ui\/button|\.{1,2}\/(?:[\w.-]+\/)*button|@base-ui\/react\/button)["']/gm
 
-/** Whether `source` imports the older base (or the primitive under it) as a value. */
+/** Whether `source` imports or re-exports the older base (or the primitive under it) as a value. */
 export function importsBase(source: string): boolean {
   return [...withoutComments(source).matchAll(BASE_IMPORT)].length > 0
 }
@@ -133,15 +157,29 @@ function tagEnd(source: string, from: number): number {
   return source.length
 }
 
+// A base-ui part that draws a native button of its own unless `render=` hands
+// it another element: a menu's, a popover's, a dialog's or a tooltip's trigger
+// or close, under the app's own name for it or the primitive's.
+const NATIVE_BUTTON_PART =
+  /<(?:(?:DropdownMenu|Popover|Dialog|AlertDialog|Sheet|Tooltip|Collapsible)(?:Trigger|Close)|[A-Z]\w*\.(?:Trigger|Close))(?![\w.-])/g
+
 /** Each native button in `source`: its line and its opening tag's text. */
 export function nativeButtons(source: string): { line: number; tag: string }[] {
   const code = withoutComments(source)
   const found: { line: number; tag: string }[] = []
+  const at = (index: number, end: number) => ({
+    line: code.slice(0, index).split("\n").length,
+    tag: code.slice(index, end).replace(/\s+/g, " "),
+  })
   for (const m of code.matchAll(/<button(?![\w-])|createElement\(\s*["']button["']/g)) {
     const end = m[0].startsWith("<") ? tagEnd(code, m.index) : code.indexOf(")", m.index) + 1
-    found.push({ line: code.slice(0, m.index).split("\n").length, tag: code.slice(m.index, end).replace(/\s+/g, " ") })
+    found.push(at(m.index, end))
   }
-  return found
+  for (const m of code.matchAll(NATIVE_BUTTON_PART)) {
+    const hit = at(m.index, tagEnd(code, m.index))
+    if (!/\srender=/.test(hit.tag)) found.push(hit)
+  }
+  return found.sort((a, b) => a.line - b.line)
 }
 
 function shippedFiles(): Record<string, string> {
@@ -197,6 +235,32 @@ describe("guard: every button is drawn by the button family", () => {
     expect(nativeButtons('createElement("button", { onClick })')).toHaveLength(1)
     expect(nativeButtons("<ButtonGroup><Buttonish /></ButtonGroup>")).toEqual([])
     expect(nativeButtons("// <button>")).toEqual([])
+  })
+
+  it("fails on a re-export of the base, and on a trigger or a close drawn with classes and no family button", () => {
+    expect(importsBase('export { Button } from "@/components/ui/button"')).toBe(true)
+    expect(importsBase('export { buttonVariants as look } from "./button"')).toBe(true)
+    expect(importsBase('export * from "@base-ui/react/button"')).toBe(true)
+    expect(importsBase('export type { ButtonProps } from "@/components/ui/button"')).toBe(false)
+    expect(importsBase('export { ActionButton } from "@/components/ui/action-button"')).toBe(false)
+    for (const tag of [
+      '<DropdownMenuTrigger className="h-7 px-2">',
+      '<PopoverTrigger\n  aria-label="Open"\n  className="rounded-md">',
+      "<DialogClose className={x} />",
+      "<Popover.Trigger>",
+      "<DialogPrimitive.Close className={x}>",
+    ]) {
+      expect(nativeButtons(tag), tag).toHaveLength(1)
+    }
+    for (const tag of [
+      '<DropdownMenuTrigger render={<ActionButton purpose="standard">Sort</ActionButton>} />',
+      "<PopoverTrigger\n  render={\n    <ActionButton purpose=\"standard\">Go</ActionButton>\n  }\n/>",
+      "<DropdownMenuSubTrigger>",
+      '<EllipsisMenuTrigger placement="row" aria-label="Row" />',
+      "<SelectTrigger className={x}>",
+    ]) {
+      expect(nativeButtons(tag), tag).toEqual([])
+    }
   })
 
   it("holds one exception to one button", () => {
