@@ -1938,21 +1938,25 @@ function isSlotTabOf(sessionId: string, tabId: string): boolean {
   return tabId === slotTabIdFor(sessionId) || isSlotTabTarget(sessionId, tabId)
 }
 
-// Redirects the selection when the focused agent, tab, or terminal disappears from the spine.
-// A selection made before any workspace arrived never had a row to vanish from: one the first
-// workspace lacks is not found, as a link to it would be.
+// Checks a selection made before any workspace arrived against the first one, which it never had a
+// row to vanish from. An agent, or a terminal's owning agent, the workspace lacks shows the agent
+// as not found; a terminal missing from an agent or owner that exists shows the terminal as not
+// found. A terminal the person just created is kept until a workspace lists it.
 function settleSelectionBeforeWorkspace(spine: Spine): void {
   const target = state.selectedTarget
   if (!target) return
-  if (target.kind === "agent") {
-    if (!spine.sessions.some((s) => s.id === target.sessionId)) setRouteNotFound(target.sessionId)
+  const sessionId = targetSessionId(target)
+  if (sessionId !== null && !spine.sessions.some((s) => s.id === sessionId)) {
+    setRouteNotFound(sessionId)
     return
   }
+  if (target.kind === "agent") return
   if (ownerHasTerminal(spine.terminals, target.owner, target.terminalId)) return
   if (createdTerminalsNotYetListed.has(target.terminalId)) return
   setTerminalNotFound(target.terminalId, target.owner)
 }
 
+// Redirects the selection when the focused agent, tab, or terminal disappears from the spine.
 function pruneSelectionIfGone(
   spine: Spine,
   previous: SessionView[],
