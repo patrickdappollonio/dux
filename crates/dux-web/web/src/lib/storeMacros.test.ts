@@ -67,7 +67,31 @@ function makeBootstrap(macros: MacroView[]): Bootstrap {
   }
 }
 
-const fetchMock = vi.fn(async (url: string) => {
+// When set, answers each request it returns a reply for, in place of the routes below.
+let answerFor: ((url: string, init?: RequestInit) => Promise<Response> | undefined) | null = null
+
+function reply(status: number, body?: unknown): Response {
+  const text = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body)
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => JSON.parse(text),
+    text: async () => text,
+    headers: { get: () => null },
+  } as unknown as Response
+}
+
+function heldReply() {
+  let answer!: (response: Response) => void
+  const promise = new Promise<Response>((resolve) => {
+    answer = resolve
+  })
+  return { promise, answer }
+}
+
+const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+  const own = answerFor?.(String(url), init)
+  if (own !== undefined) return own
   // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
@@ -162,6 +186,7 @@ beforeEach(() => {
   holdMacrosPut = null
   savedMacrosVersion = undefined
   staleGlobalEnvPut = false
+  answerFor = null
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
@@ -648,4 +673,74 @@ describe("Preferences edits set aside by Back", () => {
     mod.openCustomizeWebapp()
     expect(mod.getSnapshot().customizeWebappTopic).toBe("typing")
   })
+})
+
+describe("store config editor save", () => {
+  const SAVED = "Saved config.toml. Run “Reload config” to apply it."
+
+  function holdWrite() {
+    const held = heldReply()
+    let writes = 0
+    answerFor = (url, init) => {
+      if (!url.includes("/api/v1/config/raw")) return undefined
+      if (init?.method !== "PUT") return Promise.resolve(reply(200, { content: "[ui]\n", token: "t1" }))
+      writes += 1
+      return held.promise
+    }
+    return { answer: held.answer, writes: () => writes }
+  }
+
+  it("sends one write while dux has it, and closes with its notice once dux saved", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    expect(mod.getSnapshot().configEditorSaving).toBe(true)
+    await vi.waitFor(() => expect(write.writes()).toBe(1))
+    write.answer(reply(200))
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorOpen).toBe(false))
+    expect(mod.getSnapshot().configEditorSaving).toBe(false)
+    expect(write.writes()).toBe(1)
+    expect(toast.success).toHaveBeenCalledWith(SAVED, expect.anything())
+  })
+
+  it("keeps the editor open with dux's reason when dux refuses the write, and frees its Save", async () => {
+    const mod = await loadStore()
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui\n")
+    write.answer(reply(400, "TOML parse error at line 1"))
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorSaving).toBe(false))
+    expect(mod.getSnapshot().configEditorOpen).toBe(true)
+    expect(mod.getSnapshot().configEditorError).toBe("TOML parse error at line 1")
+  })
+
+  it.each([
+    ["saved", () => reply(200), "success", SAVED],
+    ["refused", () => reply(400, "TOML parse error at line 1"), "error", "TOML parse error at line 1"],
+  ] as const)(
+    "tells a write dux %s after the person left in a notice, once, and leaves the editor opened since alone",
+    async (_answer, answered, level, said) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const write = holdWrite()
+      mod.openConfigEditor()
+      await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+      mod.saveConfigEditor("[ui]\ntheme = 1\n")
+      await vi.waitFor(() => expect(write.writes()).toBe(1))
+      mod.closeConfigEditor()
+      mod.openConfigEditor()
+      await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+      expect(mod.getSnapshot().configEditorSaving).toBe(false)
+      write.answer(answered())
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledWith(said, expect.anything()))
+      expect(vi.mocked(toast[level]).mock.calls.filter((call) => call[0] === said)).toHaveLength(1)
+      expect(mod.getSnapshot().configEditorOpen).toBe(true)
+      expect(mod.getSnapshot().configEditorError).toBeNull()
+    },
+  )
 })

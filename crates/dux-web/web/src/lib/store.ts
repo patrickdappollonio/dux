@@ -110,6 +110,7 @@ import {
   setStatusClearSeconds,
 } from "./notify"
 import { formatRegularCount } from "./formatRegularCount"
+import { inlineCodeDisplayText } from "./inlineMarkdown"
 import {
   chip,
   endProse,
@@ -554,6 +555,8 @@ export interface DuxState {
   configEditorToken: string | null
   // Server conflict notice when the file changed on disk since read.
   configEditorConflict: string | null
+  // A write of this opening is out and dux has not answered it.
+  configEditorSaving: boolean
   customizeWebappOpen: boolean
   // Initial topic on open, or null for the first topic.
   customizeWebappTopic: SettingTopic | null
@@ -888,6 +891,7 @@ let state: DuxState = {
   configEditorError: null,
   configEditorToken: null,
   configEditorConflict: null,
+  configEditorSaving: false,
   customizeWebappOpen: false,
   customizeWebappTopic: null,
   customizeWebappDraft: null,
@@ -9163,6 +9167,7 @@ export function openConfigEditor(): void {
     configEditorContent: "",
     configEditorToken: null,
     configEditorConflict: null,
+    configEditorSaving: false,
   })
   configApi
     .readRawConfig()
@@ -9193,6 +9198,7 @@ export function closeConfigEditor(): void {
     configEditorError: null,
     configEditorToken: null,
     configEditorConflict: null,
+    configEditorSaving: false,
   })
 }
 
@@ -9200,23 +9206,36 @@ export function dismissConfigEditorConflict(): void {
   setState({ configEditorConflict: null })
 }
 
-/** Writes `config.toml` without reloading it; validation and conflict errors stay inline in the modal. */
+const CONFIG_EDITOR_SAVED = "Saved config.toml. Run “Reload config” to apply it."
+
+/** Writes `config.toml` without reloading it, one write at a time;
+ * validation and conflict errors stay inline in the modal. The answer to a
+ * write whose editor was closed or opened again meanwhile is a notice. */
 export function saveConfigEditor(content: string): void {
-  setState({ configEditorError: null, configEditorConflict: null })
+  if (state.configEditorSaving) return
+  const epoch = configEditorEpoch
+  setState({ configEditorError: null, configEditorConflict: null, configEditorSaving: true })
   configApi
     .writeRawConfig(content, state.configEditorToken ?? "")
     .then(() => {
-      closeConfigEditor()
-      notifySuccess("Saved config.toml. Run “Reload config” to apply it.")
+      if (configEditorEpoch === epoch) closeConfigEditor()
+      notifySuccess(CONFIG_EDITOR_SAVED)
     })
     .catch((e) => {
-      if (e instanceof ConfigChangedError) {
-        setState({ configEditorConflict: e.message })
+      const conflict = e instanceof ConfigChangedError
+      if (configEditorEpoch !== epoch) {
+        if (conflict) notifyWarning(inlineCodeDisplayText(e.message))
+        else notifyError(errorText(e, "Could not save config.toml."))
+        return
+      }
+      if (conflict) {
+        setState({ configEditorConflict: e.message, configEditorSaving: false })
         return
       }
       setState({
         configEditorError:
           errorText(e, "Could not save config.toml."),
+        configEditorSaving: false,
       })
     })
 }

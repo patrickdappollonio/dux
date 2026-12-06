@@ -29,11 +29,13 @@ function ConfigEditorForm({
   setText,
   error,
   conflict,
+  saving,
 }: {
   text: string
   setText: (text: string) => void
   error: string | null
   conflict: string | null
+  saving: boolean
 }) {
   return (
     <>
@@ -51,7 +53,11 @@ function ConfigEditorForm({
               path="config.toml"
               value={text}
               onChange={setText}
-              onSave={() => saveConfigEditor(text)}
+              onSave={() => {
+                if (!saving) saveConfigEditor(text)
+              }}
+              readOnly={saving}
+              readOnlyReason="dux is saving this file. Edit it again once dux has answered."
             />
           </Suspense>
         </ChunkBoundary>
@@ -96,6 +102,7 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
   const loading = useHeldWhileClosed(open, state.configEditorLoading)
   const error = useHeldWhileClosed(open, state.configEditorError)
   const conflict = useHeldWhileClosed(open, state.configEditorConflict ?? null)
+  const saving = useHeldWhileClosed(open, state.configEditorSaving)
   // Draft lives above the loading branch so one Modal stays mounted and keeps focus.
   const [text, setText] = useState(content)
   const [seenLoading, setSeenLoading] = useState(loading)
@@ -132,7 +139,10 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
           : {
               label: "Save",
               tone: "primary",
-              onSelect: () => saveConfigEditor(text),
+              onSelect: () => {
+                if (!saving) saveConfigEditor(text)
+              },
+              busy: saving,
               disabledReason: loading ? "The file is still loading." : null,
             }
       }
@@ -146,7 +156,13 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
             <ErrorLine>{error}</ErrorLine>
           </ListLine>
         ) : (
-          <ConfigEditorForm text={text} setText={setText} error={error} conflict={conflict} />
+          <ConfigEditorForm
+            text={text}
+            setText={setText}
+            error={error}
+            conflict={conflict}
+            saving={saving}
+          />
         )}
       </div>
     </Modal>

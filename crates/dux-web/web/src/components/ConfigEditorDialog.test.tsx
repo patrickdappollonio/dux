@@ -24,11 +24,26 @@ vi.mock("@/lib/store", async (importOriginal) => {
 // Mocking the module makes the lazy import() resolve to this stub, so the test
 // proves the Suspense boundary actually mounts the editor once the chunk lands.
 vi.mock("@/components/CodeEditor", () => ({
-  default: ({ value, onChange }: { value: string; onChange: (text: string) => void }) => (
+  default: ({
+    value,
+    onChange,
+    onSave,
+    readOnly,
+  }: {
+    value: string
+    onChange: (text: string) => void
+    onSave: () => void
+    readOnly?: boolean
+  }) => (
     <textarea
       data-testid="code-editor"
       value={value}
+      readOnly={readOnly}
       onChange={(event) => onChange(event.target.value)}
+      // The editor's own save command, which the real one binds in Monaco.
+      onKeyDown={(event) => {
+        if (event.key === "s" && event.ctrlKey) onSave()
+      }}
     />
   ),
 }))
@@ -103,6 +118,28 @@ describe("ConfigEditorDialog", () => {
     expect(store.closeConfigEditor).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }))
     expect(store.closeConfigEditor).toHaveBeenCalled()
+  })
+
+  it("loads Save and sends no second write, from the button or the editor, while dux has the first", async () => {
+    const store = await import("@/lib/store")
+    const save = vi.mocked(store.saveConfigEditor)
+    save.mockClear()
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n" } as Partial<DuxState>)
+    const { rerender } = render(<ConfigEditorDialog />)
+    const editor = (await screen.findByTestId("code-editor")) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: "[ui]\ntheme = 1\n" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n", configEditorSaving: true } as Partial<DuxState>)
+    rerender(<ConfigEditorDialog />)
+    const button = screen.getByRole("button", { name: "Save" })
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(button)
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(editor.readOnly).toBe(true)
+    expect(editor.value).toBe("[ui]\ntheme = 1\n")
+    expect(screen.getByRole("button", { name: "Cancel" }).getAttribute("aria-disabled")).not.toBe("true")
   })
 
   it("takes no Save while the file is loading", () => {
