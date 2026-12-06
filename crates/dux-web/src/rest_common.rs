@@ -579,18 +579,44 @@ where
         request: axum::extract::Request,
         state: &S,
     ) -> Result<Self, Self::Rejection> {
-        use dux_core::answer::Reason;
-        match axum::Json::<T>::from_request(request, state).await {
-            Ok(axum::Json(value)) => Ok(Self(value)),
-            Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                Err(crate::answer::Answer::new(
-                    Reason::TooLarge,
-                    "The request body is larger than this route takes. Make it smaller and send it again.",
-                ))
-            }
-            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
-        }
+        axum::Json::<T>::from_request(request, state)
+            .await
+            .map(|axum::Json(value)| Self(value))
+            .map_err(|rejection| unreadable_body(&rejection))
     }
+}
+
+/// A JSON request body the request may leave out: no `Content-Type` is no
+/// body, and one that cannot be read is answered as [`DuxJson`] answers it.
+impl<T, S> axum::extract::OptionalFromRequest<S> for DuxJson<T>
+where
+    axum::Json<T>:
+        axum::extract::OptionalFromRequest<S, Rejection = axum::extract::rejection::JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = crate::answer::Answer;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        <axum::Json<T> as axum::extract::OptionalFromRequest<S>>::from_request(request, state)
+            .await
+            .map(|body| body.map(|axum::Json(value)| Self(value)))
+            .map_err(|rejection| unreadable_body(&rejection))
+    }
+}
+
+/// The answer to a JSON body axum could not read: 413 `too-large` over the
+/// route's body limit, else 400 `invalid`.
+fn unreadable_body(rejection: &axum::extract::rejection::JsonRejection) -> crate::answer::Answer {
+    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return crate::answer::Answer::new(
+            dux_core::answer::Reason::TooLarge,
+            "The request body is larger than this route takes. Make it smaller and send it again.",
+        );
+    }
+    unreadable_request(&rejection.body_text())
 }
 
 /// 400 `invalid` for a request body or query axum could not read, saying why.

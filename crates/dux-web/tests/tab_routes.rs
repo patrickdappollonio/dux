@@ -253,6 +253,35 @@ async fn post_tabs_creates_and_returns_an_attachable_id() {
     assert!(tab_has_live_process(&session, tab), "{session}");
 }
 
+/// A create whose body or query cannot be read is a malformed request,
+/// answered with its reason; one with no body at all still creates.
+#[tokio::test]
+async fn post_tabs_answers_a_malformed_request_as_invalid() {
+    let (addr, _tmp) = boot().await;
+    let client = reqwest::Client::new();
+    for (uri, body) in [
+        ("/api/v1/sessions/s1/tabs", r#"{"provider": "#),
+        ("/api/v1/sessions/s1/tabs", r#"{"provider": 7}"#),
+        ("/api/v1/sessions/s1/tabs?operation=often", "{}"),
+    ] {
+        let resp = client
+            .post(format!("http://{addr}{uri}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{uri} {body}");
+        assert_eq!(resp.headers()["x-dux-reason"], "invalid", "{uri} {body}");
+    }
+    let resp = client
+        .post(format!("http://{addr}/api/v1/sessions/s1/tabs"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+}
+
 #[tokio::test]
 async fn post_tabs_rejects_an_unconfigured_provider() {
     let (addr, _tmp) = boot().await;
