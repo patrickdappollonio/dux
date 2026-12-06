@@ -1831,6 +1831,143 @@ mod tests {
         assert_eq!(projects.as_array().map(Vec::len), Some(0), "{projects}");
     }
 
+    /// The status, reason and body a plain add of `path` is answered with.
+    async fn add_answer(path: &Path) -> (axum::http::StatusCode, String, serde_json::Value) {
+        let (_tmp, app) = router_no_auth();
+        let resp = app
+            .oneshot(post_add(&path.to_string_lossy()))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let reason = resp
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        (status, reason, json_body(resp).await)
+    }
+
+    /// An add of a path that is not there is refused, saying so.
+    #[tokio::test]
+    async fn an_add_of_a_path_that_does_not_exist_is_refused_saying_so() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        let (status, reason, body) = add_answer(&missing).await;
+        assert_eq!(
+            (status, reason.as_str()),
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, "refused"),
+            "{body}"
+        );
+        assert_eq!(
+            body["message"],
+            format!(
+                "\"{}\" does not exist. Check the path and try again.",
+                missing.display()
+            ),
+            "{body}"
+        );
+    }
+
+    /// An add of a file is refused, saying it is not a folder.
+    #[tokio::test]
+    async fn an_add_of_a_file_is_refused_as_not_a_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let canonical = std::fs::canonicalize(&file).unwrap();
+        let (status, reason, body) = add_answer(&file).await;
+        assert_eq!(
+            (status, reason.as_str()),
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, "refused"),
+            "{body}"
+        );
+        assert_eq!(
+            body["message"],
+            format!(
+                "\"{}\" is not a folder. Add the folder the repository is in.",
+                canonical.display()
+            ),
+            "{body}"
+        );
+    }
+
+    /// A repository under a folder dux cannot enter is dux's failure, saying
+    /// it could not look and why, never that the path is missing or no repository.
+    #[tokio::test]
+    async fn an_add_under_a_folder_dux_cannot_enter_is_dux_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().join("locked");
+        let repo = locked.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&repo);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let answer = add_answer(&repo).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (status, reason, body) = answer;
+        assert_eq!(
+            (status, reason.as_str()),
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed"),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("dux could not look at the folder")
+                && message.contains("Permission denied"),
+            "{body}"
+        );
+    }
+
+    /// A folder whose name holds git's own words for "no repository" and that
+    /// git cannot enter is still read as a folder git could not look at.
+    #[tokio::test]
+    async fn an_add_of_a_folder_named_like_gits_refusal_is_read_by_what_happened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join("not a git repository");
+        let folder = named.join("x");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let answer = add_answer(&folder).await;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (status, reason, body) = answer;
+        assert_eq!(
+            (status, reason.as_str()),
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed"),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("dux could not look at the folder"),
+            "{body}"
+        );
+    }
+
+    /// A folder git stops in for a reason other than finding no repository
+    /// (here a `.git` file git cannot read as one) is dux's failure, with git's reason.
+    #[tokio::test]
+    async fn an_add_where_git_fails_for_another_reason_is_dux_failure_with_gits_reason() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".git"), "not a gitfile\n").unwrap();
+        let (status, reason, body) = add_answer(root.path()).await;
+        assert_eq!(
+            (status, reason.as_str()),
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed"),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("dux could not look at the folder")
+                && message.contains("invalid gitfile format"),
+            "{body}"
+        );
+    }
+
     /// Two adds sent at once under the same key make one project: the second
     /// is told the first is still being taken, or answers what the first made.
     #[tokio::test]

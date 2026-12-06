@@ -301,10 +301,20 @@ pub fn probe_git_repo(path: &Path) -> Result<bool> {
         return Ok(true);
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.contains("not a git repository") {
+    if found_no_repository(&stderr) {
         return Ok(false);
     }
     Err(anyhow!("{}", stderr.trim()))
+}
+
+/// Whether git's verdict, the first line of `stderr` that `die()` wrote, is
+/// that it found no repository. Only the start of that line is read, so a path
+/// git repeats back after it cannot pass for the verdict.
+fn found_no_repository(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .find(|line| line.starts_with("fatal: "))
+        .is_some_and(|verdict| verdict.starts_with("fatal: not a git repository"))
 }
 
 /// Where a path sits relative to git repositories, classified precisely (unlike
@@ -15983,6 +15993,25 @@ mod tests {
             init_repo(&missing).is_err(),
             "git init in a missing folder must surface an error"
         );
+    }
+
+    /// Only git's own verdict that it found no repository reads as one, never
+    /// those words inside a path git repeats back, wherever they stand.
+    #[test]
+    fn found_no_repository_reads_gits_verdict_not_a_path() {
+        assert!(found_no_repository(
+            "fatal: not a git repository (or any of the parent directories): .git\n"
+        ));
+        assert!(found_no_repository(
+            "warning: unable to access '/home/u/.config/git/attributes': Permission denied\n\
+             fatal: not a git repository (or any of the parent directories): .git\n"
+        ));
+        assert!(!found_no_repository(
+            "fatal: cannot change to '/tmp/not a git repository/x': Permission denied\n"
+        ));
+        assert!(!found_no_repository(
+            "fatal: cannot change to '/tmp/a\nfatal: not a git repository/x': Permission denied\n"
+        ));
     }
 
     // ── remote_default_branch tests ──────────────────────────────

@@ -207,21 +207,43 @@ pub fn check_adopt_worktree(
 ///
 /// # Errors
 ///
-/// [`crate::answer::Failed`] when git could not look at the folder, the
-/// add's refusal when it looked and found no addable repository.
+/// [`crate::answer::Failed`] when dux or git could not look at the folder;
+/// the add's refusal when the path is missing or a file, or git looked and
+/// found no addable repository.
 fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBuf> {
     let folder = crate::project_browser::canonical_or_original(Path::new(path.trim()));
-    if folder.exists() {
-        git::probe_git_repo(&folder).map_err(|error| {
-            check_failed(
-                &format!(
-                    "dux could not look at the folder \"{}\", so it did not add it",
-                    folder.display()
-                ),
-                &error,
-            )
-        })?;
+    let could_not_look = |error: &anyhow::Error| {
+        check_failed(
+            &format!(
+                "dux could not look at the folder \"{}\", so it did not add it",
+                folder.display()
+            ),
+            error,
+        )
+    };
+    match std::fs::metadata(&folder) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            anyhow::bail!(
+                "\"{}\" does not exist. Check the path and try again.",
+                folder.display()
+            );
+        }
+        Err(error) => return Err(could_not_look(&error.into())),
+        Ok(meta) if !meta.is_dir() => {
+            anyhow::bail!(
+                "\"{}\" is not a folder. Add the folder the repository is in.",
+                folder.display()
+            );
+        }
+        Ok(_) => {}
     }
+    std::fs::read_dir(&folder).map_err(|error| could_not_look(&error.into()))?;
+    git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))?;
     crate::project_browser::validate_add_path(path, registered).map_err(|e| anyhow::anyhow!(e))
 }
 
