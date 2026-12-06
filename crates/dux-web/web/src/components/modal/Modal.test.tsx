@@ -18,6 +18,7 @@ const offline = vi.fn(() => Promise.reject(new Error("offline test")))
 vi.stubGlobal("fetch", offline)
 await import("@/lib/store")
 
+import { ActionButton } from "@/components/ui/action-button"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 import { useRowChangeReason } from "@/hooks/use-agent-active-elsewhere"
@@ -688,6 +689,52 @@ describe("the footer", () => {
     for (const name of ["Cancel", "Save"]) {
       expect(cell(name).className).not.toContain("col-span-2")
     }
+  })
+
+  it("draws a form's leading destructive action as the button family's danger button", () => {
+    for (const width of [COMPUTER, PHONE]) {
+      at(width)
+      render(
+        <Modal
+          kind="form"
+          open
+          onClose={() => {}}
+          title="Sample"
+          historyEntry={false}
+          submit={save}
+          footerLeading={[
+            { label: "Delete…", tone: "destructive", icon: FolderPlus, onSelect: () => {} },
+          ]}
+        />,
+      )
+      const drawn = button("Delete…")
+      const { container } = render(
+        <ActionButton purpose="danger" icon={FolderPlus}>
+          Delete…
+        </ActionButton>,
+      )
+      const family = container.querySelector("button")!
+      expect(drawn.className).toBe(family.className)
+      expect(drawn.innerHTML).toBe(family.innerHTML)
+      cleanup()
+    }
+  })
+
+  it("leaves a leading action that is unavailable without a reason out of the Tab order", () => {
+    render(
+      <Modal
+        kind="form"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={save}
+        footerLeading={[{ label: "Delete…", tone: "destructive", disabled: true, onSelect: () => {} }]}
+      />,
+    )
+    // A disabled button is skipped by Tab; a wrapper with a tabindex would not be.
+    expect((button("Delete…") as HTMLButtonElement).disabled).toBe(true)
+    expect(cell("Delete…").hasAttribute("tabindex")).toBe(false)
   })
 
   it("is absent from a phone report with no action, whose title row closes it", () => {

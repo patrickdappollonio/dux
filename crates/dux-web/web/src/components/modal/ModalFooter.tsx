@@ -2,6 +2,7 @@ import type { CSSProperties, MouseEvent, ReactNode, Ref } from "react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Spinner } from "@/components/Spinner"
+import { ActionButton as FamilyButton, type ButtonPurpose } from "@/components/ui/action-button"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { FOCUS_RING } from "@/lib/focusRing"
 import { cn } from "@/lib/utils"
@@ -29,13 +30,11 @@ const STACKED_BUTTON = "h-auto min-h-11 w-full py-2 text-center whitespace-norma
 
 function ActionButton({
   action,
-  buttonRef,
   stacked,
   modalBusy,
   cellClassName,
 }: {
   action: ModalAction
-  buttonRef?: Ref<HTMLButtonElement>
   stacked: boolean
   modalBusy: boolean
   cellClassName?: string
@@ -59,7 +58,7 @@ function ActionButton({
   )
   return (
     <ExplainedWhenDisabled
-      disabled={disabled}
+      disabled={reason !== null}
       hint={reason}
       className={cn("rounded-lg", cellClassName)}
     >
@@ -76,7 +75,6 @@ function ActionButton({
         </a>
       ) : (
         <Button
-          ref={buttonRef}
           variant={VARIANT[action.tone]}
           // Only a reason takes the button out of the tab order: its wrapper
           // takes the focus then. A busy one keeps the focus it has.
@@ -94,6 +92,48 @@ function ActionButton({
           {content}
         </Button>
       )}
+    </ExplainedWhenDisabled>
+  )
+}
+
+const PURPOSE = {
+  primary: "primary",
+  destructive: "danger",
+  plain: "standard",
+} as const satisfies Record<ModalTone, ButtonPurpose>
+
+// A form's leading action, drawn by the button family. Unavailable without a
+// reason, it is a plain disabled button that Tab skips.
+function FamilyActionButton({
+  action,
+  buttonRef,
+  modalBusy,
+  cellClassName,
+}: {
+  action: ModalAction
+  buttonRef?: Ref<HTMLButtonElement>
+  modalBusy: boolean
+  cellClassName?: string
+}) {
+  const reason = action.disabledReason ?? null
+  return (
+    <ExplainedWhenDisabled
+      disabled={reason !== null}
+      hint={reason}
+      className={cn("rounded-lg", cellClassName)}
+    >
+      <FamilyButton
+        ref={buttonRef}
+        purpose={PURPOSE[action.tone]}
+        icon={action.icon}
+        disabled={reason !== null || action.disabled === true || modalBusy}
+        onClick={(event: MouseEvent) => {
+          if (action.tone === "destructive" && event.detail > 1) return
+          action.onSelect?.()
+        }}
+      >
+        {action.label}
+      </FamilyButton>
     </ExplainedWhenDisabled>
   )
 }
@@ -151,7 +191,7 @@ export function ModalFooter({
   safeEnds: boolean
   /** Actions that start the row, apart from the rest: a report's destructive ones. */
   leading: readonly ModalAction[]
-  /** A stacked footer puts the starting actions on a row of their own. */
+  /** A form's starting actions: drawn by the button family, and on a row of their own when stacked. */
   leadingOwnRow?: boolean
   leadingRef?: Ref<HTMLButtonElement>
   /** In reading order; the last is the main one unless the safe button is. */
@@ -200,16 +240,25 @@ export function ModalFooter({
       ) : null}
       {/* In a row the buttons are the footer's own flex items. */}
       <div className={stacked ? "grid grid-cols-2 gap-3" : "contents"}>
-        {leading.map((action, index) => (
-          <ActionButton
-            key={`leading-${index}`}
-            action={action}
-            buttonRef={index === 0 ? leadingRef : undefined}
-            stacked={stacked}
-            modalBusy={busy}
-            cellClassName={cell(count === 1 || leadingOwnRow, index === 0)}
-          />
-        ))}
+        {leading.map((action, index) =>
+          leadingOwnRow ? (
+            <FamilyActionButton
+              key={`leading-${index}`}
+              action={action}
+              buttonRef={index === 0 ? leadingRef : undefined}
+              modalBusy={busy}
+              cellClassName={cell(true, index === 0)}
+            />
+          ) : (
+            <ActionButton
+              key={`leading-${index}`}
+              action={action}
+              stacked={stacked}
+              modalBusy={busy}
+              cellClassName={cell(count === 1, index === 0)}
+            />
+          ),
+        )}
         {safeFirst ? safeButton : null}
         {actions.map((action, index) => (
           <ActionButton
