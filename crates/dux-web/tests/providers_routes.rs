@@ -779,8 +779,7 @@ async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() 
         .to_string();
 
     {
-        let conn =
-            rusqlite::Connection::open(&h.paths.sessions_db_path).expect("open raw db");
+        let conn = rusqlite::Connection::open(&h.paths.sessions_db_path).expect("open raw db");
         conn.execute_batch(
             "CREATE TRIGGER fail_session_update BEFORE UPDATE ON agent_sessions \
              BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
@@ -816,7 +815,9 @@ async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() 
     assert!(!disk.contains("[providers.mytool]"), "{disk}");
     let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
     assert_eq!(
-        store.load_sessions().expect("sessions")[0].provider.as_str(),
+        store.load_sessions().expect("sessions")[0]
+            .provider
+            .as_str(),
         "mytool",
         "the stored reference did not move"
     );

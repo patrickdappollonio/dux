@@ -3618,7 +3618,9 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_engine_error(&err);
+                if !self.show_engine_refusal(&err) {
+                    return Err(err);
+                }
                 return Ok(());
             }
         };
@@ -3746,7 +3748,9 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_engine_error(&err);
+                if !self.show_engine_refusal(&err) {
+                    return Err(err);
+                }
                 return Ok(());
             }
         };
@@ -3916,7 +3920,9 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_engine_error(&err);
+                if !self.show_engine_refusal(&err) {
+                    return Err(err);
+                }
                 return Ok(());
             }
         };

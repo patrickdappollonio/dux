@@ -422,7 +422,13 @@ impl Engine {
                     ),
                 }
             }
-            (Ok(()), LateSaveFollowUp::PutBackProviders { error, removed_note }) => (
+            (
+                Ok(()),
+                LateSaveFollowUp::PutBackProviders {
+                    error,
+                    removed_note,
+                },
+            ) => (
                 StatusTone::Error,
                 StatusText::plain(format!(
                     "Could not save provider settings because committing stored provider \

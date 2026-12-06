@@ -832,7 +832,7 @@ impl Engine {
         let updated_at = Utc::now();
         let holds = super::admission::config_admission(&self.config, &plan.candidate).takes;
         let written = self.persist_provider_save(&plan, updated_at)?;
-        self.answer_provider_save(plan, updated_at, written, &holds)
+        Ok(self.answer_provider_save(plan, updated_at, written, &holds))
     }
 
     /// Answer a provider save as the persist step left it: saved, followed under
@@ -843,7 +843,7 @@ impl Engine {
         updated_at: DateTime<Utc>,
         written: ProviderSaveWritten,
         holds: &[crate::operations::Hold],
-    ) -> anyhow::Result<WireStatus> {
+    ) -> WireStatus {
         match written {
             ProviderSaveWritten::Saved => {}
             ProviderSaveWritten::StillWriting(pending) => {
@@ -858,7 +858,7 @@ impl Engine {
                     writes,
                     holds,
                 );
-                return Ok(WireStatus::from_update(&busy));
+                return WireStatus::from_update(&busy);
             }
             ProviderSaveWritten::PutBackStillWriting {
                 pending,
@@ -868,15 +868,18 @@ impl Engine {
                 let busy = self.follow_config_save(
                     pending,
                     "the provider settings as they were before this save",
-                    crate::engine::LateSaveFollowUp::PutBackProviders { error, removed_note },
+                    crate::engine::LateSaveFollowUp::PutBackProviders {
+                        error,
+                        removed_note,
+                    },
                     self.config.clone(),
                     holds,
                 );
-                return Ok(WireStatus::from_update(&busy));
+                return WireStatus::from_update(&busy);
             }
         }
         let status_text = self.apply_provider_save_to_memory(plan, updated_at);
-        Ok(WireStatus::new("info", status_text))
+        WireStatus::new("info", status_text)
     }
 
     /// A provider save written after its caller stopped waiting: commit its stored
@@ -1400,7 +1403,8 @@ mod tests {
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
-        let holds = super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
         let config_path = engine.paths.config_path.clone();
         let mut held = None;
         let written = engine
@@ -1414,9 +1418,7 @@ mod tests {
             "the put-back is followed"
         );
 
-        let answer = engine
-            .answer_provider_save(plan, Utc::now(), written, &holds)
-            .expect("answered with the busy");
+        let answer = engine.answer_provider_save(plan, Utc::now(), written, &holds);
         assert_eq!(answer.tone, "busy", "{answer:?}");
         let key = engine
             .late_config_saves
@@ -1457,15 +1459,14 @@ mod tests {
             .config_writer
             .set_eager_wait(std::time::Duration::from_millis(50));
         let plan = save_without_mytool(&engine);
-        let holds = super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
         let held = ConfigFileLock::acquire(&engine.paths.config_path).expect("hold the write");
         let written = engine
             .persist_provider_save(&plan, Utc::now())
             .expect("the save is still writing");
         assert!(matches!(written, ProviderSaveWritten::StillWriting(_)));
-        let answer = engine
-            .answer_provider_save(plan, Utc::now(), written, &holds)
-            .expect("answered with the busy");
+        let answer = engine.answer_provider_save(plan, Utc::now(), written, &holds);
         assert_eq!(answer.tone, "busy", "{answer:?}");
         let key = engine
             .late_config_saves

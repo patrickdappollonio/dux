@@ -6311,6 +6311,20 @@ impl App {
         }
     }
 
+    /// Show `error` when it is a refusal a person can act on; whether it was.
+    pub(crate) fn show_engine_refusal(&mut self, error: &anyhow::Error) -> bool {
+        if error
+            .downcast_ref::<dux_core::operations::InTheWay>()
+            .is_some()
+            || dux_core::operations::is_in_the_way(&format!("{error:#}"))
+        {
+            self.set_engine_error(error);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Show a status-line warning when a missing project is highlighted, or
     /// clear the warning when the selection moves away from one.
     pub(crate) fn update_missing_project_warning(&mut self) {

@@ -1857,7 +1857,10 @@ mod tests {
             .await
             .unwrap();
         let body = String::from_utf8_lossy(&body);
-        assert!(body.contains("Another change is still running here"), "{body}");
+        assert!(
+            body.contains("Another change is still running here"),
+            "{body}"
+        );
         assert!(body.contains("op-remove"), "{body}");
     }
 
