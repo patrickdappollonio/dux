@@ -353,17 +353,14 @@ pub(crate) fn recorded_answer_applying(
     }
 }
 
-/// The answer to a change dispatched with no record: `done` when it was made;
-/// the refusal by why the engine declined it, or dux's own failure in its
-/// status's sentence, when that status says it was not.
+/// The answer to a change dispatched with no record: `done` when it was made,
+/// and the refusal by why the engine declined it when it says it was not.
 pub(crate) fn unrecorded_answer(
     result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
     done: impl FnOnce(WireCommandOutcome) -> Response,
 ) -> Response {
     match result {
-        Ok(outcome) if outcome.not_made.is_some() || outcome_is_error(&outcome) => {
-            error_outcome(outcome)
-        }
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(outcome) => done(outcome),
         Err(failure) => refusal(failure),
     }
