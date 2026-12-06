@@ -123,8 +123,11 @@ afterEach(async () => {
 
 async function loadStore() {
   const mod = await import("./store")
+  // The workspace lands before a selection, as it does before anyone can
+  // click; landing after, it would read the selected agent as a missing one.
   await vi.waitFor(() => {
     expect(mod.getSnapshot().booted).toBe(true)
+    expect(mod.getSnapshot().spine).not.toBeNull()
   })
   return mod
 }

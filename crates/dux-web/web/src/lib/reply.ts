@@ -461,7 +461,7 @@ export async function readReply<T = unknown>(
   resp: Readable,
   options: { change: boolean },
 ): Promise<Outcome<T>> {
-  const success = typeof resp.ok === "boolean" ? resp.ok : resp.status >= 200 && resp.status < 300
+  const success = resp.ok === true
   const headers =
     resp.headers !== undefined && typeof resp.headers.get === "function" ? resp.headers : null
   const read: ReadBody =
