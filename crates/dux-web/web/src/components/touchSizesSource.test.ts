@@ -106,7 +106,7 @@ interface Exception {
 const NOT_A_CONTROL_FLOOR: Exception[] = [
   { file: "components/FlatAgentList.tsx", contains: "items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-11", why: "a list row: an agent" },
   { file: "components/FolderBrowseList.tsx", contains: "flex min-h-11 items-center gap-2 border-l-2 border-primary/60", why: "a list row: the folder to open" },
-  { file: "components/FolderBrowseList.tsx", contains: "flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent", why: "list rows: the parent and the folders to pick or open", times: 2 },
+  { file: "components/FolderBrowseList.tsx", contains: "flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm enabled:hover:bg-accent", why: "list rows: the parent and the folders to pick or open", times: 2 },
   { file: "components/ProjectShortcutList.tsx", contains: "disabled:opacity-50 max-md:min-h-11 pointer-coarse:min-h-11", why: "a list row: a project to pick" },
   { file: "components/LanguagePickerList.tsx", contains: "relative flex min-h-11 cursor-pointer items-center gap-2 rounded-sm", why: "a list row: a language to pick" },
   { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 hover:bg-accent/60", why: "a list row: a folder whose worktrees are gone" },

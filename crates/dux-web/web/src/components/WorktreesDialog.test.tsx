@@ -560,21 +560,36 @@ describe("WorktreesDialog", () => {
     expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
   })
 
-  it("draws the rows as unavailable while dux has the adopt", () => {
+  it("draws the rows as the dialog draws its other unavailable rows while dux has the adopt", () => {
     attachWorktree.mockReset()
     attachWorktree.mockReturnValueOnce(new Promise(() => {}))
-    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })])
+    seed([
+      entry({ worktree_path: "/wt/acme-one" }),
+      entry({ worktree_path: "/wt/acme-two" }),
+      entry({
+        branch_name: "held",
+        worktree_path: "/wt/held",
+        adoptable: false,
+        agent_id: "s1",
+        reason: "Already has an agent.",
+      }),
+    ])
     render(<WorktreesDialog />)
+    const look = (classes: string[]) =>
+      classes.filter((c) => c.startsWith("opacity-") || c.startsWith("cursor-")).sort()
+    const heldRow = screen.getByText("tidy-otter", { selector: "code" }).closest("div.cursor-not-allowed")!
+    const unavailable = look(heldRow.className.split(" "))
+    expect(unavailable).toContain("cursor-not-allowed")
     const rows = () =>
       [/acme-one/, /acme-two/].map((name) =>
         screen.getByRole("button", { name }).parentElement!.className.split(" "),
       )
     fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
-    for (const row of rows()) expect(row).not.toContain("opacity-50")
+    for (const row of rows()) expect(look(row)).toEqual([])
     expect(rows()[1]).toContain("hover:bg-accent/60")
     fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
     for (const row of rows()) {
-      expect(row).toEqual(expect.arrayContaining(["opacity-50", "cursor-not-allowed"]))
+      expect(look(row)).toEqual(unavailable)
       expect(row).not.toContain("hover:bg-accent/60")
     }
   })

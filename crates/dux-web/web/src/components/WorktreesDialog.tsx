@@ -539,7 +539,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                     key={entry.worktree_path}
                     className={`flex min-h-11 w-full items-center gap-1 pr-1 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${
                       isSelected ? "bg-accent" : wait.pending ? "" : "hover:bg-accent/60"
-                    } ${wait.pending ? "cursor-not-allowed opacity-50" : ""}`}
+                    } ${wait.pending ? "cursor-not-allowed opacity-70" : ""}`}
                   >
                     <SimpleTooltip content={rowTooltip(entry)}>
                       <button
