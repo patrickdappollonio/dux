@@ -1431,8 +1431,9 @@ mod tests {
 
     #[test]
     fn the_http_transport_carries_the_same_request() {
-        let (fake, addr) = FakeDux::tcp(|seen| {
-            match seen.path.as_str() {
+        const NO_BODY: &str =
+            "HTTP/1.1 401 Unauthorized\r\nX-Dux-Reason: auth-required\r\ncontent-length: 0\r\n\r\n";
+        let (fake, addr) = FakeDux::tcp(|seen| match seen.path.as_str() {
             "/endless" => Reply::Slow(
                 std::iter::once(
                     "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".to_string(),
@@ -1441,12 +1442,8 @@ mod tests {
                 .collect(),
                 Duration::from_millis(700),
             ),
-            "/no-body" => Reply::Raw(
-                "HTTP/1.1 401 Unauthorized\r\nX-Dux-Reason: auth-required\r\ncontent-length: 0\r\n\r\n"
-                    .to_string(),
-            ),
+            "/no-body" => Reply::Raw(NO_BODY.to_string()),
             _ => Reply::json(200, r#"{"ok":true}"#),
-        }
         });
         let reply = HttpTransport::new(&format!("http://{addr}/"), PlainHttp::SafeNetworksOnly)
             .send(&Request {
