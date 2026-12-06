@@ -5111,9 +5111,10 @@ impl Engine {
                 project_id,
                 changes,
             } => {
-                // An agent's launch refuses what this refuses, so it is never saved.
+                // An agent's launch refuses what this refuses, and the editors
+                // cannot hold a value on more than one line, so neither is saved.
                 for (name, value) in &changes {
-                    crate::config::check_global_env_var(
+                    crate::client::workspace::check_project_env_var(
                         name,
                         value.as_deref().unwrap_or_default(),
                     )?;

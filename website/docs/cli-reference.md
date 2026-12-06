@@ -490,7 +490,7 @@ dux projects env [OPTIONS] <COMMAND>
 ```
 
 - [`dux projects env ls`](#dux-projects-env-ls): List a project's variable names; values are printed only with `--show`.
-- [`dux projects env set`](#dux-projects-env-set): Set one variable of a project, leaving its others as they are; the value is asked for without echo, or read from stdin, never taken as an argument. A name or value no agent could start with is refused before anything is saved. Agents and terminals already running keep what they started with.
+- [`dux projects env set`](#dux-projects-env-set): Set one variable of a project, leaving its others as they are; the value is asked for without echo, or read from stdin, never taken as an argument. A name or value no agent could start with is refused before anything is saved, and so is a value with a line break, since the browser's and the terminal UI's editors hold one variable per line. Agents and terminals already running keep what they started with.
 - [`dux projects env rm`](#dux-projects-env-rm): Remove one variable of a project, leaving its others as they are. Asks first, naming the project and the variable.
 
 ### `dux projects env ls`
@@ -515,7 +515,7 @@ dux projects env ls [OPTIONS] <PROJECT>
 
 ### `dux projects env set`
 
-Set one variable of a project, leaving its others as they are; the value is asked for without echo, or read from stdin, never taken as an argument. A name or value no agent could start with is refused before anything is saved. Agents and terminals already running keep what they started with.
+Set one variable of a project, leaving its others as they are; the value is asked for without echo, or read from stdin, never taken as an argument. A name or value no agent could start with is refused before anything is saved, and so is a value with a line break, since the browser's and the terminal UI's editors hold one variable per line. Agents and terminals already running keep what they started with.
 
 ```text
 dux projects env set [OPTIONS] <PROJECT> <NAME>

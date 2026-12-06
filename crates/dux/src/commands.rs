@@ -720,8 +720,9 @@ pub(crate) enum ProjectEnvSub {
     /// Set one variable of a project, leaving its others as they are; the value
     /// is asked for without echo, or read from stdin, never taken as an
     /// argument. A name or value no agent could start with is refused before
-    /// anything is saved. Agents and terminals already running keep what they
-    /// started with.
+    /// anything is saved, and so is a value with a line break, since the
+    /// browser's and the terminal UI's editors hold one variable per line.
+    /// Agents and terminals already running keep what they started with.
     Set {
         /// A project's id or name; a name two projects share is refused with both ids.
         project: String,

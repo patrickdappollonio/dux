@@ -1843,7 +1843,11 @@ mod tests {
         let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
         patch_settings(&app, &id, serde_json::json!({ "env": { "KEEP": "1" } })).await;
 
-        for (name, value) in [("1BAD", "fine"), ("GOOD", "secret-${unclosed")] {
+        for (name, value) in [
+            ("1BAD", "fine"),
+            ("GOOD", "secret-${unclosed"),
+            ("GOOD", "secret-first-line\nsecond-line"),
+        ] {
             let refused = change_variable(&app, &id, name, Some(value)).await;
             assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
             assert_eq!(
@@ -1860,6 +1864,29 @@ mod tests {
             assert!(!body.contains("secret"), "{body}");
             assert!(body.contains("not"), "{body}");
         }
+        let settings = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/projects/{id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "env": { "GOOD": "secret-a\nsecret-b" } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(settings.status(), axum::http::StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(settings.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("secret"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
         assert_eq!(
             listed_env(&app, &id).await,
             serde_json::json!({ "KEEP": "1" })

@@ -70,8 +70,7 @@ impl ProjectVariable {
     ///
     /// Fails, without repeating the value, when an agent could not start with it.
     pub fn set(&self, value: &str) -> Result<AnsweredChange, CliError> {
-        crate::config::check_global_env_var(&self.name, value)
-            .map_err(|error| refused_here(&error))?;
+        check_project_env_var(&self.name, value).map_err(|error| refused_here(&error))?;
         Ok(AnsweredChange::new(
             self.set_question(),
             Method::Put,
@@ -168,6 +167,24 @@ fn find_variable(
         },
         project.env.contains_key(name),
     ))
+}
+
+/// Whether project variable `name` may be set to `value`: by the rule of the
+/// global environment, and on one line, since the browser's and the terminal
+/// UI's editors hold one variable per line. A refusal never quotes the value.
+///
+/// # Errors
+///
+/// Fails when the global environment would refuse it or `value` holds a line break.
+pub(crate) fn check_project_env_var(name: &str, value: &str) -> anyhow::Result<()> {
+    crate::config::check_global_env_var(name, value)?;
+    if value.contains(['\n', '\r']) {
+        anyhow::bail!(
+            "The value for {name} was not saved: it holds a line break, and a project's \
+             variables are edited one per line. Nothing was changed."
+        );
+    }
+    Ok(())
 }
 
 fn refused_here(error: &anyhow::Error) -> CliError {
@@ -305,6 +322,14 @@ mod tests {
             project_env_variable(&dux.client, "app", "API_TOKEN")
                 .unwrap()
                 .set("ghp_${unclosed")
+                .unwrap_err(),
+            project_env_variable(&dux.client, "app", "API_TOKEN")
+                .unwrap()
+                .set("ghp_first-line\nghp_second")
+                .unwrap_err(),
+            project_env_variable(&dux.client, "app", "API_TOKEN")
+                .unwrap()
+                .set("ghp_first-line\r")
                 .unwrap_err(),
         ] {
             assert_eq!(refused.exit, Exit::Failed);
