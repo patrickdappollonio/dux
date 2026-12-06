@@ -187,6 +187,9 @@ beforeEach(() => {
   savedMacrosVersion = undefined
   staleGlobalEnvPut = false
   answerFor = null
+  // The toast spies outlive `vi.resetModules`: a count taken in one test must
+  // not include another's calls.
+  vi.clearAllMocks()
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,

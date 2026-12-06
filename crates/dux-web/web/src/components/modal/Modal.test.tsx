@@ -1604,9 +1604,13 @@ describe("a busy modal", () => {
       act(() => vi.advanceTimersByTime(4900))
       expect(closeWhileSaving()).toBeNull()
       expect(cancel().getAttribute("aria-disabled")).toBe("true")
-      // A save that ends and starts again counts its five seconds afresh.
+      act(() => vi.advanceTimersByTime(100))
+      expect(closeWhileSaving()).not.toBeNull()
+      // A save that follows one that ran long counts its five seconds afresh.
       view.rerender(form(false))
+      expect(closeWhileSaving()).toBeNull()
       view.rerender(form(true))
+      expect(closeWhileSaving()).toBeNull()
       act(() => vi.advanceTimersByTime(4900))
       expect(closeWhileSaving()).toBeNull()
       act(() => vi.advanceTimersByTime(100))
