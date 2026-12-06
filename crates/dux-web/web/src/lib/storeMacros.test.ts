@@ -24,8 +24,10 @@ vi.mock("sonner", () => {
 import type { MacroView } from "./types"
 import type { Bootstrap } from "./bootstrapApi"
 import { macroPayloadBytes, type MacrosEdit } from "./macros"
+import { chip } from "./prose"
 import type { SelectedTarget } from "./store"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { toastChips, toastText } from "@/test/toastText"
 
 // `store` reads `location`/`localStorage`, registers a `popstate` listener, and
 // at module load constructs an `EventsSocket` and fetches bootstrap. Stub the
@@ -421,6 +423,40 @@ describe("store global environment dialog", () => {
       expect(mod.getSnapshot().globalEnvOpen).toBe(true)
       expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
       expect(mod.getSnapshot().globalEnvConflict).toBeNull()
+    },
+  )
+})
+
+describe("a whole-set save dux refuses", () => {
+  it.each(["/api/v1/macros", "/api/v1/global-env"])(
+    "keeps the names dux sent as chips in the reason %s shows inside its dialog",
+    async (route) => {
+      const mod = await loadStore()
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT"
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  message: "dux could not write config.toml.",
+                  segments: ["dux could not write ", { name: "config.toml", quoted: false }, "."],
+                }),
+                { status: 500, headers: { "x-dux-reason": "failed" } },
+              ),
+            )
+          : undefined
+      const refusal = () =>
+        route.includes("macros")
+          ? mod.getSnapshot().macrosRefusal
+          : mod.getSnapshot().globalEnvRefusal
+      if (route.includes("macros")) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      await vi.waitFor(() => expect(refusal()).not.toBeNull())
+      expect(refusal()).toEqual(["dux could not write ", chip("config.toml"), "."])
     },
   )
 })
@@ -914,4 +950,32 @@ describe("store config editor save", () => {
       expect(mod.getSnapshot().configEditorError).toBeNull()
     },
   )
+
+  it("tells a write refused because the file changed on disk after the person left, with the file as a chip and nothing about the editor they left", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    await vi.waitFor(() => expect(write.writes()).toBe(1))
+    mod.closeConfigEditor()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    write.answer(
+      reply(409, {
+        error: "config_changed",
+        message:
+          "config.toml changed on disk since you opened it (a `dux config set`, a blocked address, or another editor), and saving would undo that change, so nothing was saved. Reload the file to see it as it is now (your edits here are discarded), or keep editing and copy what you need first.",
+      }),
+    )
+    await vi.waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(toast.warning).mock.calls[0]![0]
+    expect(toastText(body)).toBe(
+      "config.toml changed on disk after its editor read it, so your edits were not saved. Open the config editor to edit the file as it is now.",
+    )
+    expect(toastChips(body)).toEqual(["config.toml"])
+    expect(mod.getSnapshot().configEditorOpen).toBe(true)
+    expect(mod.getSnapshot().configEditorConflict).toBeNull()
+  })
 })

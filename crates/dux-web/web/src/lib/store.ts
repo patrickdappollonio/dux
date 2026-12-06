@@ -110,7 +110,6 @@ import {
   setStatusClearSeconds,
 } from "./notify"
 import { formatRegularCount } from "./formatRegularCount"
-import { inlineCodeDisplayText } from "./inlineMarkdown"
 import {
   chip,
   endProse,
@@ -9252,6 +9251,8 @@ export function dismissConfigEditorConflict(): void {
 
 const CONFIG_EDITOR_SAVED = "Saved config.toml. Run “Reload config” to apply it."
 
+const CONFIG_EDITOR_LEFT_CHANGED = prose`${chip("config.toml")} changed on disk after its editor read it, so your edits were not saved. Open the config editor to edit the file as it is now.`
+
 /** Writes `config.toml` without reloading it, one write at a time;
  * validation and conflict errors stay inline in the modal. The answer to a
  * write whose editor was closed or opened again meanwhile is a notice. */
@@ -9268,7 +9269,7 @@ export function saveConfigEditor(content: string): void {
     .catch((e) => {
       const conflict = e instanceof ConfigChangedError
       if (configEditorEpoch !== epoch) {
-        if (conflict) notifyWarning(inlineCodeDisplayText(e.message))
+        if (conflict) notifyWarning(CONFIG_EDITOR_LEFT_CHANGED)
         else notifyError(errorText(e, "Could not save config.toml."))
         return
       }

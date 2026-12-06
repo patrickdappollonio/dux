@@ -1,7 +1,16 @@
 // HTTP client for config mutations; stamps `x-connection-id` to route status toasts
 // back to this client, and the server emits `config.changed` on success.
 
-import { type Outcome, bodyOr, jsonBodyOr, plainError, send, statedMessage } from "./reply"
+import { ReplyError, answerRead } from "./jsonRequest"
+import {
+  type Outcome,
+  bodyOr,
+  jsonBodyOr,
+  plainError,
+  send,
+  statedMessage,
+  unansweredOutcome,
+} from "./reply"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
 
@@ -18,12 +27,14 @@ function asConfigChanged(outcome: Outcome<unknown>): Error {
   return plainError(outcome)
 }
 
+// Any other refusal keeps what the reader read, dux's names as chips among it.
 function asSetChanged(outcome: Outcome<unknown>): Error {
   const message = statedMessage(outcome)
   if (outcome.reason === "changed" && outcome.subject !== "config-file" && message !== null) {
     return new SetChangedError(message)
   }
-  return plainError(outcome)
+  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
+  return new ReplyError(outcome.message, status, answerRead(outcome))
 }
 
 // The client's deadline keeps a hung server from wedging dialogs that disable
