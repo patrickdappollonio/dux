@@ -8408,7 +8408,7 @@ mod settings_tests {
         assert_eq!(
             failed.message,
             "This machine's dux could not hand the request to its engine, so the startup command \
-             was not changed.\nRestart dux, then run the command again."
+             was not changed.\nIt is starting or stopping; try again in a moment."
         );
     }
 

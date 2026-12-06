@@ -232,7 +232,7 @@ fn lost_sentence(
     }
     sentence.push('\n');
     sentence.push_str(match lost {
-        Lost::NotSent => "Restart dux, then run the command again.",
+        Lost::NotSent => crate::answer::NOT_SENT_ADVICE,
         Lost::NoAnswer => "Check what is set now before running the command again.",
     });
     super::workspace::sentence_start(&sentence)

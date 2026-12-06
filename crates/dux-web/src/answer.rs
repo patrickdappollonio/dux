@@ -218,8 +218,10 @@ pub fn unknown(subject: Subject) -> Answer {
 pub fn not_sent() -> Answer {
     Answer::new(
         Reason::NotSent,
-        "dux could not hand the request to its engine, so nothing was changed. It is starting \
-         or stopping; try again in a moment.",
+        format!(
+            "dux could not hand the request to its engine, so nothing was changed. {}",
+            dux_core::answer::NOT_SENT_ADVICE
+        ),
     )
 }
 
@@ -377,9 +379,17 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(body["message"].as_str().unwrap().contains("tab"), "{body}");
 
-        let (status, headers, _) = read(not_sent()).await;
+        let (status, headers, body) = read(not_sent()).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(header(&headers, REASON_HEADER), Some("not-sent"));
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .ends_with(dux_core::answer::NOT_SENT_ADVICE),
+            "{body}"
+        );
 
         let panicked = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
         let (status, headers, body) = read(task_failed("the file read", &panicked)).await;

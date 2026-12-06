@@ -30,6 +30,10 @@ macro_rules! enum_with_all {
     };
 }
 
+/// What a person is told to do about a [`Reason::NotSent`] answer, on the
+/// server and on the command line alike.
+pub const NOT_SENT_ADVICE: &str = "It is starting or stopping; try again in a moment.";
+
 /// The header that names an answer's [`Reason`].
 pub const REASON_HEADER: &str = "x-dux-reason";
 /// The header that names what kind of thing a reason is about, as a [`Subject`].
