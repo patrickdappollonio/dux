@@ -7846,8 +7846,8 @@ let providersReturnFocus: (() => HTMLElement | null) | null = null
 let providersSetAside: ProvidersEdit | null = null
 let providersReadEpoch = 0
 let providersSaveEpoch = 0
-// The save whose dialog Close while saving closed: its answer is a notice.
-let providersSaveLeft = 0
+// The saves whose dialog Close while saving closed: each answer is a notice.
+const providersSavesLeft = new Set<number>()
 
 const PROVIDERS_SET_ASIDE_ID = "providers-set-aside"
 
@@ -7954,7 +7954,7 @@ export function closeProvidersDialog(): void {
  * is then told in a notice. */
 export function leaveProvidersWhileSaving(): void {
   if (!state.providersSaving) return
-  providersSaveLeft = providersSaveEpoch
+  providersSavesLeft.add(providersSaveEpoch)
   closeProvidersDialog()
 }
 
@@ -8027,7 +8027,7 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     providersConflict: null,
     providersDrivenRefusal: null,
   })
-  const left = () => saveEpoch === providersSaveLeft
+  const left = () => providersSavesLeft.has(saveEpoch)
   try {
     const result = await providersApi.save(buildSaveRequest(edit))
     if (saveEpoch !== providersSaveEpoch && !left()) return
@@ -8060,6 +8060,8 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     }
     setState({ providersSaving: false })
     notifyError(errorText(e, "Could not save the providers."))
+  } finally {
+    providersSavesLeft.delete(saveEpoch)
   }
 }
 

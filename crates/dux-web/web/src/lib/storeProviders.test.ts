@@ -539,4 +539,34 @@ describe("store providers dialog", () => {
       expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
     },
   )
+
+  it("tells each of two saves left by Close while saving in its own notice", async () => {
+    const store = await loadStore()
+    const leaveOneSave = async () => {
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      let release!: () => void
+      holdPut = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      store.leaveProvidersWhileSaving()
+      expect(store.getSnapshot().providersDialogOpen).toBe(false)
+      return { release, saving }
+    }
+    const first = await leaveOneSave()
+    const second = await leaveOneSave()
+
+    putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }
+    first.release()
+    await first.saving
+    expect(notifySpies.notifyError).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
+
+    putOutcome = { kind: "bad", message: "Provider \"claude\" has no command." }
+    second.release()
+    await second.saving
+    expect(notifySpies.notifyError).toHaveBeenCalledTimes(2)
+    expect(notifySpies.notifyError).toHaveBeenLastCalledWith("Provider \"claude\" has no command.")
+  })
 })
