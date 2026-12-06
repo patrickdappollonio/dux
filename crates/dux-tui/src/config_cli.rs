@@ -391,7 +391,7 @@ fn say_reload(
 ) -> Result<()> {
     let sentence = reload_sentence(answer, remaining);
     match answer {
-        ReloadAnswer::Unknown(_) => {
+        ReloadAnswer::Unknown(_) | ReloadAnswer::Accepted(_) => {
             Err(dux_core::client::CliError::new(dux_core::client::Exit::Unknown, sentence).into())
         }
         ReloadAnswer::Refused(_) | ReloadAnswer::PartlyApplied(_) => match note {
@@ -731,6 +731,9 @@ fn reload_sentence(answer: &ReloadAnswer, remaining: Remaining) -> String {
             "The change is saved, but the running dux has not said whether the reload worked, so its outcome is unknown: \
              {why}. Until it has, it may still be on its current settings.{then}"
         ),
+        ReloadAnswer::Accepted(said) => {
+            format!("The change is saved and the running dux accepted the reload. {said}{then}")
+        }
     }
 }
 
@@ -1845,6 +1848,44 @@ port = 3890
         assert!(said.contains("the terminal UI will not start"), "{said}");
         assert!(said.contains("dux server starts with this file"), "{said}");
         assert!(said.contains("dux is not running"), "{said}");
+    }
+
+    /// A reload the running dux accepted without saying how it ends is said
+    /// as accepted, in dux's own sentence, and ends the command with the
+    /// unknown code (6).
+    #[test]
+    fn a_reload_accepted_without_its_record_is_said_accepted_and_unknown() {
+        const SAID: &str = "dux accepted the change, but cannot say how it ends.";
+        let mut out = Vec::new();
+        let error = say_reload(
+            &ReloadAnswer::Accepted(SAID.into()),
+            Remaining::Clean,
+            None,
+            &mut out,
+        )
+        .expect_err("an outcome nobody knows ends the command");
+        let unknown = error
+            .downcast_ref::<dux_core::client::CliError>()
+            .expect("carries the CLI's own error");
+        assert_eq!(unknown.exit.code(), 6);
+        assert!(
+            unknown
+                .message
+                .starts_with("The change is saved and the running dux accepted the reload."),
+            "{}",
+            unknown.message
+        );
+        assert!(unknown.message.contains(SAID), "{}", unknown.message);
+        assert!(
+            !unknown.message.contains("not asked"),
+            "{}",
+            unknown.message
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            password_sentence(&ReloadAnswer::Accepted(SAID.into())),
+            None
+        );
     }
 
     /// A password reaches browsers only through a dux that has the new file in

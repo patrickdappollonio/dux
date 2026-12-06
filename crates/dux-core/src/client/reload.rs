@@ -29,6 +29,9 @@ pub enum ReloadAnswer {
     Refused(String),
     /// A dux is running but could not be asked, or did not answer the request.
     NotReached(String),
+    /// The running dux accepted the reload but cannot say how it ends; the
+    /// sentence is its own.
+    Accepted(String),
     /// The reload was still running when the wait ended.
     Unknown(String),
 }
@@ -51,12 +54,13 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
             };
         }
     };
-    let started = match client.change(Method::Post, RELOAD_PATH, None) {
+    let started = match client.try_change(Method::Post, RELOAD_PATH, None, None) {
         Ok(record) => record,
-        Err(error) if matches!(error.exit, Exit::Refused | Exit::Failed) => {
-            return ReloadAnswer::Refused(error.message);
+        Err(refused) if refused.accepted => return ReloadAnswer::Accepted(refused.error.message),
+        Err(refused) if matches!(refused.error.exit, Exit::Refused | Exit::Failed) => {
+            return ReloadAnswer::Refused(refused.error.message);
         }
-        Err(error) => return ReloadAnswer::NotReached(error.message),
+        Err(refused) => return ReloadAnswer::NotReached(refused.error.message),
     };
     let ended = client.wait(started, wait);
     match ended {
@@ -125,11 +129,19 @@ mod tests {
         asked: (u16, String),
         outcome: String,
     ) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
+        running_dux_replying(dir, move || Reply::json(asked.0, &asked.1), outcome)
+    }
+
+    fn running_dux_replying(
+        dir: &Path,
+        asked: impl Fn() -> Reply + Send + Sync + 'static,
+        outcome: String,
+    ) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
         let socket = dir.join("dux.sock");
         let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
             path if path.starts_with("/api/v1/operations/op-9") => Reply::json(200, &outcome),
-            "/api/v1/config/reload?operation=1" => Reply::json(asked.0, &asked.1),
+            "/api/v1/config/reload?operation=1" => asked(),
             _ => Reply::json(404, "{}"),
         });
         let lock_path = dir.join("dux.lock");
@@ -207,6 +219,30 @@ mod tests {
             panic!("expected an unknown outcome, got {answer:?}");
         };
         assert!(message.contains("op-9"), "{message}");
+    }
+
+    #[test]
+    fn a_reload_accepted_without_its_record_is_accepted_in_duxs_own_sentence() {
+        use crate::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
+        };
+        let dir = private_dir();
+        let body = serde_json::json!({ "message": ACCEPTED_WITHOUT_RECORD_SENTENCE }).to_string();
+        let (_fake, _lock) = running_dux_replying(
+            dir.path(),
+            move || {
+                Reply::with_headers(
+                    202,
+                    &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                    &body,
+                )
+            },
+            String::new(),
+        );
+        assert_eq!(
+            ask_to_reload(&dir.path().join("dux.lock"), Duration::from_secs(1)),
+            ReloadAnswer::Accepted(ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string())
+        );
     }
 
     #[test]
