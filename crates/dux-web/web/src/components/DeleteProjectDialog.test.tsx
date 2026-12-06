@@ -186,12 +186,24 @@ describe("DeleteProjectDialog", () => {
       .filter((text) => text?.includes("committed"))
     expect(lines).toEqual([
       "3 files in dirty-duck aren't committed and will be deleted.",
-      "dux could not look for uncommitted files in stuck-duck (git timed out); check it before deleting it.",
     ])
     const warning = screen.getByText(
       (_, el) => el?.tagName === "P" && (el.textContent ?? "").startsWith("3 files"),
     )
     expect(warning.className).toContain("text-destructive")
+    expect(warning.querySelector("svg")).toBeNull()
+    // A failed look is dux's failure, drawn as the error block with its icon,
+    // and not announced: the dialog opened with it.
+    const failedText =
+      "dux could not look for uncommitted files in stuck-duck (git timed out); check it before deleting it."
+    const failed = screen
+      .getAllByText((_, el) => el?.textContent === failedText && el.querySelector("svg") !== null)
+      .at(-1)!
+    const icon = failed.querySelector("svg")!
+    expect(icon.getAttribute("class")).toContain("lucide-circle-alert")
+    expect(icon.getAttribute("aria-hidden")).toBe("true")
+    expect([...failed.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["stuck-duck"])
+    expect(screen.queryByRole("alert")).toBeNull()
     expect([...warning.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
       "dirty-duck",
     ])

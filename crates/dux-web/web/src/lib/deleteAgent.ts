@@ -341,11 +341,12 @@ export function uncommittedAnswer(
 export function worktreeFilesNote(
   agent: string,
   answer: UncommittedAnswer | null,
-): { prose: Prose; tone: "quiet" | "warning" } | null {
+): { prose: Prose; tone: "quiet" | "warning" | "failed" } | null {
   if (answer === null)
     return { prose: worktreeFilesCheckingProse(agent), tone: "quiet" }
   const prose = worktreeFilesProse(agent, answer)
-  return prose === null ? null : { prose, tone: "warning" }
+  if (prose === null) return null
+  return { prose, tone: "failed" in answer ? "failed" : "warning" }
 }
 
 /** Mirrors dux-core's `folder_box_label_prose`. */
