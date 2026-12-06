@@ -3934,9 +3934,9 @@ mod tests {
         assert_eq!(stored[0].startup_command.as_deref(), Some("make setup"));
     }
 
-    /// A field whose write fails is a refusal naming it, the fields saved
-    /// before it and the ones never tried, rather than a 200 for a change that
-    /// never landed.
+    /// A field whose database write fails is dux's own failure, not a refusal,
+    /// naming the field, the fields saved before it and the ones never tried,
+    /// rather than a 200 for a change that never landed.
     #[tokio::test]
     async fn project_patch_reports_a_field_whose_write_failed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3949,13 +3949,17 @@ mod tests {
             )
             .unwrap();
 
-        let (status, message) = patch_project_p1(
+        let reply = patch_as_a_program(
             router(handle),
+            "/api/v1/projects/p1",
             r#"{"provider":"claude","startup_command":"make","env":{"A":"1"}}"#,
         )
         .await;
 
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (answered, body) = answered(&reply);
+        let message = body["message"].as_str().unwrap_or_default();
+        assert_eq!(reply.status, 500, "{body}");
+        assert_eq!(body["error"], "failed");
         assert!(
             message.starts_with("The startup command for project \"p1\" was not saved")
                 && message.contains("disk full")
@@ -3965,6 +3969,9 @@ mod tests {
                 ),
             "{message}"
         );
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, dux_core::answer::Reason::Failed);
+        assert_eq!(answered.field.as_deref(), Some("startup_command"));
     }
 
     /// A field saved to the database whose config.toml write failed is told

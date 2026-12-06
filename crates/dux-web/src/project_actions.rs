@@ -633,6 +633,7 @@ fn save_failure(
 ) -> (Option<Reason>, String, Option<String>) {
     match failure {
         ProjectSaveFailure::NotSaved(error) => (Some(Reason::Refused), error, None),
+        ProjectSaveFailure::NotWritten(error) => (Some(Reason::Failed), error, None),
         ProjectSaveFailure::InTheWay(error) => (Some(Reason::InTheWay), error, None),
         ProjectSaveFailure::HalfSaved(error) => (Some(Reason::HalfSaved), error, None),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the

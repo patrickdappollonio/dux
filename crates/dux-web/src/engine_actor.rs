@@ -1001,9 +1001,10 @@ struct PendingSubscribe {
 /// sentence the browser shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectSaveFailure {
-    /// Nothing changed: the change was refused before it reached the worker,
-    /// or the session database could not be written.
+    /// Nothing changed: the change was refused before it reached the worker.
     NotSaved(String),
+    /// Nothing changed: the session database could not be written.
+    NotWritten(String),
     /// Nothing changed: an earlier change to the project is still being
     /// saved or written, and the same change can succeed once it ends.
     InTheWay(String),
@@ -3124,7 +3125,7 @@ impl EngineService {
                     // answered, so the failure goes to the people on screen.
                     if waiting
                         .reply
-                        .send(Err(ProjectSaveFailure::NotSaved(
+                        .send(Err(ProjectSaveFailure::NotWritten(
                             message.message().to_string(),
                         )))
                         .is_err()
