@@ -494,7 +494,7 @@ fn create_refusal(
 
 async fn create_session(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
     DuxJson(body): DuxJson<CreateSessionBody>,
 ) -> Response {
@@ -910,9 +910,9 @@ struct DeleteBody {
 async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(q): Query<DeleteQuery>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(q): DuxQuery<DeleteQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     request: axum::extract::Request,
 ) -> Response {

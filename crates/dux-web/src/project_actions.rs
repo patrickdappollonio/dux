@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{patch, post, put},
@@ -227,7 +227,7 @@ async fn check_add_command(
 
 async fn add_project(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
     DuxJson(body): DuxJson<AddProjectBody>,
 ) -> Response {
@@ -371,9 +371,9 @@ struct RemoveProjectQuery {
 async fn remove_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(q): Query<RemoveProjectQuery>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(q): DuxQuery<RemoveProjectQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -825,7 +825,7 @@ struct ReorderBody {
 
 async fn reorder_projects(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
     Json(body): Json<ReorderBody>,
 ) -> Response {
@@ -955,8 +955,8 @@ struct ChangeBaseBranchBody {
 async fn change_base_branch(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
     Json(body): Json<ChangeBaseBranchBody>,
@@ -2156,6 +2156,58 @@ mod tests {
                 "{sent}: {body}"
             );
             assert_eq!(body["error"], "invalid", "{sent}: {body}");
+        }
+    }
+
+    /// A query the create, add and project routes cannot read is answered
+    /// invalid by the scheme, before anything else is looked at.
+    #[tokio::test]
+    async fn a_malformed_operation_query_is_invalid_on_every_route() {
+        let (_tmp, app) = router_no_auth();
+        let routes = [
+            ("POST", "/api/v1/projects", r#"{"path":"/nowhere"}"#),
+            (
+                "POST",
+                "/api/v1/sessions",
+                r#"{"kind":"new","project_id":"p1"}"#,
+            ),
+            ("DELETE", "/api/v1/projects/p1", ""),
+            ("DELETE", "/api/v1/projects/p1?delete_worktrees=perhaps", ""),
+            ("DELETE", "/api/v1/sessions/s1", ""),
+            ("POST", "/api/v1/projects/reorder", r#"{"project_ids":[]}"#),
+            ("POST", "/api/v1/projects/p1/pull", ""),
+            (
+                "POST",
+                "/api/v1/projects/p1/base-branch",
+                r#"{"branch":"main"}"#,
+            ),
+        ];
+        for (method, uri, body) in routes {
+            let separator = if uri.contains('?') { '&' } else { '?' };
+            let uri = format!("{uri}{separator}operation=maybe");
+            let mut request = Request::builder().method(method).uri(&uri);
+            if !body.is_empty() {
+                request = request.header("content-type", "application/json");
+            }
+            let resp = app
+                .clone()
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                (status, reason),
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{method} {uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
         }
     }
 
