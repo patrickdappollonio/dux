@@ -6696,25 +6696,29 @@ export function toggleCreateAgentRandomize(): void {
   }
 }
 
-// Suppresses HTTP codes whose error message is already delivered over `/ws/events`.
+// Suppresses the reasonless HTTP codes whose error message is already delivered
+// over `/ws/events`: a create that failed after it started, or whose outcome the
+// engine reported. An answer naming `refused` or `invalid` is a refusal before
+// anything started, which nothing reports on the stream.
 function toastUnlessOnTheStatusStream(
   e: unknown,
-  status: number | undefined,
+  answer: { status: number; reason: string | null } | null,
   suppressed: readonly number[],
   fallback: string,
 ): void {
-  if (status !== undefined && suppressed.includes(status)) return
+  const refusedBeforeStarting = answer?.reason === "refused" || answer?.reason === "invalid"
+  if (answer !== null && !refusedBeforeStarting && suppressed.includes(answer.status)) return
   notifyError(errorText(e, fallback))
 }
 
 function toastCreateError(e: unknown, fallback: string): void {
-  const status = e instanceof SessionsApiError ? e.status : undefined
-  toastUnlessOnTheStatusStream(e, status, [409, 422], fallback)
+  const answer = e instanceof SessionsApiError ? e : null
+  toastUnlessOnTheStatusStream(e, answer, [409, 422], fallback)
 }
 
 function toastAddProjectError(e: unknown): void {
-  const status = e instanceof ProjectsApiError ? e.status : undefined
-  toastUnlessOnTheStatusStream(e, status, [422], "Could not add the project.")
+  const answer = e instanceof ProjectsApiError ? e : null
+  toastUnlessOnTheStatusStream(e, answer, [422], "Could not add the project.")
 }
 
 /** Creates a new agent in `projectId` (blank name auto-generates); prompts if the branch already exists. */

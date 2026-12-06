@@ -51,14 +51,15 @@ function jsonResponse(body: unknown) {
 let pendingBrowse: Deferred[] = []
 let inspectedPaths: string[] = []
 let createBodies: unknown[] = []
-let createRefusal: { status: number; text: string } | null = null
+let createRefusal: { status: number; text: string; reason?: string } | null = null
 
-function refusalResponse(status: number, text: string) {
+function refusalResponse(status: number, text: string, reason: string | null = null) {
   return {
     ok: false,
     status,
-    text: async () => text,
-    headers: { get: () => null },
+    text: async () =>
+      reason === null ? text : JSON.stringify({ error: reason, message: text }),
+    headers: { get: (name: string) => (name === "x-dux-reason" ? reason : null) },
   }
 }
 
@@ -86,6 +87,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       return refusalResponse(
         createRefusal.status,
         createRefusal.text,
+        createRefusal.reason ?? null,
       ) as unknown as Response
     }
     return jsonResponse({ id: "p-new" }) as unknown as Response
@@ -171,6 +173,16 @@ describe("add-project slice", () => {
     await tick()
     await tick()
     expect(notifyErrorMock).not.toHaveBeenCalled()
+  })
+
+  it("toasts once a 422 the server refused before it started, which no status reports", async () => {
+    createRefusal = { status: 422, text: "That folder is already a project.", reason: "refused" }
+    const mod = await loadStore()
+    mod.initProject("/home/u/plain", "My Folder")
+    await tick()
+    await tick()
+    expect(notifyErrorMock).toHaveBeenCalledTimes(1)
+    expect(notifyErrorMock).toHaveBeenCalledWith("That folder is already a project.")
   })
 
   it("toasts every other add refusal", async () => {

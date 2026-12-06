@@ -57,6 +57,9 @@ let actionFails = false
 // The HTTP status an action returns when `actionFails` is set. Defaults to 400;
 // the create-conflict test bumps it to 409 to exercise the double-toast guard.
 let actionStatus = 400
+// The reason a failing action names in `x-dux-reason`, with an envelope body
+// whose sentence is "the server said no"; null answers in plain text.
+let actionReason: string | null = null
 const actionCalls: Array<{ url: string; method?: string; body: unknown }> = []
 // Extra fields merged into the bootstrap document (per-test overrides).
 let bootstrapExtra: Record<string, unknown> = {}
@@ -121,11 +124,15 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     body: init?.body ? JSON.parse(init.body as string) : undefined,
   })
   if (actionFails) {
+    const reason = actionReason
     return {
       ok: false,
       status: actionStatus,
-      text: async () => "the server said no",
-      headers: { get: () => null },
+      text: async () =>
+        reason === null
+          ? "the server said no"
+          : JSON.stringify({ error: reason, message: "the server said no" }),
+      headers: { get: (name: string) => (name === "x-dux-reason" ? reason : null) },
     } as unknown as Response
   }
   return {
@@ -141,6 +148,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   actionFails = false
   actionStatus = 400
+  actionReason = null
   actionCalls.length = 0
   bootstrapExtra = {}
   raised.length = 0
@@ -493,6 +501,27 @@ describe("store write actions surface REST errors as a toast", () => {
     // this connection over /ws, so the REST .catch stays silent.
     expect(toast.error).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [422, "refused"],
+    [400, "invalid"],
+  ])(
+    "createAgent toasts once a %i the server refused before it started, which no status reports",
+    async (status, reason) => {
+      const mod = await loadStore()
+      actionFails = true
+      actionStatus = status
+      actionReason = reason
+      mod.createAgent("p1", "feat")
+      await vi.waitFor(() => expect(actionCalls.length).toBe(1))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(toast.error).toHaveBeenCalledTimes(1)
+      expect(toast.error).toHaveBeenCalledWith("the server said no", {
+        duration: ERROR_DURATION,
+        description: expect.anything(),
+      })
+    },
+  )
 
   it("createAgent still toasts a non-409 REST error", async () => {
     const mod = await loadStore()
