@@ -305,6 +305,31 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "the sentence a create gets while another create runs",
     ),
     (
+        "dux_core::answer::Reason",
+        Vetted::Type("crates/dux-core/src/answer.rs", "Reason"),
+        "why a dux answered with something other than a 2xx: its header token, its HTTP status, and the reason a token names",
+    ),
+    (
+        "dux_core::answer::Subject",
+        Vetted::Type("crates/dux-core/src/answer.rs", "Subject"),
+        "what kind of thing an answer is about: its header token and the subject a token names",
+    ),
+    (
+        "dux_core::answer::REASON_HEADER",
+        Vetted::Data,
+        "the name of the header that carries an answer's reason",
+    ),
+    (
+        "dux_core::answer::SUBJECT_HEADER",
+        Vetted::Data,
+        "the name of the header that carries an answer's subject",
+    ),
+    (
+        "dux_core::answer::NOT_SENT_ADVICE",
+        Vetted::Data,
+        "the sentence a person is told after a request that never reached the engine",
+    ),
+    (
         "dux_core::prose",
         Vetted::Module("crates/dux-core/src/prose.rs"),
         "a sentence as parts, and its plain-text spelling",
