@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from "react"
+import { Fragment, useRef, type KeyboardEvent } from "react"
 
 import {
   AgentNameInput,
@@ -8,9 +8,11 @@ import { ErrorLine } from "@/components/ErrorLine"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ActionButton } from "@/components/ui/action-button"
 import { FormGroup } from "@/components/ui/form-group"
+import { InlineCode } from "@/components/ui/inline-code"
 import { Input } from "@/components/ui/input"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { INVALID_AGENT_NAME, isValidAgentName } from "@/lib/agentName"
+import type { Notice } from "@/lib/notify"
 import { type CloneProjectPr, reviewCopyBlocksSubmit, reviewCopyShown } from "@/lib/cloneProjectPr"
 import {
   addExistingOfferProse,
@@ -157,7 +159,7 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
           onToggle={toggleCloneProjectRandomize}
         />
       )}
-      <ErrorLine shape="block">{form.error}</ErrorLine>
+      <ErrorLine shape="block">{form.error === null ? null : refusalWords(form.error)}</ErrorLine>
       {pr?.hasProjects && (
         <div className="flex justify-start">
           {/* It leads to the project picker, alone under the form. */}
@@ -168,6 +170,29 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
       )}
     </Modal>
   )
+}
+
+/** dux's refusal with its names as chips; a long path in one may wrap after
+ * any slash, so a break falls between its parts before inside one. */
+function refusalWords(error: Notice) {
+  if (typeof error === "string") return error
+  return error.map((segment, index) =>
+    typeof segment === "string" ? (
+      segment
+    ) : (
+      <InlineCode key={index}>{pathParts(segment.name)}</InlineCode>
+    ),
+  )
+}
+
+function pathParts(name: string) {
+  const parts = name.match(/[^/]*\/|[^/]+/g) ?? [name]
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 ? <wbr /> : null}
+      {part}
+    </Fragment>
+  ))
 }
 
 function cloneRefusal(

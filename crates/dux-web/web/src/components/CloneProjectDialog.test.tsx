@@ -7,6 +7,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
+import { chip } from "@/lib/prose"
+import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The dialog runs against the real store: what it promises is how typing, the
@@ -42,6 +44,14 @@ function reply(status: number, body: string) {
   } as unknown as Response
 }
 
+// dux's answer to a clone it took: the clone's record, still running.
+function started(id: string) {
+  return reply(
+    202,
+    JSON.stringify({ id, kind: "project.add", state: "running", message: "", created: [], removed: [], parts: [] }),
+  )
+}
+
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
@@ -73,7 +83,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   if (u.endsWith("/api/v1/projects") && init?.method === "POST") {
     posted.push(JSON.parse(String(init.body)))
-    return projectReplies.shift() ?? reply(202, JSON.stringify({ op_id: "op-1" }))
+    return projectReplies.shift() ?? started("op-1")
   }
   return reply(200, "{}")
 })
@@ -215,7 +225,7 @@ describe("CloneProjectDialog", () => {
 
     // The first dialog's clone started: that closes the first dialog, which is
     // already gone, and not the one on screen now.
-    first.release(reply(202, JSON.stringify({ op_id: "op-a" })))
+    first.release(started("op-a"))
     // The second dialog's refusal is about the second dialog's answers.
     second.release(reply(400, "The destination folder /home/u/repo is not empty."))
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -225,7 +235,7 @@ describe("CloneProjectDialog", () => {
     expect(clone().getAttribute("aria-busy")).toBe("true")
     expect(clone().getAttribute("aria-disabled")).toBe("true")
 
-    third.release(reply(202, JSON.stringify({ op_id: "op-c" })))
+    third.release(started("op-c"))
     await waitFor(() => expect(store.getSnapshot().cloneProject).toBeNull())
   })
 
@@ -305,6 +315,25 @@ describe("CloneProjectDialog", () => {
     // Answering the refusal retires it.
     type(destination(), "/home/u/elsewhere")
     expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  // A long path wraps between its parts rather than inside one.
+  it("keeps the names dux sent as chips in the refusal, with a path free to wrap after each slash", async () => {
+    projectReplies = [
+      duxAnswer(422, { "x-dux-reason": "refused" }, [
+        "The destination folder ",
+        chip("/home/u/projects/repo"),
+        " is not empty.",
+      ]),
+    ]
+    await open()
+    type(address(), "https://github.com/owner/repo.git")
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("The destination folder /home/u/projects/repo is not empty.")
+    const code = alert.querySelector("code")
+    expect(code?.innerHTML).toBe("/<wbr>home/<wbr>u/<wbr>projects/<wbr>repo")
+    expect(errors).toEqual([])
   })
 
   it("labels each of its boxes, reads the agent name's rules with it, and marks a refused name", async () => {
@@ -603,7 +632,7 @@ describe("CloneProjectDialog for a pull request", () => {
     type(destination(), "/home/u/elsewhere")
     expect(primary("Clone and create").getAttribute("aria-busy")).toBe("true")
     expect(primary("Clone and create").getAttribute("aria-disabled")).toBe("true")
-    sent.release(reply(202, JSON.stringify({ op_id: "op-1" })))
+    sent.release(started("op-1"))
     await waitFor(() => expect(store.getSnapshot().cloneProject).toBeNull())
     expect(posted).toHaveLength(1)
   })

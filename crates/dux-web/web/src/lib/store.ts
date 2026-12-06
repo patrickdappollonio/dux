@@ -382,8 +382,9 @@ export interface CloneProjectForm {
   generatedName: string | null
   namePending: boolean
   submitting: boolean
-  /** The sentence a refused submit came back with. */
-  error: string | null
+  /** The sentence a refused submit came back with, with its names as chips
+   * when dux sent them. */
+  error: Notice | null
   /** Present when cloning a PR's repository; the server supplies the URL. */
   pr: CloneProjectPr | null
 }
@@ -6156,7 +6157,7 @@ function lookAtCloneFolder(openId: number): void {
     })
     .catch((e) => {
       if (seq !== cloneCheckSeq || !cloneFormFor(openId)) return
-      patchCloneProject({ error: errorText(e, "Could not check the folder.") }, false)
+      patchCloneProject({ error: errorNotice(e, "Could not check the folder.") }, false)
     })
 }
 
@@ -6237,7 +6238,7 @@ function submitCloneProjectForPullRequest(form: CloneProjectForm, pr: CloneProje
       if (seq !== cloneCheckSeq || !current) return
       submitCheckSeq = null
       patchCloneProject(
-        { submitting: false, error: errorText(e, "Could not check the folder.") },
+        { submitting: false, error: errorNotice(e, "Could not check the folder.") },
         false,
       )
     })
@@ -6280,6 +6281,7 @@ function postCloneProject(
       if (cloneFormFor(openId)) closeCloneProject()
     })
     .catch((e) => {
+      tellingFailedRecord(e)
       if (registered !== null) pendingPrClones.delete(registered)
       if (cloneFocusFor(request)) setState({ pendingCreateFocus: null })
       const current = cloneFormFor(openId)
@@ -6291,7 +6293,7 @@ function postCloneProject(
         cloneProject: {
           ...current,
           submitting: false,
-          error: errorText(e, "Could not start the clone."),
+          error: errorNotice(e, "Could not start the clone."),
         },
       })
     })
