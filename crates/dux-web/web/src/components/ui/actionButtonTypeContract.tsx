@@ -22,6 +22,9 @@ export function ActionButtonTypeContract() {
       {/* @ts-expect-error a link in text always goes to its address */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" disabled>Open the docs</ActionButton>
       <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" size="lg" disabled>Open the docs</ActionButton>
+      {/* @ts-expect-error nor stretch across a cell */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" width="fill">Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" width="fill">Open the notes</ActionButton>
       {/* @ts-expect-error nor does it load: it is words in a sentence */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" loading>Open the docs</ActionButton>
       <ActionButton purpose="link" linkIn="standalone" loading>Open the notes</ActionButton>
@@ -58,8 +61,14 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="standard" quietIn="toolbar" icon={X}>Add</ActionButton>
       {/* @ts-expect-error only the link purpose names a link placement */}
       <ActionButton purpose="standard" linkIn="text" icon={X}>Add</ActionButton>
-      {/* @ts-expect-error only the link purpose takes an address */}
-      <ActionButton purpose="standard" href="https://example.com">Add</ActionButton>
+      <ActionButton purpose="primary" href="https://example.com/notes" newTab>Open the notes</ActionButton>
+      <ActionButton purpose="standard" width="fill">Cancel</ActionButton>
+      {/* @ts-expect-error a quiet button never takes an address */}
+      <ActionButton purpose="quiet" quietIn="toolbar" href="https://example.com">Add</ActionButton>
+      {/* @ts-expect-error nor does an icon-only one */}
+      <ActionButton purpose="standard" icon={X} iconOnly href="https://example.com">Add</ActionButton>
+      {/* @ts-expect-error an icon-only button keeps its square */}
+      <ActionButton purpose="standard" icon={X} iconOnly width="fill">Add</ActionButton>
       {/* @ts-expect-error the purpose decides the look, never a class */}
       <ActionButton purpose="standard" className="border-0">Add</ActionButton>
       {/* @ts-expect-error nor a style */}

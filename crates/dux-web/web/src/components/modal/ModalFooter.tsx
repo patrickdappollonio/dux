@@ -2,20 +2,11 @@ import { useLayoutEffect, useRef } from "react"
 import type { CSSProperties, MouseEvent, ReactNode, Ref, RefObject } from "react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
-import { Spinner } from "@/components/Spinner"
 import { ActionButton as FamilyButton, type ButtonPurpose } from "@/components/ui/action-button"
-import { Button, buttonVariants } from "@/components/ui/button"
-import { FOCUS_RING } from "@/lib/focusRing"
 import { cn } from "@/lib/utils"
 
-import { COVER_BOTTOM_INSET, INERT_BUTTON } from "./layout"
+import { COVER_BOTTOM_INSET } from "./layout"
 import type { ModalAction, ModalDoor, ModalLeadingAction, ModalTone } from "./types"
-
-const VARIANT = {
-  primary: "default",
-  destructive: "destructive",
-  plain: "outline",
-} as const satisfies Record<ModalTone, string>
 
 /** The button that only leaves: a confirm's or a form's Cancel, a report's Close. */
 export interface SafeButton {
@@ -25,11 +16,7 @@ export interface SafeButton {
   inert: boolean
 }
 
-// Stacked buttons wrap labels since each gets half the row.
-const ROW_BUTTON = "pointer-coarse:min-h-11"
-const STACKED_BUTTON = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
-
-function ActionButton({
+function BarAction({
   action,
   stacked,
   modalBusy,
@@ -41,57 +28,33 @@ function ActionButton({
   cellClassName?: string
 }) {
   const reason = action.disabledReason ?? null
-  const busy = action.busy === true
-  const Icon = action.icon
-  const content = (
-    <>
-      {busy ? <Spinner kind="glyph" size="text" /> : Icon ? <Icon /> : null}
-      {action.label}
-    </>
-  )
-  const className = cn(
-    stacked ? STACKED_BUTTON : ROW_BUTTON,
-    INERT_BUTTON,
-    // A filled button's fill stops inside its transparent border, so it paints
-    // 2px shorter than the outlined Cancel beside it unless it fills the border.
-    action.tone !== "plain" && "bg-clip-border",
-  )
   return (
     <ExplainedWhenDisabled
       disabled={reason !== null}
       hint={reason}
       className={cn("rounded-lg", cellClassName)}
     >
-      {action.href !== undefined && reason === null && !modalBusy ? (
-        <a
-          data-slot="button"
-          href={action.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={action.onSelect}
-          className={cn(buttonVariants({ variant: VARIANT[action.tone] }), className)}
-        >
-          {content}
-        </a>
-      ) : (
-        <Button
-          variant={VARIANT[action.tone]}
-          // Only a reason takes the button out of the tab order: its wrapper
-          // takes the focus then. A busy one keeps the focus it has.
-          disabled={reason !== null || busy || modalBusy}
-          focusableWhenDisabled={reason === null}
-          aria-busy={busy ? true : undefined}
-          className={className}
-          onClick={(event: MouseEvent) => {
-            // Ignore the second click of a double click so it cannot confirm a
-            // destructive action that just appeared under the pointer.
-            if (action.tone === "destructive" && event.detail > 1) return
-            action.onSelect?.()
-          }}
-        >
-          {content}
-        </Button>
-      )}
+      <FamilyButton
+        purpose={PURPOSE[action.tone]}
+        icon={action.icon}
+        width={stacked ? "fill" : "fit"}
+        // An address while the link can be followed; otherwise a button.
+        href={reason === null && !modalBusy ? action.href : undefined}
+        newTab
+        loading={action.busy}
+        // Only a reason takes the button out of the tab order: its wrapper
+        // takes the focus then. A busy one keeps the focus it has.
+        disabled={reason !== null || modalBusy}
+        focusableWhenDisabled={reason === null}
+        onClick={(event: MouseEvent) => {
+          // Ignore the second click of a double click so it cannot confirm a
+          // destructive action that just appeared under the pointer.
+          if (action.tone === "destructive" && event.detail > 1) return
+          action.onSelect?.()
+        }}
+      >
+        {action.label}
+      </FamilyButton>
     </ExplainedWhenDisabled>
   )
 }
@@ -166,17 +129,17 @@ function SafeFooterButton({
   // grid cell, whichever it is.
   return (
     <span className={cn("inline-flex rounded-lg", cellClassName)}>
-      <Button
+      <FamilyButton
         ref={buttonRef}
         data-modal-safe=""
-        variant="outline"
+        purpose="standard"
+        width={stacked ? "fill" : "fit"}
         disabled={safe.inert}
         focusableWhenDisabled
-        className={cn(stacked ? STACKED_BUTTON : ROW_BUTTON, INERT_BUTTON)}
         onClick={safe.onSelect}
       >
         {safe.label}
-      </Button>
+      </FamilyButton>
     </span>
   )
 }
@@ -263,7 +226,7 @@ export function ModalFooter({
           />
         ))}
         {leading.map((action, index) => (
-          <ActionButton
+          <BarAction
             key={`leading-${index}`}
             action={action}
             stacked={stacked}
@@ -273,7 +236,7 @@ export function ModalFooter({
         ))}
         {safeFirst ? safeButton : null}
         {actions.map((action, index) => (
-          <ActionButton
+          <BarAction
             key={index}
             action={action}
             stacked={stacked}
@@ -333,26 +296,24 @@ export function ModalDoors({
   )
 }
 
-// Not a `Button`: its label is left-aligned, muted and regular weight. The
-// transparent border is what the focus ring's border half colours.
+// A door leaves the list for another place in the app, so it is a link that
+// stands alone in its cell, quieter than the rows above it.
 function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
   const reason = door.disabledReason ?? null
-  const Icon = door.icon
   return (
     <ExplainedWhenDisabled disabled={reason !== null} hint={reason} className="min-w-0">
-      <button
-        type="button"
+      <FamilyButton
+        purpose="link"
+        linkIn="standalone"
+        size="lg"
+        // A phone gives each door a row of its own, where a long label wraps.
+        width={phone ? "fill" : "fit"}
+        icon={door.icon}
         disabled={reason !== null}
         onClick={door.onSelect}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-transparent px-[7px] text-left text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-50",
-          phone ? "min-h-11 py-1 leading-tight" : "h-9 pointer-coarse:h-10",
-          FOCUS_RING,
-        )}
       >
-        <Icon className="size-4 shrink-0" />
-        <span className={cn("min-w-0", !phone && "truncate")}>{door.label}</span>
-      </button>
+        {door.label}
+      </FamilyButton>
     </ExplainedWhenDisabled>
   )
 }

@@ -66,6 +66,8 @@ const LINK_ROOM_FOR_SPINNER = { xs: "px-[18px]", sm: "px-5", md: "px-5", lg: "px
 
 // A button that takes no press but keeps the keyboard focus: base-ui marks it
 // aria-disabled rather than disabled, so the dimming is keyed to that.
+const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
+
 export const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
 
 /** What a family button shows before its words, and the class that keeps its
@@ -132,9 +134,20 @@ type Shared = {
    * one without an icon keeps the spinner's room at rest so its width holds. */
   loading?: boolean
 }
-type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined; newTab?: undefined; linkIn?: undefined }
-type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace }
-type OtherWords = WordsBase & { purpose: Exclude<ButtonPurpose, "link" | "quiet">; quietIn?: undefined }
+/** `fill` stretches the button across the cell that holds it and lets its
+ * words wrap, at least a finger tall at any width: a phone's stacked buttons. */
+export type ButtonWidth = "fit" | "fill"
+
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth }
+type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
+// An address makes the button an anchor that opens it, keeping the purpose's
+// look; while disabled or loading it is a button, since an anchor cannot be.
+type OtherWords = WordsBase & {
+  purpose: Exclude<ButtonPurpose, "link" | "quiet">
+  quietIn?: undefined
+  href?: string
+  newTab?: boolean
+}
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
   purpose: "link"
@@ -152,11 +165,15 @@ type LinkInText = AnchorPassed &
     size?: undefined
     disabled?: undefined
     loading?: undefined
+    width?: undefined
   }
-type LinkWithAddress = AnchorPassed & Shared & LinkBase & { linkIn: "standalone"; href: string; newTab?: boolean; disabled?: boolean }
+type LinkWithAddress = AnchorPassed &
+  Shared &
+  LinkBase & { linkIn: "standalone"; href: string; newTab?: boolean; disabled?: boolean; width?: ButtonWidth }
 // Without an address a link only stands alone, as a button, so anchor-only attributes would be ignored.
 type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
   linkIn: "standalone"
+  width?: ButtonWidth
   href?: undefined
   newTab?: undefined
   download?: undefined
@@ -169,6 +186,7 @@ type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
 }
 // An icon-only button says its words to a screen reader only.
 type IconOnly = {
+  width?: undefined
   iconOnly: true
   icon: ButtonIcon
   purpose: Exclude<ButtonPurpose, "link">
@@ -186,16 +204,45 @@ export type ActionButtonProps = ButtonProps | LinkProps
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
 export function ActionButton(props: ActionButtonProps) {
   if (props.purpose === "link") return <LinkAction {...props} />
-  const { purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, loading, children, ...rest } = props
+  const {
+    purpose,
+    size = "md",
+    icon: Icon,
+    iconOnly = false,
+    quietIn: _quietIn,
+    loading,
+    width = "fit",
+    href,
+    newTab = false,
+    children,
+    ...rest
+  } = props
   const look = purposeLook(purpose, size, iconOnly)
   const { lead, room } = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
+  const className = cn(look.className, room, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)
+  if (href !== undefined && rest.disabled !== true && loading !== true) {
+    return (
+      <a
+        data-slot="button"
+        href={href}
+        target={newTab ? "_blank" : undefined}
+        rel={newTab ? "noopener noreferrer" : undefined}
+        aria-label={rest["aria-label"]}
+        onClick={rest.onClick as ComponentProps<"a">["onClick"]}
+        className={cn(buttonVariants({ variant: look.variant, size: look.size }), className)}
+      >
+        {lead}
+        {children}
+      </a>
+    )
+  }
   return (
     <Button
       {...rest}
       variant={look.variant}
       size={look.size}
-      className={cn(look.className, room, keepsFocus && KEEPS_FOCUS)}
+      className={className}
       disabled={rest.disabled === true || loading === true}
       focusableWhenDisabled={rest.focusableWhenDisabled ?? (loading ? true : undefined)}
       aria-busy={loading ? true : undefined}
@@ -218,6 +265,7 @@ function LinkAction({
   newTab = false,
   disabled = false,
   loading,
+  width = "fit",
   children,
   onClick,
   onAuxClick,
@@ -243,6 +291,7 @@ function LinkAction({
   const className = cn(
     look.className,
     standalone.room,
+    linkIn === "standalone" && width === "fill" && FILL,
     disabled && "opacity-50 cursor-not-allowed!",
     busy && KEEPS_FOCUS,
   )
