@@ -490,7 +490,10 @@ pub enum ConfigSetChange {
         /// The macro to remove.
         name: String,
     },
-    /// Replace the whole table, with the same `read_at` rule.
+    /// Replace the whole table, with the same `read_at` rule. Its variables
+    /// are not checked here, nor when a configuration reload deferred it: the
+    /// engine checks the ones [`crate::wire::WireCommand::PersistGlobalEnv`]
+    /// adds or changes when it takes that command, before this change is made.
     ReplaceEnv {
         /// The whole new table.
         env: std::collections::BTreeMap<String, String>,

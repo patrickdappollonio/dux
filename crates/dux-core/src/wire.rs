@@ -133,7 +133,11 @@ pub enum WireCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delete_folder: Option<bool>,
     },
-    /// Replace the global `[env]` table with these variables.
+    /// Replace the global `[env]` table with these variables. The engine
+    /// checks each variable the set adds or changes against the table it holds
+    /// when it takes the command, before a configuration reload can defer the
+    /// save and before its version is compared, and does not check them again
+    /// when a deferred save runs; a variable sent back unchanged is not checked.
     PersistGlobalEnv {
         /// Every global environment variable, by name.
         env: BTreeMap<String, String>,
