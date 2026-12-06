@@ -30,7 +30,7 @@ import {
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
 import { AttachedReplyError, ReplyError } from "./jsonRequest"
-import type { Subject } from "./reply"
+import { REASON_KINDS, type Subject } from "./reply"
 import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
@@ -7004,8 +7004,8 @@ function toastForgottenCreateAnswer(
     return
   }
   const lower = agentToCreate(name)
-  if (mayHaveBeenMade(e)) {
-    const said = e instanceof ReplyError ? saidSentence(e.said) : null
+  if (createLeftUnknown(e)) {
+    const said = e instanceof SessionsApiError && e.body === null ? plainSentence(e.said) : null
     if (said !== null && e instanceof ReplyError) {
       notifyWarning(
         prose`The server answered the request to create ${lower} with an error (HTTP ${String(e.status)}): ${said} Look in the list before creating it again.`,
@@ -7033,6 +7033,26 @@ function toastForgottenCreateAnswer(
 
 function noReplyCame(e: ReplyError): boolean {
   return e.reason === "network" || e.reason === "timeout" || e.reason === "aborted"
+}
+
+/** True when what dux answered a create leaves it unknown whether the thing
+ * was made: no answer, or an answer whose reason reads as a failure or as dux
+ * not answering (at capacity among them). */
+function createLeftUnknown(e: unknown): boolean {
+  if (!(e instanceof ReplyError) || e.unsure) return mayHaveBeenMade(e)
+  if (e.reason === null || !Object.hasOwn(REASON_KINDS, e.reason)) return false
+  const kind = REASON_KINDS[e.reason as keyof typeof REASON_KINDS]
+  return kind === "failed" || kind === "no-answer"
+}
+
+/** A plain-text answer set as a sentence: a capital and a full stop. Null for
+ * a body that is a proxy's HTML page or a dump rather than a sentence. */
+function plainSentence(said: string | Prose | null): string | null {
+  if (typeof said !== "string") return null
+  const text = said.trim()
+  if (text === "" || text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+  const sentence = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`
 }
 
 /** Raises what a create came to as a notice, under `id` when it replaces one. */

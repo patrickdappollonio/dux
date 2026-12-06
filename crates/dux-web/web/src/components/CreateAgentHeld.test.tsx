@@ -290,19 +290,46 @@ describe("the New agent form with its create unanswered", () => {
     expect(store.getSnapshot().createAgentTarget).toBeNull()
   })
 
-  it("names dux's own reason for a failure that comes after the wait", async () => {
+  // The words before the form waited: dux's answer leaves it unknown whether the agent was made.
+  it.each([
+    [
+      "a 500 failed whose record did not come back",
+      () =>
+        duxAnswer(500, { "x-dux-reason": "failed" }, [
+          "the change was made, but its operation record did not come back with the reply",
+        ]),
+      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 500). The agent may still appear in the list, so look there before creating it again.",
+    ],
+    [
+      "a 500 failed whose sentence names a path",
+      () => duxAnswer(500, { "x-dux-reason": "failed" }, ["The disk under ", chip("~/code"), " is full."]),
+      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 500). The agent may still appear in the list, so look there before creating it again.",
+    ],
+    [
+      "a 503 at-capacity",
+      () => duxAnswer(503, { "x-dux-reason": "at-capacity" }, ["dux is busy with other requests; try again in a moment."]),
+      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 503). The agent may still appear in the list, so look there before creating it again.",
+    ],
+    [
+      "a 503 no-answer",
+      () => duxAnswer(503, { "x-dux-reason": "no-answer" }, ["The engine did not answer in time."]),
+      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 503). The agent may still appear in the list, so look there before creating it again.",
+    ],
+    [
+      "a plain 500 that starts with dux's name",
+      () => new Response("dux could not start it", { status: 500, headers: { "content-type": "text/plain" } }),
+      "The server answered the request to create the agent feature-old with an error (HTTP 500): Dux could not start it. Look in the list before creating it again.",
+    ],
+  ] as const)("says it is not known whether the agent was created on %s after the wait, as before the form waited", async (_answer, answer, said) => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
     passDeadline()
-    act(() =>
-      held[0](
-        duxAnswer(500, { "x-dux-reason": "failed" }, ["The disk under ", chip("~/code"), " is full."]),
-      ),
-    )
-    await waitFor(() => expect(errors).toHaveLength(1))
-    expect(errors[0]).toBe("The agent feature-old was not created. The disk under ~/code is full.")
-    expect(errorIds[0]).toBe(warningIds[0])
+    act(() => held[0](answer()))
+    await waitFor(() => expect(warnings).toHaveLength(2))
+    expect(warnings[1]).toBe(said)
+    expect(warningIds[1]).toBe(warningIds[0])
+    expect(errors).toEqual([])
   })
 
   // An answer is shown by the form's request, never left to the status stream.
