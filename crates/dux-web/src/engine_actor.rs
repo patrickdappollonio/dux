@@ -1054,6 +1054,8 @@ pub(crate) enum ProjectSaveFailure {
     /// named, when there is one.
     StillWriting {
         sentence: String,
+        /// The parts `sentence` was built from, when it names things.
+        segments: Option<Vec<dux_core::prose::ProseSegment>>,
         operation: Option<String>,
     },
     /// The engine stopped answering after the request was sent, so nobody can say
@@ -3036,6 +3038,7 @@ impl EngineService {
                 if let Some(waiting) = waiting {
                     let _ = waiting.reply.send(Err(ProjectSaveFailure::StillWriting {
                         sentence: busy.message,
+                        segments: busy.segments,
                         operation,
                     }));
                 }

@@ -542,6 +542,8 @@ struct Record {
     /// Kept past its retention until then: a request sent again under the
     /// same idempotency key answers from it.
     kept_until: Option<Instant>,
+    /// What the record says while it runs, and the parts it was built from.
+    said: Option<(String, Option<Vec<ProseSegment>>)>,
 }
 
 impl Record {
@@ -683,8 +685,21 @@ impl Operations {
                     holds: Vec::new(),
                     removing: None,
                     kept_until: None,
+                    said: None,
                 },
             );
+        });
+    }
+
+    /// Have record `id`, while it runs, say `message`, built from `segments`;
+    /// its end, when it comes, says its own. A no-op for a record that ended.
+    pub fn say_while_running(&self, id: &str, message: &str, segments: Option<&[ProseSegment]>) {
+        self.with(|registry| {
+            if let Some(record) = registry.records.get_mut(id)
+                && record.end.is_none()
+            {
+                record.said = Some((message.to_string(), segments.map(<[ProseSegment]>::to_vec)));
+            }
         });
     }
 
@@ -1113,7 +1128,15 @@ impl Operations {
                 {
                     (OperationState::Unknown, String::new(), None, None)
                 }
-                None => (OperationState::Running, String::new(), None, None),
+                None => match &record.said {
+                    Some((message, segments)) => (
+                        OperationState::Running,
+                        message.clone(),
+                        segments.clone(),
+                        None,
+                    ),
+                    None => (OperationState::Running, String::new(), None, None),
+                },
             };
             Some(OperationView {
                 id: id.to_string(),

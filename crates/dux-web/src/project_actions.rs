@@ -582,34 +582,49 @@ fn refused_env_step(
     )
 }
 
+/// What a project setting's save that did not wholly succeed answers with.
+struct SaveStopped {
+    /// Why it failed; `None` for a save accepted while its config.toml write
+    /// still runs.
+    reason: Option<Reason>,
+    message: String,
+    /// The parts `message` was built from, when it names things.
+    segments: Option<Vec<dux_core::prose::ProseSegment>>,
+    /// The operation record that ends with the write still running.
+    operation: Option<String>,
+}
+
 /// What a project setting's failed save answers with: the reason and its
 /// sentence, or, for a save accepted while its config.toml write still runs,
 /// no reason, its sentence and the operation record that ends with the write.
-fn save_failure(
-    failure: ProjectSaveFailure,
-    setting: &str,
-) -> (Option<Reason>, String, Option<String>) {
+fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
+    let failed = |reason: Reason, message: String| SaveStopped {
+        reason: Some(reason),
+        message,
+        segments: None,
+        operation: None,
+    };
     match failure {
-        ProjectSaveFailure::NotSaved(error) => (Some(Reason::Refused), error, None),
-        ProjectSaveFailure::NotWritten(error) => (Some(Reason::Failed), error, None),
-        ProjectSaveFailure::InTheWay(error) => (Some(Reason::InTheWay), error, None),
-        ProjectSaveFailure::HalfSaved(error) => (Some(Reason::HalfSaved), error, None),
+        ProjectSaveFailure::NotSaved(error) => failed(Reason::Refused, error),
+        ProjectSaveFailure::NotWritten(error) => failed(Reason::Failed, error),
+        ProjectSaveFailure::InTheWay(error) => failed(Reason::InTheWay, error),
+        ProjectSaveFailure::HalfSaved(error) => failed(Reason::HalfSaved, error),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the
         // record it names ends with it.
         ProjectSaveFailure::StillWriting {
             sentence,
+            segments,
             operation,
-        } => (None, sentence, operation),
-        ProjectSaveFailure::NoAnswer => (
-            Some(Reason::NoAnswer),
-            project_no_answer_sentence(setting),
-            None,
-        ),
-        ProjectSaveFailure::NotSent => (
-            Some(Reason::NotSent),
-            crate::answer::not_sent_sentence(),
-            None,
-        ),
+        } => SaveStopped {
+            reason: None,
+            message: sentence,
+            segments,
+            operation,
+        },
+        ProjectSaveFailure::NoAnswer => {
+            failed(Reason::NoAnswer, project_no_answer_sentence(setting))
+        }
+        ProjectSaveFailure::NotSent => failed(Reason::NotSent, crate::answer::not_sent_sentence()),
     }
 }
 
@@ -617,14 +632,20 @@ fn save_failure(
 /// `field`, with the fields saved before it and the ones never tried. A save
 /// whose config.toml write still runs is accepted with the record that ends
 /// with the write, found in `operations`, as a configuration route answers it;
-/// that record, still running, says `message` in its own `message`.
+/// that record says the save's sentence while it runs, to whoever follows it.
 fn save_answer(
     operations: &dux_core::operations::Operations,
-    (reason, message, operation): (Option<Reason>, String, Option<String>),
+    stopped: SaveStopped,
     field: String,
     done: Vec<String>,
     not_tried: Vec<String>,
 ) -> Response {
+    let SaveStopped {
+        reason,
+        message,
+        segments,
+        operation,
+    } = stopped;
     if let Some(reason) = reason {
         return Answer::new(reason, message)
             .field(field)
@@ -632,13 +653,23 @@ fn save_answer(
             .not_tried(not_tried)
             .into_response();
     }
-    let record = operation
-        .and_then(|key| operations.peek(&key, std::time::Instant::now()))
-        .map(|record| dux_core::operations::OperationView {
-            message,
-            segments: None,
-            ..record
-        });
+    let record = operation.and_then(|key| {
+        operations.say_while_running(&key, &message, segments.as_deref());
+        operations.peek(&key, std::time::Instant::now())
+    });
+    // A record that ended before it could say the sentence answers with its
+    // own end, unless that end says nothing.
+    let record = record.map(|record| {
+        if record.message.is_empty() {
+            dux_core::operations::OperationView {
+                message,
+                segments,
+                ..record
+            }
+        } else {
+            record
+        }
+    });
     let mut response = operation_accepted(record.as_ref());
     let stated = [
         (dux_core::client::stated::FIELD_HEADER, Some(field)),
@@ -669,11 +700,17 @@ fn stopped_at(
     settings: &[&str],
     fields: &[String],
 ) -> Response {
-    let (reason, error, operation) = save_failure(failure, settings[index]);
-    let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
+    let mut stopped = save_failure(failure, settings[index]);
+    let others = the_other_fields(&settings[..index], &settings[index + 1..]);
+    stopped.message.push_str(&others);
+    stopped.segments = stopped.segments.map(|segments| {
+        dux_core::prose::Prose::from_segments(segments)
+            .text(&others)
+            .into_segments()
+    });
     save_answer(
         operations,
-        (reason, message, operation),
+        stopped,
         fields[index].clone(),
         fields[..index].to_vec(),
         fields[index + 1..].to_vec(),
@@ -748,14 +785,20 @@ async fn change_project_env_var(
 /// A field's failure, followed by the fields the same PATCH saved before it
 /// and the ones after it that it never tried.
 fn with_the_other_fields(error: String, saved: &[&str], not_attempted: &[&str]) -> String {
-    let mut message = error;
+    error + &the_other_fields(saved, not_attempted)
+}
+
+/// What [`with_the_other_fields`] adds after the failure: empty, or a space
+/// and the sentences naming the fields saved before it and never tried.
+fn the_other_fields(saved: &[&str], not_attempted: &[&str]) -> String {
+    let mut said = String::new();
     if let Some(saved) = the_settings(saved) {
-        message = format!("{message} Already saved before that: {saved}.");
+        said.push_str(&format!(" Already saved before that: {saved}."));
     }
     if let Some(not_attempted) = the_settings(not_attempted) {
-        message = format!("{message} Not attempted: {not_attempted}.");
+        said.push_str(&format!(" Not attempted: {not_attempted}."));
     }
-    message
+    said
 }
 
 /// `the a`, `the a and b`, `the a, b and c`; `None` for no settings.
@@ -1540,6 +1583,76 @@ mod tests {
         assert_eq!(body["id"], projects[0]["id"], "{body}");
         let projects = listed().await;
         assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
+    }
+
+    /// A save that stops at a field dux is still writing tells whoever reads
+    /// its 202 and whoever follows its record while it runs the same sentence:
+    /// what is still being written, what was already saved and what was not
+    /// attempted, with the names it marks as names.
+    #[tokio::test]
+    async fn a_save_still_being_written_says_the_same_in_its_answer_and_its_record() {
+        use dux_core::operations::{OperationKind, OperationPolicy, Operations};
+
+        let operations = Operations::default();
+        operations.open(
+            "op-write",
+            OperationKind::ConfigWrite,
+            OperationPolicy {
+                unknown_after: std::time::Duration::from_secs(60),
+                retention: std::time::Duration::from_secs(60),
+            },
+            std::time::Instant::now(),
+        );
+        let still = dux_core::prose::Prose::new()
+            .text("Still writing the startup command for project ")
+            .quoted("p1")
+            .text(" to config.toml.");
+        let response = super::stopped_at(
+            &operations,
+            crate::engine_actor::ProjectSaveFailure::StillWriting {
+                sentence: still.plain(),
+                segments: Some(still.segments().to_vec()),
+                operation: Some("op-write".to_string()),
+            },
+            1,
+            &["default provider", "startup command", "environment"],
+            &[
+                "provider".to_string(),
+                "startup_command".to_string(),
+                "env".to_string(),
+            ],
+        );
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+        let answered = json_body(response).await;
+        let followed = serde_json::to_value(
+            operations
+                .view("op-write", std::time::Instant::now())
+                .expect("the record still runs"),
+        )
+        .unwrap();
+        assert_eq!(followed["state"], "running", "{followed}");
+        let message = answered["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with(&still.plain())
+                && message.contains(" Already saved before that: the default provider.")
+                && message.ends_with(" Not attempted: the environment."),
+            "{answered}"
+        );
+        assert_eq!(followed["message"], answered["message"], "{followed}");
+        assert_eq!(followed["segments"], answered["segments"], "{followed}");
+        let segments: Vec<dux_core::prose::ProseSegment> =
+            serde_json::from_value(answered["segments"].clone()).expect("the segments");
+        assert_eq!(
+            dux_core::prose::Prose::from_segments(segments.clone()).plain(),
+            message
+        );
+        assert!(
+            segments.iter().any(|segment| matches!(
+                segment,
+                dux_core::prose::ProseSegment::Name { name, .. } if name == "p1"
+            )),
+            "{answered}"
+        );
     }
 
     /// An add whose check could not read which branch the repository is on,
