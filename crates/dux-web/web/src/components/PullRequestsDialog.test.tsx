@@ -565,6 +565,39 @@ describe("PullRequestsDialog branches view", () => {
     })
     expect(pullRequestBranches).toHaveBeenCalledWith("s1")
   })
+
+  it("says in a block why the branches could not be read, in place of the list and above it", async () => {
+    const answer = await pullRequestBranches("s1")
+    pullRequestBranches.mockRejectedValueOnce(new Error("gh is not logged in."))
+    seed(session())
+    const { rerender } = render(<PullRequestsDialog />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /Branches/ }))
+    })
+    let alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("gh is not logged in.")
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
+    expect(screen.queryByTestId("branches-list")).toBeNull()
+
+    pullRequestBranches.mockResolvedValueOnce(answer)
+    seed(session({ pr_revision: 2 }))
+    await act(async () => {
+      rerender(<PullRequestsDialog />)
+    })
+    expect(await screen.findByText("spike-tab-ids")).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+
+    pullRequestBranches.mockRejectedValueOnce(new Error("GitHub returned HTTP 502."))
+    seed(session({ pr_revision: 3 }))
+    await act(async () => {
+      rerender(<PullRequestsDialog />)
+    })
+    alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("GitHub returned HTTP 502.")
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
+    expect(screen.getByTestId("branches-list").contains(alert)).toBe(true)
+    expect(screen.getByText("spike-tab-ids")).toBeTruthy()
+  })
 })
 
 describe("PullRequestsDialog open and close", () => {

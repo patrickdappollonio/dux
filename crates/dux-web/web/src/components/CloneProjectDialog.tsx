@@ -157,7 +157,7 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
           onToggle={toggleCloneProjectRandomize}
         />
       )}
-      <ErrorLine>{form.error}</ErrorLine>
+      <ErrorLine shape="block">{form.error}</ErrorLine>
       {pr?.hasProjects && (
         <div className="flex justify-start">
           {/* It leads to the project picker, alone under the form. */}

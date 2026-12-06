@@ -288,6 +288,7 @@ describe("CloneProjectDialog", () => {
 
     const alert = await screen.findByRole("alert")
     expect(alert.textContent).toBe("The destination folder /home/u/repo is not empty.")
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
     expect(store.getSnapshot().cloneProject).not.toBeNull()
     expect((screen.getByRole("button", { name: "Clone" }) as HTMLButtonElement).disabled).toBe(false)
     expect(store.getSnapshot().pendingCreateFocus).toBeNull()
@@ -448,6 +449,7 @@ describe("CloneProjectDialog for a pull request", () => {
     fireEvent.click(primary("Clone and create"))
     const alert = await screen.findByRole("alert")
     expect(alert.textContent).toContain("Pick another folder.")
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
     expect(posted).toEqual([])
     expect(primary("Clone and create").disabled).toBe(false)
   })

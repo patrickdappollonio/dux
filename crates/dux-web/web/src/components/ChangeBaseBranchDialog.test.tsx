@@ -227,6 +227,9 @@ describe("ChangeBaseBranchDialog", () => {
     expect(
       await screen.findByText('Couldn\'t list the branches of project "acme": boom'),
     ).toBeTruthy()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe('Couldn\'t list the branches of project "acme": boom')
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
   })
 
   it("narrows the branches by search", async () => {

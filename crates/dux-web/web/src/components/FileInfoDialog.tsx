@@ -108,9 +108,7 @@ function FileInfoPanel({
       }
     >
       {error !== null ? (
-        <ListLine>
-          <ErrorLine>{error}</ErrorLine>
-        </ListLine>
+        <ErrorLine shape="block">{error}</ErrorLine>
       ) : info === null ? (
         <ListLine>
           <Spinner kind="ring" size="md" tone="muted" />
