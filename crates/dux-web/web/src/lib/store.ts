@@ -6300,18 +6300,19 @@ function postCloneProject(
       tellingFailedRecord(e)
       if (registered !== null) pendingPrClones.delete(registered)
       if (cloneFocusFor(request)) setState({ pendingCreateFocus: null })
+      // A failed record is a clone that had started.
+      const error = errorNotice(
+        e,
+        e instanceof RecordFailedError
+          ? "The clone failed, and dux did not say why. Look at the destination folder before trying again."
+          : "Could not start the clone.",
+      )
       const current = cloneFormFor(openId)
       if (!current) {
-        notifyError(errorNotice(e, "Could not start the clone."))
+        notifyError(error)
         return
       }
-      setState({
-        cloneProject: {
-          ...current,
-          submitting: false,
-          error: errorNotice(e, "Could not start the clone."),
-        },
-      })
+      setState({ cloneProject: { ...current, submitting: false, error } })
     })
 }
 

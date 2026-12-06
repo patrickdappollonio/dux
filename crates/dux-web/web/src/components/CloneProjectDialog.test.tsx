@@ -404,7 +404,9 @@ describe("CloneProjectDialog", () => {
     type(address(), "https://github.com/owner/repo.git")
     fireEvent.click(screen.getByRole("button", { name: "Clone" }))
     const alert = await screen.findByRole("alert")
-    expect(alert.textContent).toBe("Could not start the clone.")
+    expect(alert.textContent).toBe(
+      "The clone failed, and dux did not say why. Look at the destination folder before trying again.",
+    )
   })
 
   // A long path wraps between its parts rather than inside one.
