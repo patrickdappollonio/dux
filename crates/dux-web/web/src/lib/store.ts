@@ -6306,8 +6306,13 @@ function projectToAdd(path: string, name: string): Prose {
     : prose`the project ${chip(name.trim())}`
 }
 
-/** Raises what an add that closed its dialog at once came to. */
+/** Raises what an add that closed its dialog at once came to; a refusal that
+ * says nothing is told in a full sentence rather than as its status. */
 function toastAddProjectError(e: unknown): void {
+  if (e instanceof ReplyError && e.said === null && !e.unsure && !neverSent(e)) {
+    notifyError(confirmSentence(e, "add the project"))
+    return
+  }
   notifyError(errorNotice(e, "Could not add the project."))
 }
 

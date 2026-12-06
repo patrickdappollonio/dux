@@ -219,13 +219,15 @@ describe("add-project slice", () => {
   })
 
   // Before the dialogs waited, this answer was left to the status stream and shown nowhere.
-  it("toasts a reasonless 422 with no sentence once, in the words of the reply", async () => {
+  it("toasts a reasonless 422 with no sentence once, saying in a full sentence that dux did not add the project and did not say why", async () => {
     createRefusal = { status: 422, text: "" }
     const mod = await loadStore()
     mod.initProject("/home/u/plain", "My Folder")
     await tick()
     await tick()
-    expect(notifyErrorMock.mock.calls).toEqual([["request failed (422)"]])
+    expect(notifyErrorMock.mock.calls).toEqual([
+      ["dux did not add the project and did not say why. Try again."],
+    ])
     expect(notifyWarningMock).not.toHaveBeenCalled()
   })
 
