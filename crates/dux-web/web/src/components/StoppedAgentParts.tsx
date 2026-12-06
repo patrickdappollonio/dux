@@ -12,11 +12,6 @@ import { chip, prose, renderProse } from "@/lib/prose"
 import { verdictSentenceNow } from "@/lib/tabVerdict"
 import type { AgentTabView } from "@/lib/types"
 
-// Vertical-only 7px hit-area expansion reaches 40px touch height inside the
-// 44px coarse band (clear of the dock divider) without narrowing the 12px gap.
-const BAND_BUTTON =
-  "h-7 shrink-0 relative after:absolute after:-inset-y-[7px] after:inset-x-0 after:hidden max-md:after:block pointer-coarse:after:block"
-
 /** Top band replacing a stopped agent's tab strip, showing its last failure
  * and an optional Start control when no short card carries one. */
 export function StoppedAgentBand({
@@ -62,8 +57,7 @@ export function StoppedAgentBand({
         <StartAgentButton
           sessionId={sessionId}
           reason="hint"
-          size="sm"
-          className={BAND_BUTTON}
+          place="band"
           label="Start the agent"
           onStart={() => startStoppedAgent(sessionId, slotTab.id)}
         >

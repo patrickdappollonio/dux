@@ -8,6 +8,7 @@ import {
   QUIET_PLACES,
   type ButtonPurpose,
   type ButtonSize,
+  type ButtonWidth,
   type QuietPlace,
 } from "@/components/ui/action-button"
 import {
@@ -122,6 +123,37 @@ function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size
       <DropdownMenuTrigger render={button} />
       <Menu />
     </DropdownMenu>
+  )
+}
+
+const LONG = "Open the folder that holds every worktree"
+const WIDTHS: { width: Exclude<ButtonWidth, "fit"> | "listRow"; words: string }[] = [
+  { width: "fill", words: LONG },
+  { width: "row", words: LONG },
+  { width: "rowWrap", words: LONG },
+  { width: "listRow", words: LONG },
+]
+
+function NoIcon({ purpose, loading }: { purpose: ButtonPurpose; loading: boolean }) {
+  const { words } = SAMPLE[purpose]
+  if (purpose === "link") {
+    return (
+      <ActionButton purpose="link" linkIn="standalone" loading={loading}>
+        {words}
+      </ActionButton>
+    )
+  }
+  if (purpose === "quiet") {
+    return (
+      <ActionButton purpose="quiet" quietIn="controlStrip" loading={loading}>
+        {words}
+      </ActionButton>
+    )
+  }
+  return (
+    <ActionButton purpose={purpose} loading={loading}>
+      {words}
+    </ActionButton>
   )
 }
 
@@ -302,6 +334,73 @@ export function ButtonGallery() {
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+      <section data-no-icon-loading aria-labelledby="no-icon-loading" className="mt-8">
+        <h2 id="no-icon-loading" className="text-base font-semibold">
+          loading without an icon
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          A button without an icon reserves nothing for the spinner, so it grows by the spinner while it loads.
+        </p>
+        <div className="mt-2 w-full overflow-x-auto">
+          <table className="min-w-max border-separate border-spacing-y-2">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th scope="col" className="py-2 pr-4 font-medium">
+                  purpose
+                </th>
+                <th scope="col" className="py-2 pr-4 font-medium">
+                  rest
+                </th>
+                <th scope="col" className="py-2 pr-4 font-medium">
+                  loading
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {BUTTON_PURPOSES.map((purpose) => (
+                <tr key={purpose} data-purpose-row={purpose}>
+                  <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
+                    {purpose}
+                  </th>
+                  {[false, true].map((loading) => (
+                    <td key={String(loading)} data-state={loading ? "loading" : "rest"} className="pr-4">
+                      <NoIcon purpose={purpose} loading={loading} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section data-widths aria-labelledby="widths" className="mt-8">
+        <h2 id="widths" className="text-base font-semibold">
+          widths
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Each in a cell narrower than its words. Fill stretches across the cell and wraps its words, centred; a row
+          starts its words at the cell's edge and ends a label too long in an ellipsis; a wrapping row wraps it; a
+          list's row is exactly as tall as the list's rows and indents its icon as they do.
+        </p>
+        <div className="mt-2 flex flex-wrap items-start gap-6">
+          {WIDTHS.map(({ width, words }) => (
+            <figure key={width} className="flex flex-col gap-1">
+              <figcaption className="text-xs text-muted-foreground">{width}</figcaption>
+              <div data-width={width} className="w-48 rounded-md border border-dashed border-border">
+                {width === "listRow" ? (
+                  <ActionButton purpose="standard" icon={FolderOpen} listRow={{ height: 28, indentRem: 1.25 }}>
+                    {words}
+                  </ActionButton>
+                ) : (
+                  <ActionButton purpose="standard" icon={FolderOpen} width={width}>
+                    {words}
+                  </ActionButton>
+                )}
+              </div>
+            </figure>
+          ))}
         </div>
       </section>
       <div data-gallery-tail aria-hidden="true" className="h-96" />

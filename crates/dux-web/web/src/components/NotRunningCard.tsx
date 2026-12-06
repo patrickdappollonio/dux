@@ -88,11 +88,7 @@ export function NotRunningCard({
           </div>
         </div>
         {/* Matches the take-over card's 44px touch height. */}
-        <StartAgentButton
-          sessionId={start.sessionId}
-          onStart={start.onStart}
-          className="max-md:min-h-11 pointer-coarse:min-h-11"
-        >
+        <StartAgentButton sessionId={start.sessionId} onStart={start.onStart} place="card">
           {start.label}
         </StartAgentButton>
       </div>

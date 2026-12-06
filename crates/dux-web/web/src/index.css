@@ -53,7 +53,9 @@
 
 html, body, #root { height: 100%; }
 body { overflow: hidden; user-select: none; }
-button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], .cursor-pointer { cursor: pointer; }
+/* Unlayered, so it outranks every utility: the button family's own buttons
+   (data-slot="button") are left out, as they set their cursor themselves. */
+:is(button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], .cursor-pointer):not([data-slot="button"]) { cursor: pointer; }
 input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 
 @custom-variant dark (&:is(.dark *));

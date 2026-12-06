@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { FolderOpen, Trash2, X } from "lucide-react"
@@ -20,6 +22,44 @@ const atRest = (el: Element) => (el.getAttribute("class") ?? "").split(/\s+/).fi
 const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
 
 describe("ActionButton", () => {
+  // The hand comes from the family's own classes, which the app-wide rule for
+  // other pressable things must not override: an unlayered rule outranks every
+  // utility, so it leaves the family's buttons out.
+  it.each(BUTTON_PURPOSES)("owns its cursor as a %s button: a hand when it can be pressed, never when it cannot", (purpose) => {
+    const draw = (state: "ready" | "disabled" | "loading") =>
+      purpose === "link" ? (
+        <ActionButton purpose="link" linkIn="standalone" disabled={state === "disabled"} loading={state === "loading"}>
+          {state}
+        </ActionButton>
+      ) : purpose === "quiet" ? (
+        <ActionButton purpose="quiet" quietIn="toolbar" disabled={state === "disabled"} loading={state === "loading"}>
+          {state}
+        </ActionButton>
+      ) : (
+        <ActionButton purpose={purpose} disabled={state === "disabled"} loading={state === "loading"}>
+          {state}
+        </ActionButton>
+      )
+    render(
+      <>
+        {draw("ready")}
+        {draw("disabled")}
+        {draw("loading")}
+      </>,
+    )
+    const cursors = (name: string) => tokens(screen.getByRole("button", { name })).filter((t) => t.includes("cursor-"))
+    expect(cursors("ready")).toContain("cursor-pointer")
+    for (const name of ["disabled", "loading"]) {
+      const button = screen.getByRole("button", { name })
+      const off = cursors(name).filter((t) => !t.endsWith("cursor-pointer"))
+      expect(off.some((t) => t === "cursor-not-allowed" || (button.matches("[aria-disabled]") && t === "aria-disabled:cursor-not-allowed") || (button.matches(":disabled") && t === "disabled:cursor-not-allowed")), `${purpose} ${name}: ${off.join(" ")}`).toBe(true)
+      expect(off.filter((t) => t.endsWith("!")), name).toEqual([])
+    }
+    const css = readFileSync(resolve(__dirname, "../../index.css"), "utf8")
+    const appWide = css.split("\n").find((line) => /\{\s*cursor:\s*pointer;\s*\}/.test(line))
+    expect(appWide).toContain(':not([data-slot="button"])')
+  })
+
   it.each(BUTTON_PURPOSES)("names a %s button by its words and runs its action", (purpose) => {
     const press = vi.fn()
     render(
@@ -102,9 +142,7 @@ describe("ActionButton", () => {
     expect(link.getAttribute("href")).toBeNull()
     expect(link.getAttribute("tabindex")).toBe("-1")
     expect(tokens(link)).toContain("opacity-50")
-    expect(tokens(link), "the app's pointer rule is unlayered, so this one must win").toContain(
-      "cursor-not-allowed!",
-    )
+    expect(tokens(link)).toContain("cursor-not-allowed")
     fireEvent.click(link)
     expect(press).not.toHaveBeenCalled()
     const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 })
@@ -278,6 +316,16 @@ describe("ActionButton", () => {
           ),
         )
         const classes = (name: string) => tokens(screen.getByRole("button", { name }))
+        if (size === "xl") {
+          // 40px everywhere: a finger's size already, so it never grows.
+          expect(classes("Words"), `${purpose} ${size}`).toContain("h-10")
+          if (purpose !== "link") expect(classes("Icon"), `${purpose} ${size}`).toContain("size-10")
+          for (const name of purpose === "link" ? ["Words"] : ["Words", "Icon"]) {
+            expect(classes(name).filter((t) => /^(?:max-md|pointer-coarse):/.test(t)), `${purpose} ${size}`).toEqual([])
+          }
+          cleanup()
+          continue
+        }
         for (const floor of ["max-md:min-h-11", "pointer-coarse:min-h-11"]) {
           expect(classes("Words"), `${purpose} ${size}`).toContain(floor)
         }
@@ -447,8 +495,8 @@ describe("ActionButton", () => {
   })
 
   // The overhang is measured from the padding box, inside the 1px border.
-  it("reaches a 40px press area by overhang at every size, keeping its drawn height", () => {
-    for (const size of BUTTON_SIZES) {
+  it("reaches a 40px press area by overhang at every size below 40px, keeping its drawn height", () => {
+    for (const size of BUTTON_SIZES.filter((s) => s !== "xl")) {
       render(
         <ActionButton purpose="standard" size={size} touch="overhang">
           Go
@@ -459,6 +507,25 @@ describe("ActionButton", () => {
       const height = Number(found.find((t) => /^h-\d+$/.test(t))!.slice(2)) * 4
       const inset = found.map((t) => /^after:-inset-y-\[(\d+)px\]$/.exec(t)?.[1]).find(Boolean)
       expect(height - 2 + 2 * Number(inset), size).toBe(40)
+      expect(found, size).toEqual(
+        expect.arrayContaining(["relative", "after:absolute", "after:hidden", "max-md:after:block", "pointer-coarse:after:block"]),
+      )
+      cleanup()
+    }
+  })
+
+  it("reaches a 40px press area around an icon-only square, keeping the square's size", () => {
+    for (const size of BUTTON_SIZES.filter((s) => s !== "xl")) {
+      render(
+        <ActionButton purpose="quiet" size={size} icon={X} iconOnly touch="around">
+          Close
+        </ActionButton>,
+      )
+      const found = tokens(screen.getByRole("button", { name: "Close" }))
+      expect(found.filter((t) => /min-[hw]-/.test(t)), size).toEqual([])
+      const side = Number(found.find((t) => /^size-\d+$/.test(t))!.slice(5)) * 4
+      const inset = found.map((t) => /^after:-inset-\[(\d+)px\]$/.exec(t)?.[1]).find(Boolean)
+      expect(side - 2 + 2 * Number(inset), size).toBe(40)
       expect(found, size).toEqual(
         expect.arrayContaining(["relative", "after:absolute", "after:hidden", "max-md:after:block", "pointer-coarse:after:block"]),
       )

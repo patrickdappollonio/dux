@@ -36,14 +36,16 @@ function BarAction({
       hint={reason}
       className={cn("rounded-lg", cellClassName)}
     >
-      {/* An address while the link can be followed; otherwise a button. */}
-      {action.href !== undefined && reason === null && !modalBusy ? (
+      {/* An address unless a reason takes it away; while the modal is busy it
+        * stays the same anchor, without its address, so it keeps its focus. */}
+      {action.href !== undefined && reason === null ? (
         <FamilyButton
           purpose={purpose}
           icon={action.icon}
           width={width}
           href={action.href}
           newTab
+          disabled={modalBusy}
           onClick={() => action.onSelect?.()}
         >
           {action.label}

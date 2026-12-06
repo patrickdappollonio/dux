@@ -45,6 +45,13 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
     expect(screen.queryByRole("menu")).toBeNull()
   })
 
+  // Its two halves are already two buttons, as an icon group's are.
+  it("draws the divider between its halves for the eye only", () => {
+    draw(purpose)
+    expect(screen.queryAllByRole("separator")).toEqual([])
+    expect(document.querySelectorAll('[data-slot="button-group-separator"]')).toHaveLength(1)
+  })
+
   // Base UI's jsdom run does not always turn aria-expanded true on an open
   // menu trigger (see AppMenu.test.tsx), so the open state is read from it.
   it("says its arrow opens a menu, and marks it open while it is", async () => {
@@ -200,6 +207,12 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
       expect(main.closest('[role="group"]'), size).toBe(more.closest('[role="group"]'))
       for (const half of [main, more]) {
         const tokens = half.className.split(/\s+/)
+        if (size === "xl") {
+          // 40px everywhere: a finger's size already.
+          expect(tokens, size).toContain("h-10")
+          expect(tokens.filter((t) => t.startsWith("max-md:") || t.startsWith("pointer-coarse:")), size).toEqual([])
+          continue
+        }
         expect(tokens, size).toContain("max-md:min-h-11")
         expect(tokens, size).toContain("pointer-coarse:min-h-11")
       }

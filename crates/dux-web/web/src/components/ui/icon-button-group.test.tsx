@@ -88,6 +88,27 @@ describe("IconButtonGroup", () => {
     expect(document.querySelectorAll('[data-slot="button-group-separator"]')).toHaveLength(1)
   })
 
+  it("draws two halves with the same words as two buttons, each pressing its own action", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const first = vi.fn()
+    const second = vi.fn()
+    render(
+      <IconButtonGroup
+        actions={[
+          { label: "Move", icon: ChevronDown, onClick: first },
+          { label: "Move", icon: Maximize2, onClick: second },
+        ]}
+      />,
+    )
+    const halves = screen.getAllByRole("button", { name: "Move" })
+    expect(halves).toHaveLength(2)
+    fireEvent.click(halves[1])
+    expect(second).toHaveBeenCalledTimes(1)
+    expect(first).not.toHaveBeenCalled()
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key")
+    errors.mockRestore()
+  })
+
   it("is one squared icon button with one action, with no divider", () => {
     render(<IconButtonGroup actions={[{ label: "Restore the split", icon: Minimize2, onClick: () => {} }]} />)
     const button = screen.getByRole("button", { name: "Restore the split" })

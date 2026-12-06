@@ -17,8 +17,10 @@ import { cn } from "@/lib/utils"
 export type SplitButtonPurpose = Extract<ButtonPurpose, "primary" | "standard">
 
 // One step wider than the size is tall, so the arrow reads as part of the button.
-const ARROW_WIDTH = { xs: "w-7", sm: "w-8", md: "w-9", lg: "w-10" } as const satisfies Record<ButtonSize, string>
-const ARROW = "px-0 max-md:min-h-11 max-md:w-11 pointer-coarse:min-h-11 pointer-coarse:w-11 [&[data-popup-open]>svg]:rotate-180"
+const ARROW_WIDTH = { xs: "w-7", sm: "w-8", md: "w-9", lg: "w-10", xl: "w-11" } as const satisfies Record<ButtonSize, string>
+const ARROW = "px-0 [&[data-popup-open]>svg]:rotate-180"
+// `xl` is a finger's size already.
+const ARROW_TOUCH = "max-md:min-h-11 max-md:w-11 pointer-coarse:min-h-11 pointer-coarse:w-11"
 
 export interface SplitButtonProps {
   purpose: SplitButtonPurpose
@@ -70,7 +72,7 @@ export function SplitButton({
         {lead}
         {children}
       </Button>
-      <ButtonGroupSeparator className={cn(purpose === "primary" && "bg-primary-foreground/20")} />
+      <ButtonGroupSeparator aria-hidden className={cn(purpose === "primary" && "bg-primary-foreground/20")} />
       <DropdownMenu>
         <DropdownMenuTrigger
           disabled={disabled || busy}
@@ -79,7 +81,7 @@ export function SplitButton({
               variant={main.variant}
               size={main.size}
               aria-label={menuLabel}
-              className={cn(main.className, ARROW_WIDTH[size], ARROW)}
+              className={cn(main.className, ARROW_WIDTH[size], ARROW, size !== "xl" && ARROW_TOUCH)}
             >
               <ChevronDown className="transition-transform motion-reduce:transition-none" />
             </Button>

@@ -1,6 +1,4 @@
-import type { ReactNode } from "react"
-
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   agentChangeBlockReason,
   useRowDriverLabel,
@@ -8,26 +6,36 @@ import {
   useAgentChangeBlockById,
 } from "@/hooks/use-agent-active-elsewhere"
 
+/** Where a Start sits, which sets its size and how it reaches a finger.
+ * - `card`: the not-running card's own action, 44px under a finger.
+ * - `band`: the stopped agent's band, 28px with its press area overhanging to
+ *   40px; above and below it lies only the band's own padding, clear of the
+ *   dock divider. */
+export type StartPlace = "card" | "band"
+
+const PLACE = {
+  card: { size: "md", touch: "grow" },
+  band: { size: "sm", touch: "overhang" },
+} as const
+
 /** Start button for a stopped agent or tab; disables with a `"hint"` or `"full"`
  * reason while another device drives the row. */
 export function StartAgentButton({
   sessionId,
   onStart,
   reason = "full",
-  size,
-  className,
+  place,
   label,
   children,
 }: {
   sessionId: string
   onStart: () => void
   reason?: "full" | "hint"
-  size?: "sm"
-  className?: string
+  place: StartPlace
   /** The accessible name, when the visible words alone would match another
    * Start on screen that starts something else. */
   label?: string
-  children: ReactNode
+  children: string
 }) {
   const block = useAgentChangeBlockById(sessionId)
   const device = useRowDriverLabel({ sessionId })
@@ -42,15 +50,17 @@ export function StartAgentButton({
       {why !== null && reason === "hint" ? (
         <span className="shrink-0 text-xs text-muted-foreground">{why}</span>
       ) : null}
-      <Button
-        size={size}
-        className={className}
+      {/* Filled: starting the agent is the surface's main action. */}
+      <ActionButton
+        purpose="primary"
+        size={PLACE[place].size}
+        touch={PLACE[place].touch}
         aria-label={label}
         disabled={why !== null}
         onClick={onStart}
       >
         {children}
-      </Button>
+      </ActionButton>
       {why !== null && reason === "full" ? (
         <p className="max-w-md text-xs text-muted-foreground">{why}</p>
       ) : null}

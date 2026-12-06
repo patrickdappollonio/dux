@@ -119,6 +119,30 @@ async function wholePage(browser, name, viewport) {
       return link === null ? null : getComputedStyle(link).cursor
     })
     if (cursor !== "not-allowed") throw new Error(`the disabled link shows the ${cursor} pointer, not not-allowed`)
+    // What a pointer resting on each control's middle would show, a hand only
+    // on one that can be pressed: a disabled or loading control passes the
+    // pointer through, so the cursor is read off whatever the point lands on.
+    const wrong = await page.evaluate(() => {
+      const out = []
+      for (const control of document.querySelectorAll('td[data-state] [data-slot="button"]')) {
+        const state = control.closest("td").getAttribute("data-state")
+        if (!["rest", "disabled", "loading"].includes(state)) continue
+        control.scrollIntoView({ block: "center", inline: "center" })
+        const box = control.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        const cursor = hit === null ? "none" : getComputedStyle(hit).cursor
+        const hand = cursor === "pointer"
+        const unavailable = control.matches(':disabled, [aria-disabled="true"]')
+        if (hand === unavailable) {
+          const where = control.closest("[data-purpose], [data-split], [data-icon-group], [data-no-icon-loading]")
+          const row = control.closest("tr")
+          out.push(`${where?.getAttribute("data-purpose") ?? where?.getAttribute("data-split") ?? where?.id ?? "?"} ${row?.getAttribute("data-size") ?? row?.getAttribute("data-purpose-row") ?? ""} ${state}: ${cursor}`)
+        }
+      }
+      window.scrollTo(0, 0)
+      return out
+    })
+    if (wrong.length > 0) throw new Error(`these controls show the wrong pointer:\n${wrong.join("\n")}`)
   }
   await sleep(300)
   const size = await page.evaluate(() => ({

@@ -162,10 +162,43 @@ describe("the button sample page", () => {
     }
   })
 
+  it("draws each purpose without an icon at rest and loading side by side, so the loading one's growth shows", () => {
+    const { container } = render(<ButtonGallery />)
+    const section = container.querySelector("[data-no-icon-loading]") as HTMLElement
+    expect(section).not.toBeNull()
+    for (const purpose of BUTTON_PURPOSES) {
+      const row = section.querySelector(`tr[data-purpose-row="${purpose}"]`) as HTMLElement
+      const rest = row.querySelector('[data-state="rest"] [data-slot="button"]') as HTMLElement
+      const loading = row.querySelector('[data-state="loading"] [data-slot="button"]') as HTMLElement
+      for (const button of [rest, loading]) expect(button.querySelector("svg:not([class*='animate-spin'])"), purpose).toBeNull()
+      expect(rest.getAttribute("aria-busy"), purpose).toBeNull()
+      expect(loading.getAttribute("aria-busy"), purpose).toBe("true")
+      expect(loading.querySelector('[class*="animate-spin"]'), purpose).not.toBeNull()
+    }
+  })
+
+  it("draws every width choice in a cell narrower than its long label", () => {
+    const { container } = render(<ButtonGallery />)
+    const section = container.querySelector("[data-widths]") as HTMLElement
+    expect(section).not.toBeNull()
+    for (const width of ["fill", "row", "rowWrap", "listRow"]) {
+      const cell = section.querySelector(`[data-width="${width}"]`) as HTMLElement
+      expect(cell, width).not.toBeNull()
+      expect(tokens(cell).some((t) => /^w-\d+$/.test(t)), `${width} cell has a fixed width`).toBe(true)
+      expect(within(cell).getAllByRole("button"), width).toHaveLength(1)
+    }
+    const words = (width: string) => section.querySelector(`[data-width="${width}"] button > span`) as HTMLElement
+    expect(tokens(words("row"))).toContain("truncate")
+    expect(tokens(words("rowWrap"))).not.toContain("truncate")
+    const listRow = within(section.querySelector('[data-width="listRow"]') as HTMLElement).getByRole("button")
+    expect(listRow.style.height).not.toBe("")
+    expect(listRow.style.paddingLeft).not.toBe("")
+  })
+
   it("keeps each table in its own scroller so a phone page stays phone-wide", () => {
     const { container } = render(<ButtonGallery />)
     const tables = container.querySelectorAll("table")
-    expect(tables).toHaveLength(8)
+    expect(tables).toHaveLength(9)
     for (const table of tables) {
       expect(table.parentElement?.className.split(/\s+/)).toContain("overflow-x-auto")
     }

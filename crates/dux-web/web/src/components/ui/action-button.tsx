@@ -14,9 +14,10 @@ import { cn } from "@/lib/utils"
 export type ButtonPurpose = "primary" | "standard" | "quiet" | "danger" | "link"
 export const BUTTON_PURPOSES = ["primary", "standard", "quiet", "danger", "link"] as const satisfies readonly ButtonPurpose[]
 
-/** Height on a computer: 24, 28, 32 or 36px. On a phone and under a finger every size is 44px. */
-export type ButtonSize = "xs" | "sm" | "md" | "lg"
-export const BUTTON_SIZES = ["xs", "sm", "md", "lg"] as const satisfies readonly ButtonSize[]
+/** Height on a computer: 24, 28, 32 or 36px, and on a phone and under a finger
+ * 44px. `xl` is 40px everywhere: a finger's size already, so it never grows. */
+export type ButtonSize = "xs" | "sm" | "md" | "lg" | "xl"
+export const BUTTON_SIZES = ["xs", "sm", "md", "lg", "xl"] as const satisfies readonly ButtonSize[]
 
 export type ButtonIcon = ComponentType<{ className?: string; "data-icon"?: string }>
 
@@ -28,8 +29,10 @@ const VARIANT = {
   link: "link",
 } as const satisfies Record<ButtonPurpose, string>
 
-const WORDS_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg" } as const satisfies Record<ButtonSize, string>
-const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg" } as const satisfies Record<ButtonSize, string>
+const WORDS_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg", xl: "lg" } as const satisfies Record<ButtonSize, string>
+const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg", xl: "icon-lg" } as const satisfies Record<ButtonSize, string>
+// The one size the base look lacks, laid over its largest.
+const AT_FLOOR = { words: "h-10", icon: "size-10" }
 
 export const TOUCH_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-11"
 const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
@@ -41,6 +44,13 @@ const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
  *   leave the room, which must be inert or measurably clear. */
 export type ButtonTouch = "grow" | "overhang"
 
+/** How an icon-only button reaches a finger's size.
+ * - `grow`: the square itself is 44px.
+ * - `around`: the square keeps its size and its press area reaches 40px on
+ *   every side, for a button in a surface's corner whose neighbours are the
+ *   surface's edges and its title's words. */
+export type IconTouch = "grow" | "around"
+
 // The press area overhangs the padding box (the border is 1px) by half of what
 // it lacks of 40px: xs 22px, sm 26px, md 30px and lg 34px inside the border.
 const OVERHANG = {
@@ -48,22 +58,32 @@ const OVERHANG = {
   sm: "after:-inset-y-[7px]",
   md: "after:-inset-y-[5px]",
   lg: "after:-inset-y-[3px]",
+  xl: "",
 } as const satisfies Record<ButtonSize, string>
 const OVERHANG_AREA = "relative after:absolute after:inset-x-0 after:hidden max-md:after:block pointer-coarse:after:block"
+const AROUND = {
+  xs: "after:-inset-[9px]",
+  sm: "after:-inset-[7px]",
+  md: "after:-inset-[5px]",
+  lg: "after:-inset-[3px]",
+  xl: "",
+} as const satisfies Record<ButtonSize, string>
+const AROUND_AREA = "relative after:absolute after:hidden max-md:after:block pointer-coarse:after:block"
 
 /** The look of a button purpose at `size`, touch floor included, for the family's own pieces. */
 export function purposeLook(
   purpose: Exclude<ButtonPurpose, "link">,
   size: ButtonSize,
   iconOnly: boolean,
-  touch: ButtonTouch | "listRow" = "grow",
+  touch: ButtonTouch | IconTouch | "listRow" = "grow",
 ) {
+  const atFloor = size === "xl"
   return {
     variant: VARIANT[purpose],
     size: iconOnly ? ICON_SIZE[size] : WORDS_SIZE[size],
     className: cn(
-      touch === "grow" ? TOUCH_HEIGHT : touch === "overhang" && cn(OVERHANG_AREA, OVERHANG[size]),
-      iconOnly && TOUCH_WIDTH,
+      atFloor && (iconOnly ? AT_FLOOR.icon : AT_FLOOR.words),
+      !atFloor && touchFloor(size, iconOnly, touch),
       // A fill stops inside its transparent border unless it paints the border
       // box, and would sit 2px shorter than an outlined button beside it.
       FILLED.includes(purpose) && "bg-clip-border",
@@ -73,11 +93,18 @@ export function purposeLook(
 
 const FILLED: readonly ButtonPurpose[] = ["primary", "danger"]
 
+function touchFloor(size: ButtonSize, iconOnly: boolean, touch: ButtonTouch | IconTouch | "listRow") {
+  if (touch === "listRow") return undefined
+  if (touch === "overhang") return cn(OVERHANG_AREA, OVERHANG[size], iconOnly && TOUCH_WIDTH)
+  if (touch === "around") return cn(AROUND_AREA, AROUND[size])
+  return cn(TOUCH_HEIGHT, iconOnly && TOUCH_WIDTH)
+}
+
 // The spinner is the size of the icon it stands in for: a button's icon follows
 // its size, an icon-only button's is 16px from sm up, and a standing-alone
 // link's is always 16px.
-const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
-const ICON_ONLY_SPINNER = { xs: "xs", sm: "md", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
+const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md", xl: "md" } as const satisfies Record<ButtonSize, RingSize>
+const ICON_ONLY_SPINNER = { xs: "xs", sm: "md", md: "md", lg: "md", xl: "md" } as const satisfies Record<ButtonSize, RingSize>
 const LINK_SPINNER: RingSize = "md"
 
 const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
@@ -98,7 +125,7 @@ function words(children: string, width: ButtonWidth): ReactNode {
 
 // A button that takes no press but keeps the keyboard focus: base-ui marks it
 // aria-disabled rather than disabled, so the dimming is keyed to that.
-export const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
+export const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
 
 /** What a family button shows before its words. A button without an icon
  * reserves nothing for the spinner: it grows by the spinner while it loads. */
@@ -125,7 +152,7 @@ export type LinkPlacement = "text" | "standalone"
 export const LINK_PLACEMENTS = ["text", "standalone"] as const satisfies readonly LinkPlacement[]
 
 const LINK =
-  "border-0 bg-clip-padding text-primary underline underline-offset-4 leading-[inherit] transition-colors select-none hover:decoration-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+  "border-0 bg-clip-padding text-primary underline underline-offset-4 leading-[inherit] transition-colors select-none cursor-pointer hover:decoration-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
 const LINK_TEXT = cn(
   LINK,
   "inline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
@@ -140,7 +167,7 @@ function linkLook(linkIn: LinkPlacement, size: ButtonSize) {
     className: cn(
       buttonVariants({ variant: "link", size: WORDS_SIZE[size] }),
       LINK,
-      TOUCH_HEIGHT,
+      size === "xl" ? AT_FLOOR.words : TOUCH_HEIGHT,
       "inline-flex items-center justify-center gap-1 rounded-md",
     ),
   }
@@ -170,8 +197,9 @@ type Shared = {
  * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall. */
 export type ButtonWidth = "fit" | "fill" | "row" | "rowWrap"
 
-/** A list's whole row: the button is as tall as the row, in pixels, and its
- * words start `indentRem` from the row's start, as the list's other rows do.
+/** A list's whole row: the button is as tall as the row, in pixels, and
+ * `indentRem` is the padding before its icon, or its words when it has none,
+ * as the list's other rows indent theirs.
  * It has no touch floor of its own, being exactly as tall as the list's rows;
  * the call site names those rows as its neighbours. */
 export type ListRow = { height: number; indentRem: number }
@@ -188,8 +216,8 @@ type OtherWords = WordsBase & {
   newTab?: undefined
 }
 // An address makes the button an anchor that opens it, in the purpose's look.
-// It neither loads nor is disabled, so it never becomes another element: a
-// caller whose action becomes unavailable drops the address instead.
+// It never loads; disabled, it stays the same anchor without its address, so
+// it keeps the focus it has.
 type AddressWords = AnchorPassed & {
   iconOnly?: false
   icon?: ButtonIcon
@@ -204,7 +232,7 @@ type AddressWords = AnchorPassed & {
   href: string
   newTab?: boolean
   loading?: undefined
-  disabled?: undefined
+  disabled?: boolean
 }
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
@@ -246,7 +274,7 @@ type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
 type IconOnly = {
   width?: undefined
   listRow?: undefined
-  touch?: undefined
+  touch?: IconTouch
   iconOnly: true
   icon: ButtonIcon
   purpose: Exclude<ButtonPurpose, "link">
@@ -315,19 +343,37 @@ function AddressButton({
   href,
   newTab = false,
   loading: _loading,
-  disabled: _disabled,
+  disabled = false,
   children,
+  onClick,
+  onAuxClick,
+  onKeyDown,
   ...anchor
 }: AddressWords) {
   const look = purposeLook(purpose, size, false, touch)
+  const block = (event: { preventDefault(): void; stopPropagation(): void }) => {
+    event.preventDefault()
+    event.stopPropagation()
+  }
   return (
     <a
       {...anchor}
       data-slot="button"
-      href={href}
-      target={newTab ? "_blank" : undefined}
-      rel={newTab ? "noopener noreferrer" : undefined}
-      className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className, WIDTH[width])}
+      {...(disabled ? { role: "link", tabIndex: 0, "aria-disabled": true } : { href })}
+      target={newTab && !disabled ? "_blank" : undefined}
+      rel={newTab && !disabled ? "noopener noreferrer" : undefined}
+      className={cn(
+        buttonVariants({ variant: look.variant, size: look.size }),
+        look.className,
+        WIDTH[width],
+        disabled && KEEPS_FOCUS,
+      )}
+      onClick={(event) => (disabled ? block(event) : onClick?.(event))}
+      onAuxClick={(event) => (disabled ? block(event) : onAuxClick?.(event))}
+      onKeyDown={(event) => {
+        if (disabled && (event.key === "Enter" || event.key === " ")) block(event)
+        else onKeyDown?.(event)
+      }}
     >
       {Icon ? <Icon data-icon="inline-start" /> : null}
       {words(children, width)}
@@ -372,7 +418,7 @@ function LinkAction({
   const className = cn(
     look.className,
     linkIn === "standalone" && WIDTH[width],
-    disabled && "opacity-50 cursor-not-allowed!",
+    disabled && "opacity-50 cursor-not-allowed",
     busy && KEEPS_FOCUS,
   )
   // Loading takes no press, as disabled does, but keeps the focus it has.

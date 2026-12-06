@@ -1,6 +1,9 @@
-// Compile-time type contract for ActionButton, SplitButton and IconButtonGroup,
-// verified by `tsc -b` (unimported so excluded from the bundle).
+// Compile-time type contract for ActionButton, SplitButton, IconButtonGroup and
+// the shared buttons built on them, verified by `tsc -b` (unimported so
+// excluded from the bundle).
 import { BookOpen, Plus, X } from "lucide-react"
+
+import { StartAgentButton } from "@/components/StartAgentButton"
 
 import { ActionButton } from "./action-button"
 import { IconButtonGroup } from "./icon-button-group"
@@ -65,8 +68,13 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="primary" href="https://example.com/notes" newTab>Open the notes</ActionButton>
       {/* @ts-expect-error a button that goes to an address never loads, so it never changes its element */}
       <ActionButton purpose="primary" href="https://example.com/notes" loading={false}>Open the notes</ActionButton>
-      {/* @ts-expect-error nor is it disabled: the caller drops the address instead */}
       <ActionButton purpose="standard" href="https://example.com/notes" disabled>Open the notes</ActionButton>
+      {/* @ts-expect-error an icon-only button reaches a finger by growing or around it, never by overhang */}
+      <ActionButton purpose="quiet" icon={X} iconOnly touch="overhang">Close</ActionButton>
+      <ActionButton purpose="quiet" icon={X} iconOnly size="sm" touch="around">Close</ActionButton>
+      <ActionButton purpose="primary" size="xl">Sign in</ActionButton>
+      {/* @ts-expect-error a button with words grows or overhangs; only an icon-only one reaches around */}
+      <ActionButton purpose="standard" touch="around">Add</ActionButton>
       {/* @ts-expect-error a button's own prop never reaches an anchor */}
       <ActionButton purpose="danger" href="https://example.com/notes" focusableWhenDisabled>Open the notes</ActionButton>
       {/* @ts-expect-error a new tab needs an address to open */}
@@ -112,6 +120,9 @@ export function ActionButtonTypeContract() {
       <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} className="rounded-full" />
       {/* @ts-expect-error nor a style */}
       <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} style={{ borderRadius: 999 }} />
+      <StartAgentButton sessionId="s" onStart={() => {}} place="band">Start</StartAgentButton>
+      {/* @ts-expect-error a Start says where it sits, never a class */}
+      <StartAgentButton sessionId="s" onStart={() => {}} place="band" className="h-7">Start</StartAgentButton>
     </>
   )
 }

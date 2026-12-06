@@ -34,7 +34,8 @@ export function IconButtonGroup({ actions, size = "md", overContent = false }: I
   return (
     <ButtonGroup className={cn(overContent && OVER_CONTENT)}>
       {actions.map((action, index) => (
-        <Fragment key={action.label}>
+        // By place: two halves may share their words.
+        <Fragment key={index}>
           {index > 0 ? <ButtonGroupSeparator aria-hidden /> : null}
           <SimpleTooltip content={action.label}>
             <Button

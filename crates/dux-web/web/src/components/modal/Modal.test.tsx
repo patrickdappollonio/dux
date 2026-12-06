@@ -994,6 +994,32 @@ describe("the footer", () => {
     expect(onSelect).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps an address action the same focused element while the modal is busy, taking no press", () => {
+    const onSelect = vi.fn()
+    const draw = (busy: boolean) => (
+      <Modal
+        kind="report"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        busy={busy}
+        actions={[{ label: "Open full notes", tone: "primary", href: "https://example.test/notes", onSelect }]}
+      />
+    )
+    const { rerender } = render(draw(false))
+    const link = screen.getByRole("link", { name: "Open full notes" })
+    link.focus()
+    rerender(draw(true))
+    const busyLink = screen.getByRole("link", { name: "Open full notes" })
+    expect(busyLink).toBe(link)
+    expect(document.activeElement).toBe(link)
+    expect(link.hasAttribute("href")).toBe(false)
+    expect(link.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(link)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it("lays out any number of doors, and a toolbar outside the part that scrolls", () => {
     const door = (label: string) => ({ label, icon: FolderPlus, onSelect: () => {} })
     render(
