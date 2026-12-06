@@ -10,6 +10,7 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - Touch targets are at least 40px. A control may be smaller along one axis only when every neighbour on that axis is inert or measurably clear, and a comment at the call site names them.
 - A control's height is set explicitly, never inherited from padding or content; controls that sit together share one height token.
 - An action cluster is all outline buttons at one height; it may carry one filled primary action that commits the user's work, and a control that navigates may be quieter, with the reason written at the site.
+- A button has squared, rounded corners from the button family and is never fully rounded. The one exception is the floating button set, the theater pill and the phone's flap, because it floats over the pane.
 - On a phone prefer icon-only controls, except where the text is data (a count, a size).
 - Every git status marker renders through `FileStatusIcon`.
 - The tests titled `USER-LOCKED: working glyph bounces with the pulse and settles at rest` guard a product decision: change that behaviour only on an explicit request for that specific change; editing such a test to make it pass is changing the decision.
