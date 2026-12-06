@@ -95,15 +95,10 @@ type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
   newTab?: undefined
   download?: undefined
   hrefLang?: undefined
+  media?: undefined
   ping?: undefined
   referrerPolicy?: undefined
-  rel?: undefined
-  target?: undefined
   type?: undefined
-  charSet?: undefined
-  coords?: undefined
-  name?: undefined
-  shape?: undefined
   disabled?: boolean
 }
 // An icon-only button says its words to a screen reader only.
