@@ -449,14 +449,12 @@ export interface DuxState {
   endedInViewTab: string | null
   discardTarget: DiscardTarget | null
   globalEnvOpen: boolean
-  // Stale-save tracking for global env (version, draft, conflict notice, remount epoch).
+  // Stale-save tracking for global env (version, conflict notice, reseed epoch).
   globalEnvVersion: string | null
-  globalEnvDraft: Record<string, string> | null
   globalEnvConflict: string | null
   globalEnvEpoch: number
   // Opening generation, ignoring refusals from earlier opens.
   globalEnvSession: number
-  globalEnvRejected: Record<string, string> | null
   // A save of this opening is out and dux has not answered it.
   globalEnvSaving: boolean
   // Why this opening's last save was not made, in dux's words when it gave them.
@@ -835,11 +833,9 @@ let state: DuxState = {
   discardTarget: null,
   globalEnvOpen: false,
   globalEnvVersion: null,
-  globalEnvDraft: null,
   globalEnvConflict: null,
   globalEnvEpoch: 0,
   globalEnvSession: 0,
-  globalEnvRejected: null,
   globalEnvSaving: false,
   globalEnvRefusal: null,
   projectSettingsTarget: null,
@@ -5489,9 +5485,7 @@ export function openGlobalEnv(): void {
   setState({
     globalEnvOpen: true,
     globalEnvVersion: state.bootstrap?.global_env_version ?? null,
-    globalEnvDraft: null,
     globalEnvConflict: null,
-    globalEnvRejected: null,
     globalEnvSession: state.globalEnvSession + 1,
     globalEnvSaving: false,
     globalEnvRefusal: null,
@@ -5501,7 +5495,6 @@ export function openGlobalEnv(): void {
 export function closeGlobalEnv(): void {
   setState({
     globalEnvOpen: false,
-    globalEnvDraft: null,
     globalEnvConflict: null,
     globalEnvSaving: false,
     globalEnvRefusal: null,
@@ -5552,9 +5545,7 @@ export function reloadGlobalEnvDraft(): Promise<void> {
     .then((b) =>
       setState({
         globalEnvVersion: b.global_env_version ?? null,
-        globalEnvDraft: null,
         globalEnvConflict: null,
-        globalEnvRejected: null,
         globalEnvEpoch: state.globalEnvEpoch + 1,
       }),
     )

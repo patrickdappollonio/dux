@@ -45,7 +45,6 @@ function seed() {
   mockState = {
     bootstrap: { global_env: { FOO: "1" } },
     globalEnvOpen: true,
-    globalEnvDraft: null,
     globalEnvConflict: null,
     globalEnvEpoch: 0,
   } as unknown as DuxState
@@ -80,18 +79,6 @@ describe("GlobalEnvDialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(popup))
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy()
-  })
-
-  it("focuses Keep editing when a refused save reopens it", async () => {
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
-    render(<GlobalEnvDialog />)
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Keep editing" })),
-    )
   })
 
   it("names its one box by what it takes and reads the note about lines Save leaves out with it", () => {
@@ -224,33 +211,22 @@ describe("GlobalEnvDialog", () => {
     expect(store.closeGlobalEnv).not.toHaveBeenCalled()
   })
 
-  it("takes a history entry when the person opens it, and none when a refused save reopens it", () => {
-    const { unmount } = render(<GlobalEnvDialog />)
-    expect(openModals()).toHaveLength(1)
-    unmount()
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
+  it("takes a history entry when the person opens it", () => {
     render(<GlobalEnvDialog />)
-    expect(openModals()).toHaveLength(0)
+    expect(openModals()).toHaveLength(1)
   })
 
   it("puts the caret back in the text after Reload the environment", async () => {
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
     const { rerender } = render(<GlobalEnvDialog />)
+    fireEvent.change(screen.getByPlaceholderText("KEY=VALUE"), { target: { value: "FOO=2" } })
+    mockState = { ...mockState, globalEnvConflict: "The global environment changed." } as DuxState
+    rerender(<GlobalEnvDialog />)
     const reload = screen.getByRole("button", { name: "Reload the environment" })
     reload.focus()
     fireEvent.click(reload)
     await act(async () => {
       mockState = {
         ...mockState,
-        globalEnvDraft: null,
         globalEnvConflict: null,
         globalEnvEpoch: 1,
       } as DuxState
@@ -263,11 +239,7 @@ describe("GlobalEnvDialog", () => {
 
   it("puts focus on the dialog, not the text, after Reload the environment under a finger", async () => {
     coarsePointer()
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
+    mockState = { ...mockState, globalEnvConflict: "The global environment changed." } as DuxState
     const { rerender } = render(<GlobalEnvDialog />)
     const reload = screen.getByRole("button", { name: "Reload the environment" })
     reload.focus()
@@ -275,7 +247,6 @@ describe("GlobalEnvDialog", () => {
     await act(async () => {
       mockState = {
         ...mockState,
-        globalEnvDraft: null,
         globalEnvConflict: null,
         globalEnvEpoch: 1,
       } as DuxState
