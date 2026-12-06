@@ -414,11 +414,7 @@ impl Engine {
         let (tone, text, state) = match (result, follow_up) {
             (Ok(()), LateSaveFollowUp::Providers(save)) => {
                 match self.adopt_late_provider_save(*save) {
-                    Ok(()) => (
-                        StatusTone::Info,
-                        self.late_saved_sentence(&subject),
-                        None,
-                    ),
+                    Ok(()) => (StatusTone::Info, self.late_saved_sentence(&subject), None),
                     Err(error) => (
                         StatusTone::Error,
                         StatusText::plain(format!(
@@ -543,11 +539,9 @@ impl Engine {
                 ..
             } => {
                 return (
-                    StatusText::plain(format!(
-                        "Could not save provider settings because committing stored provider \
-                         references failed ({commit_error}), and putting the provider settings in \
-                         config.toml back also failed ({error}). Check config.toml and reload \
-                         configuration before trying again."
+                    StatusText::plain(super::providers_save::put_back_failed_sentence(
+                        &commit_error,
+                        error,
                     )),
                     Some(OperationState::Partial),
                 );
