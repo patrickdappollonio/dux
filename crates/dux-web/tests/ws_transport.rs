@@ -2141,15 +2141,12 @@ async fn rest_create_session_repeated_after_its_record_is_pruned_answers_the_age
             .json()
             .await
             .unwrap();
-        sessions
-            .as_array()
-            .map(|all| {
-                all.iter()
-                    .filter(|s| s["workspace"]["project_id"].as_str() == Some("p1"))
-                    .map(|s| s["id"].clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+        sessions.as_array().map_or_else(Vec::new, |all| {
+            all.iter()
+                .filter(|s| s["workspace"]["project_id"].as_str() == Some("p1"))
+                .map(|s| s["id"].clone())
+                .collect()
+        })
     };
     let made = p1_sessions().await;
     assert_eq!(made.len(), 1, "{made:?}");
