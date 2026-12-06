@@ -837,13 +837,7 @@ async fn write_raw_config(
         }
         Err(RawWriteError::InTheWay) => Answer::prose(
             Reason::InTheWay,
-            dux_core::prose::Prose::new()
-                .text("Another dux process was writing ")
-                .name("config.toml")
-                .text(
-                    " the whole time this save waited, so nothing was saved. Save again in a \
-                     moment; your edits are still here.",
-                ),
+            crate::engine_actor::raw_config_lock_held(),
         )
         .into_response(),
         Err(RawWriteError::NotWritten(why)) => {
@@ -2680,6 +2674,12 @@ mod tests {
         assert!(
             !message.contains(&tmp.path().display().to_string()),
             "{message}"
+        );
+        // The holder may be this dux, another one or the command line.
+        assert!(!message.contains("dux process"), "{message}");
+        assert_eq!(
+            message,
+            crate::engine_actor::RawWriteError::InTheWay.to_string()
         );
         assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
     }

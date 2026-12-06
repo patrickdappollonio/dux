@@ -4659,16 +4659,25 @@ impl std::fmt::Display for RawWriteError {
             | Self::NoToken(message)
             | Self::Refused(message)
             | Self::NotWritten(message) => f.write_str(message),
-            Self::InTheWay => f.write_str(RAW_CONFIG_LOCK_HELD),
+            Self::InTheWay => f.write_str(&raw_config_lock_held().plain()),
             Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
             Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
         }
     }
 }
 
-/// For the log only; the route builds the raw editor's sentence itself.
-const RAW_CONFIG_LOCK_HELD: &str = "Another dux process was writing config.toml the whole time \
-     this save waited, so nothing was saved. Save again in a moment; your edits are still here.";
+/// What a raw config save says when another write held the file's lock for
+/// the whole wait. That write may be this dux's, another dux's or the
+/// command line's, so the sentence does not say whose.
+pub(crate) fn raw_config_lock_held() -> dux_core::prose::Prose {
+    dux_core::prose::Prose::new()
+        .text("Another write to ")
+        .name("config.toml")
+        .text(
+            " was in progress the whole time this save waited, so nothing was saved. Save \
+             again in a moment; your edits are still here.",
+        )
+}
 
 /// Why the engine did not do what a request asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
