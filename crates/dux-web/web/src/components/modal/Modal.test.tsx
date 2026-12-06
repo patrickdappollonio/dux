@@ -669,6 +669,27 @@ describe("the footer", () => {
     expect(cell("Overwrite").className).not.toContain("col-span-2")
   })
 
+  it("keeps a phone form's Cancel and Save side by side under a leading action on its own row", () => {
+    at(PHONE)
+    render(
+      <Modal
+        kind="form"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={save}
+        footerLeading={[{ label: "Delete…", tone: "destructive", onSelect: () => {} }]}
+      />,
+    )
+    const order = [...footer()!.querySelectorAll("button")].map((b) => b.textContent)
+    expect(order).toEqual(["Delete…", "Cancel", "Save"])
+    expect(cell("Delete…").className).toContain("col-span-2")
+    for (const name of ["Cancel", "Save"]) {
+      expect(cell(name).className).not.toContain("col-span-2")
+    }
+  })
+
   it("is absent from a phone report with no action, whose title row closes it", () => {
     at(PHONE)
     render(<Sample kind="report" />)

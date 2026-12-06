@@ -170,7 +170,9 @@ export function ModalFooter({
       : first
         ? cn("order-first", !hasNote && "mr-auto")
         : undefined
-  const safeFirst = stacked ? count === 2 || leadingOwnRow : !safeEnds
+  // Leading actions on a row of their own leave the rest laid out as without them.
+  const rest = leadingOwnRow ? count - leading.length : count
+  const safeFirst = stacked ? rest === 2 : !safeEnds
   const safeButton =
     safe === null ? null : (
       <SafeFooterButton
@@ -178,7 +180,7 @@ export function ModalFooter({
         safe={safe}
         buttonRef={safeRef}
         stacked={stacked}
-        cellClassName={cell(count !== 2, false)}
+        cellClassName={cell(rest !== 2, false)}
       />
     )
   return (
@@ -215,7 +217,7 @@ export function ModalFooter({
             action={action}
             stacked={stacked}
             modalBusy={busy}
-            cellClassName={cell(count === 1, false)}
+            cellClassName={cell(rest === 1, false)}
           />
         ))}
         {safeFirst ? null : safeButton}
