@@ -4,6 +4,7 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { withDeadline } from "./deadline"
+import { type Outcome, readReply } from "./reply"
 
 export interface ServerIdentity {
   /** Binary display version ("vX.Y.Z" or "development"). */
@@ -25,17 +26,21 @@ export async function fetchServerIdentity(): Promise<ServerIdentity | null> {
         cache: "no-store",
         signal,
       })
-      if (!resp.ok) return null
-      const body: unknown = await resp.json()
-      if (typeof body !== "object" || body === null) return null
-      const { version, process, instance } = body as Partial<ServerIdentity>
-      if (typeof version !== "string" || typeof process !== "string") return null
-      return { version, process, instance: typeof instance === "string" ? instance : null }
+      return identityOf(await readReply(resp, { change: false }))
     })
   } catch (e) {
     rethrowAuthInterruption(e)
     return null
   }
+}
+
+function identityOf(outcome: Outcome<unknown>): ServerIdentity | null {
+  const { body } = outcome
+  if (!outcome.taken || outcome.reply.bodyError !== null) return null
+  if (typeof body !== "object" || body === null) return null
+  const { version, process, instance } = body as Partial<ServerIdentity>
+  if (typeof version !== "string" || typeof process !== "string") return null
+  return { version, process, instance: typeof instance === "string" ? instance : null }
 }
 
 /** True when both identities are known and either `version` or `process` differs. */

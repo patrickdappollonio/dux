@@ -191,6 +191,53 @@ describe.each(clients)("$name JSON transport", (client) => {
     expect(error).toBeInstanceOf(client.ErrorType)
     expect(error).toMatchObject({ message: "request failed (503)", status: 503 })
   })
+
+  it("throws the sentence of an answer that names its reason, not its JSON", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: "refused", message: "Not like that." }), {
+            status: 422,
+            headers: { "x-dux-reason": "refused" },
+          }),
+      ),
+    )
+
+    const error = await client.requestWithBody().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(client.ErrorType)
+    expect(error).toMatchObject({ message: "Not like that.", status: 422 })
+  })
+
+  it("waits for a change as long as the server takes", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_path: string, init: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                reject(new DOMException("aborted", "AbortError"))
+              })
+            }),
+        ),
+      )
+      let settled = false
+      void client.requestWithBody().then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(settled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("sessionsApi error bodies", () => {

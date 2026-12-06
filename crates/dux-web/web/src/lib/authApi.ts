@@ -3,11 +3,8 @@
 
 import { apiUrl } from "./apiBase"
 import {
-  isBlocked,
-  brokenDetail,
   count,
   limitedFrom,
-  readErrorBody,
   record,
   refusalSentence,
   retryAfterSeconds,
@@ -15,6 +12,7 @@ import {
 } from "./authErrors"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { isDeadline, withDeadline } from "./deadline"
+import { type Outcome, readReply } from "./reply"
 
 export { retryAfterSeconds }
 
@@ -106,37 +104,42 @@ export async function fetchAuthStatus(): Promise<StatusAnswer> {
   }
 }
 
+/** The sign-in gate's two answers that are about this place, not this request. */
+function gateAnswer(outcome: Outcome<unknown>): StatusAnswer | null {
+  if (outcome.reason === "blocked") return { kind: "blocked" }
+  if (outcome.reason === "auth-config-invalid") {
+    return { kind: "broken", detail: str(record(outcome.body).detail) ?? "" }
+  }
+  return null
+}
+
 async function readAuthStatus(signal: AbortSignal): Promise<StatusAnswer> {
   const resp = await fetch(apiUrl("/api/v1/auth/status"), {
     credentials: "same-origin",
     cache: "no-store",
     signal,
   })
-  if (!resp.ok) {
-    const body = await readErrorBody(resp)
-    if (isBlocked(resp.status, body)) return { kind: "blocked" }
-    const detail = brokenDetail(resp.status, body)
-    if (detail !== undefined) return { kind: "broken", detail }
-    // A JSON refusal with a code is dux's own, whatever its status.
-    if (!foreignRefusal(resp.status) || str(body.json.error) !== null) return { kind: "unknown" }
+  return statusAnswer(await readReply(resp, { change: false }))
+}
+
+function statusAnswer(outcome: Outcome<unknown>): StatusAnswer {
+  const { status, bodyError } = outcome.reply
+  if (!outcome.taken) {
+    const gate = gateAnswer(outcome)
+    if (gate !== null) return gate
+    // A refusal that names its reason or carries a JSON code is dux's own, whatever its status.
+    const coded = outcome.reason !== null || str(record(outcome.body).error) !== null
+    if (!foreignRefusal(status) || coded) return { kind: "unknown" }
     // Only an answer read whole is evidence; one cut mid-read stays unknown.
-    try {
-      await resp.text()
-    } catch {
-      return { kind: "unknown" }
-    }
-    return { kind: "not_dux" }
+    return bodyError !== null ? { kind: "unknown" } : { kind: "not_dux" }
   }
   // Only a complete non-JSON 200 (SyntaxError) proves a foreign server; mid-read cuts stay unknown.
-  if (resp.status !== 200) return { kind: "unknown" }
-  let raw: unknown
-  try {
-    raw = await resp.json()
-  } catch (e) {
-    return e instanceof SyntaxError ? { kind: "not_dux" } : { kind: "unknown" }
+  if (status !== 200) return { kind: "unknown" }
+  if (bodyError !== null) {
+    return bodyError instanceof SyntaxError ? { kind: "not_dux" } : { kind: "unknown" }
   }
-  if (!isStatusDocument(raw)) return { kind: "not_dux" }
-  return { kind: "status", status: normalizeAuthStatus(raw) }
+  if (!isStatusDocument(outcome.body)) return { kind: "not_dux" }
+  return { kind: "status", status: normalizeAuthStatus(outcome.body) }
 }
 
 export type LoginAnswer =
@@ -163,22 +166,24 @@ export async function postLogin(password: string): Promise<LoginAnswer> {
   } catch (e) {
     return { kind: "unreachable", timedOut: isDeadline(e) }
   }
-  if (resp.ok) return { kind: "ok" }
-  const body = await readErrorBody(resp)
-  if (resp.status === 401) return { kind: "wrong" }
-  if (resp.status === 429) {
+  const outcome = await readReply(resp, { change: true })
+  if (outcome.taken) return { kind: "ok" }
+  const { status } = outcome.reply
+  const body = { json: record(outcome.body), text: outcome.reply.text }
+  // Every 401 from the sign-in route means the password did not sign in.
+  if (status === 401) return { kind: "wrong" }
+  if (outcome.reason === "rate-limited") {
     return {
       kind: "rate_limited",
       retryAfterSeconds: retryAfterSeconds(
-        resp.headers.get("retry-after"),
+        outcome.reply.headers?.get("retry-after") ?? null,
         body.json,
         Date.now(),
       ),
       from: limitedFrom(body.json),
     }
   }
-  if (isBlocked(resp.status, body)) return { kind: "blocked" }
-  const detail = brokenDetail(resp.status, body)
-  if (detail !== undefined) return { kind: "broken", detail }
-  return { kind: "refused", message: refusalSentence(resp.status, body, "sign in") }
+  const gate = gateAnswer(outcome)
+  if (gate !== null) return gate as LoginAnswer
+  return { kind: "refused", message: refusalSentence(status, body, "sign in") }
 }

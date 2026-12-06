@@ -1693,6 +1693,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   }
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
+  const firstWorkspace = state.spine === null
   setState({
     ...pinMove,
     spine,
@@ -1723,6 +1724,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   focusNewlyCreatedSession(spine)
   // Run editor vanish handling before prunes so dirty standalone tabs can hold open and explain why.
   if (!endOpenEditorIfRootGone(spine)) {
+    if (firstWorkspace) settleSelectionBeforeWorkspace(spine)
     pruneSelectionIfGone(spine, previousSessions, previousTerminals, previousTerminalOrder)
     pruneEditorStateIfGone(spine)
   }
@@ -1934,6 +1936,24 @@ function slotTabIdFor(sessionId: string): string {
 // Matches either the resolved slot tab id or the pre-spine session-id placeholder.
 function isSlotTabOf(sessionId: string, tabId: string): boolean {
   return tabId === slotTabIdFor(sessionId) || isSlotTabTarget(sessionId, tabId)
+}
+
+// Checks a selection made before any workspace arrived against the first one, which it never had a
+// row to vanish from. An agent, or a terminal's owning agent, the workspace lacks shows the agent
+// as not found; a terminal missing from an agent or owner that exists shows the terminal as not
+// found. A terminal the person just created is kept until a workspace lists it.
+function settleSelectionBeforeWorkspace(spine: Spine): void {
+  const target = state.selectedTarget
+  if (!target) return
+  const sessionId = targetSessionId(target)
+  if (sessionId !== null && !spine.sessions.some((s) => s.id === sessionId)) {
+    setRouteNotFound(sessionId)
+    return
+  }
+  if (target.kind === "agent") return
+  if (ownerHasTerminal(spine.terminals, target.owner, target.terminalId)) return
+  if (createdTerminalsNotYetListed.has(target.terminalId)) return
+  setTerminalNotFound(target.terminalId, target.owner)
 }
 
 // Redirects the selection when the focused agent, tab, or terminal disappears from the spine.
@@ -6696,25 +6716,35 @@ export function toggleCreateAgentRandomize(): void {
   }
 }
 
-// Suppresses HTTP codes whose error message is already delivered over `/ws/events`.
+// Suppresses the reasonless HTTP codes whose error message is already delivered
+// over `/ws/events`: a create that failed after it started, or whose outcome the
+// engine reported. An answer naming `refused` is a refusal before anything
+// started, which nothing reports on the stream.
 function toastUnlessOnTheStatusStream(
   e: unknown,
-  status: number | undefined,
+  answer: { status: number; reason: string | null } | null,
   suppressed: readonly number[],
   fallback: string,
 ): void {
-  if (status !== undefined && suppressed.includes(status)) return
+  if (onTheStatusStream(answer, suppressed)) return
   notifyError(errorText(e, fallback))
 }
 
+function onTheStatusStream(
+  answer: { status: number; reason: string | null } | null,
+  suppressed: readonly number[],
+): boolean {
+  return answer !== null && answer.reason !== "refused" && suppressed.includes(answer.status)
+}
+
 function toastCreateError(e: unknown, fallback: string): void {
-  const status = e instanceof SessionsApiError ? e.status : undefined
-  toastUnlessOnTheStatusStream(e, status, [409, 422], fallback)
+  const answer = e instanceof SessionsApiError ? e : null
+  toastUnlessOnTheStatusStream(e, answer, [409, 422], fallback)
 }
 
 function toastAddProjectError(e: unknown): void {
-  const status = e instanceof ProjectsApiError ? e.status : undefined
-  toastUnlessOnTheStatusStream(e, status, [422], "Could not add the project.")
+  const answer = e instanceof ProjectsApiError ? e : null
+  toastUnlessOnTheStatusStream(e, answer, [422], "Could not add the project.")
 }
 
 /** Creates a new agent in `projectId` (blank name auto-generates); prompts if the branch already exists. */
@@ -6841,9 +6871,10 @@ function toastForgottenCreateAnswer(
     )
     return
   }
-  const status = e instanceof SessionsApiError ? e.status : undefined
-  // Status stream already reports 409/422, so dismiss the superseded timeout warning.
-  if (status === 409 || status === 422) {
+  const answer = e instanceof SessionsApiError ? e : null
+  const status = answer?.status
+  // The status stream says these itself, so the superseded timeout warning only goes.
+  if (onTheStatusStream(answer, [409, 422])) {
     dismissNotification(id)
     return
   }

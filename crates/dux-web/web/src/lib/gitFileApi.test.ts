@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { git } from "./git"
-import { FileApiError, FileConflictError, fileApi } from "./fileApi"
+import { FileApiError, FileConflictError, FileUnmappableError, fileApi } from "./fileApi"
 import { agentRoot } from "@/lib/editorRoot"
 
 // The git/file mutation clients are nested under the session resource: the
@@ -177,15 +177,13 @@ describe("the guarded save", () => {
     fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 409,
-      clone: () => ({
-        json: async () => ({
+      json: async () => ({}),
+      text: async () =>
+        JSON.stringify({
           modified: "2026-02-02T00:00:00+00:00",
           size: 42,
           deleted: false,
         }),
-      }),
-      json: async () => ({}),
-      text: async () => "",
       headers: { get: () => null },
     } as unknown as Response)
     const err = await fileApi
@@ -203,11 +201,8 @@ describe("the guarded save", () => {
     fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 409,
-      clone: () => ({
-        json: async () => ({ modified: null, size: null, deleted: true }),
-      }),
       json: async () => ({}),
-      text: async () => "",
+      text: async () => JSON.stringify({ modified: null, size: null, deleted: true }),
       headers: { get: () => null },
     } as unknown as Response)
     const err = (await fileApi
@@ -215,6 +210,45 @@ describe("the guarded save", () => {
       .catch((e: unknown) => e)) as FileConflictError
     expect(err.deleted).toBe(true)
     expect(String(err.message)).toContain("deleted")
+  })
+
+  it("reads a conflict from the reason the answer names and the stamp it carries", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: "changed",
+          message: "The file changed on disk.",
+          conflict: { modified: "2026-02-02T00:00:00+00:00", size: 7, deleted: false },
+        }),
+        { status: 409, headers: { "x-dux-reason": "changed", "x-dux-subject": "file" } },
+      ),
+    )
+    const err = await fileApi
+      .write(agentRoot("s1"), "a.txt", "hello", { modified: "old", size: 5 })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(FileConflictError)
+    expect(err).toMatchObject({ status: 409, size: 7, deleted: false })
+  })
+
+  it("reads an unmappable character from the reason the answer names", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: "unmappable",
+          message: "€ cannot be written in latin1.",
+          character: "€",
+          line: 2,
+          column: 3,
+          encoding: "latin1",
+        }),
+        { status: 422, headers: { "x-dux-reason": "unmappable" } },
+      ),
+    )
+    const err = await fileApi
+      .write(agentRoot("s1"), "a.txt", "€")
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(FileUnmappableError)
+    expect(err).toMatchObject({ character: "€", line: 2, column: 3, encoding: "latin1" })
   })
 
   it("falls back to a plain error when a 409 body cannot be read", async () => {
@@ -375,5 +409,53 @@ describe("discardMany", () => {
       message: "This agent is being driven from Firefox on Linux right now.",
       unsent: 2,
     })
+  })
+})
+
+describe("the git client's deadlines", () => {
+  function hangUntilAborted() {
+    fetchMock.mockImplementationOnce(
+      (_path: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"))
+          })
+        }),
+    )
+  }
+
+  it("waits for a stage as long as the server takes", async () => {
+    vi.useFakeTimers()
+    try {
+      hangUntilAborted()
+      let settled = false
+      void git.stage("s1", "a.txt").then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(settled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("waits for a commit as long as its hooks take", async () => {
+    vi.useFakeTimers()
+    try {
+      hangUntilAborted()
+      let settled = false
+      void git.commit("s1", "msg").finally(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(settled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

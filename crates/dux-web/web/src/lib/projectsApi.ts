@@ -1,5 +1,6 @@
 import { forceConnectedQuery } from "./attached"
 import { createJsonRequest } from "./jsonRequest"
+import type { Reason, Unanswered } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   AcceptedOperation,
@@ -15,14 +16,17 @@ import type {
   StartupLogsList,
 } from "./types"
 
-/** `status` is the HTTP status code, or `0` on a transport failure with no response. */
+/** `status` is the HTTP status code, or `0` on a transport failure with no
+ * response; `reason` is the reason the reply was read as. */
 export class ProjectsApiError extends Error {
   readonly status: number
+  readonly reason: Reason | Unanswered | null
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, reason: Reason | Unanswered | null = null) {
     super(message)
     this.name = "ProjectsApiError"
     this.status = status
+    this.reason = reason
   }
 }
 
@@ -39,7 +43,8 @@ export interface PatchProjectBody {
 const projectUrl = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`
 
 const request = createJsonRequest(
-  (message, status) => new ProjectsApiError(message, status),
+  (message, status, _responseText, outcome) =>
+    new ProjectsApiError(message, status, outcome?.reason ?? null),
 )
 
 export const projectsApi = {
@@ -64,12 +69,15 @@ export const projectsApi = {
     review_copy?: boolean
     review_copy_reason?: string
     review_copy_branch?: string
-  }) => request<ProjectView | AcceptedOperation>("POST", "/api/v1/projects", body),
+  }) =>
+    request<ProjectView | AcceptedOperation>("POST", "/api/v1/projects", body),
   // Long-polls until the operation settles or `waitSeconds` elapses (server caps at 25s).
   operation: (opId: string, waitSeconds: number) =>
     request<OperationView>(
       "GET",
       `/api/v1/operations/${encodeURIComponent(opId)}?wait_seconds=${waitSeconds}`,
+      undefined,
+      { read: true },
     ),
   remove: (id: string, accepted: readonly string[] | null = null) =>
     request<void>(
@@ -96,7 +104,7 @@ export const projectsApi = {
       branches: BranchChoiceView[]
       fetched: boolean
       fetch_error?: string
-    }>("GET", `${projectUrl(id)}/branches`),
+    }>("GET", `${projectUrl(id)}/branches`, undefined, { read: true }),
   // Accepted immediately; outcome arrives on the status stream (400 carries the refusal reason).
   changeBaseBranch: (id: string, branch: string) =>
     request<void>(
@@ -112,6 +120,8 @@ export const projectsApi = {
     }>(
       "GET",
       `${projectUrl(id)}/worktrees`,
+      undefined,
+      { read: true },
     ),
   // Server returns 404 if not a managed worktree, 409 if held by an agent; reply reports whether `git branch -D` succeeded.
   deleteWorktree: (id: string, worktreePath: string, deleteBranch: boolean) =>
@@ -130,12 +140,16 @@ export const projectsApi = {
     request<{ counts: Record<string, number> }>(
       "GET",
       "/api/v1/projects/worktree-counts",
+      undefined,
+      { read: true },
     ),
   // Project-wide runs, newest first with newest content preloaded (unlike agent-scoped `sessionsApi.startupLogs`).
   startupLogs: (id: string) =>
     request<StartupLogsList>(
       "GET",
       `${projectUrl(id)}/startup-logs`,
+      undefined,
+      { read: true },
     ),
   // Omitting `name` returns the newest run in the project.
   startupLogContent: (id: string, name?: string) =>
@@ -144,6 +158,8 @@ export const projectsApi = {
       `${projectUrl(id)}/startup-logs/content${
         name ? `?name=${encodeURIComponent(name)}` : ""
       }`,
+      undefined,
+      { read: true },
     ),
   inspectPath: (path: string) =>
     request<{
@@ -157,5 +173,7 @@ export const projectsApi = {
       warning: BranchWarningView | null
       // False on unborn HEAD; omitted by older servers (store defaults to true).
       has_commits?: boolean
-    }>("GET", `/api/v1/projects/inspect?path=${encodeURIComponent(path)}`),
+    }>("GET", `/api/v1/projects/inspect?path=${encodeURIComponent(path)}`, undefined, {
+      read: true,
+    }),
 }

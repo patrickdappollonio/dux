@@ -198,6 +198,51 @@ describe("apiFetch", () => {
     expect(gate.getAuthPhase().kind).toBe("open")
   })
 
+  function reasoned(status: number, reason: string, body: unknown): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json", "x-dux-reason": reason },
+    })
+  }
+
+  it.each([
+    [401, "auth-required", { error: "auth-required", message: "Sign in." }, "signed_out"],
+    // The envelope's `error` for blocked is spelled as the old code, so this
+    // body leaves it out to show the header alone decides.
+    [403, "blocked", { message: "Blocked." }, "blocked"],
+    [503, "auth-config-invalid", { error: "auth-config-invalid", detail: "bad hash" }, "broken"],
+  ])("reads a %i whose reason is %s from the header, without the JSON code", async (status, reason, body, refusal) => {
+    const { api, gate } = await load()
+    await gate.initAuthGate()
+    routes = async (url) =>
+      url.endsWith("/auth/status")
+        ? json(200, { required_here: true, signed_in: false, password_set: true })
+        : reasoned(status, reason, body)
+    const err = await api.apiFetch("/api/v1/workspace").catch((e: unknown) => e)
+    expect(err).toMatchObject({ reason: "refused", refusal })
+    if (refusal === "broken") {
+      expect(gate.getAuthPhase()).toEqual({ kind: "broken", detail: "bad hash" })
+    }
+  })
+
+  it("leaves any other reason on a 403 to its caller", async () => {
+    const { api, gate } = await load()
+    await gate.initAuthGate()
+    routes = async () => reasoned(403, "forbidden", { error: "forbidden", message: "No." })
+    expect((await api.apiFetch("/api/v1/projects")).status).toBe(403)
+    expect(gate.getAuthPhase().kind).toBe("open")
+  })
+
+  it("names the reason on the take-over refusal it makes up", async () => {
+    const { api, gate } = await load()
+    const flight = await import("./takeoverFlight")
+    await gate.initAuthGate()
+    const failed = flight.beginTakeoverFlight("agent:s1")
+    const refused = api.apiFetch("/api/v1/sessions/s1/git/stage", { method: "POST" })
+    failed(false)
+    expect((await refused).headers.get("x-dux-reason")).toBe("driven")
+  })
+
   it("turns a broken-auth 503 into the broken page", async () => {
     const { api, gate } = await load()
     await gate.initAuthGate()

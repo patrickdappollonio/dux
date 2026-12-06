@@ -36,7 +36,16 @@ let spineResolvers: ((body: Spine) => void)[] = []
 // The run clock the next resolved `/api/v1/workspace` fetch answers with.
 let workspaceClockHeader: string | null = null
 
-const fetchMock = vi.fn(async (url: string) => {
+const fetchMock = vi.fn(async (url: string, init?: { method?: string }) => {
+  if (String(url).endsWith("/api/v1/terminals") && init?.method === "POST") {
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({ terminal_id: "created-t" }),
+      text: async () => "",
+      headers: { get: () => null },
+    } as unknown as Response
+  }
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -126,6 +135,124 @@ describe("loadWorkspace in-flight guard", () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(mod.getSnapshot().spine?.sessions.map((s) => s.id)).toEqual(["new"])
+  })
+})
+
+// Each workspace fetch is held until the selection is made, so the selection
+// comes first however many steps reading the reply takes.
+describe("a selection made before the workspace arrives", () => {
+  function agent(id: string): Spine["sessions"][number] {
+    return {
+      id,
+      slot_tab_id: `${id}-slot`,
+      tabs: [{ id: `${id}-slot` }],
+    } as unknown as Spine["sessions"][number]
+  }
+
+  function terminal(id: string): Spine["terminals"][number] {
+    return { id, owner: { kind: "standalone" } } as unknown as Spine["terminals"][number]
+  }
+
+  async function landWorkspace(mod: typeof import("./store"), spine: Spine): Promise<void> {
+    spineResolvers[0](spine)
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().spine).not.toBeNull()
+    })
+  }
+
+  it("keeps an agent the workspace has", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectSession("s1")
+
+    await landWorkspace(mod, makeSpine({ sessions: [agent("s1")], terminals: [] }))
+
+    expect(mod.getSnapshot().selectedSessionId).toBe("s1")
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+  })
+
+  it("shows not found for an agent the workspace lacks", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectSession("gone")
+
+    await landWorkspace(mod, makeSpine({ sessions: [agent("s1")], terminals: [] }))
+
+    expect(mod.getSnapshot().routeNotFound).toEqual({ kind: "agent", sessionId: "gone" })
+    expect(mod.getSnapshot().selectedSessionId).toBeNull()
+  })
+
+  it("keeps a terminal the workspace has", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectTerminal("t1", { kind: "standalone" })
+
+    await landWorkspace(mod, makeSpine({ terminals: [terminal("t1")] }))
+
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "terminal",
+      terminalId: "t1",
+      owner: { kind: "standalone" },
+    })
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+  })
+
+  it("shows not found for a terminal the workspace lacks", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectTerminal("gone", { kind: "standalone" })
+
+    await landWorkspace(mod, makeSpine({ terminals: [terminal("t1")] }))
+
+    expect(mod.getSnapshot().routeNotFound).toEqual({
+      kind: "terminal",
+      terminalId: "gone",
+      owner: { kind: "standalone" },
+    })
+    expect(mod.getSnapshot().selectedTarget).toBeNull()
+  })
+
+  it("shows the agent as not found for a terminal whose agent the workspace lacks", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectTerminal("t1", { kind: "session", sessionId: "gone" })
+
+    await landWorkspace(mod, makeSpine({ sessions: [agent("s1")], terminals: [] }))
+
+    expect(mod.getSnapshot().routeNotFound).toEqual({ kind: "agent", sessionId: "gone" })
+    expect(mod.getSnapshot().selectedTarget).toBeNull()
+  })
+
+  it("shows the terminal as not found when its agent exists but the terminal is missing", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectTerminal("t1", { kind: "session", sessionId: "s1" })
+
+    await landWorkspace(mod, makeSpine({ sessions: [agent("s1")], terminals: [] }))
+
+    expect(mod.getSnapshot().routeNotFound).toEqual({
+      kind: "terminal",
+      terminalId: "t1",
+      owner: { kind: "session", sessionId: "s1" },
+    })
+  })
+
+  it("keeps a terminal created before the workspace arrived, which does not list it yet", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.createStandaloneTerminal()
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().selectedTarget).not.toBeNull()
+    })
+
+    await landWorkspace(mod, makeSpine({ terminals: [] }))
+
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "terminal",
+      terminalId: "created-t",
+      owner: { kind: "standalone" },
+    })
   })
 })
 

@@ -1,45 +1,46 @@
 // HTTP client for config mutations; stamps `x-connection-id` to route status toasts
 // back to this client, and the server emits `config.changed` on success.
 
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
-import { stampConnectionId } from "./connection"
+import { type Outcome, bodyOr, jsonBodyOr, plainError, send, statedMessage } from "./reply"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
-import { refusalDetail } from "./refusalDetail"
 
 // Matched verbatim against plain-text save refusals so the editor can style its
 // command chip; pinned to the server via `fixed_sentences_cross_language.json`.
 export const PASSWORD_EDIT_REFUSAL =
   "The web password cannot be set, changed or removed from the config editor, so nothing was written. Change it from Preferences, which asks for the current password, or with `dux config set server.auth.password` on the machine dux runs on, and keep password_hash as it is in this edit."
 
-function asConfigChanged(e: unknown): unknown {
-  if (!(e instanceof Error)) return e
-  try {
-    const parsed = JSON.parse(e.message) as { error?: unknown; message?: unknown }
-    if (parsed.error === "config_changed" && typeof parsed.message === "string") {
-      return new ConfigChangedError(parsed.message)
-    }
-  } catch {
-    // Not JSON: an ordinary refusal.
+function asConfigChanged(outcome: Outcome<unknown>): Error {
+  const message = statedMessage(outcome)
+  if (outcome.reason === "changed" && outcome.subject === "config-file" && message !== null) {
+    return new ConfigChangedError(message)
   }
-  return e
+  return plainError(outcome)
 }
 
-function asSetChanged(e: unknown): unknown {
-  if (!(e instanceof Error)) return e
-  try {
-    const parsed = JSON.parse(e.message) as { error?: unknown; message?: unknown }
-    if (parsed.error === "changed" && typeof parsed.message === "string") {
-      return new SetChangedError(parsed.message)
-    }
-  } catch {
-    // Not JSON: an ordinary refusal.
+function asSetChanged(outcome: Outcome<unknown>): Error {
+  const message = statedMessage(outcome)
+  if (outcome.reason === "changed" && outcome.subject !== "config-file" && message !== null) {
+    return new SetChangedError(message)
   }
-  return e
+  return plainError(outcome)
 }
 
-async function send(method: string, path: string, body: unknown): Promise<void> {
-  await request(method, path, body)
+// The client's deadline keeps a hung server from wedging dialogs that disable
+// their form while pending.
+const CHANGE_DEADLINE_MS = 15_000
+
+function request(method: string, path: string, body: unknown): Promise<Outcome<unknown>> {
+  return send(method, path, {
+    change: true,
+    json: body,
+    connection: true,
+    timeoutMs: CHANGE_DEADLINE_MS,
+  })
+}
+
+async function sendChange(method: string, path: string, body: unknown): Promise<void> {
+  bodyOr(await request(method, path, body), plainError)
 }
 
 async function sendSet(
@@ -47,42 +48,9 @@ async function sendSet(
   path: string,
   body: unknown,
 ): Promise<string | undefined> {
-  let resp: Response
-  try {
-    resp = await request(method, path, body)
-  } catch (e) {
-    throw asSetChanged(e)
-  }
-  const text = await resp.text().catch(() => "")
-  try {
-    const parsed = JSON.parse(text) as { version?: unknown }
-    return typeof parsed.version === "string" ? parsed.version : undefined
-  } catch {
-    return undefined
-  }
-}
-
-async function request(method: string, path: string, body: unknown): Promise<Response> {
-  const headers: Record<string, string> = { "content-type": "application/json" }
-  stampConnectionId(headers)
-  let resp: Response
-  try {
-    resp = await apiFetch(path, {
-      method,
-      credentials: "same-origin",
-      headers,
-      body: JSON.stringify(body),
-      // Prevents a hung server from wedging dialogs that disable their form while pending.
-      signal: AbortSignal.timeout(15_000),
-    })
-  } catch (e) {
-    rethrowAuthInterruption(e)
-    throw new Error("Could not reach the server.", { cause: e })
-  }
-  if (!resp.ok) {
-    throw new Error(await refusalDetail(resp))
-  }
-  return resp
+  const saved = bodyOr(await request(method, path, body), asSetChanged)
+  const version = (saved as { version?: unknown } | undefined)?.version
+  return typeof version === "string" ? version : undefined
 }
 
 /// A whole-set save (the macro list, the global environment) met a set that
@@ -120,18 +88,18 @@ export const configApi = {
   persistGlobalEnv: (env: Record<string, string>, version?: string) =>
     sendSet("PUT", "/api/v1/global-env", { env, version }),
   setChangesPaneVisible: (visible: boolean) =>
-    send("PUT", "/api/v1/ui/changes-pane", { visible }),
+    sendChange("PUT", "/api/v1/ui/changes-pane", { visible }),
   setAgentSort: (sort: string) =>
-    send("POST", "/api/v1/ui/agent-sort", { sort }),
-  reload: () => send("POST", "/api/v1/config/reload", {}),
+    sendChange("POST", "/api/v1/ui/agent-sort", { sort }),
+  reload: () => sendChange("POST", "/api/v1/config/reload", {}),
   // Separate from settings PATCH because flipping triggers engine-side PR sync.
   // Parameterless toggle: callers invoke it only when the value actually changed.
   toggleGithubIntegration: () =>
-    send("POST", "/api/v1/ui/toggle-github-integration", {}),
+    sendChange("POST", "/api/v1/ui/toggle-github-integration", {}),
   toggleHideFinishedPullRequests: () =>
-    send("POST", "/api/v1/ui/toggle-hide-finished-pull-requests", {}),
+    sendChange("POST", "/api/v1/ui/toggle-hide-finished-pull-requests", {}),
   // Re-probes `gh` immediately; a changed result triggers a bootstrap refetch on all clients.
-  recheckGithub: () => send("POST", "/api/v1/github/recheck", {}),
+  recheckGithub: () => sendChange("POST", "/api/v1/github/recheck", {}),
   // Saves `[server] tailscale` and live-reconfigures the Tailscale listener;
   // returns the server-composed status sentence shared with the TUI.
   setTailscaleMode: async (
@@ -142,35 +110,21 @@ export const configApi = {
     message: string
     segments?: unknown
   }> => {
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
+    // The change's deadline is above the server's own bound on it (it runs one
+    // bounded address detection), so a slow answer is still an answer.
+    const outcome = await request("POST", "/api/v1/server/tailscale-mode", { mode })
+    return jsonBodyOr(outcome, plainError) as {
+      mode: string
+      warning: boolean
+      message: string
+      segments?: unknown
     }
-    stampConnectionId(headers)
-    let resp: Response
-    try {
-      resp = await apiFetch("/api/v1/server/tailscale-mode", {
-        method: "POST",
-        credentials: "same-origin",
-        headers,
-        body: JSON.stringify({ mode }),
-        // Above the server's own bound on the change (it runs one bounded
-        // address detection), so a slow answer is still an answer.
-        signal: AbortSignal.timeout(15_000),
-      })
-    } catch (e) {
-      rethrowAuthInterruption(e)
-      throw new Error("Could not reach the server.", { cause: e })
-    }
-    if (!resp.ok) {
-      throw new Error(await refusalDetail(resp))
-    }
-    return resp.json()
   },
   setInstanceIdentity: (body: {
     title?: string
     favicon?: string
   }): Promise<void> =>
-    send("POST", "/api/v1/config/instance-identity", body),
+    sendChange("POST", "/api/v1/config/instance-identity", body),
   // Server `SettingsBody` (`config_routes.rs`) uses `deny_unknown_fields`; leaves
   // stay `Record` because variable patches skip excess-property checks (tests pin keys).
   patchSettings: (patch: {
@@ -180,28 +134,16 @@ export const configApi = {
     // Suppresses the server's info status toast; honored only for patches confined
     // to the accessory-bar field (errors still surface).
     quiet?: boolean
-  }): Promise<void> => send("PATCH", "/api/v1/config/settings", patch),
+  }): Promise<void> => sendChange("PATCH", "/api/v1/config/settings", patch),
   // Returns raw `config.toml`, or the rendered running config if no file exists yet.
   readRawConfig: async (): Promise<RawConfig> => {
-    let resp: Response
-    try {
-      resp = await apiFetch("/api/v1/config/raw", { credentials: "same-origin" })
-    } catch (e) {
-      rethrowAuthInterruption(e)
-      throw new Error("Could not reach the server.", { cause: e })
-    }
-    if (!resp.ok) {
-      throw new Error(await refusalDetail(resp))
-    }
-    const body = (await resp.json()) as { content: string; token: string }
+    const outcome = await send("GET", "/api/v1/config/raw", { change: false })
+    const body = jsonBodyOr(outcome, plainError) as { content: string; token: string }
     return { content: body.content, token: body.token }
   },
-  // Validates and writes `config.toml` against `token`; throws `ConfigChangedError` on 409.
+  // Validates and writes `config.toml` against `token`; throws `ConfigChangedError`
+  // when the file changed since it was read.
   writeRawConfig: async (content: string, token: string): Promise<void> => {
-    try {
-      await send("PUT", "/api/v1/config/raw", { content, token })
-    } catch (e) {
-      throw asConfigChanged(e)
-    }
+    bodyOr(await request("PUT", "/api/v1/config/raw", { content, token }), asConfigChanged)
   },
 }

@@ -73,6 +73,34 @@ describe("configApi.setInstanceIdentity", () => {
   })
 })
 
+describe("configApi deadlines", () => {
+  it("says a save that outlived its fifteen seconds may have been made, not that the server was unreachable", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_path: string, init: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                reject(new DOMException("aborted", "AbortError"))
+              })
+            }),
+        ),
+      )
+      let error: unknown = null
+      void configApi.patchSettings({ ui: { copy_on_select: true } }).catch((e: unknown) => {
+        error = e
+      })
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/within 15 seconds, so it is not known whether/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe("configApi raw config", () => {
   it("reads the content and the token the save must carry back", async () => {
     vi.stubGlobal(
@@ -108,6 +136,22 @@ describe("configApi raw config", () => {
           return this
         },
       })),
+    )
+    const err = await configApi.writeRawConfig("[ui]\n", "abc").catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ConfigChangedError)
+    expect((err as Error).message).toBe("config.toml changed on disk")
+  })
+
+  it("reads a config file that changed from the reason the answer names", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ error: "changed", message: "config.toml changed on disk" }),
+            { status: 409, headers: { "x-dux-reason": "changed", "x-dux-subject": "config-file" } },
+          ),
+      ),
     )
     const err = await configApi.writeRawConfig("[ui]\n", "abc").catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ConfigChangedError)

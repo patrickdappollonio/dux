@@ -1,12 +1,11 @@
 // HTTP client for editor file operations. Server validates containment, symlinks,
 // and size caps; any path inside the root is editable (tracked or ignored).
 
-import { apiFetch } from "./apiFetch"
 import { rootApiBase, type EditorRoot } from "@/lib/editorRoot"
 import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
-import { refusalDetail } from "./refusalDetail"
+import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
 // edited. Mirrors the Rust `Unwritable`.
@@ -155,79 +154,75 @@ export class FileConflictError extends FileApiError {
   }
 }
 
-async function postFile<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const resp = await apiFetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  if (!resp.ok) {
-    // Parse structured 422/409 error bodies; unparseable bodies fall through to FileApiError.
-    if (resp.status === 422) {
-      const body = await resp
-        .clone()
-        .json()
-        .catch(() => null)
-      if (
-        body !== null &&
-        typeof body === "object" &&
-        (body as { error?: unknown }).error === "unmappable"
-      ) {
-        const b = body as {
-          message?: string
-          character?: string
-          line?: number
-          column?: number
-          encoding?: string
-        }
-        throw new FileUnmappableError({
-          message: b.message ?? "the text cannot be written in this encoding",
-          character: b.character ?? "",
-          line: b.line ?? 0,
-          column: b.column ?? 0,
-          encoding: b.encoding ?? "",
-        })
-      }
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+// The structured refusals carry what the editor shows; one whose body cannot
+// be read falls through to FileApiError.
+function fileError(outcome: Outcome<unknown>): Error {
+  const { body } = outcome
+  if (outcome.reason === "unmappable" && isObject(body)) {
+    const b = body as {
+      message?: string
+      character?: string
+      line?: number
+      column?: number
+      encoding?: string
     }
-    if (resp.status === 409) {
-      const body = await resp
-        .clone()
-        .json()
-        .catch(() => null)
-      if (body !== null && typeof body === "object" && "deleted" in body) {
-        const b = body as { modified?: string | null; size?: number | null; deleted?: boolean }
-        throw new FileConflictError({
-          modified: b.modified ?? null,
-          size: b.size ?? null,
-          deleted: b.deleted === true,
-        })
-      }
-    }
-    throw new FileApiError(
-      resp.status,
-      await refusalDetail(resp),
-    )
+    return new FileUnmappableError({
+      message: b.message ?? "the text cannot be written in this encoding",
+      character: b.character ?? "",
+      line: b.line ?? 0,
+      column: b.column ?? 0,
+      encoding: b.encoding ?? "",
+    })
   }
-  return (await resp.json()) as T
+  if (outcome.reason === "changed" && outcome.subject === "file" && isObject(body)) {
+    const stamp = isObject(body.conflict) ? body.conflict : body
+    if ("deleted" in stamp) {
+      const b = stamp as { modified?: string | null; size?: number | null; deleted?: boolean }
+      return new FileConflictError({
+        modified: b.modified ?? null,
+        size: b.size ?? null,
+        deleted: b.deleted === true,
+      })
+    }
+  }
+  return new FileApiError(outcome.reply.status, outcome.message)
+}
+
+// A request the network lost rejects with the network's own error.
+// Every file route is a POST, so each caller says whether it reads or changes.
+type FileRequest = "read" | "change"
+
+async function postFileOutcome<T>(
+  path: string,
+  body: Record<string, unknown>,
+  request: FileRequest,
+): Promise<Outcome<T>> {
+  const outcome = await send<T>("POST", path, { change: request === "change", json: body })
+  if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
+    throw outcome.cause
+  }
+  return outcome
+}
+
+async function postFile<T>(
+  path: string,
+  body: Record<string, unknown>,
+  request: FileRequest,
+): Promise<T> {
+  return jsonBodyOr(await postFileOutcome<T>(path, body, request), fileError)
 }
 
 async function postFileNoContent(
   path: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  const resp = await apiFetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  if (!resp.ok) {
-    throw new FileApiError(
-      resp.status,
-      await refusalDetail(resp),
-    )
-  }
+  bodyOr(await postFileOutcome(path, body, "change"), (outcome) =>
+    new FileApiError(outcome.reply.status, outcome.message),
+  )
 }
 
 const fileUrl = (root: EditorRoot, action: string) =>
@@ -238,11 +233,7 @@ export const fileApi = {
   // false while another device drives the root's row, or when it cannot be asked.
   writable: async (root: EditorRoot): Promise<boolean> => {
     try {
-      const resp = await apiFetch(fileUrl(root, "writable"), {
-        method: "POST",
-        credentials: "same-origin",
-      })
-      return resp.ok
+      return (await send("POST", fileUrl(root, "writable"), { change: false })).taken
     } catch {
       return false
     }
@@ -253,33 +244,34 @@ export const fileApi = {
     postFile<{ files: string[]; truncated?: boolean }>(
       fileUrl(root, "list"),
       {},
+      "read",
     ),
   // Non-recursive directory listing (`""` = root), pre-sorted dirs-first.
   tree: (root: EditorRoot, dir: string) =>
-    postFile<{ dir: string; entries: DirEntry[] }>(fileUrl(root, "tree"), {
-      dir,
-    }),
+    postFile<{ dir: string; entries: DirEntry[] }>(fileUrl(root, "tree"), { dir }, "read"),
   // The read-only facts behind the "File info…" panel. A missing entry answers
   // 404 (the panel dismisses itself); a refused path answers 400 (it says why).
   info: (root: EditorRoot, path: string) =>
-    postFile<WorktreeEntryInfo>(fileUrl(root, "info"), { path }),
+    postFile<WorktreeEntryInfo>(fileUrl(root, "info"), { path }, "read"),
   // With `encoding` (WHATWG name), decodes strictly and returns 400 on invalid
   // bytes instead of inserting replacement characters.
   read: (root: EditorRoot, path: string, encoding?: string | null) =>
-    postFile<WorktreeFile>(fileUrl(root, "read"), {
-      path,
-      ...(encoding ? { encoding } : {}),
-    }),
+    postFile<WorktreeFile>(
+      fileUrl(root, "read"),
+      { path, ...(encoding ? { encoding } : {}) },
+      "read",
+    ),
   // Raw bytes GET URL (server sends Cache-Control: no-cache, so no cache-buster needed).
   rawUrl: (root: EditorRoot, path: string) =>
     `${fileUrl(root, "raw")}?path=${encodeURIComponent(path)}`,
   // HEAD vs working copy, or a patch head when a side exceeds the editable size cap;
   // optional `encoding` decodes both sides in the tab's chosen encoding when valid.
   diff: (root: EditorRoot, path: string, encoding?: string | null) =>
-    postFile<FileDiffAnswer>(fileUrl(root, "diff"), {
-      path,
-      ...(encoding ? { encoding } : {}),
-    }),
+    postFile<FileDiffAnswer>(
+      fileUrl(root, "diff"),
+      { path, ...(encoding ? { encoding } : {}) },
+      "read",
+    ),
   // Saves working copy; rejects with FileConflictError (409) when `expected` is stale
   // or FileUnmappableError (422) when `encoding` cannot represent a character.
   write: (
@@ -290,23 +282,28 @@ export const fileApi = {
     encoding?: SaveEncoding,
     readAs?: SaveEncoding,
   ) =>
-    postFile<WriteResult>(fileUrl(root, "write"), {
-      path,
-      content,
-      ...(encoding ? { encoding: encoding.encoding, bom: encoding.bom } : {}),
-      // Lets the server distinguish an ordinary save from an encoding conversion.
-      ...(readAs ? { read_encoding: readAs.encoding, read_bom: readAs.bom } : {}),
-      // Send both halves or neither: the server ignores a partial freshness token.
-      ...(expected && expected.modified !== null && expected.size !== null
-        ? { expected_modified: expected.modified, expected_size: expected.size }
-        : {}),
-    }),
+    postFile<WriteResult>(
+      fileUrl(root, "write"),
+      {
+        path,
+        content,
+        ...(encoding ? { encoding: encoding.encoding, bom: encoding.bom } : {}),
+        // Lets the server distinguish an ordinary save from an encoding conversion.
+        ...(readAs ? { read_encoding: readAs.encoding, read_bom: readAs.bom } : {}),
+        // Send both halves or neither: the server ignores a partial freshness token.
+        ...(expected && expected.modified !== null && expected.size !== null
+          ? { expected_modified: expected.modified, expected_size: expected.size }
+          : {}),
+      },
+      "change",
+    ),
   // Spawns a local GUI editor by dux-core key and returns its label (local-access only).
   openInEditor: (root: EditorRoot, path: string, editor: string) =>
-    postFile<{ editor: string }>(fileUrl(root, "open-in-editor"), {
-      path,
-      editor,
-    }).then((r) => r.editor),
+    postFile<{ editor: string }>(
+      fileUrl(root, "open-in-editor"),
+      { path, editor },
+      "change",
+    ).then((r) => r.editor),
   // Create a new empty file. Refused (400) when the entry already exists or the
   // parent directory is missing.
   createFile: (root: EditorRoot, path: string) =>

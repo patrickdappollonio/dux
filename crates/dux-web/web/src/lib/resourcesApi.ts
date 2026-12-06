@@ -1,8 +1,7 @@
 // HTTP client for Task Manager stats; polled because the event bus carries
 // invalidations only. The server single-flights and caches for 1s.
 
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
-import { refusalDetail } from "./refusalDetail"
+import { jsonBodyOr, send } from "./reply"
 
 export interface ProcessInfoView {
   name: string
@@ -52,24 +51,15 @@ export class ResourcesFetchError extends Error {
 
 export const resourcesApi = {
   async get(signal?: AbortSignal): Promise<ResourcesResponse> {
-    let resp: Response
-    try {
-      resp = await apiFetch("/api/v1/resources", {
-        credentials: "same-origin",
-        signal,
-      })
-    } catch (e) {
-      rethrowAuthInterruption(e)
-      // An aborted poll is not a failure to surface; rethrow so the caller can ignore it.
-      if (e instanceof DOMException && e.name === "AbortError") throw e
-      throw new ResourcesFetchError("Could not reach the server.", 0)
-    }
-    if (!resp.ok) {
-      throw new ResourcesFetchError(
-        await refusalDetail(resp),
-        resp.status,
-      )
-    }
-    return (await resp.json()) as ResourcesResponse
+    const outcome = await send<ResourcesResponse>("GET", "/api/v1/resources", {
+      change: false,
+      signal,
+    })
+    // An aborted poll is not a failure to surface; rethrow so the caller can ignore it.
+    if (outcome.kind === "no-answer" && outcome.reason === "aborted") throw outcome.cause
+    return jsonBodyOr(
+      outcome,
+      (failed) => new ResourcesFetchError(failed.message, failed.reply.status),
+    )
   },
 }

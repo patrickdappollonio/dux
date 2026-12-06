@@ -1,41 +1,15 @@
 // HTTP client for stateless directory-browse and new-agent picker reads.
 
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
+import { jsonBodyOr, plainError, send } from "./reply"
 import type { DirEntryView, ProjectShortcutListView } from "./types"
-import { refusalDetail } from "./refusalDetail"
 
 async function get<T>(path: string): Promise<T> {
-  let resp: Response
-  try {
-    resp = await apiFetch(path, { credentials: "same-origin" })
-  } catch (e) {
-    rethrowAuthInterruption(e)
-    throw new Error("Could not reach the server.", { cause: e })
-  }
-  if (!resp.ok) {
-    throw new Error(await refusalDetail(resp))
-  }
-  return (await resp.json()) as T
+  return jsonBodyOr(await send<T>("GET", path, { change: false }), plainError)
 }
 
 // No X-Connection-Id header: mkdir resolves synchronously over HTTP rather than the status stream.
 async function post<T>(path: string, body: unknown): Promise<T> {
-  let resp: Response
-  try {
-    resp = await apiFetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    })
-  } catch (e) {
-    rethrowAuthInterruption(e)
-    throw new Error("Could not reach the server.", { cause: e })
-  }
-  if (!resp.ok) {
-    throw new Error(await refusalDetail(resp))
-  }
-  return (await resp.json()) as T
+  return jsonBodyOr(await send<T>("POST", path, { change: true, json: body }), plainError)
 }
 
 export const browseApi = {

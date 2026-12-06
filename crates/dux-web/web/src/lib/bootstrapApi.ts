@@ -1,11 +1,10 @@
 // Client for GET /api/v1/bootstrap (server-projected config and runtime capabilities).
 
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import type { DropPasteProfile } from "./fileDrop"
 import { type GithubHosts, normalizeGithubHosts } from "./cloneDirName"
 import type { FlatSortKey } from "./flatList"
 import type { MacroView } from "./types"
-import { refusalDetail } from "./refusalDetail"
+import { jsonBodyOr, send } from "./reply"
 
 // Mirrors the server's snake_case bootstrap JSON; optional fields may be omitted by older servers.
 export interface Bootstrap {
@@ -161,20 +160,11 @@ export class BootstrapFetchError extends Error {
 }
 
 export async function fetchBootstrap(): Promise<Bootstrap> {
-  let resp: Response
-  try {
-    resp = await apiFetch("/api/v1/bootstrap", { credentials: "same-origin" })
-  } catch (e) {
-    rethrowAuthInterruption(e)
-    throw new BootstrapFetchError("Could not reach the server.", 0)
-  }
-  if (!resp.ok) {
-    throw new BootstrapFetchError(
-      await refusalDetail(resp),
-      resp.status,
-    )
-  }
-  const bootstrap = (await resp.json()) as Bootstrap
+  const outcome = await send<Bootstrap>("GET", "/api/v1/bootstrap", { change: false })
+  const bootstrap = jsonBodyOr(
+    outcome,
+    (failed) => new BootstrapFetchError(failed.message, failed.reply.status),
+  )
   // Degraded once, here, so nothing downstream meets a kind it cannot read.
   if (bootstrap.github_hosts !== undefined) {
     bootstrap.github_hosts = normalizeGithubHosts(bootstrap.github_hosts)

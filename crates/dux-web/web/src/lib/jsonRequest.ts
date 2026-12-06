@@ -1,51 +1,35 @@
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { AttachedError, attachedBlockers } from "./attached"
-import { stampConnectionId } from "./connection"
+import { type Outcome, bodyOr, send, unansweredOutcome } from "./reply"
 
 type RequestErrorFactory = (
   message: string,
   status: number,
   responseText: string,
+  outcome: Outcome<unknown> | null,
 ) => Error
 
 interface JsonRequestOptions {
   mapSerializationErrors?: boolean
 }
 
+/** Per request: `read` marks a request that changes nothing, whatever its
+ * method; every other request is sent as a change. */
+export interface RequestOptions {
+  read?: boolean
+}
+
 function serializeJsonBody(body: unknown): string | undefined {
   return body === undefined ? undefined : JSON.stringify(body)
 }
 
-async function responseError(
-  response: Response,
-  createError: RequestErrorFactory,
-): Promise<Error> {
-  const detail = (await response.text().catch(() => "")).trim()
+function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
   // Every guarded route refuses with the same `attached` body, read here once.
-  const blockers = attachedBlockers(response.status, parseJson(detail))
-  if (blockers !== null) return new AttachedError(blockers)
-  const message = detail || `request failed (${response.status})`
-  return createError(message, response.status, detail)
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return null
+  if (outcome.reason === "attached") {
+    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
+    if (blockers !== null) return new AttachedError(blockers)
   }
-}
-
-async function parseJsonResponse<T>(response: Response): Promise<T> {
-  if (response.status === 204) return undefined as T
-
-  const text = await response.text().catch(() => "")
-  if (!text) return undefined as T
-  try {
-    return JSON.parse(text) as T
-  } catch {
-    return undefined as T
-  }
+  if (unansweredOutcome(outcome)) return createError(outcome.message, 0, "", outcome)
+  return createError(outcome.message, outcome.reply.status, outcome.reply.text, outcome)
 }
 
 export function createJsonRequest(
@@ -58,32 +42,30 @@ export function createJsonRequest(
     method: string,
     path: string,
     body?: unknown,
+    requestOptions: RequestOptions = {},
   ): Promise<T> {
     const headers: Record<string, string> = {}
-    stampConnectionId(headers)
-
     if (body !== undefined) {
       headers["content-type"] = "application/json"
     }
 
     let payload: string | undefined
-    if (!mapSerializationErrors) payload = serializeJsonBody(body)
-
-    let response: Response
-    try {
-      if (mapSerializationErrors) payload = serializeJsonBody(body)
-      response = await apiFetch(path, {
-        method,
-        credentials: "same-origin",
-        headers,
-        body: payload,
-      })
-    } catch (e) {
-      rethrowAuthInterruption(e)
-      throw createError("Could not reach the server.", 0, "")
+    if (mapSerializationErrors) {
+      try {
+        payload = serializeJsonBody(body)
+      } catch {
+        throw createError("Could not reach the server.", 0, "", null)
+      }
+    } else {
+      payload = serializeJsonBody(body)
     }
 
-    if (!response.ok) throw await responseError(response, createError)
-    return parseJsonResponse<T>(response)
+    const outcome = await send<T>(method, path, {
+      change: requestOptions.read !== true,
+      raw: payload,
+      headers,
+      connection: true,
+    })
+    return bodyOr(outcome, (failed) => outcomeError(failed, createError))
   }
 }

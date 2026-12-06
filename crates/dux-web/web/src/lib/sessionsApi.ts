@@ -3,6 +3,7 @@
 
 import { forceConnectedQuery } from "./attached"
 import { createJsonRequest } from "./jsonRequest"
+import type { Reason, Unanswered } from "./reply"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
 import type {
@@ -14,17 +15,25 @@ import type {
   StartupLogsList,
 } from "./types"
 
-// Failed sessions REST call: `status` is 0 on transport failure, and `body`
-// holds any parsed JSON payload (e.g. the existing-branch 409).
+// Failed sessions REST call: `status` is 0 on transport failure, `body`
+// holds any parsed JSON payload (e.g. the existing-branch 409), and `reason`
+// is the reason the reply was read as.
 export class SessionsApiError extends Error {
   readonly status: number
   readonly body: unknown
+  readonly reason: Reason | Unanswered | null
 
-  constructor(message: string, status: number, body: unknown = null) {
+  constructor(
+    message: string,
+    status: number,
+    body: unknown = null,
+    reason: Reason | Unanswered | null = null,
+  ) {
     super(message)
     this.name = "SessionsApiError"
     this.status = status
     this.body = body
+    this.reason = reason
   }
 }
 
@@ -76,7 +85,7 @@ export interface ExistingBranchConflict {
 export function existingBranchConflict(e: unknown): ExistingBranchConflict | null {
   if (
     e instanceof SessionsApiError &&
-    e.status === 409 &&
+    e.reason === "existing-branch" &&
     e.body !== null &&
     typeof e.body === "object" &&
     "existing_branch" in e.body
@@ -121,8 +130,13 @@ function parseJsonOrNull(text: string): unknown {
 const sessionUrl = (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`
 
 const request = createJsonRequest(
-  (message, status, responseText) =>
-    new SessionsApiError(message, status, parseJsonOrNull(responseText)),
+  (message, status, responseText, outcome) =>
+    new SessionsApiError(
+      message,
+      status,
+      parseJsonOrNull(responseText),
+      outcome?.reason ?? null,
+    ),
 )
 
 // Server resolution of a typed PR reference; `repository` omits the host
@@ -256,7 +270,7 @@ export interface DeleteBranchAnswers {
 export const sessionsApi = {
   // Live tabs for an agent (bypasses workspace snapshot lag); 404 if gone.
   liveTabs: (id: string) =>
-    request<{ tabs: { id: string }[] }>("GET", sessionUrl(id)),
+    request<{ tabs: { id: string }[] }>("GET", sessionUrl(id), undefined, { read: true }),
   // Returns 201 with `SessionView`, or 202 with `AcceptedOperation` to
   // correlate the outcome on the events socket.
   create: (body: CreateSessionBody) =>
@@ -270,6 +284,7 @@ export const sessionsApi = {
       "POST",
       "/api/v1/pull-requests/resolve",
       { reference },
+      { read: true },
     ),
   // Say what a folder holds for the pull request's repository. A read: it
   // creates nothing, and a refusal is a 400 with the sentence to show.
@@ -285,6 +300,7 @@ export const sessionsApi = {
       "POST",
       "/api/v1/pull-requests/clone-destination",
       body,
+      { read: true },
     ),
   // `branches` is omitted from the body when `null` (no branch boxes shown);
   // `deleteFolder` is omitted from the query when `null` (no folder box shown).
@@ -306,16 +322,22 @@ export const sessionsApi = {
     request<FolderFilesReply>(
       "GET",
       `${sessionUrl(id)}/folder-files`,
+      undefined,
+      { read: true },
     ),
   newAgentFolder: (name: string) =>
     request<NewAgentFolderReply>(
       "GET",
       `/api/v1/standalone-agents/new-folder?name=${encodeURIComponent(name)}`,
+      undefined,
+      { read: true },
     ),
   branchUnpushed: (id: string) =>
     request<BranchOffer>(
       "GET",
       `${sessionUrl(id)}/branch-unpushed`,
+      undefined,
+      { read: true },
     ),
   // How many files in the agent's worktree are not committed, on its own: no
   // branch is read, so asking leaves the delete that follows as it was.
@@ -323,12 +345,16 @@ export const sessionsApi = {
     request<UncommittedFiles>(
       "GET",
       `${sessionUrl(id)}/uncommitted-files`,
+      undefined,
+      { read: true },
     ),
   // Whether renaming leaves a pushed remote branch (`null` if git could not tell).
   branchPushed: (id: string) =>
     request<{ pushed: boolean | null }>(
       "GET",
       `${sessionUrl(id)}/branch-pushed`,
+      undefined,
+      { read: true },
     ),
   patch: (id: string, body: PatchSessionBody) =>
     request<{ provider_change?: string }>(
@@ -418,6 +444,8 @@ export const sessionsApi = {
     request<PrBranchesView>(
       "GET",
       `${sessionUrl(id)}/pull-requests/branches`,
+      undefined,
+      { read: true },
     ),
   // Flat model: reorder every agent as one global list. `sessionIds` must be the
   // complete session set, in the desired order (the server validates strictly).
@@ -437,6 +465,8 @@ export const sessionsApi = {
     request<StartupLogsList>(
       "GET",
       `${sessionUrl(id)}/startup-logs`,
+      undefined,
+      { read: true },
     ),
   // Read one startup-command log file by name (empty name returns the newest).
   startupLogContent: (id: string, name?: string) =>
@@ -445,5 +475,7 @@ export const sessionsApi = {
       `${sessionUrl(id)}/startup-logs/content${
         name ? `?name=${encodeURIComponent(name)}` : ""
       }`,
+      undefined,
+      { read: true },
     ),
 }

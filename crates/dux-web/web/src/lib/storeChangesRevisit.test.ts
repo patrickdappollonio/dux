@@ -55,8 +55,30 @@ const defaultFetch = async (url: string, init?: { method?: string }) => {
   }
   if (u.includes("/api/v1/workspace")) {
     return okJson({
-      projects: [],
-      sessions: [],
+      projects: [{ id: "p1", name: "Repo", path: "/tmp/p1" }],
+      sessions: [
+        {
+          id: "s1",
+          slot_tab_id: "s1-slot",
+          provider: "claude",
+          status: "detached",
+          auto_reopen_enabled: false,
+          workspace: {
+            kind: "managed",
+            project_id: "p1",
+            branch_name: "feat",
+            initial_branch: "feat",
+            branch_provenance: "created",
+            source_branch: "main",
+            worktree_path: "/tmp/s1",
+            worktree_label: "/tmp/s1",
+            worktree_missing: false,
+            quiet_reason: "",
+            no_branch_checked_out: false,
+            conversation_resumes: true,
+          },
+        },
+      ],
       terminals: [],
       sidebar: { groups: [], agentless_start: null },
     })
@@ -121,10 +143,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+// Waits for the workspace too: a selection made before it lands is checked
+// against it, and the default workspace has the agent `s1` the tests select.
 async function loadStore() {
   const mod = await import("./store")
   await vi.waitFor(() => {
-    expect(mod.getSnapshot().booted).toBe(true)
+    expect(mod.getSnapshot().spine).not.toBeNull()
   })
   return mod
 }

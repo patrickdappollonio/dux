@@ -1,18 +1,19 @@
 // Protected auth routes (logout, password change, warning dismissal) via apiFetch with request deadlines.
 
 import { apiFetch, isAuthInterruption } from "./apiFetch"
-import { count, isOwnWording, readErrorBody, refusalSentence, str } from "./authErrors"
+import { type ErrorBody, count, isOwnWording, record, refusalSentence, str } from "./authErrors"
 import { getConnectionId } from "./connection"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { isDeadline, withDeadline } from "./deadline"
+import { type Outcome, readReply } from "./reply"
 
 function connectionIdHeader(): Record<string, string> {
   const id = getConnectionId()
   return id ? { "x-connection-id": id } : {}
 }
 
-function post(path: string, body?: unknown): Promise<Response> {
-  return withDeadline(reconnectAttemptTimeoutMs(), (signal) =>
+async function post(path: string, body?: unknown): Promise<Outcome<unknown>> {
+  const resp = await withDeadline(reconnectAttemptTimeoutMs(), (signal) =>
     apiFetch(path, {
       method: "POST",
       credentials: "same-origin",
@@ -24,6 +25,11 @@ function post(path: string, body?: unknown): Promise<Response> {
       signal,
     }),
   )
+  return readReply(resp, { change: true })
+}
+
+function errorBody(outcome: Outcome<unknown>): ErrorBody {
+  return { json: record(outcome.body), text: outcome.reply.text }
 }
 
 export type LogoutAnswer =
@@ -34,17 +40,19 @@ export type LogoutAnswer =
   | { kind: "refused"; message: string }
 
 export async function postLogout(): Promise<LogoutAnswer> {
-  let resp: Response
+  let outcome: Outcome<unknown>
   try {
-    resp = await post("/api/v1/auth/logout")
+    outcome = await post("/api/v1/auth/logout")
   } catch (e) {
     // Already signed out satisfies logout; other auth interruptions belong to the gate.
     if (isAuthInterruption(e)) return e.refusal === "signed_out" ? { kind: "ok" } : { kind: "gate" }
     return { kind: "unreachable", timedOut: isDeadline(e) }
   }
-  if (resp.ok) return { kind: "ok" }
-  const body = await readErrorBody(resp)
-  return { kind: "refused", message: refusalSentence(resp.status, body, "sign out") }
+  if (outcome.taken) return { kind: "ok" }
+  return {
+    kind: "refused",
+    message: refusalSentence(outcome.reply.status, errorBody(outcome), "sign out"),
+  }
 }
 
 export type PasswordAnswer =
@@ -68,15 +76,15 @@ export async function postPassword(change: {
 }): Promise<PasswordAnswer> {
   const body: Record<string, string> = { new: change.next }
   if (change.current !== undefined) body.current = change.current
-  let resp: Response
+  let outcome: Outcome<unknown>
   try {
-    resp = await post("/api/v1/auth/password", body)
+    outcome = await post("/api/v1/auth/password", body)
   } catch (e) {
     if (isAuthInterruption(e)) return { kind: "signed_out" }
     return { kind: "unreachable", timedOut: isDeadline(e) }
   }
-  if (resp.ok) return { kind: "ok" }
-  const err = await readErrorBody(resp)
+  if (outcome.taken) return { kind: "ok" }
+  const err = errorBody(outcome)
   if (err.json.error === "password_not_in_force") {
     // Server's problem summary; formatted with its lead-in by storedNotInForceSentence.
     return { kind: "stored_not_in_force", message: str(err.json.message) }
@@ -84,10 +92,10 @@ export async function postPassword(change: {
   return {
     kind: "refused",
     message: refusalSentence(
-      resp.status,
+      outcome.reply.status,
       err,
       "change the password",
-      resp.headers.get("retry-after"),
+      outcome.reply.headers?.get("retry-after") ?? null,
     ),
     score: count(err.json.score),
     ...(isOwnWording(err) ? { ownWording: true as const } : {}),
@@ -95,9 +103,9 @@ export async function postPassword(change: {
 }
 
 export async function postDismissNoAuthWarning(): Promise<void> {
-  let resp: Response
+  let outcome: Outcome<unknown>
   try {
-    resp = await post("/api/v1/auth/dismiss-no-auth-warning")
+    outcome = await post("/api/v1/auth/dismiss-no-auth-warning")
   } catch (e) {
     if (isAuthInterruption(e)) throw e
     throw new Error(
@@ -107,8 +115,7 @@ export async function postDismissNoAuthWarning(): Promise<void> {
       { cause: e },
     )
   }
-  if (!resp.ok) {
-    const body = await readErrorBody(resp)
-    throw new Error(refusalSentence(resp.status, body, "save that choice"))
+  if (!outcome.taken) {
+    throw new Error(refusalSentence(outcome.reply.status, errorBody(outcome), "save that choice"))
   }
 }

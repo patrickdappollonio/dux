@@ -1,6 +1,5 @@
 // HTTP client and wire normalizer for the `/api/v1/workspace` spine document
 // (refreshed on `projects.changed` / `sessions.changed` over `/ws/events`).
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import type { AgentWorkspaceWire } from "@/lib/agentWorkspace"
 import { stripBidiControls } from "@/lib/bidi"
 import type {
@@ -11,7 +10,7 @@ import type {
   SidebarModel,
   TerminalView,
 } from "./types"
-import { refusalDetail } from "./refusalDetail"
+import { jsonBodyOr, send } from "./reply"
 
 export interface Spine {
   /** Server-monotonic revision for ordering REST fetches against pushed frames
@@ -46,21 +45,16 @@ export class WorkspaceFetchError extends Error {
 }
 
 export async function fetchWorkspace(): Promise<Spine> {
-  let resp: Response
-  try {
-    resp = await apiFetch("/api/v1/workspace", { credentials: "same-origin" })
-  } catch (e) {
-    rethrowAuthInterruption(e)
-    throw new WorkspaceFetchError("Could not reach the server.", 0)
-  }
-  if (!resp.ok) {
-    throw new WorkspaceFetchError(
-      await refusalDetail(resp),
-      resp.status,
-    )
-  }
-  const workspace = normalizeWorkspace((await resp.json()) as RawWorkspace)
-  return withClock(workspace, Number(resp.headers.get(RUN_CLOCK_HEADER) ?? Number.NaN))
+  const outcome = await send<RawWorkspace>("GET", "/api/v1/workspace", { change: false })
+  const raw = jsonBodyOr(
+    outcome,
+    (failed) => new WorkspaceFetchError(failed.message, failed.reply.status),
+  )
+  const workspace = normalizeWorkspace(raw)
+  return withClock(
+    workspace,
+    Number(outcome.reply.headers?.get(RUN_CLOCK_HEADER) ?? Number.NaN),
+  )
 }
 
 /** `workspace` with the run clock its delivery carried, when it carried one. */

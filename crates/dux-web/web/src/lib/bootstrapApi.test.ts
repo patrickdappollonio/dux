@@ -40,9 +40,10 @@ describe("fetchBootstrap", () => {
 
     const result = await fetchBootstrap()
     expect(result).toEqual(body)
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/bootstrap", {
-      credentials: "same-origin",
-    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/bootstrap",
+      expect.objectContaining({ method: "GET", credentials: "same-origin" }),
+    )
   })
 
   it("reads a GitHub hosts value it does not know as github.com alone", async () => {

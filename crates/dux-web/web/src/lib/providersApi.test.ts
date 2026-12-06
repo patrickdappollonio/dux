@@ -159,6 +159,35 @@ describe("providersApi.save", () => {
     expect((err as Error).message).toBe(sentence)
   })
 
+  it.each([
+    ["save", () => providersApi.save({ providers: [] }), /within 15 seconds, so it is not known whether/],
+    ["read", () => providersApi.read(), /within 15 seconds\. Try again/],
+  ])("gives a %s fifteen seconds, and says so", async (_name, call, sentence) => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_path: string, init: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                reject(new DOMException("aborted", "AbortError"))
+              })
+            }),
+        ),
+      )
+      let error: unknown = null
+      void (call() as Promise<unknown>).catch((e: unknown) => {
+        error = e
+      })
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(sentence)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("throws a plain Error with the server sentence on 400", async () => {
     vi.stubGlobal(
       "fetch",

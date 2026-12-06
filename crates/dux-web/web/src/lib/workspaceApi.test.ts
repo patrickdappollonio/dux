@@ -82,9 +82,10 @@ describe("fetchWorkspace", () => {
         },
       ],
     })
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/workspace", {
-      credentials: "same-origin",
-    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/workspace",
+      expect.objectContaining({ method: "GET", credentials: "same-origin" }),
+    )
   })
 
   // Leaving a browser tab open while dux restarts is ordinary, so a client can
