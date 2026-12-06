@@ -1358,6 +1358,7 @@ impl Engine {
         {
             Ok(hold) => hold,
             Err(refused) => {
+                self.declined = Some(crate::wire::NotMade::InTheWay);
                 return EventReaction::Status(StatusUpdate::error(
                     refused.sentence("push from it"),
                 ));
@@ -1719,15 +1720,22 @@ impl Engine {
         };
         // A session pull holds its worktree until its completion lands, so a
         // removal that begins meanwhile waits; one already begun takes no pull.
+        let already_running = self.is_in_flight(&in_flight_key);
         if matches!(target, PullTarget::Session)
-            && !self.is_in_flight(&in_flight_key)
+            && !already_running
             && let Err(refused) = self.hold_path_for_in_flight(
                 &in_flight_key,
                 &repo_path,
                 crate::worktree_ops::WorktreeOpKind::Pull,
             )
         {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return EventReaction::Status(StatusUpdate::warning(refused.sentence("pull into it")));
+        }
+        // The worker below answers a pull already running with its
+        // already-running status and starts nothing.
+        if already_running {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
         }
         let repo_key_for_panic = repo_key.clone();
         let target_for_panic = target.clone();
@@ -2055,7 +2063,14 @@ impl Engine {
         let current: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
         validate_reorder(&current, session_ids, "agent")?;
 
-        self.session_store.set_global_session_order(session_ids)?;
+        self.session_store
+            .set_global_session_order(session_ids)
+            .map_err(|error| {
+                crate::answer::Failed(anyhow::anyhow!(
+                    "dux could not save the new order of the agents, so nothing moved: \
+                     {error:#}. Try again."
+                ))
+            })?;
 
         let new_pos: std::collections::HashMap<&str, usize> = session_ids
             .iter()

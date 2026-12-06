@@ -1198,10 +1198,14 @@ mod quiet_web_wire {
 }
 
 /// The one status a pull-request change answers with.
-fn pull_request_change_answer(update: &crate::engine::StatusUpdate) -> WireDispatch {
-    WireDispatch::handled(WireCommandOutcome::with_status(WireStatus::from_update(
-        update,
-    )))
+fn pull_request_change_answer(
+    update: &crate::engine::StatusUpdate,
+    not_made: Option<NotMade>,
+) -> WireDispatch {
+    WireDispatch::handled(WireCommandOutcome {
+        not_made,
+        ..WireCommandOutcome::with_status(WireStatus::from_update(update))
+    })
 }
 
 fn quiet_web_when(status: WireStatus, web: WebScreen) -> WireStatus {
@@ -1383,15 +1387,15 @@ pub struct WireCommandOutcome {
     /// The key of the busy following that write, whose final ends the change's record.
     #[serde(skip)]
     pub still_writing_key: Option<String>,
-    /// Why an agent create, an agent delete, a project add or a project removal
-    /// whose `status` is error-toned did not do what it asked; `None` for every
-    /// other command.
+    /// Why a command whose `status` says it did not do what it asked was not
+    /// made, or not wholly; `None` for a command that was made, and for one
+    /// whose outcome only its record states.
     #[serde(skip)]
     pub not_made: Option<NotMade>,
 }
 
-/// Why a create or a delete the engine answered with an error-toned status was
-/// not made, or not wholly.
+/// Why a command the engine answered with a status saying it did not do what it
+/// asked was not made, or not wholly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotMade {
     /// Declined for good: the same request fails the same way.
@@ -2744,7 +2748,7 @@ impl Engine {
             }
             WireCommand::ToggleHideFinishedPullRequests {} => {
                 let update = self.toggle_hide_finished_pull_requests();
-                Ok(pull_request_change_answer(&update))
+                Ok(pull_request_change_answer(&update, None))
             }
             WireCommand::ToggleTabReachesAgent {} => {
                 let status = self.toggle_tab_reaches_agent();
@@ -2799,33 +2803,33 @@ impl Engine {
                     WireStatus::new("info", message),
                 )))
             }
-            WireCommand::DetachPullRequest { session_id, pr } => {
-                let update = self.detach_pull_request(&session_id, &pr.key())?;
-                Ok(pull_request_change_answer(&update))
+            other => {
+                self.declined = None;
+                let update = match other {
+                    WireCommand::DetachPullRequest { session_id, pr } => {
+                        self.detach_pull_request(&session_id, &pr.key())?
+                    }
+                    WireCommand::HidePullRequest { session_id, pr } => {
+                        self.hide_pull_request(&session_id, &pr.key())?
+                    }
+                    WireCommand::ShowPullRequest { session_id, pr } => {
+                        self.show_pull_request(&session_id, &pr.key())?
+                    }
+                    WireCommand::SetPullRequestSort { session_id, mode } => {
+                        self.set_pull_request_sort(&session_id, mode.into())?
+                    }
+                    WireCommand::MovePullRequest { session_id, pr, to } => {
+                        self.move_pull_request(&session_id, &pr.key(), to.into())?
+                    }
+                    WireCommand::ReorderPullRequests { session_id, order } => {
+                        let order: Vec<crate::model::PrKey> =
+                            order.iter().map(crate::viewmodel::PrKeyView::key).collect();
+                        self.reorder_pull_requests(&session_id, &order)?
+                    }
+                    other => return Ok(WireDispatch::Unhandled(other)),
+                };
+                Ok(pull_request_change_answer(&update, self.declined.take()))
             }
-            WireCommand::HidePullRequest { session_id, pr } => {
-                let update = self.hide_pull_request(&session_id, &pr.key())?;
-                Ok(pull_request_change_answer(&update))
-            }
-            WireCommand::ShowPullRequest { session_id, pr } => {
-                let update = self.show_pull_request(&session_id, &pr.key())?;
-                Ok(pull_request_change_answer(&update))
-            }
-            WireCommand::SetPullRequestSort { session_id, mode } => {
-                let update = self.set_pull_request_sort(&session_id, mode.into())?;
-                Ok(pull_request_change_answer(&update))
-            }
-            WireCommand::MovePullRequest { session_id, pr, to } => {
-                let update = self.move_pull_request(&session_id, &pr.key(), to.into())?;
-                Ok(pull_request_change_answer(&update))
-            }
-            WireCommand::ReorderPullRequests { session_id, order } => {
-                let order: Vec<crate::model::PrKey> =
-                    order.iter().map(crate::viewmodel::PrKeyView::key).collect();
-                let update = self.reorder_pull_requests(&session_id, &order)?;
-                Ok(pull_request_change_answer(&update))
-            }
-            other => Ok(WireDispatch::Unhandled(other)),
         }
     }
 
@@ -6938,6 +6942,49 @@ mod tests {
             }
             _ => panic!("expected Command::Pull variant with Session target"),
         }
+    }
+
+    /// A push or pull of an agent's branch that something else holds is
+    /// declined as in the way: a removal claiming the worktree, or a pull of it
+    /// already running.
+    #[test]
+    fn a_push_or_pull_something_holds_is_not_made_as_in_the_way() {
+        let repo = init_repo_with_commit();
+        let (mut engine, _tmp) = test_engine();
+        engine.sessions.push(session_in_repo("s1", repo.path()));
+        let removal = engine.worktree_ops().announce_removal(repo.path());
+        for command in [
+            WireCommand::Push {
+                session_id: "s1".to_string(),
+            },
+            WireCommand::Pull {
+                session_id: "s1".to_string(),
+            },
+        ] {
+            let outcome = engine.apply_wire(command.clone()).expect("apply_wire");
+            assert_eq!(
+                outcome.not_made,
+                Some(NotMade::InTheWay),
+                "{command:?}: {:?}",
+                outcome.status
+            );
+        }
+        drop(removal);
+
+        engine.mark_in_flight(InFlightKey::Pull(
+            repo.path().to_string_lossy().into_owned(),
+        ));
+        let outcome = engine
+            .apply_wire(WireCommand::Pull {
+                session_id: "s1".to_string(),
+            })
+            .expect("apply_wire");
+        assert_eq!(
+            outcome.not_made,
+            Some(NotMade::InTheWay),
+            "{:?}",
+            outcome.status
+        );
     }
 
     #[test]
