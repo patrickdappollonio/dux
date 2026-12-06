@@ -396,16 +396,23 @@ pub fn leftovers_rm(
             named.clone()
         }
     };
-    let mut question = if entry.folder_present {
-        format!(
-            "Delete the left-over folder at {} of project {name}",
-            entry.path
+    // A folder already gone leaves only its record and its branches to clear.
+    let (mut question, its_branch) = if entry.folder_present {
+        (
+            format!(
+                "Delete the left-over folder at {} of project {name}",
+                entry.path
+            ),
+            " and its branch",
         )
     } else {
-        format!(
-            "Clear the left-over folder at {} of project {name}, which is already gone from \
-             disk,",
-            entry.path
+        (
+            format!(
+                "Clear the left-over folder at {} of project {name}, which is already gone from \
+                 disk",
+                entry.path
+            ),
+            ", and delete its branch",
         )
     };
     let kept: Vec<&str> = entry
@@ -416,8 +423,8 @@ pub fn leftovers_rm(
         .collect();
     let _ = match deleted.as_slice() {
         [] => Ok(()),
-        [one] => write!(question, " and its branch {one}"),
-        many => write!(question, " and its branches {}", many.join(", ")),
+        [one] => write!(question, "{its_branch} {one}"),
+        many => write!(question, "{its_branch}es {}", many.join(", ")),
     };
     if !kept.is_empty() {
         let _ = write!(question, ", keeping {}", kept.join(", "));
@@ -484,7 +491,9 @@ mod tests {
         "leftovers":[
             {"path":"/wt/app/old","folder_present":true,"branches":["old","older"],
              "undeletable":[{"name":"held","why":"checked_out","path":"/wt/app/feat"}],
-             "branch_provenance":"created","left_by":"agent","offers_delete":true,"in_use":null}
+             "branch_provenance":"created","left_by":"agent","offers_delete":true,"in_use":null},
+            {"path":"/wt/app/gone","folder_present":false,"branches":["was","were"],
+             "undeletable":[],"left_by":"manager","offers_delete":true}
         ]
     }"#;
 
@@ -718,6 +727,18 @@ mod tests {
             held.message,
             "The left-over folder at /wt/app/old cannot have branch held deleted with it: dux \
              can delete old, older. Nothing was changed."
+        );
+        let gone = leftovers_rm(
+            c,
+            "app",
+            "gone",
+            &LeftoverBranches::Named(vec!["was".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(
+            gone.question,
+            "Clear the left-over folder at /wt/app/gone of project app, which is already gone \
+             from disk, and delete its branch was, keeping were"
         );
         assert_eq!(changes(&dux), Vec::new());
     }
