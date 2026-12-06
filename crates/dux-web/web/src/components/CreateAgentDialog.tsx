@@ -5,6 +5,7 @@ import {
 } from "@/components/AgentNameFields"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { FormGroup, type FieldWiring } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
@@ -40,6 +41,7 @@ export function CreateAgentDialog() {
   const createAgentPrInput = useHeldWhileClosed(open, live.createAgentPrInput)
   const createAgentPrResolving = useHeldWhileClosed(open, live.createAgentPrResolving)
   const createAgentSubmitting = useHeldWhileClosed(open, live.createAgentSubmitting)
+  const createAgentRefusal = useHeldWhileClosed(open, live.createAgentRefusal)
   const createAgentPrError = useHeldWhileClosed(open, live.createAgentPrError)
   const createAgentReviewCopy = useHeldWhileClosed(open, live.createAgentReviewCopy)
   const spine = useHeldWhileClosed(open, live.spine)
@@ -106,6 +108,7 @@ export function CreateAgentDialog() {
           onAgreedChange={setCreateAgentReviewCopyAgreed}
         />
       )}
+      <ConfirmRefusal refusal={createAgentRefusal} />
     </Modal>
   )
 }

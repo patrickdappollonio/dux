@@ -170,7 +170,7 @@ describe("ConfirmDeleteTerminalDialog", () => {
     const closed = vi.mocked(store.closeDeleteTerminal)
     closed.mockClear()
     render(<ConfirmDeleteTerminalDialog />)
-    vi.mocked(store.deleteTerminal).mockResolvedValueOnce({ kind: "gone" })
+    vi.mocked(store.deleteTerminal).mockResolvedValueOnce({ kind: "gone", message: null })
     fireEvent.click(screen.getByRole("button", { name: "Close terminal" }))
     await vi.waitFor(() => expect(closed).toHaveBeenCalled())
   })

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
+import { walkConfirmAnswers } from "@/test/confirmWaits"
 
 // Override `useDux` (seeded spine + target/draft) and spy the store actions the
 // dialog fires, while every other store export stays intact. The submit's HTTP
@@ -17,7 +18,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     ...actual,
     useDux: () => mockState,
     setAttachPullRequestDraft: vi.fn(),
-    submitAttachPullRequest: vi.fn(),
+    attachPullRequest: vi.fn(() => Promise.resolve({ kind: "went" })),
     closeAttachPullRequest: vi.fn(),
   }
 })
@@ -26,7 +27,7 @@ installBootStubs()
 const { AttachPullRequestDialog } = await import("./AttachPullRequestDialog")
 const store = await import("@/lib/store")
 const setAttachPullRequestDraft = vi.mocked(store.setAttachPullRequestDraft)
-const submitAttachPullRequest = vi.mocked(store.submitAttachPullRequest)
+const attachPullRequest = vi.mocked(store.attachPullRequest)
 const closeAttachPullRequest = vi.mocked(store.closeAttachPullRequest)
 
 function seed(
@@ -60,7 +61,7 @@ const withAutoPr = {
 beforeEach(() => {
   installBootStubs()
   setAttachPullRequestDraft.mockClear()
-  submitAttachPullRequest.mockClear()
+  attachPullRequest.mockClear()
   closeAttachPullRequest.mockClear()
 })
 
@@ -115,15 +116,40 @@ describe("AttachPullRequestDialog", () => {
     expect(setAttachPullRequestDraft).toHaveBeenCalledWith("#123")
   })
 
-  it("submits on the Attach button and on Enter in the field", () => {
-    seed("s1", "#123", [bare])
-    render(<AttachPullRequestDialog />)
+  it("submits the trimmed reference on the Attach button and on Enter in the field", async () => {
+    seed("s1", "  #123 ", [bare])
+    const view = render(<AttachPullRequestDialog />)
     fireEvent.click(screen.getByText("Attach"))
-    expect(submitAttachPullRequest).toHaveBeenCalledTimes(1)
+    expect(attachPullRequest).toHaveBeenCalledWith("s1", "#123")
+    await vi.waitFor(() => expect(closeAttachPullRequest).toHaveBeenCalledTimes(1))
+    view.unmount()
+    render(<AttachPullRequestDialog />)
     fireEvent.keyDown(screen.getByPlaceholderText("PR URL, #123, or 123"), {
       key: "Enter",
     })
-    expect(submitAttachPullRequest).toHaveBeenCalledTimes(2)
+    expect(attachPullRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it("loads Attach until dux answers, keeps dux's refusal and the reference, and goes back once dux took it", async () => {
+    seed("s1", "#123", [bare])
+    render(<AttachPullRequestDialog />)
+    await walkConfirmAnswers({
+      confirm: "Attach",
+      send: attachPullRequest,
+      closed: closeAttachPullRequest,
+      kept: () =>
+        expect((screen.getByPlaceholderText("PR URL, #123, or 123") as HTMLInputElement).value).toBe("#123"),
+    })
+  })
+
+  it("sends one attach however often Enter is pressed while dux has not answered", () => {
+    attachPullRequest.mockReturnValueOnce(new Promise(() => {}))
+    seed("s1", "#123", [bare])
+    render(<AttachPullRequestDialog />)
+    const field = screen.getByPlaceholderText("PR URL, #123, or 123")
+    fireEvent.keyDown(field, { key: "Enter" })
+    fireEvent.keyDown(field, { key: "Enter" })
+    expect(attachPullRequest).toHaveBeenCalledTimes(1)
   })
 
   it("does not submit an empty draft (button disabled, Enter inert)", () => {
@@ -135,7 +161,7 @@ describe("AttachPullRequestDialog", () => {
     fireEvent.keyDown(screen.getByPlaceholderText("PR URL, #123, or 123"), {
       key: "Enter",
     })
-    expect(submitAttachPullRequest).not.toHaveBeenCalled()
+    expect(attachPullRequest).not.toHaveBeenCalled()
   })
 
   it("cancel closes without submitting", () => {
@@ -143,7 +169,7 @@ describe("AttachPullRequestDialog", () => {
     render(<AttachPullRequestDialog />)
     fireEvent.click(screen.getByText("Cancel"))
     expect(closeAttachPullRequest).toHaveBeenCalled()
-    expect(submitAttachPullRequest).not.toHaveBeenCalled()
+    expect(attachPullRequest).not.toHaveBeenCalled()
   })
 
   it("closes itself when the target agent vanishes from the ViewModel", () => {

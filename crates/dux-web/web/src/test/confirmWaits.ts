@@ -23,10 +23,13 @@ export async function walkConfirmAnswers({
   confirm,
   send,
   closed,
+  kept,
 }: {
   confirm: string
   send: Mock
   closed: Mock
+  /** Checks that what the person typed or chose is still there after a refusal. */
+  kept?: () => void
 }) {
   const held = deferred<ConfirmAnswer>()
   send.mockReturnValueOnce(held.promise)
@@ -39,14 +42,15 @@ export async function walkConfirmAnswers({
 
   held.resolve({ kind: "refused", message: REFUSAL, notice: "error" })
   const said = await vi.waitFor(() => {
-    const line = screen
+    const lines = screen
       .getAllByRole("alert")
-      .find((el) => el.textContent === "dux refused fix-auth, and nothing was changed.")
-    expect(line).toBeDefined()
-    return line!
+      .filter((el) => el.textContent === "dux refused fix-auth, and nothing was changed.")
+    expect(lines).toHaveLength(1)
+    return lines[0]
   })
   expect(said.querySelector("code")?.textContent).toBe("fix-auth")
   expect(closed).not.toHaveBeenCalled()
+  kept?.()
   const again = screen.getByRole("button", { name: confirm })
   expect(again.getAttribute("aria-busy")).toBeNull()
 

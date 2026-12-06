@@ -691,7 +691,8 @@ describe("a create that asks for a review copy", () => {
     mod.setCreateAgentPrInput("#42")
     mod.setCreateAgentDraft("my-review")
     mod.submitNameDialog("my-review")
-    expect(mod.getSnapshot().createAgentTarget).toBeNull()
+    // The form waits for dux's answer to its create.
+    expect(mod.getSnapshot().createAgentSubmitting).toBe(true)
 
     const [first] = createBodies()
     mod.eventsSocket.onEvent(refusal(first.ask_id))
@@ -770,7 +771,7 @@ describe("a create that asks for a review copy", () => {
     // The command line's create, or the terminal UI's, reaches every page.
     mod.eventsSocket.onEvent({ ...refusal("elsewhere", "op-9"), scope: "all" })
     expect(toast.error).toHaveBeenCalledTimes(1)
-    expect(mod.getSnapshot().createAgentTarget).toBeNull()
+    expect(mod.getSnapshot().createAgentReviewCopy).toBeNull()
 
     // An unrelated failure of this connection does not end the wait either.
     mod.eventsSocket.onEvent({
@@ -780,7 +781,9 @@ describe("a create that asks for a review copy", () => {
       message: "Could not rename.",
       scope: { connection: "c1" },
     })
+    expect(mod.getSnapshot().createAgentReviewCopy).toBeNull()
     mod.eventsSocket.onEvent(refusal(createBodies()[0].ask_id))
     expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "pr", projectId: "p1" })
+    expect(mod.getSnapshot().createAgentReviewCopy).not.toBeNull()
   })
 })

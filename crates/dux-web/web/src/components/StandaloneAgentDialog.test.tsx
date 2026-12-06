@@ -8,7 +8,8 @@ import {
   screen,
 } from "@testing-library/react"
 
-import type { DuxState } from "@/lib/store"
+import type { ConfirmAnswer, DuxState } from "@/lib/store"
+import { walkConfirmAnswers } from "@/test/confirmWaits"
 import type { ProjectShortcutListView } from "@/lib/types"
 
 // The store is mocked: `useDux` reads seeded state and the actions are spies,
@@ -20,8 +21,10 @@ let browseLands = true
 const browseDir = vi.fn((path: string) =>
   Promise.resolve(browseLands ? path : null),
 )
-const createStandaloneAgent = vi.fn()
-const createStandaloneAgentInNewFolder = vi.fn()
+// dux takes each create unless a test holds or refuses it.
+const went = (): Promise<ConfirmAnswer> => Promise.resolve({ kind: "went" })
+const createStandaloneAgent = vi.fn(went)
+const createStandaloneAgentInNewFolder = vi.fn(went)
 const closeStandaloneAgentPicker = vi.fn()
 vi.mock("@/lib/store", () => ({
   useDux: () => mockState,
@@ -378,7 +381,7 @@ describe("StandaloneAgentDialog name step", () => {
     )
     fireEvent.click(createButton())
     expect(createStandaloneAgentInNewFolder).toHaveBeenCalledWith("brave-otter", "codex")
-    expect(closeStandaloneAgentPicker).toHaveBeenCalled()
+    await vi.waitFor(() => expect(closeStandaloneAgentPicker).toHaveBeenCalled())
   })
 
   it("sends no provider when the app has none to start from, leaving it to the server", async () => {
@@ -500,5 +503,31 @@ describe("StandaloneAgentDialog name step", () => {
     expect(shortcutRows()).toHaveLength(2)
     fireEvent.click(screen.getByRole("button", { name: /New standalone agent/ }))
     expect(nameField().value).toBe("kept-name")
+  })
+
+  it("loads Create agent until dux answers, keeps dux's refusal and the name, and closes once dux took it", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    await walkConfirmAnswers({
+      confirm: "Create agent",
+      send: createStandaloneAgentInNewFolder,
+      closed: closeStandaloneAgentPicker,
+      kept: () => expect(nameField().value).toBe("brave-otter"),
+    })
+  })
+})
+
+describe("StandaloneAgentDialog existing-folder step", () => {
+  it("loads Create agent until dux answers, keeps dux's refusal and the folder, and closes once dux took it", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkConfirmAnswers({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+      kept: () => expect(createStandaloneAgent).toHaveBeenLastCalledWith("/home/u/code/site", "", "codex"),
+    })
   })
 })

@@ -328,21 +328,18 @@ describe("store write actions route to REST", () => {
     )
   })
 
-  it("submitAttachPullRequest POSTs the typed reference and goes back to the Pull requests dialog", async () => {
+  it("attachPullRequest POSTs the reference, and leaves the dialog to close itself", async () => {
     const mod = await loadStore()
     mod.openPullRequests("s1")
     mod.openAttachPullRequest("s1")
     expect(mod.getSnapshot().pullRequestsTarget).toBeNull()
-    mod.setAttachPullRequestDraft("  #123  ")
-    mod.submitAttachPullRequest()
-    await vi.waitFor(() => expect(actionCalls.length).toBe(1))
+    actionOkStatus = 202
+    expect(await mod.attachPullRequest("s1", "#123")).toEqual({ kind: "went" })
+    expect(actionCalls).toHaveLength(1)
     expect(actionCalls[0].url).toBe("/api/v1/sessions/s1/pull-requests")
     expect(actionCalls[0].method).toBe("POST")
     expect(actionCalls[0].body).toEqual({ pr: "#123" })
-    // Deferred action: the dialog closes on submit, the outcome rides the
-    // status toast stream.
-    expect(mod.getSnapshot().attachPullRequestTarget).toBeNull()
-    expect(mod.getSnapshot().pullRequestsTarget).toBe("s1")
+    expect(mod.getSnapshot().attachPullRequestTarget).toBe("s1")
   })
 
   it("closeAttachPullRequest goes back to the Pull requests dialog it was opened from", async () => {
@@ -352,15 +349,6 @@ describe("store write actions route to REST", () => {
     mod.closeAttachPullRequest()
     expect(mod.getSnapshot().attachPullRequestTarget).toBeNull()
     expect(mod.getSnapshot().pullRequestsTarget).toBe("s1")
-  })
-
-  it("submitAttachPullRequest refuses an empty draft without a request", async () => {
-    const mod = await loadStore()
-    mod.openAttachPullRequest("s1")
-    mod.setAttachPullRequestDraft("   ")
-    mod.submitAttachPullRequest()
-    expect(actionCalls.length).toBe(0)
-    expect(mod.getSnapshot().attachPullRequestTarget).toBe("s1")
   })
 
   const key = { host: "github.com", owner_repo: "o/r", number: 12 }
@@ -455,12 +443,15 @@ describe("store write actions route to REST", () => {
 })
 
 // The Attach to branch dialog is the one caller of `createAgent`: it shows the
-// sentence, and raises the notice the answer names only once it was left.
+// sentence, and raises the notice the answer names only once it was left. No
+// answer is left for the status stream to say.
 describe("createAgent answers the dialog with the notice for a person who left it", () => {
   it.each([
     ["an error for a reasonless refusal", 400, null, "error"],
-    ["none for a 409 the status stream reports", 409, null, null],
-    ["none for a 422 the status stream reports", 422, null, null],
+    ["an error for a reasonless 409", 409, null, "error"],
+    ["an error for a reasonless 422", 422, null, "error"],
+    ["an error for a create another holds back", 409, "create-in-flight", "error"],
+    ["an error for something in the way", 409, "in-the-way", "error"],
     ["an error for a 422 refused before anything started", 422, "refused", "error"],
   ] as const)("names %s, and raises nothing itself", async (_, status, reason, notice) => {
     const mod = await loadStore()
@@ -477,18 +468,6 @@ describe("createAgent answers the dialog with the notice for a person who left i
 })
 
 describe("store write actions surface REST errors as a toast", () => {
-  it("submitAttachPullRequest shows an error toast on a non-2xx", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    mod.openAttachPullRequest("s1")
-    mod.setAttachPullRequestDraft("#123")
-    mod.submitAttachPullRequest()
-    await vi.waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain(
-      "the server said no",
-    )
-  })
-
   it("detachPullRequest shows an error toast on a non-2xx", async () => {
     const mod = await loadStore()
     actionFails = true
@@ -511,17 +490,21 @@ describe("store write actions surface REST errors as a toast", () => {
     )
   })
 
-  it("deleteSession does NOT toast a 409 (refusal already surfaced via /ws)", async () => {
+  // The answer is the delete's to show: the status stream does not repeat it.
+  it.each([null, "in-the-way"])("deleteSession raises dux's sentence, its names as chips, on a 409 (reason %s)", async (reason) => {
     const mod = await loadStore()
     actionFails = true
     actionStatus = 409
-    mod.deleteSession("s1", true)
-    // Let the DELETE fire and its rejection chain (the .catch) fully settle.
-    await vi.waitFor(() => expect(actionCalls.length).toBe(1))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // A delete refused because a tab is still launching is broadcast over /ws;
-    // the REST .catch must stay silent so the user sees exactly one toast.
-    expect(toast.error).not.toHaveBeenCalled()
+    actionReason = reason
+    actionData = {
+      message: "A tab of feat is still starting.",
+      segments: ["A tab of ", { name: "feat", quoted: false }, " is still starting."],
+    }
+    expect(await mod.deleteSession("s1", true)).toBeNull()
+    const said = reason === null ? "the server said no" : "A tab of feat is still starting."
+    expect(alerts).toEqual([{ tone: "error", text: said, id: undefined }])
+    // dux's sentence with a name is drawn with its chip; a plain one stays text.
+    expect(typeof vi.mocked(toast.error).mock.calls[0][0]).toBe(reason === null ? "string" : "object")
   })
 
   it("replaces the warning of a create it stopped waiting for with the refusal that came after", async () => {
@@ -616,6 +599,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     ["discardFile", (m: Store) => m.discardFile("s1", discarded)],
     ["changeBaseBranch", (m: Store) => m.changeBaseBranch("p1", "release")],
     ["checkoutDefaultBranch", (m: Store) => m.checkoutDefaultBranch("p1")],
+    ["attachPullRequest", (m: Store) => m.attachPullRequest("s1", "#123")],
   ] as const
 
   it.each(guarded)("%s went when dux did it", async (_, act) => {
@@ -623,8 +607,8 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     expect(await act(mod)).toEqual({ kind: "went" })
   })
 
-  // A discard is done when dux answers, so it never runs on.
-  it.each(guarded.filter(([name]) => name !== "discardFile"))("%s went when dux took it to run on", async (_, act) => {
+  // A 202 carries no body the change needs: a discard's has no deleted count.
+  it.each(guarded)("%s went when dux took it to run on", async (_, act) => {
     const mod = await loadStore()
     actionOkStatus = 202
     expect(await act(mod)).toEqual({ kind: "went" })
@@ -674,8 +658,26 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     const answer = await act(mod)
     expect(answer).toMatchObject({ kind: "refused", notice: "error" })
     expect(answer.kind === "refused" && answer.message).toMatch(
-      /^dux did not [a-z' ]+ and did not say why\. Try again, or cancel\.$/,
+      /^dux did not [a-z' ]+ and did not say why\. Try again\.$/,
     )
+  })
+
+  // The sign-in gate stopped it, so nothing was sent or changed.
+  it.each(
+    guarded.flatMap(([name, act]) =>
+      (
+        [
+          ["the session ended", 401, "auth-required", "dux refused this because this browser's session ended, so nothing was done. Sign in again, then retry."],
+          ["the address is blocked", 403, "blocked", "dux refused this because this browser's session ended, so nothing was done. Sign in again, then retry."],
+        ] as const
+      ).map(([why, status, reason, said]) => [name, why, act, status, reason, said] as const),
+    ),
+  )("%s says the sign-in gate's sentence when %s", async (_, __, act, status, reason, said) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = status
+    actionReason = reason
+    expect(await act(mod)).toEqual({ kind: "refused", message: said, notice: "error" })
   })
 
   it.each(guarded)("%s says it is unknown whether it was done when no reply came", async (_, act) => {
@@ -700,6 +702,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     ["discardFile", "session", (m: Store) => m.discardFile("s1", discarded)],
     ["changeBaseBranch", "project", (m: Store) => m.changeBaseBranch("p1", "release")],
     ["checkoutDefaultBranch", "project", (m: Store) => m.checkoutDefaultBranch("p1")],
+    ["attachPullRequest", "session", (m: Store) => m.attachPullRequest("s1", "#123")],
   ] as const)("%s says its target is gone when dux no longer knows the %s", async (_, subject, act) => {
     workspaceTerminals = [listedTerminal]
     const mod = await loadStore()
@@ -707,8 +710,43 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionStatus = 404
     actionReason = "unknown"
     actionSubject = subject
-    expect(await act(mod)).toEqual({ kind: "gone" })
+    const answer = await act(mod)
+    expect(answer.kind).toBe("gone")
+    expect(answer.kind === "gone" && proseText(answer.message as Prose)).toMatch(
+      /^The [a-z-]+.* no longer exists, so nothing was done\.$/,
+    )
     expect(actionCalls).toHaveLength(1)
+  })
+
+  it.each([
+    ["changeBaseBranch", (m: Store) => m.changeBaseBranch("p1", "release"), "project", "The project ", "web"],
+    ["deleteTerminal", (m: Store) => m.deleteTerminal("st-1"), "terminal", "The terminal ", "Terminal 1"],
+  ] as const)("%s names what no longer exists as a chip", async (_, act, subject, lead, name) => {
+    workspaceTerminals = [listedTerminal]
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 404
+    actionReason = "unknown"
+    actionSubject = subject
+    expect(await act(mod)).toEqual({
+      kind: "gone",
+      message: [lead, { name, quoted: false }, " no longer exists, so nothing was done."],
+    })
+  })
+
+  // The notice for a person who left carries dux's own sentence, its names as chips.
+  it("killSessionPty keeps dux's sentence when somebody is attached", async () => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 409
+    actionReason = "attached"
+    const sentence = ["Firefox is attached to ", { name: "Claude", quoted: false }, "."]
+    actionData = {
+      message: "Firefox is attached to Claude.",
+      segments: sentence,
+      blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
+    }
+    expect(await mod.killSessionPty("s1", true)).toMatchObject({ kind: "attached", message: sentence })
   })
 
   it.each(guarded)("%s keeps the dialog open when dux does not know the route", async (_, act) => {
@@ -786,7 +824,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     const answer = await mod.confirmCreateWithExistingBranch()
     expect(answer).toMatchObject({ kind: "refused", notice: "warning" })
     expect(answer.kind === "refused" && proseText(answer.message as Prose)).toBe(
-      "It is not known whether the agent feat was created. the server said no The agent may still appear in the list, so look there before creating it again.",
+      "It is not known whether the agent feat was created, because no answer from dux says so. Look in the list before trying again.",
     )
     expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "new", projectId: "p1" })
   })
@@ -797,6 +835,9 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionStatus = 404
     actionReason = "unknown"
     actionSubject = "project"
-    expect(await mod.confirmCreateWithExistingBranch()).toEqual({ kind: "gone" })
+    expect(await mod.confirmCreateWithExistingBranch()).toEqual({
+      kind: "gone",
+      message: ["The project ", { name: "web", quoted: false }, " no longer exists, so nothing was done."],
+    })
   })
 })

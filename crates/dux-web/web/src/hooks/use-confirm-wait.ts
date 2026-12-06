@@ -11,7 +11,8 @@ import type { ConfirmAnswer } from "@/lib/store"
  * @returns `confirm(send)`, resolving true when the dialog may close; `send`
  * gets the on-screen blockers' keys (null on a plain confirm) and resolves
  * dux's answer. An answer that arrives after the person left the dialog is
- * raised as a notice instead. */
+ * raised as a notice instead, and a target dux no longer knows closes the
+ * dialog with a notice that says so. */
 export function useConfirmWait(open: boolean, target: string | null) {
   const [blockers, setBlockers] = useState<AttachedBlocker[] | null>(null)
   const [pending, setPending] = useState(false)
@@ -52,7 +53,9 @@ export function useConfirmWait(open: boolean, target: string | null) {
     setPending(false)
     switch (answer.kind) {
       case "went":
+        return true
       case "gone":
+        raiseGone(answer.message)
         return true
       case "attached":
         setBlockers(answer.blockers)
@@ -66,10 +69,17 @@ export function useConfirmWait(open: boolean, target: string | null) {
   return { blockers, pending, refusal, cancelRef, confirm }
 }
 
+// The dialog closes, so the notice is what tells a gone target from a change that went.
+function raiseGone(message: Notice | null): void {
+  if (message !== null) notifyWarning(message)
+}
+
 function raiseForLeft(answer: ConfirmAnswer): void {
   switch (answer.kind) {
     case "went":
+      return
     case "gone":
+      raiseGone(answer.message)
       return
     case "attached":
       notifyWarning(answer.message)

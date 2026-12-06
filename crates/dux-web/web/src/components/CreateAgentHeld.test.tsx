@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
+import { chip } from "@/lib/prose"
 import { installBrowserHistory } from "@/test/browserHistory"
+import { duxAnswer } from "@/test/duxAnswer"
 
 // The New agent form while the server has not yet answered its create, on the
 // real store and a history with the Navigation API.
@@ -219,42 +221,42 @@ describe("the New agent form with its create unanswered", () => {
       expect(errors).toHaveLength(0)
       expect(warnings[1]).not.toMatch(/was not created/)
       expect(warnings[1]).toMatch(/not known whether the agent feature-old was created/)
-      expect(warnings[1]).toMatch(/look there before creating it again/)
+      expect(warnings[1]).toMatch(/Look in the list before trying again\.$/)
       expect(warnings[1]).not.toMatch(/html/i)
       expect(warningIds[1]).toBe(warningIds[0])
     },
   )
 
-  it("names the server's own reason for an error that comes after the wait", async () => {
+  it("names dux's own reason for a failure that comes after the wait", async () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
     passDeadline()
     act(() =>
       held[0](
-        new Response("the change was made, but its operation record did not come back with the reply", {
-          status: 500,
-          headers: { "content-type": "text/plain" },
-        }),
+        duxAnswer(500, { "x-dux-reason": "failed" }, ["The disk under ", chip("~/code"), " is full."]),
       ),
     )
-    await waitFor(() => expect(warnings).toHaveLength(2))
-    expect(warnings[1]).toBe(
-      "The server answered the request to create the agent feature-old with an error (HTTP 500): The change was made, but its operation record did not come back with the reply. Look in the list before creating it again.",
-    )
-    expect(warnings[1]).not.toMatch(/not known/)
+    await waitFor(() => expect(errors).toHaveLength(1))
+    expect(errors[0]).toBe("The agent feature-old was not created. The disk under ~/code is full.")
+    expect(errorIds[0]).toBe(warningIds[0])
   })
 
-  // The status stream says these refusals, so the warning beside them goes.
-  it.each([409, 422])("takes its warning away on a %i that comes after the wait", async (status) => {
+  // An answer is shown by the form's request, never left to the status stream.
+  it.each([
+    [409, "in-the-way"],
+    [409, "create-in-flight"],
+    [422, "refused"],
+  ] as const)("replaces its warning with dux's sentence on a %i %s that comes after the wait", async (status, reason) => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
     passDeadline()
-    act(() => held[0](new Response("The project is busy.", { status })))
-    await waitFor(() => expect(dismissed).toEqual([warningIds[0]]))
-    expect(warnings).toHaveLength(1)
-    expect(errors).toHaveLength(0)
+    act(() => held[0](duxAnswer(status, { "x-dux-reason": reason }, ["The project is busy."])))
+    await waitFor(() => expect(errors).toHaveLength(1))
+    expect(errors[0]).toBe("The agent feature-old was not created. The project is busy.")
+    expect(errorIds[0]).toBe(warningIds[0])
+    expect(dismissed).toEqual([])
   })
 
   it("replaces its warning with a refusal that comes after the wait", async () => {

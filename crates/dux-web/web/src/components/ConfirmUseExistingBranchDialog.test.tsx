@@ -66,7 +66,10 @@ describe("ConfirmUseExistingBranchDialog", () => {
       existingBranchTarget: { projectId: "p1", name: "fix-auth", location: "local" },
     } as unknown as DuxState
     render(<ConfirmUseExistingBranchDialog />)
-    vi.mocked(confirmCreateWithExistingBranch).mockResolvedValueOnce({ kind: "gone" })
+    vi.mocked(confirmCreateWithExistingBranch).mockResolvedValueOnce({
+      kind: "gone",
+      message: "The project no longer exists, so nothing was done.",
+    })
     fireEvent.click(screen.getByRole("button", { name: "Attach to branch" }))
     await vi.waitFor(() => expect(closeExistingBranch).toHaveBeenCalled())
   })

@@ -19,6 +19,8 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu"
 import { AgentNameInput } from "@/components/AgentNameFields"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { FormGroup } from "@/components/ui/form-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
@@ -453,6 +455,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     return sessionLabel(session)
   }
 
+  const wait = useConfirmWait(open, projectId)
   const empty = name.trim() === ""
   const invalidNonEmpty = !empty && !isValidAgentName(name)
   const disabled = !selected || empty || invalidNonEmpty
@@ -469,10 +472,12 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     if (name.trim() === "") setName(sanitizeAgentName(pathTail(entry.worktree_path)))
   }
 
-  function handleAttach() {
-    if (disabled || !selected) return
-    attachWorktree(projectId, selected, name.trim())
-    closeAttachWorktree()
+  async function handleAttach() {
+    if (disabled || !selected || wait.pending) return
+    const path = selected
+    if (await wait.confirm(() => attachWorktree(projectId, path, name.trim()))) {
+      closeAttachWorktree()
+    }
   }
 
   function handleBack() {
@@ -498,7 +503,8 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
       submit={{
         label: "Create agent",
         tone: "primary",
-        onSelect: handleAttach,
+        onSelect: () => void handleAttach(),
+        busy: wait.pending,
         disabledReason: refusal,
       }}
     >
@@ -651,7 +657,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                 field={field}
                 value={name}
                 onChange={(raw) => setName(sanitizeAgentName(raw))}
-                onSubmit={handleAttach}
+                onSubmit={() => void handleAttach()}
                 placeholder="Display name"
                 generating={false}
                 autoFocus
@@ -660,6 +666,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
           </FormGroup>
         </div>
       ) : null}
+      <ConfirmRefusal refusal={wait.refusal} />
 
     </Modal>
   )

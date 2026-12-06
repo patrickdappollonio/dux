@@ -6,13 +6,16 @@ import type { ReactNode } from "react"
 import type { DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { walkConfirmAnswers } from "@/test/confirmWaits"
 
-// Override only `useDux` so the dialog reads our seeded state, while the real
-// store exports (closeAttachWorktree, attachWorktree) stay intact.
+// Override `useDux` so the dialog reads our seeded state, and spy the actions a
+// test presses; the other store exports stay intact.
 let mockState: DuxState
 const openNewAgentPicker = vi.fn()
 const deleteProjectWorktree = vi.fn()
 const deleteLeftoverFolder = vi.fn()
+const attachWorktree = vi.fn()
+const closeAttachWorktree = vi.fn()
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   return {
@@ -21,6 +24,8 @@ vi.mock("@/lib/store", async (importOriginal) => {
     openNewAgentPicker: (...args: unknown[]) => openNewAgentPicker(...args),
     deleteProjectWorktree: (...args: unknown[]) => deleteProjectWorktree(...args),
     deleteLeftoverFolder: (...args: unknown[]) => deleteLeftoverFolder(...args),
+    attachWorktree: (...args: unknown[]) => attachWorktree(...args),
+    closeAttachWorktree: () => closeAttachWorktree(),
   }
 })
 
@@ -456,6 +461,23 @@ describe("WorktreesDialog", () => {
     expect(
       (screen.getByPlaceholderText("Display name") as HTMLInputElement).value,
     ).toBe("globex-two")
+  })
+
+  it("loads Create agent until dux answers, keeps dux's refusal and the name, and closes once dux took it", async () => {
+    attachWorktree.mockReset()
+    closeAttachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    const name = screen.getByPlaceholderText("Display name") as HTMLInputElement
+    fireEvent.change(name, { target: { value: "typed-name" } })
+    await walkConfirmAnswers({
+      confirm: "Create agent",
+      send: attachWorktree,
+      closed: closeAttachWorktree,
+      kept: () => expect(name.value).toBe("typed-name"),
+    })
+    expect(attachWorktree).toHaveBeenLastCalledWith("p1", "/wt/acme-one", "typed-name")
   })
 
   it("names the display-name box for a screen reader and reads what it takes with it", () => {

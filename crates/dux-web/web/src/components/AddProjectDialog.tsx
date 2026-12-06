@@ -5,7 +5,10 @@ import {
   FolderPlus,
 } from "lucide-react"
 import { Notice } from "@/components/Notice"
-import { notifyError } from "@/lib/notify"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
+import { ReplyError } from "@/lib/jsonRequest"
+import type { Notice as NoticeText } from "@/lib/notify"
 
 import { LoadingSentence } from "@/components/Spinner"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
@@ -30,7 +33,7 @@ import type {
   NoCommitsCopy,
 } from "@/lib/addProjectWarning"
 import { browseApi } from "@/lib/browseApi"
-import { renderProse } from "@/lib/prose"
+import { chip, prose, renderProse } from "@/lib/prose"
 import {
   addProject,
   addProjectCheckoutDefault,
@@ -55,28 +58,29 @@ function NewFolderControl({
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState("")
   const [creating, setCreating] = useState(false)
+  const [refusal, setRefusal] = useState<NoticeText | null>(null)
 
   function reset() {
     setEditing(false)
     setName("")
     setCreating(false)
+    setRefusal(null)
   }
 
   function create() {
     const trimmed = name.trim()
     if (!trimmed || creating) return
     setCreating(true)
+    setRefusal(null)
     browseApi
       .mkdir(browsePath, trimmed)
       .then((created) => {
         reset()
         void browseDir(created.path)
       })
-      .catch((e) => {
+      .catch((e: unknown) => {
         setCreating(false)
-        notifyError(
-          e instanceof Error ? e.message : "Could not create the folder.",
-        )
+        setRefusal(mkdirRefusal(e, trimmed))
       })
   }
 
@@ -90,7 +94,13 @@ function NewFolderControl({
   return (
     <div className="flex min-w-0 items-center gap-1 max-md:w-full">
       <div className="w-40 min-w-0 flex-1">
-        <FormGroup layout="stacked" control="single" spokenName="New folder name">
+        <FormGroup
+          layout="stacked"
+          control="single"
+          spokenName="New folder name"
+          error={refusal === null ? null : typeof refusal === "string" ? refusal : renderProse(refusal)}
+          errorAnnounce="alert"
+        >
           {(field) => (
             <Input
               {...field}
@@ -115,7 +125,13 @@ function NewFolderControl({
           )}
         </FormGroup>
       </div>
-      <ActionButton purpose="standard" size="sm" disabled={!name.trim() || creating} onClick={create}>
+      <ActionButton
+        purpose="standard"
+        size="sm"
+        disabled={!name.trim()}
+        loading={creating}
+        onClick={create}
+      >
         Create
       </ActionButton>
       <ActionButton purpose="quiet" quietIn="controlStrip" size="sm" onClick={reset}>
@@ -123,6 +139,15 @@ function NewFolderControl({
       </ActionButton>
     </div>
   )
+}
+
+/** Why the folder was not made, in dux's words when it gave them. */
+function mkdirRefusal(e: unknown, name: string): NoticeText {
+  if (e instanceof ReplyError && e.said !== null) return e.said
+  if (e instanceof ReplyError && e.unsure) {
+    return prose`dux did not answer, so it is not known whether the folder ${chip(name)} was made. Look in the list before trying again.`
+  }
+  return e instanceof Error ? e.message : "Could not create the folder."
 }
 
 // Read-only copyable path scrolled to its tail on change; "column" omits
@@ -389,6 +414,7 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
   const [name, setName] = useState("")
   const [checkoutDefault, setCheckoutDefault] = useState(true)
   const newFolderRef = useRef<HTMLButtonElement | null>(null)
+  const wait = useConfirmWait(open, selected)
 
   const {
     inspection,
@@ -413,10 +439,12 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
     void browseDir(entry.path)
   }
 
-  function handleAdd() {
-    if (!selected) return
+  async function handleAdd() {
+    if (!selected || wait.pending) return
     if (primary.action === "blocked") return
     // State is left intact for the close animation; the next open remounts fresh.
+    // An add that changes the folder first closes at once: it can end partly
+    // done, and the status notices report its end.
     if (primary.action === "init-repo") {
       initProject(selected, name)
     } else if (primary.action === "initial-commit") {
@@ -424,7 +452,8 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
     } else if (primary.action === "checkout-default") {
       addProjectCheckoutDefault(selected, name)
     } else {
-      addProject(selected, name)
+      const path = selected
+      if (!(await wait.confirm(() => addProject(path, name)))) return
     }
     closeAddProject()
   }
@@ -452,7 +481,8 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
       submit={{
         label: primary.label,
         tone: branch ? "destructive" : "primary",
-        onSelect: handleAdd,
+        onSelect: () => void handleAdd(),
+        busy: wait.pending,
         disabledReason: addRefusal(selected, inspecting, !!inspection, primary.action),
       }}
     >
@@ -481,6 +511,7 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
           setCheckoutDefault={setCheckoutDefault}
         />
       ) : null}
+      <ConfirmRefusal refusal={wait.refusal} />
     </Modal>
   )
 }

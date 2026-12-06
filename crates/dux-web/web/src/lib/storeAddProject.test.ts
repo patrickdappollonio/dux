@@ -163,7 +163,8 @@ describe("add-project slice", () => {
     ])
   })
 
-  it("does not toast a 422, whose message the status stream already carries", async () => {
+  // An answer is the request's to show: the status stream does not repeat it.
+  it("toasts a reasonless 422 once itself", async () => {
     createRefusal = {
       status: 422,
       text: "Initialized the repository, but couldn't create the initial commit.",
@@ -172,10 +173,13 @@ describe("add-project slice", () => {
     mod.initProject("/home/u/plain", "My Folder")
     await tick()
     await tick()
-    expect(notifyErrorMock).not.toHaveBeenCalled()
+    expect(notifyErrorMock).toHaveBeenCalledTimes(1)
+    expect(notifyErrorMock).toHaveBeenCalledWith(
+      "Initialized the repository, but couldn't create the initial commit.",
+    )
   })
 
-  it("toasts once a 422 the server refused before it started, which no status reports", async () => {
+  it("toasts once a 422 the server refused before it started", async () => {
     createRefusal = { status: 422, text: "That folder is already a project.", reason: "refused" }
     const mod = await loadStore()
     mod.initProject("/home/u/plain", "My Folder")

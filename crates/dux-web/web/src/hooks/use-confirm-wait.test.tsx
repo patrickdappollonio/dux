@@ -2,6 +2,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { chip } from "@/lib/prose"
 import type { ConfirmAnswer } from "@/lib/store"
 import { deferred } from "@/test/confirmWaits"
 
@@ -91,11 +92,24 @@ describe("a confirm dialog's wait for dux", () => {
 
   it.each([
     ["it went", { kind: "went" }],
-    ["its target is gone", { kind: "gone" }],
-    ["the status stream reports it", { kind: "refused", message: "dux said no.", notice: null }],
+    ["the app found its target gone before asking", { kind: "gone", message: null }],
+    ["its answer opened a prompt of its own", { kind: "refused", message: "dux said no.", notice: null }],
   ] as const)("raises nothing for a person who left when %s", async (_, answer) => {
     await answered(answer, { left: true })
     expect(notifyError).not.toHaveBeenCalled()
     expect(notifyWarning).not.toHaveBeenCalled()
+  })
+
+  // Closing alone would look like the change went.
+  it.each([false, true])("closes, and says the target is gone in a notice, when dux no longer knows it (left: %s)", async (left) => {
+    const gone: ConfirmAnswer = {
+      kind: "gone",
+      message: ["The tab ", chip("Claude"), " no longer exists, so nothing was done."],
+    }
+    const { closes } = await answered(gone, { left })
+    expect(closes).toBe(!left)
+    expect(notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifyWarning).toHaveBeenCalledWith(gone.kind === "gone" ? gone.message : null)
+    expect(notifyError).not.toHaveBeenCalled()
   })
 })
