@@ -1224,51 +1224,51 @@ function EntryRowView({
       }
       entry={
         <>
-        {row.icon !== undefined &&
-        row.icon !== null &&
-        typeof row.icon !== "boolean" &&
-        row.icon !== "" ? (
-          <span
-            aria-hidden
-            className="flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
-          >
-            {row.icon}
-          </span>
-        ) : null}
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {row.modified ? (
-              <>
-                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
-                <span className="sr-only">Unsaved changes:</span>
-              </>
-            ) : null}
-            {row.title.trim() === "" ? (
-              <span className="truncate font-medium text-muted-foreground italic">
-                {row.emptyTitle}
+          {row.icon !== undefined &&
+          row.icon !== null &&
+          typeof row.icon !== "boolean" &&
+          row.icon !== "" ? (
+            <span
+              aria-hidden
+              className="flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+            >
+              {row.icon}
+            </span>
+          ) : null}
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {row.modified ? (
+                <>
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+                  <span className="sr-only">Unsaved changes:</span>
+                </>
+              ) : null}
+              {row.title.trim() === "" ? (
+                <span className="truncate font-medium text-muted-foreground italic">
+                  {row.emptyTitle}
+                </span>
+              ) : (
+                <span className={cn("truncate font-medium", WHOLE_MARKS)}>
+                  <MatchHighlight text={row.title} ranges={matchCharRanges(row.title, needles)} />
+                </span>
+              )}
+            </div>
+            {showEmptySubtitle ? (
+              <span className="truncate text-xs text-muted-foreground italic">
+                {row.emptySubtitle}
               </span>
             ) : (
-              <span className={cn("truncate font-medium", WHOLE_MARKS)}>
-                <MatchHighlight text={row.title} ranges={matchCharRanges(row.title, needles)} />
+              <span className={cn("truncate font-mono text-xs text-muted-foreground", WHOLE_MARKS)}>
+                <MatchHighlight text={row.subtitle} ranges={matchCharRanges(row.subtitle, needles)} />
               </span>
             )}
           </div>
-          {showEmptySubtitle ? (
-            <span className="truncate text-xs text-muted-foreground italic">
-              {row.emptySubtitle}
-            </span>
-          ) : (
-            <span className={cn("truncate font-mono text-xs text-muted-foreground", WHOLE_MARKS)}>
-              <MatchHighlight text={row.subtitle} ranges={matchCharRanges(row.subtitle, needles)} />
-            </span>
-          )}
-        </div>
-        {row.meta ? (
-          <span className="shrink-0 text-xs text-muted-foreground">{row.meta}</span>
-        ) : null}
-        {phone ? (
-          <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        ) : null}
+          {row.meta ? (
+            <span className="shrink-0 text-xs text-muted-foreground">{row.meta}</span>
+          ) : null}
+          {phone ? (
+            <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          ) : null}
         </>
       }
     />

@@ -28,7 +28,7 @@ fail() {
   exit 1
 }
 
-for setting in "DUX_PORT=$PREVIEW_PORT" "DUX_BUTTONS_PORT=${DUX_BUTTONS_PORT-unset}"; do
+for setting in "DUX_PORT=$PREVIEW_PORT" "DUX_BUTTONS_PORT=${DUX_BUTTONS_PORT:-unset}"; do
   case "$setting" in
     DUX_BUTTONS_PORT=unset) ;;
     *='' | *=*[!0-9]* | *=0*) fail "${setting%%=*} must be a plain decimal port number with no leading zero, got '${setting#*=}'" ;;
@@ -67,10 +67,10 @@ refuse_other_checkout() {
   binary=$(mount_source /usr/local/bin/dux)
   web=$(mount_source /web)
   if [ -n "$binary" ] && [ "$(physical "$(dirname "$binary")")" != "$(physical "$SRC/target/release")" ]; then
-    fail "the preview on port $PREVIEW_PORT runs dux from $binary, not from this checkout ($SRC), so its page would not be this checkout's. Bring it up from here with DUX_SRC=$SRC ./up.sh --restart, or run this script from the checkout that owns it."
+    fail "the preview on port $PREVIEW_PORT runs dux from $binary, not from this checkout ($SRC), so its page would not be this checkout's. Run this script from the checkout that owns it, or bring up a second stack from here (the README's \"A second stack beside a running one\")."
   fi
   if [ -n "$web" ] && [ "$(physical "$web")" != "$(physical "$WEB")" ]; then
-    fail "the preview on port $PREVIEW_PORT serves the web sources of $web, not this checkout's ($WEB). Bring it up from here with DUX_SRC=$SRC ./up.sh --restart, or run this script from the checkout that owns it."
+    fail "the preview on port $PREVIEW_PORT serves the web sources of $web, not this checkout's ($WEB). Run this script from the checkout that owns it, or bring up a second stack from here (the README's \"A second stack beside a running one\")."
   fi
 }
 
@@ -119,10 +119,20 @@ page_alive() {
   esac
 }
 
+# Why the page server is not alive: its pid never appeared, or the process stopped.
+page_death() {
+  local pid
+  pid=$(compose exec -T dux cat "$PID_FILE" 2> /dev/null | tr -d '\r\n' || true)
+  if [ -z "$pid" ]; then
+    printf 'the page server's process id never appeared, so it is not known to have started; it said:\n%s' "$(page_log)"
+  else
+    printf 'Vite stopped before it served %s; it said:\n%s' "$URL" "$(page_log)"
+  fi
+}
+
 seconds=0
 while ! curl -fsS -o /dev/null "$URL" 2> /dev/null; do
-  page_alive || fail "Vite stopped before it served $URL; it said:
-$(page_log)"
+  page_alive || fail "$(page_death)"
   seconds=$((seconds + 1))
   if [ "$seconds" -ge 60 ]; then
     fail "Vite did not serve $URL within a minute: $(page_log)"

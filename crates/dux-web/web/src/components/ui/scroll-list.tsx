@@ -184,9 +184,11 @@ export function scrollListMoveTarget(key: string, at: number, count: number): nu
 }
 
 /** Row wrapper for spacing, list/listbox semantics, and keyboard navigation
- * (ArrowUp/Down, Home, End); the caller owns active index `at` and focus.
- * `grid` holds `ScrollListGridRow`s, each an entry and its own action button:
- * the caller's `onMove` selects and focuses a row. */
+ * (ArrowUp/Down, Home, End) for `listbox` and `grid`; `none` and `list` move
+ * nothing. The caller owns focus and the active row, and moves them in `onMove`.
+ * `listbox` takes the active index `at`, where an arrow starts. `grid` holds
+ * `ScrollListGridRow`s, each an entry and its own action button, and takes no
+ * `at`: an arrow starts from the row that has focus. */
 export type ScrollListRowsProps = {
   /** `none`: rows meet; `tight` and `normal`: 2px and 4px between rows. */
   gap: "none" | "tight" | "normal"

@@ -265,7 +265,15 @@ describe("ScrollListRows as a grid of rows with an action", () => {
   // A menu button opens its menu on the up and down arrows and stops the key there.
   const ownKeys = vi.fn((event: React.KeyboardEvent) => event.stopPropagation())
 
-  function Grid({ onMove, onPress }: { onMove: (index: number) => void; onPress?: () => void }) {
+  function Grid({
+    onMove,
+    onPress,
+    pressByKey = true,
+  }: {
+    onMove: (index: number) => void
+    onPress?: () => void
+    pressByKey?: boolean
+  }) {
     const names = ["One", "Two", "Three"]
     return (
       <ScrollListRows gap="tight" semantics="grid" label="Things" movement={{ count: 3, onMove }}>
@@ -286,7 +294,7 @@ describe("ScrollListRows as a grid of rows with an action", () => {
               )
             }
             onPress={onPress}
-            pressByKey
+            pressByKey={pressByKey}
           />
         ))}
       </ScrollListRows>
@@ -370,6 +378,17 @@ describe("ScrollListRows as a grid of rows with an action", () => {
     fireEvent.keyDown(two, { key: "Enter" })
     fireEvent.keyDown(two, { key: " " })
     expect(onPress).toHaveBeenCalledTimes(3)
+  })
+
+  it("ignores Enter and Space on a row that is not pressed by keys, and still presses it with a click", () => {
+    const onPress = vi.fn()
+    render(<Grid onMove={() => {}} onPress={onPress} pressByKey={false} />)
+    const two = screen.getByRole("row", { name: "Two" })
+    expect(fireEvent.keyDown(two, { key: "Enter" })).toBe(true)
+    expect(fireEvent.keyDown(two, { key: " " })).toBe(true)
+    expect(onPress).not.toHaveBeenCalled()
+    fireEvent.click(two.firstElementChild!)
+    expect(onPress).toHaveBeenCalledTimes(1)
   })
 })
 

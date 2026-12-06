@@ -89,9 +89,12 @@ Every script here reads `DUX_PORT` and `COMPOSE_PROJECT_NAME` from the
 environment, so a session that sets them for one script and not the next ends up
 screenshotting, seeding or tearing down the other stack. The `dux-preview` image
 is shared between stacks on purpose; do not remove it while another stack is up.
-A compose `up` you run by hand under a project of your own also needs
-`DUX_PREVIEW_CONTAINER` set, since the derivation lives in `up.sh`; `exec`,
-`logs` and `down` find the container by its project and need only that.
+A compose `up` you run by hand under a project of your own needs
+`DUX_PREVIEW_CONTAINER` set, since the container name derivation lives in
+`up.sh`, and `DUX_PORT`, `DUX_TUI_PORT` and `DUX_BUTTONS_PORT` each set to the
+port you want: compose does not derive the two other ports from `DUX_PORT`, so
+unset they stay on 8998 and 8796. `exec`, `logs` and `down` find the container
+by its project and need only that.
 
 ### Iterate on code
 
@@ -387,9 +390,10 @@ docker compose down -v         # stop + wipe all preview state
 
 These need no environment set: every variable in `compose.yml` defaults to what
 the scripts pass, so plain compose commands work from this directory. The one
-exception is a moved port: the `DUX_PORT + 208` derivation lives in `up.sh`, so
-a compose command you run yourself with `DUX_PORT` set needs `DUX_TUI_PORT` set
-too, or the second published port stays on its 8998 default.
+exception is a moved port: the `DUX_PORT + 208` and `DUX_PORT + 6` derivations
+live in `up.sh` alone, so a compose command you run yourself with `DUX_PORT` set
+needs `DUX_TUI_PORT` and `DUX_BUTTONS_PORT` set too, or those published ports
+stay on their 8998 and 8796 defaults.
 
 ## Login-walled providers
 
