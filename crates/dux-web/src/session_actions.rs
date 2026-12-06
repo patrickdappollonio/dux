@@ -2308,6 +2308,48 @@ mod tests {
         assert_eq!(body["error"], "failed", "{body}");
     }
 
+    /// A tab order the session database cannot save is dux's own failure,
+    /// answered 500 with a sentence saying nothing moved.
+    #[tokio::test]
+    async fn a_tab_order_the_store_cannot_save_is_dux_failure() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            let tab = dux_core::model::AgentTab {
+                id: "t2".to_string(),
+                session_id: "s1".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            };
+            engine.session_store.insert_agent_tab(&tab).unwrap();
+            engine
+                .agent_tabs
+                .insert(dux_core::ids::TabId::new("t2".to_string()), tab);
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("DROP TABLE agent_tabs", [])
+                .unwrap();
+        });
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/s1/tabs/reorder",
+            Some(serde_json::json!({ "tab_ids": ["t2", "s1-slot"] })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "failed", "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|message| {
+                message.starts_with("dux could not save the new order of the agent's tabs")
+                    && message.ends_with("Try again.")
+            }),
+            "{body}"
+        );
+    }
+
     /// The router over an engine where a followed stop holds `s1`, a followed
     /// delete holds `ghost` (already off the list), and a phone that drove
     /// `s2` lost its connection while looking at its tab.

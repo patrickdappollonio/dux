@@ -2194,7 +2194,14 @@ impl Engine {
             return Ok(());
         }
 
-        self.session_store.set_tab_positions(session_id, tab_ids)?;
+        self.session_store
+            .set_tab_positions(session_id, tab_ids)
+            .map_err(|error| {
+                crate::answer::Failed(anyhow::anyhow!(
+                    "dux could not save the new order of the agent's tabs, so nothing moved: \
+                     {error:#}. Try again."
+                ))
+            })?;
 
         for (index, id) in tab_ids.iter().enumerate() {
             let position = i64::try_from(index).expect("a tab index fits in i64");
