@@ -1001,7 +1001,9 @@ mod tests {
             header(dux_core::client::stated::OPERATION_HEADER).as_deref(),
             Some("op-9")
         );
-        let body = axum::body::to_bytes(refusal.into_body(), 1024).await.unwrap();
+        let body = axum::body::to_bytes(refusal.into_body(), 1024)
+            .await
+            .unwrap();
         assert_eq!(body, "Could not save provider settings.");
     }
 

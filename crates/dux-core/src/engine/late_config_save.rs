@@ -740,7 +740,11 @@ impl LateEnd {
                 error,
                 after,
                 state,
-            } => (StatusTone::Error, not_written(subject, &error, after), state),
+            } => (
+                StatusTone::Error,
+                not_written(subject, &error, after),
+                state,
+            ),
             Self::ProjectBack { error, .. } => {
                 let after = match reload {
                     OwnReload::NotStarted(why) => format!(
@@ -1369,7 +1373,8 @@ mod tests {
         );
         assert!(view.created.is_empty(), "{view:?}");
         assert!(
-            view.message.contains("took the project back out, so nothing changed"),
+            view.message
+                .contains("took the project back out, so nothing changed"),
             "{view:?}"
         );
     }
@@ -1384,9 +1389,7 @@ mod tests {
         let mode = std::fs::Permissions::from_mode;
         std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
         drop(held);
-        let ended = next_event(engine, |e| {
-            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
-        });
+        let ended = next_event(engine, |e| matches!(e, WorkerEvent::ConfigSaveEnded { .. }));
         std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
         ended
     }
@@ -1451,7 +1454,8 @@ mod tests {
             "{view:?}"
         );
         assert!(
-            view.message.contains("could not tell what the setting was before"),
+            view.message
+                .contains("could not tell what the setting was before"),
             "{view:?}"
         );
     }
@@ -1485,7 +1489,9 @@ mod tests {
         assert_eq!(status.tone, StatusTone::Info, "{status:?}");
         assert!(!status.message.contains("is reloading"), "{status:?}");
         assert!(
-            status.message.contains("right after the reload already running"),
+            status
+                .message
+                .contains("right after the reload already running"),
             "{status:?}"
         );
     }

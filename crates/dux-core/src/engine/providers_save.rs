@@ -1758,10 +1758,7 @@ mod tests {
             .expect("the record");
         assert_eq!(view.state, OperationState::Partial, "{view:?}");
         assert!(!view.message.contains("is reloading"), "{view:?}");
-        assert!(
-            view.message.contains("once the other writes"),
-            "{view:?}"
-        );
+        assert!(view.message.contains("once the other writes"), "{view:?}");
         assert!(!engine.reloading, "the reload waits for the other write");
     }
 
