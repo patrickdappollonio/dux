@@ -812,12 +812,14 @@ You do not need shell access to the machine to change settings:
     terminal.
 - **Configuration → Edit agent providers…** in the cog menu (or **Edit agent providers…**
   in **Preferences…**) opens a dialog to add, edit, duplicate, rename and delete providers,
-  or put a built-in provider back to what dux ships with. Saving writes `config.toml` and
-  applies the change at once to new agents and tabs; if the provider list changed elsewhere
-  while the dialog was open, the save is refused and offers to reload or keep editing. If a
-  rename or deletion would change an agent that another device is driving, dux also refuses
-  the save and names that agent and device so you can set your edits aside, press
-  **Take over** on the agent, restore the dialog, and save.
+  or put a built-in provider back to what dux ships with. Each provider's `⋯` menu sits on
+  its row in the list, and **Delete…** for the selected provider sits in the dialog's bottom
+  bar, set apart from Cancel and Save (absent for a built-in provider). Saving writes
+  `config.toml` and applies the change at once to new agents and tabs; if the provider list
+  changed elsewhere while the dialog was open, the save is refused and offers to reload or
+  keep editing. If a rename or deletion would change an agent that another device is
+  driving, dux also refuses the save and names that agent and device so you can set your
+  edits aside, press **Take over** on the agent, restore the dialog, and save.
 - **Global environment…** opens a dialog for workspace-wide environment variables that
   every project inherits, which any project can override with its own project-level
   environment settings. Like the macro editor, it refuses to save over variables that

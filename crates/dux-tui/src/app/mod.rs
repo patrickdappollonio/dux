@@ -53,7 +53,7 @@ use dux_core::clone_project::Clones;
 use dux_core::engine::{
     BranchSyncWait, GhProbeState, PrSyncControl, ReloadOrigin, RemovalCoordination,
 };
-use dux_core::engine::{Command, Engine};
+use dux_core::engine::{Command, Engine, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 pub(crate) use dux_core::model::CompanionTerminal;
 pub(crate) use dux_core::model::{TerminalOwner, TerminalOwnerRef};
@@ -1143,6 +1143,9 @@ pub(crate) enum PersistFinalOutcome {
     /// SQLite succeeded but the post-worker config.toml write failed; carries
     /// the formatted error.
     ConfigWriteFailed(String),
+    /// SQLite succeeded and the config.toml write is still running; its own
+    /// busy follows it.
+    StillWriting,
 }
 
 /// A flip whose pre-flight succeeded, waiting for the run loop to hand it over.
@@ -4908,6 +4911,7 @@ impl App {
             last_foreground_refresh: None,
             pending_web_checkout_ops: HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: HashMap::new(),
             pending_web_add_project_ops: HashMap::new(),
             pending_web_pr_lookup_ops: HashMap::new(),
@@ -6299,6 +6303,31 @@ impl App {
             .set(Instant::now(), None, StatusTone::Error, message);
     }
 
+    /// Put an engine refusal on the status line; an in-the-way config write is
+    /// named by what it is saving, not by a record id the terminal UI cannot look up.
+    pub(crate) fn set_engine_error(&mut self, error: &anyhow::Error) {
+        if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
+            let sentence = self.engine.terminal_refusal(in_the_way);
+            self.set_error(sentence);
+        } else {
+            self.set_error(format!("{error:#}"));
+        }
+    }
+
+    /// Show `error` when it is a refusal a person can act on; whether it was.
+    pub(crate) fn show_engine_refusal(&mut self, error: &anyhow::Error) -> bool {
+        if error
+            .downcast_ref::<dux_core::operations::InTheWay>()
+            .is_some()
+            || dux_core::operations::is_in_the_way(&format!("{error:#}"))
+        {
+            self.set_engine_error(error);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Show a status-line warning when a missing project is highlighted, or
     /// clear the warning when the selection moves away from one.
     pub(crate) fn update_missing_project_warning(&mut self) {
@@ -6413,31 +6442,33 @@ impl App {
     /// then route the save through `engine.config_writer.save_eager` so it joins the queue.
     pub(crate) fn update_config_projects_from_runtime(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
-        self.engine.config.projects = self
+        let mut projects = self
             .engine
             .projects
             .iter()
             .map(|project| runtime_project_to_config(project, &existing_projects))
             .collect();
+        self.engine.keep_late_project_changes_out(&mut projects);
+        self.engine.config.projects = projects;
     }
 
-    /// Rebuild `config.projects` from the runtime projects, stripping `leading_branch` for
-    /// portability, without writing to disk; the caller routes the save through the writer's queue.
-    pub(crate) fn rebuild_config_projects(&mut self) {
-        let existing_projects = self.engine.config.projects.clone();
-        let config_project_configs = self
+    /// `config.projects` rebuilt from the runtime projects, stripping `leading_branch` for
+    /// portability, for the caller to save through the writer's queue.
+    pub(crate) fn rebuilt_config_projects(&self) -> Vec<crate::config::ProjectConfig> {
+        let existing_projects = &self.engine.config.projects;
+        let mut config_project_configs = self
             .engine
             .projects
             .iter()
             .map(|project| {
-                let mut config = runtime_project_to_config(project, &existing_projects);
+                let mut config = runtime_project_to_config(project, existing_projects);
                 config.leading_branch = None;
                 config
             })
             .collect::<Vec<_>>();
-        if self.engine.config.projects != config_project_configs {
-            self.engine.config.projects = config_project_configs;
-        }
+        self.engine
+            .keep_late_project_changes_out(&mut config_project_configs);
+        config_project_configs
     }
 
     /// The palette's matches, phrase hits first and the looser ones after, with everything the
@@ -6867,6 +6898,23 @@ impl App {
 
     /// Turn the GitHub integration on or off for this session and in the config.
     fn toggle_github_integration(&mut self) {
+        let mut candidate = self.engine.config.clone();
+        candidate.ui.github_integration = !self.engine.github_integration_enabled;
+        let saved = self
+            .engine
+            .save_config_waited(candidate, "the GitHub integration switch");
+        // Still being written, it is taken on with the reload after the write.
+        match saved {
+            WaitedSave::InTheWay(refusal) => {
+                self.set_error(self.engine.terminal_refusal(&refusal));
+                return;
+            }
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+                return;
+            }
+            WaitedSave::Saved | WaitedSave::NotSaved(_) => {}
+        }
         self.engine.github_integration_enabled = !self.engine.github_integration_enabled;
         self.engine.config.ui.github_integration = self.engine.github_integration_enabled;
         if self.engine.github_integration_enabled {
@@ -6883,16 +6931,11 @@ impl App {
         } else {
             "disabled"
         };
-        if let Err(err) = self
-            .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
-        {
-            self.set_error(format!(
+        match saved {
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "GitHub integration toggled this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("GitHub integration {state}."));
+            )),
+            _ => self.set_info(format!("GitHub integration {state}.")),
         }
         // Browsers hold the switch, GitHub availability and the clone dialog's hosts in their
         // bootstrap document, and turning the integration off starts no probe, so they refetch it here.

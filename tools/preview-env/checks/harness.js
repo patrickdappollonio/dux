@@ -36,16 +36,17 @@ function stopIfHalted() {
 // check asks for. Launching a browser costs seconds; a context costs nothing.
 const browsers = {}
 
-async function browserFor(kind) {
-  if (!browsers[kind]) {
-    browsers[kind] = lib.launch({
+async function browserFor(kind, scale) {
+  const key = `${kind}:${scale}`
+  if (!browsers[key]) {
+    browsers[key] = lib.launch({
       mobile: kind === "phone",
-      scale: 1,
+      scale,
       finePointer: kind === "computer",
       ownSignals: true,
     })
   }
-  return browsers[kind]
+  return browsers[key]
 }
 
 async function closeBrowsers() {
@@ -63,8 +64,8 @@ const OTHER_DEVICE_UA =
 
 // kind is "computer" (1440x900, a mouse) or "phone" (390x844, touch, a phone's
 // screen). Every device a check opens is closed by the runner after the check.
-async function device(ctx, kind, { userAgent = null, width, height } = {}) {
-  const browser = await browserFor(kind)
+async function device(ctx, kind, { userAgent = null, width, height, scale = 1 } = {}) {
+  const browser = await browserFor(kind, scale)
   const context = await browser.createBrowserContext()
   ctx.contexts.push(context)
   const phone = kind === "phone"

@@ -96,9 +96,9 @@ fn main() -> Result<()> {
         Some(commands::Command::Macros(macros)) => {
             client_commands::finish(client_commands::macros(macros.command, &selection))
         }
-        Some(commands::Command::Providers(providers)) => {
-            client_commands::finish(client_commands::providers(providers.command, &selection))
-        }
+        Some(commands::Command::Providers(providers)) => client_commands::finish_with(|_, err| {
+            client_commands::providers(providers.command, &selection, err)
+        }),
         Some(commands::Command::Keys(keys)) => {
             client_commands::finish(client_commands::keys(keys.command, &selection))
         }

@@ -26,7 +26,9 @@ use crate::{git, logger};
 use anyhow::Result;
 use dux_core::clone_project::UpfrontReviewCopy;
 use dux_core::engine::status_op::PendingStatusOp;
-use dux_core::engine::{Command, EventReaction, FinishDeleteSessionOutcome, WorktreeRemoval};
+use dux_core::engine::{
+    Command, EventReaction, FinishDeleteSessionOutcome, WaitedSave, WorktreeRemoval,
+};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::CompanionTerminal;
 use dux_core::model::TerminalOwner;
@@ -1978,7 +1980,7 @@ impl App {
             .engine
             .check_admission(&self.engine.inside_admission(&owner))
         {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let pty_size = self.pty_size_for_launch();
@@ -2239,7 +2241,7 @@ impl App {
                 .engine
                 .tab_admission(&request.session.id, request.tab_id.clone()),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return false;
         }
         let Some(applied) = self.row_dispatch_launch(request) else {
@@ -2366,7 +2368,7 @@ impl App {
                 .engine
                 .inside_admission(&TerminalOwner::Session(session.id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
@@ -2401,7 +2403,7 @@ impl App {
                 .engine
                 .inside_admission(&TerminalOwner::Project(project.id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
@@ -2543,7 +2545,7 @@ impl App {
                 .engine
                 .inside_admission(&TerminalOwner::Session(session.id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
@@ -3232,7 +3234,7 @@ impl App {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return;
             }
         };
@@ -3400,6 +3402,12 @@ impl App {
             .missing_default_provider
             .as_deref()
             .is_some();
+        if let Some(refusal) = self.engine.change_in_the_way(|config| {
+            config.set_default_provider(selected.provider.as_str());
+        }) {
+            self.set_error(self.engine.terminal_refusal(&refusal));
+            return;
+        }
         if selected.is_current && !repairing {
             self.set_info(format!(
                 "{} is already the global default provider. Pick a different one to change it.",
@@ -3419,20 +3427,27 @@ impl App {
             ));
             return;
         }
-        let previous = self.engine.config.clone();
-        self.engine
-            .config
-            .set_default_provider(selected.provider.as_str());
-        if let Err(err) = self
+        let mut candidate = self.engine.config.clone();
+        candidate.set_default_provider(selected.provider.as_str());
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(candidate.clone(), "the global default provider")
         {
-            self.engine.config = previous;
-            self.set_error(format!(
-                "Couldn't persist the global default provider change: {err}"
-            ));
-            return;
+            WaitedSave::Saved => self.engine.config = candidate,
+            WaitedSave::NotSaved(err) => {
+                self.set_error(format!(
+                    "Couldn't persist the global default provider change: {err}"
+                ));
+                return;
+            }
+            WaitedSave::InTheWay(refusal) => {
+                self.set_error(self.engine.terminal_refusal(&refusal));
+                return;
+            }
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(EventReaction::Status(busy));
+                return;
+            }
         }
         self.engine.reconcile_missing_providers();
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
@@ -3528,6 +3543,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Provider preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let op_id = op.id().to_string();
         // Begun only once the engine took the change: a provider removed while
@@ -3543,7 +3559,7 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return;
             }
         };
@@ -3589,18 +3605,27 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Auto-reopen preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::UpdateAutoReopen {
                 project_id: project.id.clone(),
                 project_name: project.name.clone(),
                 auto_reopen_agents,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                if !self.show_engine_refusal(&err) {
+                    return Err(err);
+                }
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())
@@ -3710,18 +3735,27 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Startup command saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::UpdateStartupCommand {
                 project_id,
                 project_name: project_name.clone(),
                 startup_command,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                if !self.show_engine_refusal(&err) {
+                    return Err(err);
+                }
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())
@@ -3799,6 +3833,13 @@ impl App {
         };
         self.prompt = PromptState::None;
         self.input_target = InputTarget::None;
+        if let Some(refusal) = self
+            .engine
+            .change_in_the_way(|config| config.env.clone_from(&env))
+        {
+            self.set_error(self.engine.terminal_refusal(&refusal));
+            return Ok(());
+        }
         // `PersistGlobalEnv` eager-saves and returns a final status synchronously,
         // so no trailing busy is set.
         let reaction = self.engine.apply(Command::PersistGlobalEnv { env })?;
@@ -3883,18 +3924,27 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Environment variables saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::ChangeEnv {
                 project_id,
                 project_name: project_name.clone(),
                 changes,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                if !self.show_engine_refusal(&err) {
+                    return Err(err);
+                }
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())
@@ -4477,6 +4527,16 @@ impl App {
             return;
         };
         self.prompt = PromptState::None;
+        if let Some(refusal) = self
+            .engine
+            .change_in_the_way(|config| config.ui.theme.clone_from(&selected.id))
+        {
+            if let Some(previews) = self.theme_previews.take() {
+                self.theme = previews.original;
+            }
+            self.set_error(self.engine.terminal_refusal(&refusal));
+            return;
+        }
         let previews = self.theme_previews.take();
         if selected.id == prompt.current {
             self.set_info(format!(
@@ -4506,14 +4566,22 @@ impl App {
                 return;
             }
         };
-        let previous = self.engine.config.ui.theme.clone();
-        self.engine.config.ui.theme.clone_from(&selected.id);
-        if let Err(err) = self
-            .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
-        {
-            self.engine.config.ui.theme = previous;
+        let mut candidate = self.engine.config.clone();
+        candidate.ui.theme.clone_from(&selected.id);
+        let saved = self.engine.save_config_waited(candidate, "the theme");
+        if let WaitedSave::StillWriting(busy) = saved {
+            self.apply_reaction(EventReaction::Status(busy));
+            self.theme = theme;
+            return;
+        }
+        if let WaitedSave::InTheWay(refusal) = saved {
+            if let Some(previews) = previews.as_ref() {
+                self.theme = previews.original;
+            }
+            self.set_error(self.engine.terminal_refusal(&refusal));
+            return;
+        }
+        if let WaitedSave::NotSaved(err) = saved {
             self.set_error(format!(
                 "Couldn't persist the theme change: {err}. The new theme is loaded for this session only."
             ));
@@ -4522,6 +4590,7 @@ impl App {
             self.theme = theme;
             return;
         }
+        self.engine.config.ui.theme.clone_from(&selected.id);
         // No confirmation: every colour on screen changes, which is the biggest
         // visible change dux makes.
         self.theme = theme;
@@ -4795,6 +4864,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Project was removed from the database, but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -6047,6 +6117,7 @@ mod tests {
             last_foreground_refresh: None,
             pending_web_checkout_ops: std::collections::HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: std::collections::HashMap::new(),
             pending_web_add_project_ops: std::collections::HashMap::new(),
             pending_web_pr_lookup_ops: std::collections::HashMap::new(),
@@ -6505,6 +6576,7 @@ mod tests {
             last_foreground_refresh: None,
             pending_web_checkout_ops: std::collections::HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: std::collections::HashMap::new(),
             pending_web_add_project_ops: std::collections::HashMap::new(),
             pending_web_pr_lookup_ops: std::collections::HashMap::new(),
@@ -11301,6 +11373,168 @@ mod tests {
             Vec::<dux_core::config::ProjectConfig>::new()
         );
         assert!(folder.is_dir(), "the source checkout stays on disk");
+    }
+
+    /// Hold a change to `project_id` that started elsewhere, so a project
+    /// setting here is refused before anything runs.
+    fn hold_project_setting_elsewhere(app: &mut App, project_id: &str) {
+        app.engine
+            .open_operation("op-held", dux_core::operations::OperationKind::SidebarSort);
+        app.engine
+            .operations
+            .admit(
+                Some("op-held"),
+                &[],
+                &[dux_core::operations::Hold::exclusive(
+                    dux_core::engine::InFlightKey::ProjectEntry(project_id.to_string()),
+                )],
+            )
+            .unwrap();
+    }
+
+    /// Hold `config.toml` and begin a followed save that holds the project's
+    /// setting, so a change here is refused by a write still running.
+    fn hold_project_write(
+        app: &mut App,
+        project_id: &str,
+        subject: &str,
+    ) -> dux_core::config_write::ConfigFileLock {
+        app.engine
+            .config_writer
+            .set_eager_wait(Duration::from_millis(50));
+        let held = dux_core::config_write::ConfigFileLock::acquire(&app.engine.paths.config_path)
+            .expect("hold the write");
+        let candidate = app.engine.config.clone();
+        let pending = match app.engine.config_writer.save_eager(candidate.clone()) {
+            Err(dux_core::config_queue::EagerSaveError::StillWriting(pending)) => pending,
+            other => panic!("expected a save still running, got {other:?}"),
+        };
+        let holds = [dux_core::operations::Hold::exclusive(
+            dux_core::engine::InFlightKey::ProjectEntry(project_id.to_string()),
+        )];
+        app.engine.follow_config_save(
+            pending,
+            subject,
+            dux_core::engine::LateSaveFollowUp::Reload,
+            candidate,
+            &holds,
+        );
+        held
+    }
+
+    fn assert_no_refused_project_change_was_left_behind(app: &App) {
+        assert!(app.pending_persist_ops.is_empty(), "no save is waiting");
+        assert_eq!(app.engine.live_status_keys.len(), 0, "no busy is left");
+    }
+
+    #[test]
+    fn a_refused_auto_reopen_toggle_leaves_no_operation_or_status_key() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let project = app.engine.projects[0].clone();
+        hold_project_setting_elsewhere(&mut app, &project.id);
+
+        app.toggle_project_auto_reopen_agents_for(&project)
+            .expect("the refusal is shown on the status line");
+
+        assert_no_refused_project_change_was_left_behind(&app);
+    }
+
+    #[test]
+    fn a_refused_startup_command_change_leaves_no_operation_or_status_key() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let id = app.engine.projects[0].id.clone();
+        open_from_actions(&mut app, &id, ProjectAction::StartupCommand);
+        hold_project_setting_elsewhere(&mut app, &id);
+
+        app.apply_configure_startup_command()
+            .expect("the refusal is shown on the status line");
+
+        assert_no_refused_project_change_was_left_behind(&app);
+    }
+
+    #[test]
+    fn a_refused_project_environment_change_leaves_no_operation_or_status_key() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let id = app.engine.projects[0].id.clone();
+        open_from_actions(&mut app, &id, ProjectAction::Environment);
+        hold_project_setting_elsewhere(&mut app, &id);
+
+        app.apply_configure_project_env()
+            .expect("the refusal is shown on the status line");
+
+        assert_no_refused_project_change_was_left_behind(&app);
+    }
+
+    #[test]
+    fn a_project_change_refused_by_a_write_names_what_is_still_being_written() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let project = app.engine.projects[0].clone();
+        let subject = "the startup setting for project \"repo\"";
+        let held = hold_project_write(&mut app, &project.id, subject);
+
+        app.toggle_project_auto_reopen_agents_for(&project)
+            .expect("the refusal is shown on the status line");
+
+        let status = app.status.text();
+        assert!(!status.contains("operation "), "{status}");
+        assert!(!status.contains("op-"), "{status}");
+        assert!(status.contains(subject), "{status}");
+        assert!(status.contains("status line"), "{status}");
+        drop(held);
+    }
+
+    #[test]
+    fn a_theme_refused_by_a_write_in_the_way_leaves_the_running_theme_on_screen() {
+        use std::collections::HashMap;
+
+        let mut app = app_with_one_session();
+        let options = crate::theme::discover_available(&app.engine.paths);
+        let current = app.engine.config.ui.theme.clone();
+        let target = options.iter().position(|theme| theme.id != current).expect(
+            "this test needs a second theme besides the one dux runs with, and this machine \
+                 has none",
+        );
+        let loaded: HashMap<_, _> = options
+            .iter()
+            .map(|option| {
+                let theme = crate::theme::load(&option.id, &app.engine.paths)
+                    .map_err(|err| format!("{err:#}"));
+                (option.id.clone(), theme)
+            })
+            .collect();
+        let original = app.theme;
+        let preview = *loaded
+            .get(&options[target].id)
+            .and_then(|theme| theme.as_ref().ok())
+            .expect("the preview theme");
+        app.theme_previews = Some(crate::app::ThemePreviews { loaded, original });
+        app.theme = preview;
+
+        app.engine
+            .open_operation("op-held", dux_core::operations::OperationKind::SidebarSort);
+        app.engine
+            .operations
+            .admit(
+                Some("op-held"),
+                &[],
+                &[dux_core::operations::Hold::exclusive(
+                    dux_core::engine::InFlightKey::ConfigSetting("ui.theme".to_string()),
+                )],
+            )
+            .unwrap();
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options,
+            selected: target,
+            current,
+        });
+        app.apply_change_theme();
+
+        assert_eq!(
+            app.theme.app_bg, original.app_bg,
+            "the screen keeps the theme dux runs with"
+        );
+        assert_eq!(app.theme.text_fg, original.text_fg);
     }
 
     #[test]

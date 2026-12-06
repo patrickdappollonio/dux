@@ -245,6 +245,39 @@ async fn put_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode
     (status, value)
 }
 
+/// [`put_json`], with the reply's failure header.
+async fn put_json_stated(
+    app: &axum::Router,
+    uri: &str,
+    payload: &Value,
+) -> (StatusCode, Value, Option<String>) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(payload).expect("serialize PUT body"),
+                ))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    let status = resp.status();
+    let failure = resp
+        .headers()
+        .get(dux_core::client::stated::FAILURE_HEADER)
+        .map(|value| value.to_str().expect("a text header").to_string());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read PUT body");
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, value, failure)
+}
+
 fn save_payload_from_get(view: &Value) -> Value {
     let entries: Vec<Value> = view["providers"]
         .as_array()
@@ -625,6 +658,246 @@ async fn put_providers_edits_builtin_overrides_and_puts_back_shipped_values_surv
             assert_eq!(p["settings"], p["shipped"], "provider {}", p["name"]);
         }
     }
+}
+
+/// A provider save whose config.toml write outlasts the wait answers 202 with
+/// the sentence, refuses a second save meanwhile, and is adopted once it lands.
+#[tokio::test]
+async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands() {
+    let h = harness_with(
+        "",
+        |_, _| {},
+        |engine| {
+            engine
+                .config_writer
+                .set_eager_wait(Duration::from_millis(50));
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .push(json!({"name": "aider", "settings": {"command": "sh"}}));
+    let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
+        .expect("hold the write lock");
+
+    let (status, reply, failure) = put_json_stated(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    assert_eq!(failure.as_deref(), Some("still-writing"));
+    assert!(
+        reply["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("dux is still writing the provider settings")),
+        "{reply}"
+    );
+    let (_, meanwhile) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(meanwhile["version"], initial["version"], "not adopted yet");
+    let (status, refused, failure) = put_json_stated(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(failure.as_deref(), Some("in-the-way"));
+    assert!(
+        refused
+            .as_str()
+            .is_some_and(|m| m.contains("still being written")),
+        "{refused}"
+    );
+
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+            if after["providers"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|p| p["name"] == "aider"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the late save is adopted");
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(disk.contains("[providers.aider]"), "{disk}");
+}
+
+/// A provider write that lands while updating the stored references fails is
+/// partly applied: the record says so, naming the half that landed and the half
+/// that did not.
+#[tokio::test]
+async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() {
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", Vec::new());
+        },
+        |engine| {
+            engine
+                .config_writer
+                .set_eager_wait(Duration::from_millis(50));
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+    let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
+        .expect("hold the write");
+
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/providers")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&payload).expect("serialize providers"),
+                ))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        response
+            .headers()
+            .get(dux_core::client::stated::FAILURE_HEADER)
+            .and_then(|value| value.to_str().ok()),
+        Some("still-writing")
+    );
+    let operation = response
+        .headers()
+        .get(dux_core::client::stated::OPERATION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .expect("the record to wait on")
+        .to_string();
+
+    {
+        let conn = rusqlite::Connection::open(&h.paths.sessions_db_path).expect("open raw db");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_session_update BEFORE UPDATE ON agent_sessions \
+             BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
+        )
+        .expect("install failing trigger");
+    }
+    drop(held);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let record = loop {
+        let (_, record) = get_json(&h.app, &format!("/api/v1/operations/{operation}")).await;
+        if record["state"] != "running" && record["state"] != "unknown" {
+            break record;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the record never ended: {record}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(record["state"], "partial", "{record}");
+    let message = record["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("dux finished writing the provider settings to config.toml"),
+        "{record}"
+    );
+    assert!(
+        message.contains("updating the agents' stored provider references failed"),
+        "{record}"
+    );
+
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(!disk.contains("[providers.mytool]"), "{disk}");
+    let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
+    assert_eq!(
+        store.load_sessions().expect("sessions")[0]
+            .provider
+            .as_str(),
+        "mytool",
+        "the stored reference did not move"
+    );
+}
+
+/// A provider save whose commit of stored references fails and whose restoring
+/// write fails at once answers 500 with the half-saved statement and the record
+/// a program reads it by, and that record reads partly applied.
+#[tokio::test]
+async fn a_provider_save_whose_commit_and_put_back_both_fail_answers_half_saved() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", Vec::new());
+        },
+        |engine| {
+            let folder = engine
+                .paths
+                .config_path
+                .parent()
+                .expect("the config folder")
+                .to_path_buf();
+            engine.fail_next_provider_commit(move || {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500))
+                    .expect("make the put-back fail");
+            });
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/providers")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&payload).expect("serialize providers"),
+                ))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    let folder = h.paths.config_path.parent().expect("the config folder");
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+        .expect("make the folder writable again");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    assert_eq!(
+        header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+        Some("half-saved")
+    );
+    let operation = header(dux_core::client::stated::OPERATION_HEADER).expect("the record");
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("read PUT body");
+    let message = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        message.contains("and putting the provider settings in config.toml back also failed"),
+        "{message}"
+    );
+    let (_, record) = get_json(&h.app, &format!("/api/v1/operations/{operation}")).await;
+    assert_eq!(record["state"], "partial", "{record}");
+    assert_eq!(record["message"], message.as_str(), "{record}");
 }
 
 #[tokio::test]
@@ -2497,8 +2770,13 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
     );
 }
 
-fn assert_busy_refusal(status: StatusCode, body: &Value, what: &str) {
+fn assert_busy_refusal(status: StatusCode, body: &Value, failure: Option<&str>, what: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+    assert_eq!(
+        failure,
+        Some(dux_core::client::stated::Failure::InTheWay.token()),
+        "{what}: a program reads that the change was in the way"
+    );
     let msg = body.as_str().unwrap_or_default();
     assert_eq!(
         msg,
@@ -2568,16 +2846,16 @@ async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_wor
                 entry["renamed_from"] = json!("mytool");
             }
         }
-        let (status, body) = put_json(&h.app, "/api/v1/providers", &rename).await;
-        assert_busy_refusal(status, &body, what);
+        let (status, body, failure) = put_json_stated(&h.app, "/api/v1/providers", &rename).await;
+        assert_busy_refusal(status, &body, failure.as_deref(), what);
 
         let mut delete = save_payload_from_get(&initial);
         delete["providers"]
             .as_array_mut()
             .expect("providers")
             .retain(|p| p["name"] != "mytool");
-        let (status, body) = put_json(&h.app, "/api/v1/providers", &delete).await;
-        assert_busy_refusal(status, &body, what);
+        let (status, body, failure) = put_json_stated(&h.app, "/api/v1/providers", &delete).await;
+        assert_busy_refusal(status, &body, failure.as_deref(), what);
         let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config");
         assert!(raw.contains("[providers.mytool]"), "{what}: {raw}");
 
@@ -2590,6 +2868,34 @@ async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_wor
         let (status, body) = put_json(&h.app, "/api/v1/providers", &edit).await;
         assert_eq!(status, StatusCode::OK, "{what}: an edit goes ahead: {body}");
     }
+}
+
+/// A save while the configuration reloads is refused with its own sentence,
+/// stated as in the way so a program knows to try again shortly.
+#[tokio::test]
+async fn put_providers_while_the_configuration_reloads_is_stated_as_in_the_way() {
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |_, _| {},
+        |engine| engine.reloading = true,
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let (status, body, failure) = put_json_stated(
+        &h.app,
+        "/api/v1/providers",
+        &save_payload_from_get(&initial),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body.as_str().unwrap_or_default(),
+        "Configuration is reloading right now, so providers were not saved. Wait for the reload \
+         to finish and try again."
+    );
+    assert_eq!(
+        failure.as_deref(),
+        Some(dux_core::client::stated::Failure::InTheWay.token())
+    );
 }
 
 async fn patch_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode, Value) {

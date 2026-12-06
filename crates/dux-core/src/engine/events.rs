@@ -2312,6 +2312,8 @@ impl Engine {
         status_op_id: Option<String>,
     ) -> ProjectPersistenceOutcome {
         self.project_writes_in_flight = self.project_writes_in_flight.saturating_sub(1);
+        self.late_config_saves
+            .project_save_answered(super::late_config_save::action_project_id(&action));
         if let Err(error) = result {
             return ProjectPersistenceOutcome {
                 action,
@@ -5257,6 +5259,10 @@ impl Engine {
                 self.process_checkout_repository_read(&session_id, remote)
             }
             WorkerEvent::StatusOpCompleted { resolved } => resolved.into_reaction(),
+            WorkerEvent::ConfigSaveStalled { key } => self.stall_late_config_save(&key),
+            WorkerEvent::ConfigSaveEnded { key, result } => {
+                self.finish_late_config_save(&key, &result)
+            }
             WorkerEvent::WorktreeFilesChanged => EventReaction::ReloadChangedFiles,
             WorkerEvent::PullCompleted {
                 repo_path,

@@ -1053,9 +1053,9 @@ fn odd_top_level_shapes_are_patched_and_never_panic_the_writer() {
         m.ui.left_width_pct = 31;
         m.env.insert("C".into(), "3".into());
         q.save_eager(m.clone())
-            .unwrap_or_else(|e| panic!("{text}: {e:#}"));
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
         m.ui.copy_on_select = !m.ui.copy_on_select;
-        q.save_eager(m).unwrap_or_else(|e| panic!("{text}: {e:#}"));
+        q.save_eager(m).unwrap_or_else(|e| panic!("{text}: {e:?}"));
         let t = read(&path);
         assert!(t.contains("left_width_pct = 31"), "{text}:\n{t}");
         assert!(t.contains("C = \"3\""), "{text}:\n{t}");
@@ -1190,7 +1190,7 @@ fn section_shapes_a_user_can_write_never_panic_a_save() {
         }));
         saved
             .unwrap_or_else(|_| panic!("a save of {text:?} panicked"))
-            .unwrap_or_else(|error| panic!("a save of {text:?} failed: {error:#}"));
+            .unwrap_or_else(|error| panic!("a save of {text:?} failed: {error:?}"));
         let written = read(&path);
         crate::config::config_from_text_as_written(&written)
             .unwrap_or_else(|error| panic!("{text:?} saved as unreadable: {}", error.reason()));

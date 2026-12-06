@@ -520,13 +520,13 @@ describe("NewAgentPickerDialog", () => {
       const heights = footerButtons().map((b) =>
         b.className
           .split(" ")
-          .filter((c) => /(^|:)h-\d+$/.test(c))
+          .filter((c) => /(^|:)(?:min-)?h-\d+$/.test(c))
           .sort()
           .join(" "),
       )
       expect(heights[0]).not.toBe("")
       expect(heights[1]).toBe(heights[0])
-      expect(heights[0]).toContain("pointer-coarse:h-10")
+      expect(heights[0]).toContain("pointer-coarse:min-h-11")
     })
 
     // Half a phone's width wraps each label onto two lines beside its icon, so
@@ -539,7 +539,7 @@ describe("NewAgentPickerDialog", () => {
       for (const button of footerButtons()) {
         expect(button.className).toContain("min-h-11")
         // A label too long for the row wraps rather than truncating.
-        expect(button.querySelector("span")!.className).not.toContain("truncate")
+        expect(button.className).toContain("whitespace-normal")
       }
     })
 

@@ -136,7 +136,9 @@ fn config_file_resources_through_a_running_dux_and_with_none() {
     listings_match_here_and_through_the_remote(&root);
     nobody_is_connected(&root);
     the_server_log_tailed_and_followed(&root);
+    providers_through_the_running_dux(&root);
     with_no_dux_running_the_file_is_edited();
+    providers_with_no_dux_running();
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -306,4 +308,313 @@ fn with_no_dux_running_the_file_is_edited() {
     assert!(!run.stderr().contains("not shown here"), "{}", run.stderr());
 
     let _ = std::fs::remove_dir_all(&stopped);
+}
+
+/// The `[providers.<name>]` section of `file`, up to the next section.
+fn provider_section<'a>(file: &'a str, name: &str) -> &'a str {
+    let header = format!("[providers.{name}]\n");
+    let start = file
+        .find(&header)
+        .unwrap_or_else(|| panic!("no {header:?} in:\n{file}"));
+    let rest = &file[start + header.len()..];
+    &rest[..rest.find("\n[").map_or(rest.len(), |end| end + 1)]
+}
+
+/// Every provider command through the running dux: each prints the dux's own
+/// sentence, the file follows, and a refusal is the dux's own with its exit code.
+fn providers_through_the_running_dux(root: &Path) {
+    let run = dux(
+        root,
+        &[
+            "providers",
+            "add",
+            "mine",
+            "--command",
+            "my-cli",
+            "--arg",
+            "--fast",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(run.stdout(), "Saved provider settings.\n");
+    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
+    let section = provider_section(&file, "mine");
+    assert!(section.contains("command = \"my-cli\"\n"), "{section}");
+    assert!(section.contains("args = [\"--fast\"]\n"), "{section}");
+
+    let run = dux(
+        root,
+        &["providers", "add", "mine", "--command", "x", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 1, "{}", run.stderr());
+    assert!(run.stderr().contains("already"), "{}", run.stderr());
+
+    // A change is asked about first; with no terminal to ask on, nothing changes.
+    let run = dux(
+        root,
+        &["providers", "edit", "mine", "--command", "other"],
+        "",
+    );
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    assert!(run.stderr().contains("mine"), "{}", run.stderr());
+
+    // An edit with no setting is a usage error.
+    let run = dux(root, &["providers", "edit", "mine", "--yes"], "");
+    assert_eq!(run.code(), 2, "{}", run.stderr());
+
+    // Settings not named stay as they are.
+    let run = dux(
+        root,
+        &[
+            "providers",
+            "edit",
+            "mine",
+            "--install-hint",
+            "brew install my-cli",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
+    let section = provider_section(&file, "mine");
+    assert!(section.contains("args = [\"--fast\"]\n"), "{section}");
+    assert!(
+        section.contains("install_hint = \"brew install my-cli\"\n"),
+        "{section}"
+    );
+
+    a_built_in_provider_edited_and_put_back(root);
+
+    let run = dux(root, &["providers", "set-default", "mine", "--yes"], "");
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let run = dux(root, &["config", "get", "defaults.provider"], "");
+    assert_eq!(run.stdout(), "mine\n", "{}", run.stderr());
+
+    // Removing the default for new agents needs the one that takes its place.
+    let run = dux(root, &["providers", "rm", "mine", "--yes"], "");
+    assert_eq!(run.code(), 2, "{}", run.stderr());
+    assert!(run.stderr().contains("--default"), "{}", run.stderr());
+
+    let run = dux(root, &["providers", "rename", "mine", "yours", "--yes"], "");
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(run.stdout(), "Renamed mine to yours.\n");
+    let run = dux(root, &["config", "get", "defaults.provider"], "");
+    assert_eq!(run.stdout(), "yours\n", "{}", run.stderr());
+
+    let run = dux(
+        root,
+        &["providers", "rm", "yours", "--default", "claude", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(
+        run.stdout(),
+        "Removed yours and moved the default for new agents to claude.\n"
+    );
+
+    // The running dux's own refusal, word for word.
+    let run = dux(root, &["providers", "rm", "codex", "--yes"], "");
+    assert_eq!(run.code(), 1, "{}", run.stderr());
+    assert_eq!(
+        run.stderr(),
+        "Built-in provider \"codex\" cannot be removed. Keep \"codex\" in the list; you can edit \
+         its settings or put back its shipped values.\n"
+    );
+}
+
+/// With no dux running, the same commands edit the file under the same rules,
+/// keeping its comments, and never open the session database.
+fn providers_with_no_dux_running() {
+    let stopped = home("stopped-providers");
+    let config = format!(
+        "{CONFIG}\n# my own tool\n[providers.mine]\n# what it runs\ncommand = \"my-cli\"\n\
+         note = \"added by hand\"\n\n[[projects]]\nid = \"p1\"\npath = \"{}\"\nname = \"web\"\n\
+         default_provider = \"mine\"\n",
+        stopped.join("web").display()
+    );
+    std::fs::write(stopped.join("config.toml"), &config).expect("write the config");
+
+    // The question names the project that uses it, and says what it cannot know.
+    let run = dux(&stopped, &["providers", "rm", "mine"], "");
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    assert!(run.stderr().contains("project web"), "{}", run.stderr());
+    assert!(
+        run.stderr().contains("session database"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr().contains("or does not list at all"),
+        "{}",
+        run.stderr()
+    );
+
+    let run = dux(
+        &stopped,
+        &["providers", "rename", "mine", "yours", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().starts_with("Renamed mine to yours.\n"),
+        "{}",
+        run.stdout()
+    );
+    assert!(
+        run.stdout().contains("applies the next time dux starts"),
+        "{}",
+        run.stdout()
+    );
+    // Only the renamed section, written whole under its new name as a running
+    // dux writes it, and the project that used it change.
+    assert_eq!(
+        std::fs::read_to_string(stopped.join("config.toml")).expect("read the config"),
+        config
+            .replace("[providers.mine]", "[providers.yours]")
+            .replace("by hand\"\n", "by hand\"\nargs = []\n")
+            .replace(
+                "default_provider = \"mine\"",
+                "default_provider = \"yours\""
+            )
+    );
+
+    // The same refusal a running dux gives, word for word.
+    let run = dux(&stopped, &["providers", "rm", "codex", "--yes"], "");
+    assert_eq!(run.code(), 1, "{}", run.stderr());
+    assert_eq!(
+        run.stderr(),
+        "Built-in provider \"codex\" cannot be removed. Keep \"codex\" in the list; you can edit \
+         its settings or put back its shipped values.\n"
+    );
+    let run = dux(
+        &stopped,
+        &["providers", "edit", "yours", "--command", " ", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 1, "{}", run.stderr());
+    assert_eq!(
+        run.stderr(),
+        "Provider \"yours\" has no command. Enter the program to run for it and try again.\n"
+    );
+
+    let run = dux(
+        &stopped,
+        &["providers", "rm", "yours", "--default", "claude", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout()
+            .starts_with("Removed yours and moved 1 project \"web\" to claude.\n"),
+        "{}",
+        run.stdout()
+    );
+    let file = std::fs::read_to_string(stopped.join("config.toml")).expect("read the config");
+    assert!(!file.contains("[providers.yours]"), "{file}");
+    assert!(file.contains("default_provider = \"claude\""), "{file}");
+    assert!(!stopped.join("sessions.sqlite3").exists());
+
+    add_edit_and_set_default_with_no_dux_running(&stopped);
+
+    let _ = std::fs::remove_dir_all(&stopped);
+}
+
+/// With no dux running, add, edit and set-default write only what they change,
+/// and a change that changes nothing says so and leaves the file as it was.
+fn add_edit_and_set_default_with_no_dux_running(stopped: &Path) {
+    let read = || std::fs::read_to_string(stopped.join("config.toml")).expect("read the config");
+    let before = read();
+    let run = dux(
+        stopped,
+        &[
+            "providers",
+            "add",
+            "extra",
+            "--command",
+            "extra-cli",
+            "--arg",
+            "--fast",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout()
+            .starts_with("Saved provider settings.\nSaved in "),
+        "{}",
+        run.stdout()
+    );
+    let added = read();
+    assert_eq!(
+        added,
+        format!(
+            "{before}\n[providers]\n\n[providers.extra]\ncommand = \"extra-cli\"\nargs = [\"--fast\"]\n"
+        )
+    );
+
+    let run = dux(
+        stopped,
+        &[
+            "providers",
+            "edit",
+            "extra",
+            "--install-hint",
+            "brew install extra",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(
+        read(),
+        format!("{added}install_hint = \"brew install extra\"\n")
+    );
+
+    let run = dux(stopped, &["providers", "set-default", "extra", "--yes"], "");
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().starts_with("Saved provider settings.\n"),
+        "{}",
+        run.stdout()
+    );
+    let run = dux(stopped, &["config", "get", "defaults.provider"], "");
+    assert_eq!(run.stdout(), "extra\n", "{}", run.stderr());
+
+    let set = read();
+    let run = dux(stopped, &["providers", "set-default", "extra", "--yes"], "");
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(run.stdout(), "Provider settings unchanged.\n");
+    assert_eq!(read(), set);
+}
+
+/// A built-in provider is edited, then put back to what dux ships.
+fn a_built_in_provider_edited_and_put_back(root: &Path) {
+    let run = dux(
+        root,
+        &[
+            "providers",
+            "edit",
+            "codex",
+            "--command",
+            "codex-beta",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
+    assert!(provider_section(&file, "codex").contains("command = \"codex-beta\"\n"));
+    let run = dux(
+        root,
+        &["providers", "edit", "codex", "--restore-shipped", "--yes"],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let file = std::fs::read_to_string(root.join("config.toml")).expect("read the config");
+    assert!(provider_section(&file, "codex").contains("command = \"codex\"\n"));
 }

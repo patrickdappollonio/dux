@@ -1410,6 +1410,11 @@ dux providers [OPTIONS] <COMMAND>
 
 - [`dux providers ls`](#dux-providers-ls): List the providers, built-in and your own.
 - [`dux providers show`](#dux-providers-show): Show one provider and the command it runs.
+- [`dux providers add`](#dux-providers-add): Add a provider: a program dux runs for agents. Settings not given take their defaults.
+- [`dux providers edit`](#dux-providers-edit): Change one or more settings of a provider, built-in ones included; settings not given stay as they are, and `--arg` or `--resume-arg` replaces the whole list it names.
+- [`dux providers rename`](#dux-providers-rename): Rename a provider of your own. The default for new agents moves to the new name with it. With dux running, so does every project, agent and tab that uses it; with dux stopped, only the projects in config.toml do, and agents and tabs keep the old name until a running dux changes them.
+- [`dux providers rm`](#dux-providers-rm): Remove a provider of your own. With dux running, every project, agent and tab that uses it moves to the default provider for new agents, and a running one keeps it until it restarts; with dux stopped, only the projects in config.toml move, and agents and tabs keep the removed name until a running dux changes them.
+- [`dux providers set-default`](#dux-providers-set-default): Make a provider the default for new agents.
 
 ### `dux providers ls`
 
@@ -1437,6 +1442,113 @@ dux providers show [OPTIONS] <NAME>
 | Argument | Description |
 |---|---|
 | `<NAME>` | Required. The provider's name, as `dux providers ls` lists it. |
+
+### `dux providers add`
+
+Add a provider: a program dux runs for agents. Settings not given take their defaults.
+
+```text
+dux providers add [OPTIONS] --command <PROGRAM> <NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Required. The new provider's name: ASCII letters, digits, hyphens and underscores. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--command` | `<PROGRAM>` | The program dux runs for it, found on PATH or given as a path. |
+| `--arg` | `<ARG>` | An argument every launch passes to the program; repeat it for each, in order. |
+| `--no-args` |  | Pass the program no arguments. Not with `--arg`. |
+| `--resume-arg` | `<ARG>` | An argument added when dux resumes an earlier conversation; repeat it for each, in order. |
+| `--no-resume-args` |  | Resume with no added arguments, for a program that cannot resume a conversation. Not with `--resume-arg`. |
+| `--resume-wait-timeout` | `<MS>` | How long, in milliseconds, a resumed launch may show nothing before dux stops it and starts a fresh conversation; 0 waits as long as it takes. |
+| `--install-hint` | `<TEXT>` | The hint dux shows when the program is not found, such as how to install it. |
+| `--no-install-hint` |  | Show no install hint. Not with `--install-hint`. |
+| `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`, `never`. |
+| `--file-drop-paste` | `<FORMAT>` | How the web UI writes the path of a file dropped or pasted into the program's prompt. One of `bare`, `single_quoted`, `double_quoted`, `backslash_escaped`. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+
+### `dux providers edit`
+
+Change one or more settings of a provider, built-in ones included; settings not given stay as they are, and `--arg` or `--resume-arg` replaces the whole list it names.
+
+```text
+dux providers edit [OPTIONS] <--command <PROGRAM>|--restore-shipped|--arg <ARG>|--no-args|--resume-arg <ARG>|--no-resume-args|--resume-wait-timeout <MS>|--install-hint <TEXT>|--no-install-hint|--forward-scroll <WHEN>|--file-drop-paste <FORMAT>> <NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Required. The provider's name, as `dux providers ls` lists it. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--command` | `<PROGRAM>` | The program dux runs for it, found on PATH or given as a path. |
+| `--restore-shipped` |  | Put back every setting of a built-in provider as dux ships it; any other setting given is then applied on top. |
+| `--arg` | `<ARG>` | An argument every launch passes to the program; repeat it for each, in order. |
+| `--no-args` |  | Pass the program no arguments. Not with `--arg`. |
+| `--resume-arg` | `<ARG>` | An argument added when dux resumes an earlier conversation; repeat it for each, in order. |
+| `--no-resume-args` |  | Resume with no added arguments, for a program that cannot resume a conversation. Not with `--resume-arg`. |
+| `--resume-wait-timeout` | `<MS>` | How long, in milliseconds, a resumed launch may show nothing before dux stops it and starts a fresh conversation; 0 waits as long as it takes. |
+| `--install-hint` | `<TEXT>` | The hint dux shows when the program is not found, such as how to install it. |
+| `--no-install-hint` |  | Show no install hint. Not with `--install-hint`. |
+| `--forward-scroll` | `<WHEN>` | Whether scrolling in the agent pane goes to the program; auto sends it there when the program asks for the mouse or owns the whole screen. One of `auto`, `always`, `never`. |
+| `--file-drop-paste` | `<FORMAT>` | How the web UI writes the path of a file dropped or pasted into the program's prompt. One of `bare`, `single_quoted`, `double_quoted`, `backslash_escaped`. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+
+### `dux providers rename`
+
+Rename a provider of your own. The default for new agents moves to the new name with it. With dux running, so does every project, agent and tab that uses it; with dux stopped, only the projects in config.toml do, and agents and tabs keep the old name until a running dux changes them.
+
+```text
+dux providers rename [OPTIONS] <NAME> <NEW_NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Required. The provider's name now. |
+| `<NEW_NAME>` | Required. Its new name: ASCII letters, digits, hyphens and underscores. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving an agent that uses the provider, or lost its connection while driving it. |
+
+### `dux providers rm`
+
+Also: `remove`
+
+Remove a provider of your own. With dux running, every project, agent and tab that uses it moves to the default provider for new agents, and a running one keeps it until it restarts; with dux stopped, only the projects in config.toml move, and agents and tabs keep the removed name until a running dux changes them.
+
+```text
+dux providers rm [OPTIONS] <NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Required. The provider's name, as `dux providers ls` lists it. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--default` | `<PROVIDER>` | The provider that becomes the default for new agents. Required when the one removed is the default. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving an agent that uses the provider, or lost its connection while driving it. |
+
+### `dux providers set-default`
+
+Make a provider the default for new agents.
+
+```text
+dux providers set-default [OPTIONS] <NAME>
+```
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Required. The provider's name, as `dux providers ls` lists it. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
 
 ## `dux keys`
 

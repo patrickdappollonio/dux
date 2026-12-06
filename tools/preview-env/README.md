@@ -53,12 +53,14 @@ DUX_SRC=/path/to/worktree ./up.sh   # preview a different branch/worktree
 
 Then open `http://127.0.0.1:8790` (loopback only; `DUX_PORT` overrides).
 
-Two loopback ports are published: the web preview on `DUX_PORT` and the
+Three loopback ports are published: the web preview on `DUX_PORT`, the
 concurrent-TUI journey's background server on `DUX_TUI_PORT`, which defaults to
-`DUX_PORT + 208` (so 8790 pairs with 8998). Moving one moves both:
+`DUX_PORT + 208` (so 8790 pairs with 8998), and the button sample page on
+`DUX_BUTTONS_PORT`, which defaults to `DUX_PORT + 6` (8796). Moving the first
+moves the other two:
 
 ```bash
-DUX_PORT=9000 ./up.sh         # web 9000, TUI-journey 9208
+DUX_PORT=9000 ./up.sh         # web 9000, TUI-journey 9208, button page 9006
 ```
 
 ### A second stack beside a running one
@@ -77,7 +79,7 @@ script, compose command and teardown aims at the same stack:
 
 ```bash
 export COMPOSE_PROJECT_NAME=preview-b DUX_PORT=9000
-./up.sh                       # container dux-preview-preview-b, web 9000, TUI 9208
+./up.sh                       # container dux-preview-preview-b, web 9000, TUI 9208, buttons 9006
 ./shot.sh / home.png          # this stack, not the default one
 (cd screens && ./reshoot.sh no-password-banner)
 docker compose down -v        # this stack only: the project scopes it
@@ -87,9 +89,12 @@ Every script here reads `DUX_PORT` and `COMPOSE_PROJECT_NAME` from the
 environment, so a session that sets them for one script and not the next ends up
 screenshotting, seeding or tearing down the other stack. The `dux-preview` image
 is shared between stacks on purpose; do not remove it while another stack is up.
-A compose `up` you run by hand under a project of your own also needs
-`DUX_PREVIEW_CONTAINER` set, since the derivation lives in `up.sh`; `exec`,
-`logs` and `down` find the container by its project and need only that.
+A compose `up` you run by hand under a project of your own needs
+`DUX_PREVIEW_CONTAINER` set, since the container name derivation lives in
+`up.sh`, and `DUX_PORT`, `DUX_TUI_PORT` and `DUX_BUTTONS_PORT` each set to the
+port you want: compose does not derive the two other ports from `DUX_PORT`, so
+unset they stay on 8998 and 8796. `exec`, `logs` and `down` find the container
+by its project and need only that.
 
 ### Iterate on code
 
@@ -320,6 +325,38 @@ on every reshoot: the pet name in `tui-name-new-agent.png`, the run timestamp in
 `tui-startup-command-log.png`, and how far a streaming fixture has counted in any
 shot of a working agent. Everything else should come back the same.
 
+## Button sample page
+
+The button family has a sample page of its own, `crates/dux-web/web/buttons.html`,
+which draws every purpose at every size in every state with the real components.
+It is not part of the app's build (Vite's build reads `index.html` alone), and it
+is served from inside the preview container rather than by a development server
+on the host:
+
+```bash
+cd tools/preview-env/screens
+./buttons.sh                 # photograph it into ../shots/buttons/
+./buttons.sh --serve         # serve it in the container, print its address, Ctrl-C stops it
+```
+
+`buttons.sh` makes sure the running preview has the checkout's web sources
+mounted read-only at `/web` and its Vite port published (`DUX_BUTTONS_PORT`,
+`DUX_PORT + 6` unless set, so 8796 beside 8790, loopback only), restarting the
+preview once when either is missing. It refuses, saying why, when the preview
+was brought up from another working copy (its dux binary or its `/web` comes
+from elsewhere), rather than photograph that copy's page or restart a preview
+someone else is using; and it stops with Vite's own output when Vite exits
+before it serves the page. It then starts Vite inside the container from `/web` with
+`src/gallery/vite.buttons.config.mjs`, waits for the page, and stops Vite again
+when the shoot is done. The page's own dependencies are the checkout's
+`node_modules`, mounted with the sources; that config puts Vite's cache and
+config temp files under the container's `/tmp`, so the read-only sources (and
+the host's cache) are never written. The pictures land in `shots/buttons/`:
+`buttons-computer.png`,
+`buttons-phone.png`, and `open-<purpose>-<size>.png` for every open menu. Each
+picture is checked for ink, and each menu picture is refused when its menu is not
+in frame.
+
 ## Browser checks
 
 `checks/` holds a committed suite that drives the web UI in a browser and says,
@@ -353,9 +390,10 @@ docker compose down -v         # stop + wipe all preview state
 
 These need no environment set: every variable in `compose.yml` defaults to what
 the scripts pass, so plain compose commands work from this directory. The one
-exception is a moved port: the `DUX_PORT + 208` derivation lives in `up.sh`, so
-a compose command you run yourself with `DUX_PORT` set needs `DUX_TUI_PORT` set
-too, or the second published port stays on its 8998 default.
+exception is a moved port: the `DUX_PORT + 208` and `DUX_PORT + 6` derivations
+live in `up.sh` alone, so a compose command you run yourself with `DUX_PORT` set
+needs `DUX_TUI_PORT` and `DUX_BUTTONS_PORT` set too, or those published ports
+stay on their 8998 and 8796 defaults.
 
 ## Login-walled providers
 
@@ -397,6 +435,7 @@ host (`BASE_IMAGE=<image> ./up.sh`) or use the in-container build.
 | `tui-driver.js` | Container: seed disposable state, run one journey, and export capture artifacts. |
 | `tui-journey.example.js` | Minimal example that agents copy into ignored, task-specific journeys. |
 | `screens/reshoot.sh` | Host: regenerate the docs screenshots under `website/public/screens`. |
+| `screens/buttons.sh` / `screens/buttons.js` | Host: serve the button sample page inside the preview and photograph it into `shots/buttons/`. |
 | `screens/seed.js` | The one idempotent workspace every browser scene is shot against. |
 | `screens/scenes/` | One committed journey per docs screenshot, named after the PNG. |
 | `screens/fixtures/` | The stand-in `gh` and transcript provider a screenshot run installs. |

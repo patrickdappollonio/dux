@@ -15,9 +15,9 @@ use std::io::Write;
 use crate::commands::{
     AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
     GuardedChangeFlags, GuardedConfirmFlags, KeysSub, LeftoversSub, ListFlags, MacrosSub,
-    OperationsSub, ProjectEnvSub, ProjectStartupSub, ProjectsSub, ProvidersSub, PrsSub, ReloadCmd,
-    RemoteSource, RemoteSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub,
-    WorktreesSub,
+    OperationsSub, ProjectEnvSub, ProjectStartupSub, ProjectsSub, ProviderGuardFlags, ProvidersSub,
+    PrsSub, ReloadCmd, RemoteSource, RemoteSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub,
+    ThemesSub, WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -459,40 +459,17 @@ fn change_with(
     change: impl FnOnce(Writer<'_>) -> Result<String, CliError>,
 ) -> Result<String, CliError> {
     let paths = discover()?;
-    let target = selection.target(&paths)?;
-    let client = match client_if_running(&target, &paths)? {
-        Some(client) => client,
-        None => match StoppedDux::hold(&paths) {
-            // Held across the question and the edit, so no dux starts in between.
-            Ok(stopped) => {
-                ask(
-                    question,
-                    &paths.config_path.display().to_string(),
-                    flags.yes.consent(),
-                    stdin,
-                )?;
-                return change(Writer::File(&stopped));
-            }
-            Err(dux_core::lockfile::AcquireError::AlreadyRunning { .. }) => {
-                client_if_running(&target, &paths)?.ok_or_else(|| {
-                    CliError::new(
-                        Exit::NotRunning,
-                        "dux started while this command ran and does not answer yet; try again \
-                         in a moment",
-                    )
-                })?
-            }
-            Err(error) => {
-                return Err(CliError::new(
-                    Exit::Failed,
-                    format!(
-                        "could not keep dux from starting while {} is edited, so nothing was \
-                         changed: {error}",
-                        paths.config_path.display()
-                    ),
-                ));
-            }
-        },
+    let client = match reach(selection, &paths)? {
+        Reached::File(stopped) => {
+            ask(
+                question,
+                &paths.config_path.display().to_string(),
+                flags.yes.consent(),
+                stdin,
+            )?;
+            return change(Writer::File(&stopped));
+        }
+        Reached::Dux(client) => client,
     };
     ask(question, client.target(), flags.yes.consent(), stdin)?;
     let wait = if flags.no_wait {
@@ -504,6 +481,46 @@ fn change_with(
         client: &client,
         wait,
     })
+}
+
+/// Where a change to a resource kept in config.toml goes.
+enum Reached<'a> {
+    /// This machine runs no dux; the lock is held across the question and the
+    /// edit, so none starts in between.
+    File(StoppedDux<'a>),
+    /// The selected dux, which is running.
+    Dux(connect::Client),
+}
+
+/// The selected running dux, or this machine's file when the selection is this
+/// machine and it runs none. A remote that does not answer stops the command.
+fn reach<'a>(selection: &Selection, paths: &'a DuxPaths) -> Result<Reached<'a>, CliError> {
+    let target = selection.target(paths)?;
+    if let Some(client) = client_if_running(&target, paths)? {
+        return Ok(Reached::Dux(client));
+    }
+    match StoppedDux::hold(paths) {
+        Ok(stopped) => Ok(Reached::File(stopped)),
+        Err(dux_core::lockfile::AcquireError::AlreadyRunning { .. }) => {
+            client_if_running(&target, paths)?
+                .map(Reached::Dux)
+                .ok_or_else(|| {
+                    CliError::new(
+                        Exit::NotRunning,
+                        "dux started while this command ran and does not answer yet; try again \
+                         in a moment",
+                    )
+                })
+        }
+        Err(error) => Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "could not keep dux from starting while {} is edited, so nothing was \
+                 changed: {error}",
+                paths.config_path.display()
+            ),
+        )),
+    }
 }
 
 /// The selected dux, or `None` when it is this machine's and none is running.
@@ -566,13 +583,125 @@ pub(crate) fn macros(command: MacrosSub, selection: &Selection) -> Result<String
     }
 }
 
-pub(crate) fn providers(command: ProvidersSub, selection: &Selection) -> Result<String, CliError> {
+pub(crate) fn providers(
+    command: ProvidersSub,
+    selection: &Selection,
+    err: &mut impl Write,
+) -> Result<String, CliError> {
+    use dux_core::client::providers::Change;
+    let unguarded = workspace::IfAttached::Refuse;
+    let guarded = |flags: &ProviderGuardFlags| {
+        if flags.dangerously_ignore_connected {
+            workspace::IfAttached::GoAhead
+        } else {
+            workspace::IfAttached::Refuse
+        }
+    };
     match command {
         ProvidersSub::Ls(list) => read_with(selection, |source| {
             resources::providers_ls(source, shape(&list))
         }),
         ProvidersSub::Show { name } => {
             read_with(selection, |source| resources::providers_show(source, &name))
+        }
+        ProvidersSub::Add(args) => provider_change(
+            selection,
+            err,
+            args.confirm.yes.consent(),
+            unguarded,
+            &Change::Add {
+                settings: args.settings.settings(Some(args.command)),
+                name: args.name,
+            },
+        ),
+        ProvidersSub::Edit(args) => provider_change(
+            selection,
+            err,
+            args.confirm.yes.consent(),
+            unguarded,
+            &Change::Edit {
+                settings: args.settings.settings(args.command),
+                name: args.name,
+                restore_shipped: args.restore_shipped,
+            },
+        ),
+        ProvidersSub::Rename {
+            name,
+            new_name,
+            guarded: flags,
+        } => provider_change(
+            selection,
+            err,
+            flags.confirm.yes.consent(),
+            guarded(&flags),
+            &Change::Rename {
+                from: name,
+                to: new_name,
+            },
+        ),
+        ProvidersSub::Rm {
+            name,
+            default,
+            guarded: flags,
+        } => provider_change(
+            selection,
+            err,
+            flags.confirm.yes.consent(),
+            guarded(&flags),
+            &Change::Remove {
+                name,
+                new_default: default,
+            },
+        ),
+        ProvidersSub::SetDefault { name, confirm } => provider_change(
+            selection,
+            err,
+            confirm.yes.consent(),
+            unguarded,
+            &Change::SetDefault { name },
+        ),
+    }
+}
+
+/// Plan a provider change on the set the selected running dux holds, or on
+/// config.toml when this machine runs none; ask about it, then save it there.
+fn provider_change(
+    selection: &Selection,
+    err: &mut impl Write,
+    consent: output::Consent,
+    if_attached: workspace::IfAttached,
+    change: &dux_core::client::providers::Change,
+) -> Result<String, CliError> {
+    use dux_core::client::providers::{self, Place};
+    let paths = discover()?;
+    match reach(selection, &paths)? {
+        Reached::File(stopped) => {
+            let place = Place::File(&stopped);
+            let planned = providers::plan(&providers::read(place)?, change, place)?;
+            if let Some(notice) = &planned.notice {
+                note(err, notice);
+            }
+            ask(
+                &planned.question,
+                &paths.config_path.display().to_string(),
+                consent,
+                Stdin::Free,
+            )?;
+            providers::write(&stopped, &planned)
+        }
+        Reached::Dux(client) => {
+            let place = Place::Dux(&client);
+            let planned = providers::plan(&providers::read(place)?, change, place)?;
+            if let Some(notice) = &planned.notice {
+                note(err, notice);
+            }
+            ask(&planned.question, client.target(), consent, Stdin::Free)?;
+            providers::send(
+                &client,
+                &planned,
+                if_attached,
+                wait::wait_timeout(None, &paths.config_path),
+            )
         }
     }
 }
@@ -715,10 +844,14 @@ fn answer_on_dux(
     consent: output::Consent,
     plan: impl FnOnce(&connect::Client) -> Result<workspace::AnsweredChange, CliError>,
 ) -> Result<String, CliError> {
-    let (_, client) = running(selection)?;
+    let (paths, client) = running(selection)?;
     let planned = plan(&client)?;
     ask(&planned.question, client.target(), consent, Stdin::Free)?;
-    workspace::perform_answered(&client, &planned)
+    workspace::perform_answered(
+        &client,
+        &planned,
+        wait::wait_timeout(None, &paths.config_path),
+    )
 }
 
 /// [`answer_on_dux`] for a change another device may be driving.
@@ -918,7 +1051,7 @@ fn project_env(command: ProjectEnvSub, selection: &Selection) -> Result<String, 
             stdin,
             confirm,
         } => {
-            let (_, client) = running(selection)?;
+            let (paths, client) = running(selection)?;
             let variable = workspace::project_env_variable(&client, &project, &name)?;
             let (input, answer_stdin) = if stdin {
                 (SecretInput::Stdin, Stdin::CarriesValue)
@@ -933,7 +1066,11 @@ fn project_env(command: ProjectEnvSub, selection: &Selection) -> Result<String, 
             )?;
             let value = dux_tui::read_env_value(input, &name)
                 .map_err(|error| CliError::new(Exit::Failed, format!("{error:#}")))?;
-            workspace::perform_answered(&client, &variable.set(value.expose())?)
+            workspace::perform_answered(
+                &client,
+                &variable.set(value.expose())?,
+                wait::wait_timeout(None, &paths.config_path),
+            )
         }
         ProjectEnvSub::Rm {
             project,

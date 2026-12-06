@@ -399,7 +399,9 @@ describe("FileTree", () => {
     // The whole row is one button that says what failed and what a press does,
     // and is exactly as tall as the tree's own row (28px with a mouse).
     const retry = await screen.findByRole("button", { name: "Failed to load. Retry" })
-    expect((retry as HTMLElement).style.height).toBe("28px")
+    // A standard button, outlined at rest, in a row as tall as the tree's own.
+    expect(retry.className.split(" ")).toContain("border-border")
+    expect((retry.closest("li")!.firstElementChild as HTMLElement).style.height).toBe("28px")
     expect(badCalls).toBe(1)
 
     // Give any (undesired) automatic retry loop a chance to fire.

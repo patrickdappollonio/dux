@@ -13,11 +13,13 @@ mod events;
 mod folder_removal;
 mod followup;
 mod in_flight;
+mod late_config_save;
 mod lifecycle;
 mod pending_removals;
 mod pr_sync_control;
 mod project_base;
 mod providers_save;
+pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
 pub(crate) mod pull_requests;
 mod reload_origin;
 pub(crate) mod removal;
@@ -107,6 +109,10 @@ pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_r
 pub use in_flight::{
     BranchRenameDispatch, BranchRenamePlan, BranchRenameRejection, InFlightKey, InFlightSet,
     ProjectFolderAction, RenameExpectation,
+};
+pub use late_config_save::{
+    LateConfigSave, LateConfigSaves, LateProjectChange, LateSaveFollowUp, ProjectChange,
+    ProjectSave, WaitedSave, still_writing_sentence,
 };
 pub use lifecycle::{
     ClosedTabExit, DeferredWorktreeRemoval, DetachSessionOutcome, ForceDetachOutcome,
@@ -724,6 +730,9 @@ pub struct Engine {
     /// Project settings a browser asked for, by the id their completion carries; the
     /// web layer removes them when it answers, and routing reads them.
     pub pending_web_project_saves: HashSet<String>,
+    /// Config saves still being written after their caller stopped waiting, by
+    /// the key of the busy that follows each.
+    pub late_config_saves: LateConfigSaves,
     /// Repository clones for either surface: each one's op waiting on its worker,
     /// and the git processes quitting dux stops.
     pub clones: crate::clone_project::Clones,
@@ -2632,20 +2641,22 @@ impl Engine {
     }
 
     /// Rebuild config.toml's `[[projects]]` from the runtime projects and persist
-    /// through the shared writer, blocking until it confirms or times out.
+    /// through the shared writer, blocking until it confirms or the wait ends.
     ///
     /// # Errors
     ///
-    /// Returns an error when the config writer does not confirm the save.
-    pub fn persist_projects_to_config(&mut self) -> anyhow::Result<()> {
-        self.config.projects = self
+    /// As [`crate::config_queue::ConfigWriteQueue::save_eager`].
+    pub fn persist_projects_to_config(
+        &mut self,
+    ) -> Result<(), crate::config_queue::EagerSaveError> {
+        let mut projects = self
             .projects
             .iter()
             .map(project_to_project_config)
             .collect();
-        self.config_writer
-            .save_eager(self.config.clone())
-            .map_err(|e| anyhow::anyhow!(e))
+        self.keep_late_project_changes_out(&mut projects);
+        self.config.projects = projects;
+        self.config_writer.save_eager(self.config.clone())
     }
 
     /// Apply a freshly reloaded config to the running engine: refresh the GitHub flag,

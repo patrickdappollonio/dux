@@ -14,11 +14,12 @@ use crate::ids::{TabId, TabIdRef};
 use crate::model::ProviderKind;
 use crate::status_text::StatusText;
 use crate::wire::{
-    PersistenceError, StaleSet, WireProviderEntry, WireProviderSettings, WireStatus,
+    BusyRefusal, PersistenceError, StaleSet, WireProviderEntry, WireProviderSettings, WireStatus,
     providers_version,
 };
 
 use super::Engine;
+use crate::config_queue::{EagerSaveError, PendingConfigSave};
 
 const MAX_NAMED_IN_SUMMARY: usize = 3;
 
@@ -27,6 +28,10 @@ const MAX_NAMED_IN_SUMMARY: usize = 3;
 pub(crate) const PROVIDER_SAVE_BUSY: &str = "dux is in the middle of another change to an agent, a \
      tab or a project, so the provider settings were not saved. Nothing was lost: save again in a \
      moment.";
+
+/// The refusal of a save while the configuration reloads.
+const PROVIDER_SAVE_RELOADING: &str = "Configuration is reloading right now, so providers were \
+     not saved. Wait for the reload to finish and try again.";
 
 fn build_provider_config(
     name: &str,
@@ -428,11 +433,7 @@ fn resolve_next_default(
             if let Some(renamed_to) = renamed_from_map.get(current_default) {
                 Ok((*renamed_to).to_string())
             } else if deleted_set.contains(current_default) {
-                anyhow::bail!(
-                    "Provider \"{current_default}\" is the default for new agents and cannot be \
-                     removed without picking a new default. Choose another provider as the \
-                     default for new agents and try again."
-                );
+                Err(DefaultRemoved(current_default.to_string()).into())
             } else {
                 Ok(current_default.to_string())
             }
@@ -440,6 +441,82 @@ fn resolve_next_default(
     }
 }
 
+/// A save that removes the default for new agents, named here, without naming
+/// the provider that takes its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DefaultRemoved(pub(crate) String);
+
+impl std::fmt::Display for DefaultRemoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Provider \"{}\" is the default for new agents and cannot be removed without picking \
+             a new default. Choose another provider as the default for new agents and try again.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for DefaultRemoved {}
+
+/// How the `config.toml` write of a provider save ended within the wait.
+#[derive(Debug)]
+enum ProviderSaveWritten {
+    Saved,
+    /// Still being written; the database was left as it was.
+    StillWriting(PendingConfigSave),
+    /// The commit failed and the write putting the file back is still running.
+    PutBackStillWriting {
+        pending: PendingConfigSave,
+        /// Why committing the stored provider references failed.
+        error: String,
+        /// What came back without comments, when providers were removed.
+        removed_note: &'static str,
+    },
+    /// The commit failed and the write putting the file back failed at once.
+    PutBackFailed {
+        /// Why committing the stored provider references failed.
+        error: String,
+        /// Why putting the provider settings back failed.
+        restore_error: String,
+    },
+}
+
+/// The sentence for a provider save whose database commit failed and whose
+/// restoring write failed, whether it failed at once or late.
+pub(super) fn put_back_failed_sentence(
+    commit_error: &str,
+    restore_error: &str,
+    reload: &super::late_config_save::OwnReload,
+) -> String {
+    format!(
+        "Could not save provider settings because committing stored provider references failed \
+         ({commit_error}), and putting the provider settings in config.toml back also failed \
+         ({restore_error}). The provider settings this save wrote stay in config.toml, and {}; \
+         check each agent's provider before starting it again.",
+        super::late_config_save::reload_clause(reload)
+    )
+}
+
+/// What a test runs in place of a provider save's commit, which then fails.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) struct CommitFault(Box<dyn FnOnce() + Send>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::fmt::Debug for CommitFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommitFault")
+    }
+}
+
+/// A provider save whose `config.toml` write outlasted the wait, adopted when it lands.
+#[derive(Debug)]
+pub struct LateProviderSave {
+    plan: ProviderSavePlan,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug)]
 struct ProviderSavePlan {
     candidate: Config,
     next_default: String,
@@ -528,6 +605,142 @@ fn build_provider_save_plan(
     })
 }
 
+/// Refuse a whole-set save of `entries` on the set `view` lists as a running dux's
+/// save would refuse it, before anything is asked or sent.
+pub(crate) fn check_provider_change(
+    view: &crate::viewmodel::ProvidersView,
+    entries: &[WireProviderEntry],
+    default_provider: Option<String>,
+) -> anyhow::Result<()> {
+    // The save's refusals read only the names it holds and its default, never their settings.
+    let mut config = Config::default();
+    config.providers.commands = view
+        .providers
+        .iter()
+        .map(|entry| (entry.name.clone(), ProviderCommandConfig::default()))
+        .collect();
+    config.defaults.provider.clone_from(&view.default_provider);
+    build_provider_save_plan(&config, entries, default_provider).map(drop)
+}
+
+/// Whether `plan` would leave `config` as it is: nothing to write.
+fn plan_changes_nothing(config: &Config, plan: &ProviderSavePlan) -> bool {
+    let same_order = plan
+        .candidate
+        .providers
+        .commands
+        .keys()
+        .eq(config.providers.commands.keys());
+    plan.candidate == *config
+        && same_order
+        && plan.deleted.is_empty()
+        && plan.renames.is_empty()
+        && config.missing_default_provider.as_deref().is_none()
+}
+
+/// A whole-set save of the providers in `config.toml` while no dux runs.
+pub(crate) struct FileProviderSave {
+    /// The config to write, or `None` when the save changes nothing.
+    pub(crate) candidate: Option<Config>,
+    /// Each renamed provider, old name to new.
+    pub(crate) renames: Vec<(String, String)>,
+    /// What the save did, as a running dux says it.
+    pub(crate) message: StatusText,
+}
+
+/// Put back, as the file has it, each provider `entries` keeps under its name with the
+/// settings a listing of `config` shows, so a value the save would rewrite stays as written;
+/// the `edited` provider is not put back, as its settings are the ones asked for.
+fn keep_providers_sent_as_listed(
+    config: &Config,
+    entries: &[WireProviderEntry],
+    edited: Option<&str>,
+    candidate: &mut Config,
+) {
+    for entry in entries {
+        let kept_name = !entry.is_new
+            && edited != Some(entry.name.as_str())
+            && entry
+                .renamed_from
+                .as_deref()
+                .is_none_or(|old| old == entry.name);
+        if !kept_name {
+            continue;
+        }
+        let Some(existing) = config.providers.commands.get(&entry.name) else {
+            continue;
+        };
+        let listed = WireProviderSettings::from(
+            &crate::viewmodel::ProviderSettingsView::from_config(existing),
+        );
+        if listed == entry.settings
+            && let Some(slot) = candidate.providers.commands.get_mut(&entry.name)
+        {
+            slot.clone_from(existing);
+        }
+    }
+}
+
+/// The save a running dux makes of `entries`, under the same rules and refusals, for a
+/// `config` read from the file: only its projects are moved, as no agent or tab is known.
+pub(crate) fn plan_file_provider_save(
+    config: &Config,
+    entries: &[WireProviderEntry],
+    default_provider: Option<String>,
+    edited: Option<&str>,
+) -> anyhow::Result<FileProviderSave> {
+    let mut plan = build_provider_save_plan(config, entries, default_provider)?;
+    keep_providers_sent_as_listed(config, entries, edited, &mut plan.candidate);
+    if plan_changes_nothing(config, &plan) {
+        return Ok(FileProviderSave {
+            candidate: None,
+            renames: Vec::new(),
+            message: "Provider settings unchanged.".into(),
+        });
+    }
+    let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+    let summary = DeleteMoveSummary {
+        moved_default: deleted_set.contains(plan.current_default.as_str()),
+        moved_projects: config
+            .projects
+            .iter()
+            .filter(|project| {
+                project
+                    .default_provider
+                    .as_deref()
+                    .is_some_and(|provider| deleted_set.contains(provider))
+            })
+            .map(|project| {
+                project.name.clone().unwrap_or_else(|| {
+                    std::path::Path::new(&project.path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("project")
+                        .to_string()
+                })
+            })
+            .collect(),
+        moved_agents: Vec::new(),
+        moved_tabs: 0,
+        running_moved: 0,
+    };
+    let message = match (!plan.renames.is_empty(), !plan.deleted.is_empty()) {
+        (true, true) => crate::status_text![
+            rename_status_message(&plan.renames),
+            " ",
+            delete_status_message(&plan.deleted, &plan.next_default, &summary)
+        ],
+        (true, false) => rename_status_message(&plan.renames),
+        (false, true) => delete_status_message(&plan.deleted, &plan.next_default, &summary),
+        (false, false) => "Saved provider settings.".into(),
+    };
+    Ok(FileProviderSave {
+        candidate: Some(plan.candidate),
+        renames: plan.renames,
+        message,
+    })
+}
+
 /// Whether an in-flight key marks work on an agent, a tab or a project. No
 /// wildcard, so a new key does not compile until it is answered here.
 fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
@@ -554,7 +767,9 @@ fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
         | InFlightKey::ProviderList
         | InFlightKey::Agent(_)
         | InFlightKey::Tab(_)
-        | InFlightKey::Project(_) => false,
+        | InFlightKey::Project(_)
+        | InFlightKey::ProjectEntry(_)
+        | InFlightKey::ConfigSetting(_) => false,
     }
 }
 
@@ -566,7 +781,7 @@ impl Engine {
             return Ok(());
         }
         if self.agent_work_in_flight() {
-            anyhow::bail!("{PROVIDER_SAVE_BUSY}");
+            return Err(BusyRefusal(PROVIDER_SAVE_BUSY.to_string()).into());
         }
         Ok(())
     }
@@ -614,11 +829,9 @@ impl Engine {
         version: Option<&str>,
     ) -> anyhow::Result<()> {
         if self.reloading {
-            anyhow::bail!(
-                "Configuration is reloading right now, so providers were not saved. \
-                 Wait for the reload to finish and try again."
-            );
+            return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
+        self.check_admission(&Self::whole(super::InFlightKey::ProviderList))?;
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
@@ -637,46 +850,143 @@ impl Engine {
         version: Option<&str>,
     ) -> anyhow::Result<WireStatus> {
         if self.reloading {
-            anyhow::bail!(
-                "Configuration is reloading right now, so providers were not saved. \
-                 Wait for the reload to finish and try again."
-            );
+            return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
+        self.check_admission(&Self::whole(super::InFlightKey::ProviderList))?;
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
 
         let plan = build_provider_save_plan(&self.config, entries, default_provider)?;
         self.ensure_no_in_flight_provider_conflict(&plan)?;
-        let same_order = plan.candidate.providers.commands.keys().eq(self
-            .config
-            .providers
-            .commands
-            .keys());
-        let repairing_default = self.config.missing_default_provider.as_deref().is_some();
-        if plan.candidate == self.config
-            && same_order
-            && plan.deleted.is_empty()
-            && plan.renames.is_empty()
-            && !repairing_default
-        {
+        if plan_changes_nothing(&self.config, &plan) {
             return Ok(WireStatus::new("info", "Provider settings unchanged."));
         }
 
         let updated_at = Utc::now();
-        self.persist_provider_save(&plan, updated_at)?;
+        let holds = super::admission::config_admission(&self.config, &plan.candidate).takes;
+        let written = self.persist_provider_save(&plan, updated_at)?;
+        self.answer_provider_save(plan, updated_at, written, &holds)
+    }
+
+    /// Answer a provider save as the persist step left it: saved, followed under
+    /// a keyed busy, or followed while the file is put back.
+    fn answer_provider_save(
+        &mut self,
+        plan: ProviderSavePlan,
+        updated_at: DateTime<Utc>,
+        written: ProviderSaveWritten,
+        holds: &[crate::operations::Hold],
+    ) -> anyhow::Result<WireStatus> {
+        match written {
+            ProviderSaveWritten::Saved => {}
+            ProviderSaveWritten::StillWriting(pending) => {
+                let writes = plan.candidate.clone();
+                let busy = self.follow_config_save(
+                    pending,
+                    "the provider settings",
+                    crate::engine::LateSaveFollowUp::Providers(Box::new(LateProviderSave {
+                        plan,
+                        updated_at,
+                    })),
+                    writes,
+                    holds,
+                );
+                return Ok(WireStatus::from_update(&busy));
+            }
+            ProviderSaveWritten::PutBackStillWriting {
+                pending,
+                error,
+                removed_note,
+            } => {
+                let busy = self.follow_config_save(
+                    pending,
+                    "the provider settings as they were before this save",
+                    crate::engine::LateSaveFollowUp::PutBackProviders {
+                        error,
+                        removed_note,
+                    },
+                    self.config.clone(),
+                    holds,
+                );
+                return Ok(WireStatus::from_update(&busy));
+            }
+            ProviderSaveWritten::PutBackFailed {
+                error,
+                restore_error,
+            } => {
+                let reload = self.reload_once_late_writes_end();
+                let message = put_back_failed_sentence(&error, &restore_error, &reload);
+                let record = crate::operations::mint_operation_id();
+                self.open_operation(&record, crate::operations::OperationKind::ConfigWrite);
+                self.operations.finish_awaiting_as(
+                    &record,
+                    crate::operations::OperationState::Partial,
+                    &message,
+                    None,
+                    std::time::Instant::now(),
+                );
+                return Err(crate::wire::PartlySaved { message, record }.into());
+            }
+        }
         let status_text = self.apply_provider_save_to_memory(plan, updated_at);
         Ok(WireStatus::new("info", status_text))
     }
 
+    /// A provider save written after its caller stopped waiting: commit its stored
+    /// provider references and adopt it, as an in-time save would have.
+    pub(crate) fn adopt_late_provider_save(
+        &mut self,
+        save: LateProviderSave,
+    ) -> Result<(), String> {
+        let LateProviderSave { plan, updated_at } = save;
+        let needs_db = !plan.provider_replacements.is_empty()
+            || !plan.started_renames.is_empty()
+            || !plan.deleted.is_empty();
+        if needs_db {
+            let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+            self.session_store
+                .prepare_rewrite_providers(
+                    &plan.provider_replacements,
+                    &plan.started_renames,
+                    &deleted_set,
+                    updated_at,
+                )
+                .and_then(|tx| tx.commit().map_err(anyhow::Error::from))
+                .map_err(|err| {
+                    format!(
+                        "dux finished writing the provider settings to config.toml, but \
+                         updating the agents' stored provider references failed ({err:#})"
+                    )
+                })?;
+        }
+        self.apply_provider_save_to_memory(plan, updated_at);
+        Ok(())
+    }
+
     /// Stages SQLite updates in an uncommitted transaction, writes `config.toml`,
-    /// then commits, putting the previous settings back if the commit fails.
+    /// then commits, putting the previous settings back if the commit fails. A write
+    /// still running when the wait ends leaves the database as it was.
     fn persist_provider_save(
-        &self,
+        &mut self,
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ProviderSaveWritten> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(CommitFault(fault)) = self.late_config_saves.provider_commit_fault.take() {
+            return self.persist_provider_save_with(plan, updated_at, |_| {
+                fault();
+                Err(rusqlite::Error::InvalidQuery)
+            });
+        }
         self.persist_provider_save_with(plan, updated_at, rusqlite::Transaction::commit)
+    }
+
+    /// Make the next provider save's commit of stored provider references fail,
+    /// running `before_put_back` first, to test what follows such a failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_provider_commit(&mut self, before_put_back: impl FnOnce() + Send + 'static) {
+        self.late_config_saves.provider_commit_fault = Some(CommitFault(Box::new(before_put_back)));
     }
 
     fn persist_provider_save_with<'s>(
@@ -684,7 +994,7 @@ impl Engine {
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
         commit: impl FnOnce(rusqlite::Transaction<'s>) -> rusqlite::Result<()>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ProviderSaveWritten> {
         let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
         let needs_db = !plan.provider_replacements.is_empty()
             || !plan.started_renames.is_empty()
@@ -711,17 +1021,24 @@ impl Engine {
             None
         };
 
-        if let Err(err) = self
+        match self
             .config_writer
             .save_eager_renaming_providers(plan.candidate.clone(), plan.renames.clone())
         {
-            drop(tx);
-            return Err(PersistenceError(format!(
-                "Could not save provider settings because writing config.toml failed ({err}). \
-                 Nothing was changed in config.toml or the session database. Check file \
-                 permissions and disk space, then try again."
-            ))
-            .into());
+            Ok(()) => {}
+            Err(EagerSaveError::NotSaved(err)) => {
+                drop(tx);
+                return Err(PersistenceError(format!(
+                    "Could not save provider settings because writing config.toml failed \
+                     ({err}). Nothing was changed in config.toml or the session database. \
+                     Check file permissions and disk space, then try again."
+                ))
+                .into());
+            }
+            Err(EagerSaveError::StillWriting(pending)) => {
+                drop(tx);
+                return Ok(ProviderSaveWritten::StillWriting(pending));
+            }
         }
 
         if let Some(tx) = tx
@@ -750,16 +1067,22 @@ impl Engine {
                      put back{removed_note}. Check disk space and permissions, then try again."
                 ))
                 .into()),
-                Err(restore_err) => Err(PersistenceError(format!(
-                    "Could not save provider settings because committing stored provider \
-                     references failed ({err:#}), and putting the provider settings in \
-                     config.toml back also failed ({restore_err}). Check config.toml and reload \
-                     configuration before trying again."
-                ))
-                .into()),
+                Err(EagerSaveError::NotSaved(restore_err)) => {
+                    Ok(ProviderSaveWritten::PutBackFailed {
+                        error: format!("{err:#}"),
+                        restore_error: restore_err,
+                    })
+                }
+                Err(EagerSaveError::StillWriting(pending)) => {
+                    Ok(ProviderSaveWritten::PutBackStillWriting {
+                        pending,
+                        error: format!("{err:#}"),
+                        removed_note,
+                    })
+                }
             };
         }
-        Ok(())
+        Ok(ProviderSaveWritten::Saved)
     }
 
     fn apply_provider_save_to_memory(
@@ -893,6 +1216,7 @@ mod tests {
     use super::*;
     use crate::engine::test_support::{sample_session, test_engine};
     use crate::engine::{ReconnectMode, ReconnectPlan};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn renaming_provider_keeps_resume_eligibility_on_reconnect() {
@@ -1101,6 +1425,513 @@ mod tests {
             on_disk.providers.commands.contains_key("mytool"),
             "the rollback must put the deleted provider back:\n{text}"
         );
+    }
+
+    /// An engine with `mytool` configured and one agent and project using it.
+    fn engine_with_mytool_in_use() -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = engine_with_mytool();
+        let mut session = sample_session("s1", "p1", "feat");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        (engine, tmp)
+    }
+
+    fn save_without_mytool(engine: &Engine) -> ProviderSavePlan {
+        build_provider_save_plan(&engine.config, &without_mytool(engine), None).expect("plan")
+    }
+
+    fn wait_for_the_late_save(engine: &mut Engine) {
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(event, crate::worker::WorkerEvent::ConfigSaveEnded { .. }) {
+                let _ = engine.process_worker_event(event);
+                return;
+            }
+        }
+    }
+
+    /// A provider save whose put-back is still being written answers with the
+    /// busy, names its record, and ends by the commit failure that started it.
+    #[test]
+    fn a_provider_save_whose_put_back_is_still_being_written_is_followed() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        assert!(
+            matches!(written, ProviderSaveWritten::PutBackStillWriting { .. }),
+            "the put-back is followed"
+        );
+
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+        assert_eq!(
+            engine
+                .operations
+                .view(&key, std::time::Instant::now())
+                .map(|view| view.state),
+            Some(OperationState::Running)
+        );
+
+        drop(held);
+        wait_for_the_late_save(&mut engine);
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Failed, "{view:?}");
+        assert!(
+            view.message
+                .contains("committing stored provider references failed"),
+            "the outcome names the commit failure: {view:?}"
+        );
+        assert!(view.message.contains("were put back"), "{view:?}");
+    }
+
+    /// The status a save's end reaction carries.
+    fn status_in(reaction: crate::engine::EventReaction) -> crate::engine::StatusUpdate {
+        fn find(reaction: crate::engine::EventReaction) -> Option<crate::engine::StatusUpdate> {
+            match reaction {
+                crate::engine::EventReaction::Status(status) => Some(status),
+                crate::engine::EventReaction::Multi(parts) => parts.into_iter().find_map(find),
+                _ => None,
+            }
+        }
+        find(reaction).expect("the save ends on a status")
+    }
+
+    /// A provider save that landed and is already in use while dux cannot start
+    /// reloading config.toml warns, says the change is in use, and its record
+    /// succeeds.
+    #[test]
+    fn a_provider_save_in_use_when_the_reload_cannot_start_warns_and_succeeds() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+        use crate::statusline::StatusTone;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let mut entries = wire_entries_from_config(&engine.config);
+        for entry in &mut entries {
+            if entry.name == "mytool" {
+                entry.settings.command = "cat".to_string();
+            }
+        }
+        let plan = build_provider_save_plan(&engine.config, &entries, None).expect("plan");
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).expect("hold the write");
+        let written = engine
+            .persist_provider_save(&plan, Utc::now())
+            .expect("the save is still writing");
+        assert!(matches!(written, ProviderSaveWritten::StillWriting(_)));
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+        drop(held);
+        let ended = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(&event, crate::worker::WorkerEvent::ConfigSaveEnded { key: ended, .. } if *ended == key)
+            {
+                break event;
+            }
+        };
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        assert!(!engine.reloading, "the reload did not start");
+        let status = status_in(engine.process_worker_event(ended));
+        assert_eq!(status.tone, StatusTone::Warning, "{status:?}");
+        assert!(
+            status.message.contains(
+                "dux finished writing the provider settings to config.toml and the change is in \
+                 use, but dux could not start reloading config.toml (config writer is busy; \
+                 please retry), so reload the config to run with everything the file holds."
+            ),
+            "{status:?}"
+        );
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Succeeded, "{view:?}");
+    }
+
+    /// A provider put-back that lands while dux cannot start the reload after it
+    /// still says why the save failed and tells the person to reload.
+    #[test]
+    fn a_late_put_back_that_lands_when_the_reload_cannot_start_says_so() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+        use crate::statusline::StatusTone;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        assert!(
+            matches!(written, ProviderSaveWritten::PutBackStillWriting { .. }),
+            "the put-back is followed"
+        );
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+
+        drop(held);
+        let ended = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(&event, crate::worker::WorkerEvent::ConfigSaveEnded { key: ended, .. } if *ended == key)
+            {
+                break event;
+            }
+        };
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        assert!(!engine.reloading, "the reload did not start");
+        let status = status_in(engine.process_worker_event(ended));
+        assert_eq!(status.tone, StatusTone::Error, "{status:?}");
+        assert!(
+            status
+                .message
+                .contains("committing stored provider references failed"),
+            "{status:?}"
+        );
+        assert!(status.message.contains("were put back"), "{status:?}");
+        assert!(
+            status.message.contains(
+                "dux could not start reloading config.toml (config writer is busy; please \
+                 retry), so reload the config to run with what the file holds."
+            ),
+            "the note about the reload must not be dropped: {status:?}"
+        );
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Failed, "{view:?}");
+    }
+
+    /// A provider write that lands while its stored references fail is partly
+    /// applied: the file holds it, the agents' references do not.
+    #[test]
+    fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).expect("hold the write");
+        let written = engine
+            .persist_provider_save(&plan, Utc::now())
+            .expect("the save is still writing");
+        assert!(matches!(written, ProviderSaveWritten::StillWriting(_)));
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+
+        let conn = rusqlite::Connection::open(&engine.paths.sessions_db_path).expect("open db");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_session_update BEFORE UPDATE ON agent_sessions \
+             BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
+        )
+        .expect("install failing trigger");
+        drop(conn);
+
+        drop(held);
+        wait_for_the_late_save(&mut engine);
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Partial, "{view:?}");
+        assert!(
+            view.message
+                .contains("dux finished writing the provider settings to config.toml"),
+            "the outcome names the half that landed: {view:?}"
+        );
+        assert!(
+            view.message
+                .contains("updating the agents' stored provider references failed"),
+            "the outcome names the half that did not: {view:?}"
+        );
+    }
+
+    /// A provider save whose commit failed and whose restoring write fails
+    /// late is partly applied, and its sentence says dux is reloading the file
+    /// itself rather than asking the person to reload it.
+    #[test]
+    fn a_late_failed_put_back_is_partly_applied_and_says_dux_reloads() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        assert!(
+            matches!(written, ProviderSaveWritten::PutBackStillWriting { .. }),
+            "the put-back is followed"
+        );
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        wait_for_the_late_save(&mut engine);
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Partial, "{view:?}");
+        assert!(
+            view.message
+                .contains("and putting the provider settings in config.toml back also failed"),
+            "{view:?}"
+        );
+        assert!(
+            view.message.contains("dux is reloading config.toml"),
+            "{view:?}"
+        );
+        assert!(
+            !view.message.contains("reload configuration"),
+            "the sentence must not ask for what dux does itself: {view:?}"
+        );
+        assert!(engine.reloading, "dux started the reload itself");
+    }
+
+    /// The same double failure reads the same way when the restoring write
+    /// fails at once: the same sentence, and dux reloads the file itself.
+    #[test]
+    fn a_double_failure_at_once_reads_like_the_late_one() {
+        let (mut engine, tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let mode = std::fs::Permissions::from_mode;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                std::fs::set_permissions(tmp.path(), mode(0o500)).expect("fail the put-back");
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the save answers");
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        let ProviderSaveWritten::PutBackFailed {
+            ref error,
+            ref restore_error,
+        } = written
+        else {
+            panic!("expected the put-back to fail at once, got {written:?}");
+        };
+        let expected = put_back_failed_sentence(
+            error,
+            restore_error,
+            &crate::engine::late_config_save::OwnReload::Started,
+        );
+        let refused = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect_err("the double failure fails the save");
+        assert_eq!(format!("{refused:#}"), expected);
+        assert!(
+            expected.contains("dux is reloading config.toml"),
+            "{expected}"
+        );
+        assert!(
+            !expected.contains("reload configuration"),
+            "the sentence must not ask for what dux does itself: {expected}"
+        );
+        assert!(engine.reloading, "dux started the reload itself");
+        let partly = refused
+            .downcast_ref::<crate::wire::PartlySaved>()
+            .expect("a partly saved change");
+        let view = engine
+            .operations
+            .view(&partly.record, std::time::Instant::now())
+            .expect("a record");
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Partial,
+            "{view:?}"
+        );
+        assert_eq!(view.message, expected);
+    }
+
+    /// A double failure at once while a config reload already runs says dux
+    /// reloads after that one, never that it is reloading now.
+    #[test]
+    fn a_double_failure_at_once_during_a_reload_says_when_dux_reloads() {
+        let (mut engine, tmp) = engine_with_mytool_in_use();
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let mode = std::fs::Permissions::from_mode;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                std::fs::set_permissions(tmp.path(), mode(0o500)).expect("fail the put-back");
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the save answers");
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        engine.reloading = true;
+        let refused = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect_err("the double failure fails the save");
+        let sentence = format!("{refused:#}");
+        assert!(!sentence.contains("is reloading"), "{sentence}");
+        assert!(
+            sentence.contains("right after the reload already running"),
+            "{sentence}"
+        );
+        assert!(refused.downcast_ref::<crate::wire::PartlySaved>().is_some());
+    }
+
+    /// A late failed put-back that ends while another write to the file still
+    /// runs says dux reloads once that write ends, and does not reload yet.
+    #[test]
+    fn a_late_failed_put_back_beside_another_write_says_dux_reloads_after_it() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+        let other = engine
+            .apply_wire(crate::wire::WireCommand::SetSettings(
+                crate::wire::SettingsPatch {
+                    copy_on_select: Some(!engine.config.ui.copy_on_select),
+                    ..Default::default()
+                },
+            ))
+            .expect("another write is followed");
+        assert!(other.still_writing, "{other:?}");
+
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(&event, crate::worker::WorkerEvent::ConfigSaveEnded { key: ended, .. } if *ended == key)
+            {
+                break event;
+            }
+        };
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        let _ = engine.process_worker_event(ended);
+
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Partial, "{view:?}");
+        assert!(!view.message.contains("is reloading"), "{view:?}");
+        assert!(view.message.contains("once the other writes"), "{view:?}");
+        assert!(!engine.reloading, "the reload waits for the other write");
     }
 
     #[test]

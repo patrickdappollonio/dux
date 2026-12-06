@@ -372,7 +372,9 @@ describe("CloneProjectDialog for a pull request", () => {
     expect(document.body.textContent).toContain(
       "dux could not check every project (1 has an address dux could not read)",
     )
-    expect(screen.getByText("Choose an existing project")).toBeTruthy()
+    const choose = screen.getByRole("button", { name: "Choose an existing project" })
+    // A standing-alone link: underlined in the link colour at rest.
+    expect(choose.className.split(" ")).toEqual(expect.arrayContaining(["underline", "text-primary"]))
   })
 
   it("posts the folder, the name and the pull request, with no address", async () => {

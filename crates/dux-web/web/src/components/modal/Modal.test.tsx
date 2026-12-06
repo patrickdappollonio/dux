@@ -18,6 +18,7 @@ const offline = vi.fn(() => Promise.reject(new Error("offline test")))
 vi.stubGlobal("fetch", offline)
 await import("@/lib/store")
 
+import { ActionButton } from "@/components/ui/action-button"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 import { useRowChangeReason } from "@/hooks/use-agent-active-elsewhere"
@@ -667,6 +668,172 @@ describe("the footer", () => {
     expect(order).toEqual(["Reload", "Overwrite", "Cancel"])
     expect(cell("Cancel").className).toContain("col-span-2")
     expect(cell("Overwrite").className).not.toContain("col-span-2")
+  })
+
+  it("keeps a phone form's Cancel and Save side by side under a leading action on its own row", () => {
+    at(PHONE)
+    render(
+      <Modal
+        kind="form"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={save}
+        footerLeading={[{ label: "Delete…", tone: "destructive", onSelect: () => {} }]}
+      />,
+    )
+    const order = [...footer()!.querySelectorAll("button")].map((b) => b.textContent)
+    expect(order).toEqual(["Delete…", "Cancel", "Save"])
+    expect(cell("Delete…").className).toContain("col-span-2")
+    for (const name of ["Cancel", "Save"]) {
+      expect(cell(name).className).not.toContain("col-span-2")
+    }
+  })
+
+  it("draws a form's leading destructive action as the button family's danger button", () => {
+    for (const width of [COMPUTER, PHONE]) {
+      at(width)
+      render(
+        <Modal
+          kind="form"
+          open
+          onClose={() => {}}
+          title="Sample"
+          historyEntry={false}
+          submit={save}
+          footerLeading={[
+            { label: "Delete…", tone: "destructive", icon: FolderPlus, onSelect: () => {} },
+          ]}
+        />,
+      )
+      const drawn = button("Delete…")
+      const { container } = render(
+        <ActionButton purpose="danger" icon={FolderPlus}>
+          Delete…
+        </ActionButton>,
+      )
+      const family = container.querySelector("button")!
+      expect(drawn.className).toBe(family.className)
+      expect(drawn.innerHTML).toBe(family.innerHTML)
+      cleanup()
+    }
+  })
+
+  // One change to the family reaches every bar button, so each is drawn exactly
+  // as the family draws its purpose.
+  it("draws Cancel, the main action, a destructive one and the doors as the button family does", () => {
+    at(COMPUTER)
+    const sorted = (el: Element) => (el.getAttribute("class") ?? "").split(/\s+/).filter(Boolean).sort()
+    const familyClasses = (node: ReactNode) => {
+      const { container } = render(<>{node}</>)
+      const drawn = sorted(container.querySelector('[data-slot="button"]')!)
+      container.remove()
+      return drawn
+    }
+    const cases: [string, ReactNode, ReactNode][] = [
+      [
+        "Save",
+        <Modal kind="form" open onClose={() => {}} title="Sample" historyEntry={false} submit={save} />,
+        <ActionButton purpose="primary">Save</ActionButton>,
+      ],
+      [
+        "Cancel",
+        <Modal kind="form" open onClose={() => {}} title="Sample" historyEntry={false} submit={save} />,
+        <ActionButton purpose="standard">Cancel</ActionButton>,
+      ],
+      [
+        "Delete",
+        <Sample kind="confirm" />,
+        <ActionButton purpose="danger">Delete</ActionButton>,
+      ],
+      [
+        "Add a project…",
+        <Modal
+          kind="picker"
+          open
+          onClose={() => {}}
+          title="Sample"
+          historyEntry={false}
+          doors={[{ label: "Add a project…", icon: FolderPlus, onSelect: () => {} }]}
+        />,
+        <ActionButton purpose="link" linkIn="standalone" size="lg" icon={FolderPlus}>
+          Add a project…
+        </ActionButton>,
+      ],
+    ]
+    for (const [name, modal, family] of cases) {
+      render(<>{modal}</>)
+      const drawn = sorted(button(name))
+      const expected = familyClasses(family)
+      expect(drawn, name).toEqual(expected)
+      cleanup()
+    }
+  })
+
+  it("shows the family's loading state on a busy action, the main one and a leading one alike", () => {
+    render(
+      <Modal
+        kind="report"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        actions={[
+          { label: "Stop everything…", tone: "destructive", icon: FolderPlus, onSelect: () => {}, busy: true },
+          { label: "Refresh", tone: "plain", onSelect: () => {}, busy: true },
+        ]}
+      />,
+    )
+    for (const name of ["Stop everything…", "Refresh"]) {
+      const action = button(name)
+      expect(action.querySelector('[class*="animate-spin"]'), name).not.toBeNull()
+      expect(action.querySelectorAll("svg"), `${name}: the spinner stands in for the icon`).toHaveLength(1)
+      expect(action.getAttribute("aria-busy"), name).toBe("true")
+    }
+  })
+
+  it("leaves a leading action that is unavailable without a reason out of the Tab order", () => {
+    render(
+      <Modal
+        kind="form"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={save}
+        footerLeading={[{ label: "Delete…", tone: "destructive", disabled: true, onSelect: () => {} }]}
+      />,
+    )
+    // A disabled button is skipped by Tab; a wrapper with a tabindex would not be.
+    expect((button("Delete…") as HTMLButtonElement).disabled).toBe(true)
+    expect(cell("Delete…").hasAttribute("tabindex")).toBe(false)
+  })
+
+  it("hands the focus to Cancel when a focused leading action becomes unavailable", () => {
+    const form = (busy: boolean, disabled: boolean) => (
+      <Modal
+        kind="form"
+        open
+        busy={busy}
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={save}
+        footerLeading={[{ label: "Delete…", tone: "destructive", disabled, onSelect: () => {} }]}
+      />
+    )
+    const { rerender } = render(form(false, false))
+    for (const [busy, disabled] of [
+      [true, false],
+      [false, true],
+    ]) {
+      act(() => button("Delete…").focus())
+      expect(document.activeElement).toBe(button("Delete…"))
+      rerender(form(busy, disabled))
+      expect(document.activeElement).toBe(button("Cancel"))
+      rerender(form(false, false))
+    }
   })
 
   it("is absent from a phone report with no action, whose title row closes it", () => {

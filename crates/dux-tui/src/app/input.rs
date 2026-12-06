@@ -8,7 +8,7 @@ use super::pty_ownership::PtyWrite;
 use super::row_card::changes_agent_row;
 use super::*;
 use crate::numeric::{u32_to_u16_wrapping, usize_to_u16_wrapping};
-use dux_core::engine::{Command, EventReaction, StatusUpdate};
+use dux_core::engine::{Command, EventReaction, StatusUpdate, WaitedSave};
 use dux_core::project_browser::AddPathProbe;
 use dux_core::statusline::StatusTone;
 use dux_core::text::count_of;
@@ -7110,19 +7110,26 @@ impl App {
             return;
         }
 
+        let mut candidate = self.engine.config.clone();
         // If renaming, drop the old entry so the rename does not duplicate it.
         if let Some(ref old_name) = old_id
             && *old_name != name
         {
-            self.engine.config.macros.entries.shift_remove(old_name);
+            candidate.macros.entries.shift_remove(old_name);
         }
-        self.engine.config.macros.entries.insert(
+        candidate.macros.entries.insert(
             name.clone(),
             crate::config::MacroEntry {
                 text: text.clone(),
                 surface,
             },
         );
+        let subject = dux_core::status_text!["macro ", q(name.clone())];
+        let saved = self.save_macros(candidate, subject);
+        if let WaitedSave::InTheWay(refusal) = &saved {
+            self.set_error(self.engine.terminal_refusal(refusal));
+            return;
+        }
 
         if self.macro_text_engaged() {
             self.input_target = InputTarget::None;
@@ -7150,18 +7157,39 @@ impl App {
         self.macro_editor_version =
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
-        if let Err(err) = self
-            .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
-        {
-            self.set_error(format!(
+        match saved {
+            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" saved.")),
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("Macro \"{name}\" saved."));
+            )),
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+            }
+            WaitedSave::InTheWay(_) => {}
         }
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
+    }
+
+    /// Save `candidate`, whose macros the editor changed, unless a macro save
+    /// still being written is in the way, even of a list memory already holds.
+    /// Memory takes the macros unless the save is refused or still being written.
+    fn save_macros(
+        &mut self,
+        candidate: crate::config::Config,
+        subject: dux_core::status_text::StatusText,
+    ) -> WaitedSave {
+        let macros = candidate.macros.clone();
+        let saved = match self
+            .engine
+            .change_in_the_way(|config| config.macros.clone_from(&macros))
+        {
+            Some(refusal) => WaitedSave::InTheWay(refusal),
+            None => self.engine.save_config_waited(candidate, subject),
+        };
+        if matches!(saved, WaitedSave::Saved | WaitedSave::NotSaved(_)) {
+            self.engine.config.macros = macros;
+        }
+        saved
     }
 
     fn handle_confirm_delete_macro_key(&mut self, key: KeyEvent) -> bool {
@@ -7208,7 +7236,14 @@ impl App {
         }
 
         let name = pending.name;
-        self.engine.config.macros.entries.shift_remove(&name);
+        let mut candidate = self.engine.config.clone();
+        candidate.macros.entries.shift_remove(&name);
+        let subject = dux_core::status_text!["macro ", q(name.clone())];
+        let saved = self.save_macros(candidate, subject);
+        if let WaitedSave::InTheWay(refusal) = &saved {
+            self.set_error(self.engine.terminal_refusal(refusal));
+            return false;
+        }
 
         let PromptState::EditMacros {
             entries, selected, ..
@@ -7223,16 +7258,15 @@ impl App {
         self.macro_editor_version =
             Some(dux_core::wire::macros_version(&self.engine.config.macros));
 
-        if let Err(err) = self
-            .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
-        {
-            self.set_error(format!(
+        match saved {
+            WaitedSave::Saved => self.set_info(format!("Macro \"{name}\" deleted.")),
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "Macro \"{name}\" is active this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("Macro \"{name}\" deleted."));
+            )),
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+            }
+            WaitedSave::InTheWay(_) => {}
         }
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         false
@@ -9468,7 +9502,7 @@ impl App {
             .engine
             .check_admission(&self.engine.agent_admission(&session_id))
         {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return false;
         }
         let scope = self.engine.agent_scope(&session_id);
@@ -9816,7 +9850,7 @@ impl App {
                 .engine
                 .tab_admission(&session_id, TabId::new(tab_id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return false;
         }
         // Judged against the whole row, reserving only the tab that ends.

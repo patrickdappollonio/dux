@@ -1,6 +1,8 @@
 import * as React from "react"
 
+import type { DraggableSyntheticListeners } from "@dnd-kit/core"
 import { useScrollEdgesOf } from "@/hooks/use-scroll-edges"
+import { rowDragTransform } from "@/lib/dragBounds"
 import { cn } from "@/lib/utils"
 
 /** Scrollable list container with [data-scroll-list-fade] edge masks.
@@ -184,7 +186,11 @@ export function scrollListMoveTarget(key: string, at: number, count: number): nu
 }
 
 /** Row wrapper for spacing, list/listbox semantics, and keyboard navigation
- * (ArrowUp/Down, Home, End); the caller owns active index `at` and focus. */
+ * (ArrowUp/Down, Home, End) for `listbox` and `grid`; `none` and `list` move
+ * nothing. The caller owns focus and the active row, and moves them in `onMove`.
+ * `listbox` takes the active index `at`, where an arrow starts. `grid` holds
+ * `ScrollListGridRow`s, each an entry and its own action button, and takes no
+ * `at`: an arrow starts from the row that has focus. */
 export type ScrollListRowsProps = {
   /** `none`: rows meet; `tight` and `normal`: 2px and 4px between rows. */
   gap: "none" | "tight" | "normal"
@@ -196,12 +202,32 @@ export type ScrollListRowsProps = {
       label: string
       movement: { count: number; at: number; onMove: (index: number) => void }
     }
+  | {
+      semantics: "grid"
+      label: string
+      movement: { count: number; onMove: (index: number) => void }
+    }
 )
 
 const GAP = { none: "", tight: "gap-0.5", normal: "gap-1" } as const
 
 export function ScrollListRows(props: ScrollListRowsProps) {
   const className = cn("flex flex-col", GAP[props.gap])
+  if (props.semantics === "grid") {
+    const { label, movement } = props
+    return (
+      <div
+        role="treegrid"
+        aria-label={label}
+        className={className}
+        // Capture, so a key on an action reaches the list before the action's
+        // own handler (a menu button opens its menu on the arrows).
+        onKeyDownCapture={(event) => gridKey(event, movement)}
+      >
+        {props.children}
+      </div>
+    )
+  }
   if (props.semantics !== "listbox") {
     return props.semantics === "none" ? (
       <div className={className}>{props.children}</div>
@@ -224,5 +250,155 @@ export function ScrollListRows(props: ScrollListRowsProps) {
     >
       {props.children}
     </ul>
+  )
+}
+
+const ROW_INDEX = "data-scroll-list-row"
+const ACTION_CELL = "data-scroll-list-action"
+
+// A tree grid of flat rows: a row takes the focus as a listbox option would,
+// and its action is a cell of it, one arrow key away.
+function gridKey(
+  event: React.KeyboardEvent<HTMLElement>,
+  movement: { count: number; onMove: (index: number) => void },
+) {
+  const target = event.target as HTMLElement
+  const row = target.closest<HTMLElement>(`[${ROW_INDEX}]`)
+  if (row === null || !event.currentTarget.contains(row)) return
+  const action = row.querySelector<HTMLElement>(`[${ACTION_CELL}]`)
+  const onRow = target === row
+  // Anything else in the row, and an open menu's items, keep their own keys.
+  if (!onRow && (action === null || !action.contains(target))) return
+  const index = Number(row.getAttribute(ROW_INDEX))
+  const next = scrollListMoveTarget(event.key, index, movement.count)
+  if (next !== null) {
+    event.preventDefault()
+    event.stopPropagation()
+    movement.onMove(next)
+    return
+  }
+  if (onRow && event.key === "ArrowRight") {
+    const button = action?.querySelector<HTMLElement>("button:not(:disabled)")
+    if (button == null) return
+    event.preventDefault()
+    button.focus()
+  } else if (!onRow && event.key === "ArrowLeft") {
+    event.preventDefault()
+    event.stopPropagation()
+    row.focus()
+  }
+}
+
+// The row takes the focus; its ring is drawn on the entry's cell, as
+// `FOCUS_RING` would draw it there, so it does not take in the action.
+const ROW_FOCUS_RING =
+  "group-focus-visible/row:border-ring group-focus-visible/row:ring-3 group-focus-visible/row:ring-ring/50"
+
+export type ScrollListGridRowProps = {
+  /** The row's place in the list, from 0. */
+  index: number
+  selected: boolean
+  /** The row holds the list's one Tab stop. */
+  tabbable: boolean
+  disabled: boolean
+  /** `tall` for a phone's rows. */
+  height: "regular" | "tall"
+  /** The entry's words and marks, which are also the row's name. */
+  entry: React.ReactNode
+  /** The row's own button (a `⋯` menu), in a cell of its own; none draws no cell. */
+  action?: React.ReactNode
+  onPress?: () => void
+  /** Enter and Space on the row press it too. */
+  pressByKey?: boolean
+  /** The row itself took the focus. */
+  onFocus?: () => void
+  rowRef?: (el: HTMLElement | null) => void
+  /** A sortable row's wiring: the entry's cell is where a drag starts, and
+   * the row moves along the list by `offsetY` pixels while it is dragged. */
+  drag?: {
+    nodeRef: (el: HTMLElement | null) => void
+    /** How far the drag has moved the row; null while it is not moved. */
+    offsetY: number | null
+    /** The drag library's transition for the row's settle. */
+    transition: string | undefined
+    listeners: DraggableSyntheticListeners
+    dragging: boolean
+  }
+}
+
+export function ScrollListGridRow({
+  index,
+  selected,
+  tabbable,
+  disabled,
+  height,
+  entry,
+  action,
+  onPress,
+  pressByKey = false,
+  onFocus,
+  rowRef,
+  drag,
+}: ScrollListGridRowProps) {
+  const entryId = React.useId()
+  const hasAction = action !== undefined && action !== null && action !== false
+  return (
+    <div
+      ref={(el) => {
+        drag?.nodeRef(el)
+        rowRef?.(el)
+      }}
+      style={
+        drag === undefined
+          ? undefined
+          : {
+              // A vertical list: the row moves on the Y axis only.
+              transform: rowDragTransform(drag.offsetY === null ? null : { y: drag.offsetY }),
+              transition: drag.transition,
+            }
+      }
+      role="row"
+      {...{ [ROW_INDEX]: index }}
+      aria-labelledby={entryId}
+      aria-selected={selected}
+      aria-disabled={disabled || undefined}
+      tabIndex={tabbable && !disabled ? 0 : -1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) onFocus?.()
+      }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget || disabled || !pressByKey) return
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onPress?.()
+        }
+      }}
+      className={cn(
+        "group/row flex items-center gap-1 rounded-md outline-none hover:bg-muted/60",
+        hasAction && "pr-1",
+        selected && "bg-muted hover:bg-muted",
+        disabled && "pointer-events-none opacity-60",
+        drag?.dragging && "relative z-10 bg-muted opacity-80 shadow-lg",
+      )}
+    >
+      <div
+        id={entryId}
+        {...(disabled ? undefined : drag?.listeners)}
+        role="gridcell"
+        onClick={disabled ? undefined : onPress}
+        className={cn(
+          "flex min-w-0 flex-1 cursor-default touch-manipulation items-center gap-2 rounded-md border border-transparent px-2 py-1.5",
+          height === "tall" ? "min-h-14" : "min-h-12",
+          ROW_FOCUS_RING,
+        )}
+      >
+        {entry}
+      </div>
+      {hasAction ? (
+        <div role="gridcell" {...{ [ACTION_CELL]: "" }} className="flex shrink-0">
+          {action}
+        </div>
+      ) : null}
+    </div>
   )
 }

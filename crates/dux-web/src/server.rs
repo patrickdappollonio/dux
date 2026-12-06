@@ -4001,6 +4001,162 @@ mod tests {
         );
     }
 
+    /// A field whose config.toml write is still running when the wait ends is
+    /// accepted, never as plain success: a program reads which field is still
+    /// being written, which were never tried, and the record that ends with it.
+    #[tokio::test]
+    async fn project_patch_still_being_written_states_what_it_left_and_is_then_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let mut reloads = handle.subscribe_config_reloads();
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let app = router(handle);
+
+        let reply = patch_as_a_program(
+            app.clone(),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make","env":{"LATE_ENV":"1"}}"#,
+        )
+        .await;
+        drop(held);
+
+        let message = String::from_utf8_lossy(&reply.body).into_owned();
+        assert_eq!(reply.status, 202, "{message}");
+        assert!(
+            message.starts_with(
+                "dux is still writing the startup command for project \"p1\" to config.toml"
+            ) && message.ends_with("Not attempted: the environment."),
+            "{message}"
+        );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::StillWriting,
+                field: Some("startup_command".to_string()),
+                done: Vec::new(),
+                not_tried: vec!["env".to_string()],
+            })
+        );
+        let operation = reply
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("the record to wait on")
+            .to_string();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let _ = reloads.recv().await;
+                let text = std::fs::read_to_string(&config).unwrap_or_default();
+                if text.contains("startup_command = \"make\"") {
+                    assert!(!text.contains("LATE_ENV"), "{text}");
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the late write lands and dux reloads it");
+        let record = app
+            .oneshot(
+                axum::http::Request::get(format!("/api/v1/operations/{operation}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(record.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(record["state"], "succeeded", "{record}");
+    }
+
+    /// A project removal whose config.toml write is still running is never
+    /// answered as done: it states so and names the record that ends with it.
+    #[tokio::test]
+    async fn project_removal_still_being_written_is_accepted_not_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let reply = send_as_a_program(router(handle), "DELETE", "/api/v1/projects/p1", "").await;
+        drop(held);
+        let message = String::from_utf8_lossy(&reply.body).into_owned();
+        assert_eq!(reply.status, 202, "{message}");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::StillWriting)
+        );
+        assert!(
+            reply
+                .header(dux_core::client::stated::OPERATION_HEADER)
+                .is_some()
+        );
+    }
+
+    /// While a project's setting is still being written, a second change to the
+    /// project is refused as in the way and written nowhere.
+    #[tokio::test]
+    async fn project_patch_while_one_is_still_being_written_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let app = router(handle);
+
+        let first = patch_as_a_program(
+            app.clone(),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make"}"#,
+        )
+        .await;
+        assert_eq!(first.status, 202);
+        let second = patch_as_a_program(
+            app.clone(),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make other"}"#,
+        )
+        .await;
+        drop(held);
+
+        let message = String::from_utf8_lossy(&second.body).into_owned();
+        assert_eq!(second.status, 409, "{message}");
+        assert!(message.contains("still being written"), "{message}");
+        assert_eq!(
+            Stated::read(&second).map(|stated| stated.failure),
+            Some(Failure::InTheWay)
+        );
+        let operation = first
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("the record to wait on")
+            .to_string();
+        let record = app
+            .oneshot(
+                axum::http::Request::get(format!("/api/v1/operations/{operation}?wait_seconds=20"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(record.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(record["state"], "succeeded", "{record}");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(!text.contains("make other"), "{text}");
+    }
+
     /// A save the engine took and never answered is the browser's 503 with
     /// its advice, as it always was, and a program reads that its outcome is
     /// unknown and which field was saved before it.
@@ -4188,16 +4344,81 @@ mod tests {
         );
     }
 
+    /// A provider save the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn provider_save_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::SaveProviders { .. }, ..) => {
+                Pass::Drop
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = send_as_a_program(
+            router(handle),
+            "PUT",
+            "/api/v1/providers",
+            r#"{"providers":[]}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// A provider save that never reached the engine keeps the browser's 400
+    /// and sentence, and a program reads that nothing was changed.
+    #[tokio::test]
+    async fn provider_save_never_handed_to_the_engine_is_not_sent() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        // The provider list read first is the last request the engine takes.
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::Providers(_) => Pass::ForwardThenClose,
+            _ => Pass::Forward,
+        });
+        let app = router(handle);
+        let read = send_as_a_program(app.clone(), "GET", "/api/v1/providers", "").await;
+        assert_eq!(read.status, 200);
+
+        let reply = send_as_a_program(app, "PUT", "/api/v1/providers", r#"{"providers":[]}"#).await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
     /// PATCH `uri` with `body` and read the reply the way the command line does.
     async fn patch_as_a_program(
         app: Router,
         uri: &str,
         body: &'static str,
     ) -> dux_core::client::transport::Response {
+        send_as_a_program(app, "PATCH", uri, body).await
+    }
+
+    /// Send `body` to `uri` with `method` and read the reply the way the
+    /// command line does.
+    async fn send_as_a_program(
+        app: Router,
+        method: &str,
+        uri: &str,
+        body: &'static str,
+    ) -> dux_core::client::transport::Response {
         let response = app
             .oneshot(
                 axum::http::Request::builder()
-                    .method("PATCH")
+                    .method(method)
                     .uri(uri)
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(body))
@@ -4521,6 +4742,12 @@ mod tests {
     /// paths need not exist: the spine projection reads in-memory engine state, not
     /// the filesystem.
     fn seeded_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
+        let (handle, _join) = crate::test_support::spawn_test_engine(seeded_engine(tmp));
+        handle
+    }
+
+    /// The engine [`seeded_engine_handle`] runs, before an actor owns it.
+    fn seeded_engine(tmp: &std::path::Path) -> dux_core::engine::Engine {
         use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
@@ -4569,9 +4796,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        handle
+        crate::test_support::bootstrap_test_engine(&paths).unwrap()
     }
 
     /// `GET /api/v1/workspace` returns the projects, sessions, and sidebar projection

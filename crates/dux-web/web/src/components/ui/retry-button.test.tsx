@@ -27,6 +27,18 @@ describe("RetryButton", () => {
     expect(screen.getByRole("button").className).toContain("pointer-coarse:min-h-10")
   })
 
+  it("reads as a standard button in a cell and in a tree row, with no touch floor to outgrow the tree's row", () => {
+    render(<RetryButton onRetry={() => {}} size="cell" label="Couldn't refresh · Retry" />)
+    const cell = screen.getByRole("button", { name: "Couldn't refresh · Retry" }).className.split(" ")
+    expect(cell).toContain("border-border")
+    expect(cell).toEqual(expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11"]))
+    cleanup()
+    render(<RetryButton onRetry={() => {}} size="treeRow" label="Failed to load. Retry" />)
+    const row = screen.getByRole("button", { name: "Failed to load. Retry" }).className.split(" ")
+    expect(row).toContain("border-border")
+    expect(row.filter((t) => /min-h-/.test(t))).toEqual([])
+  })
+
   it("receives a wrapper's trigger props and ref, so a tooltip around it opens", async () => {
     render(
       <SimpleTooltip content="the server said no" delay={0}>

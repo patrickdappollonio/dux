@@ -120,6 +120,43 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "why a hidden pull request is hidden, as a server answers with it; it has no code of its own",
     ),
     (
+        "dux_core::viewmodel::ProvidersView",
+        Vetted::Data,
+        "the provider set a server lists, with each one's uses; it has no code of its own",
+    ),
+    (
+        "dux_core::viewmodel::ProviderEntryView",
+        Vetted::Data,
+        "one provider a server lists, with its uses; it has no code of its own",
+    ),
+    (
+        "dux_core::wire::WireProviderEntry",
+        Vetted::Data,
+        "one provider as a whole-set save sends it; it has no code of its own",
+    ),
+    (
+        "dux_core::wire::WireProviderSettings",
+        Vetted::Type("crates/dux-core/src/viewmodel.rs", "WireProviderSettings"),
+        "a provider's settings as a save sends them, made from a listing's by copying fields",
+    ),
+    (
+        "dux_core::engine::check_provider_change",
+        Vetted::Function(
+            "crates/dux-core/src/engine/providers_save.rs",
+            "check_provider_change",
+        ),
+        "runs a provider save's rules on a set built in memory from a listing; it reads and \
+         writes no file",
+    ),
+    (
+        "dux_core::engine::DefaultRemoved",
+        Vetted::Type(
+            "crates/dux-core/src/engine/providers_save.rs",
+            "DefaultRemoved",
+        ),
+        "the refusal of removing the default provider without naming the next; it only formats",
+    ),
+    (
         "dux_core::pr_reference::parse_typed_reference",
         Vetted::Function(
             "crates/dux-core/src/pr_reference.rs",

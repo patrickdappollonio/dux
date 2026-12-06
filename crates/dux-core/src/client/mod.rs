@@ -4,6 +4,7 @@
 pub mod config_resources;
 pub mod connect;
 pub mod output;
+pub mod providers;
 pub mod reload;
 pub mod remotes;
 pub mod server_inspect;

@@ -57,6 +57,16 @@ export interface ModalLinkAction extends ActionBase {
 
 export type ModalAction = ModalButtonAction | ModalLinkAction
 
+/** A form's action at the start of the footer, drawn by the button family: a
+ * button only, with no busy state. */
+export interface ModalLeadingAction extends ActionBase {
+  onSelect: () => void
+  /** Takes no press without giving a reason, for a state the dialog already explains. */
+  disabled?: boolean
+  busy?: undefined
+  href?: undefined
+}
+
 /** A picker's way out to somewhere else, drawn quieter than a row. */
 export interface ModalDoor {
   label: string
@@ -172,6 +182,10 @@ export interface FormModalProps extends ModalBase, ModalFrame {
   kind: "form"
   submit: ModalAction
   cancelLabel?: string
+  /** Actions that start the footer's row, apart from Cancel and Save. */
+  footerLeading?: readonly ModalLeadingAction[]
+  /** The first leading action's element, for a caller that puts focus back on it. */
+  footerLeadingRef?: RefObject<HTMLButtonElement | null>
   footerNote?: ReactNode
   unsavedEdits?: ModalUnsavedEdits | null
   safeRef?: Ref<HTMLButtonElement>

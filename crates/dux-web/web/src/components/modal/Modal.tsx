@@ -541,6 +541,8 @@ function ModalParts(
           safeRef={callerSafeRef}
           safeEnds={kind === "report"}
           leading={leading}
+          formLeading={kind === "form" ? props.footerLeading : undefined}
+          formLeadingRef={kind === "form" ? props.footerLeadingRef : undefined}
           actions={actions.filter((a) => !leading.includes(a))}
           busy={busy}
           note={kind === "confirm" ? undefined : props.footerNote}

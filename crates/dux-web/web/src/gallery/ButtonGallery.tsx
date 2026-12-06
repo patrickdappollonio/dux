@@ -1,0 +1,256 @@
+import { BookOpen, Bot, FolderOpen, Plus, Trash2, type LucideIcon } from "lucide-react"
+import { Fragment } from "react"
+
+import {
+  ActionButton,
+  BUTTON_PURPOSES,
+  BUTTON_SIZES,
+  QUIET_PLACES,
+  type ButtonPurpose,
+  type ButtonSize,
+  type QuietPlace,
+} from "@/components/ui/action-button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { SplitButton, type SplitButtonPurpose } from "@/components/ui/split-button"
+import { STATES, type State } from "@/gallery/states"
+
+const PLACE_WORDS: Record<QuietPlace, string> = {
+  toolbar: "toolbar",
+  menu: "menu",
+  tabStrip: "tab strip",
+  list: "list",
+  controlStrip: "control strip",
+}
+const QUIET_WHERE = `${QUIET_PLACES.slice(0, -1).map((place) => PLACE_WORDS[place]).join(", ")} or ${PLACE_WORDS[QUIET_PLACES[QUIET_PLACES.length - 1]]}`
+
+const SAMPLE: Record<ButtonPurpose, { words: string; icon?: LucideIcon; forWhat: string }> = {
+  primary: { words: "Create agent", icon: Plus, forWhat: "The main action of a surface, filled." },
+  standard: { words: "Browse…", icon: FolderOpen, forWhat: "Any other real action, outlined." },
+  quiet: {
+    words: "Edit providers…",
+    icon: Bot,
+    forWhat: `No border or fill at rest: icon-only controls, and items in a ${QUIET_WHERE}.`,
+  },
+  danger: { words: "Delete agent…", icon: Trash2, forWhat: "A destructive action." },
+  link: { words: "Open the docs", icon: BookOpen, forWhat: "Words that go somewhere, underlined at rest." },
+}
+
+/** Where the open state applies: buttons whose look marks the menu they opened. */
+const OPENS: readonly ButtonPurpose[] = ["standard", "quiet"]
+const SPLITS: readonly SplitButtonPurpose[] = ["primary", "standard"]
+
+function Menu() {
+  return (
+    <DropdownMenuContent align="start">
+      <DropdownMenuItem>
+        <FolderOpen />
+        Open a folder…
+      </DropdownMenuItem>
+      <DropdownMenuItem>
+        <Bot />
+        Edit providers…
+      </DropdownMenuItem>
+    </DropdownMenuContent>
+  )
+}
+
+function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size: ButtonSize; iconOnly: boolean; state: State }) {
+  const { words, icon } = SAMPLE[purpose]
+  const button =
+    purpose === "link" ? (
+      <ActionButton
+        purpose="link"
+        linkIn="standalone"
+        size={size}
+        icon={icon}
+        href="https://example.com/docs"
+        disabled={state === "disabled"}
+        loading={state === "loading"}
+      >
+        {words}
+      </ActionButton>
+    ) : iconOnly ? (
+      <ActionButton
+        purpose={purpose}
+        size={size}
+        icon={icon ?? Plus}
+        iconOnly
+        disabled={state === "disabled"}
+        loading={state === "loading"}
+      >
+        {words}
+      </ActionButton>
+    ) : purpose === "quiet" ? (
+      <ActionButton
+        purpose="quiet"
+        quietIn="controlStrip"
+        size={size}
+        icon={icon}
+        disabled={state === "disabled"}
+        loading={state === "loading"}
+      >
+        {words}
+      </ActionButton>
+    ) : (
+      <ActionButton purpose={purpose} size={size} icon={icon} disabled={state === "disabled"} loading={state === "loading"}>
+        {words}
+      </ActionButton>
+    )
+  if (state !== "open") return button
+  if (!OPENS.includes(purpose)) return <span className="text-xs text-muted-foreground">does not apply</span>
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={button} />
+      <Menu />
+    </DropdownMenu>
+  )
+}
+
+function StateHeads({ first }: { first: string }) {
+  return (
+    <thead>
+      <tr className="text-left text-xs text-muted-foreground">
+        <th scope="col" className="py-2 pr-4 font-medium">
+          {first}
+        </th>
+        {STATES.map((state) => (
+          <th key={state} scope="col" className="py-2 pr-4 font-medium">
+            {state}
+          </th>
+        ))}
+      </tr>
+    </thead>
+  )
+}
+
+/** Every purpose at every size in every state, and the split button, drawn by
+ * the real components. Served only by `buttons.html` in the preview container,
+ * never by the app. */
+export function ButtonGallery() {
+  return (
+    <main className="min-h-svh bg-background px-4 py-6 text-foreground md:px-8">
+      <h1 className="text-lg font-semibold">Buttons</h1>
+      <p className="mt-1 max-w-prose text-sm text-muted-foreground">
+        A screen asks for a button by what it is for. The hover, focus and pressed columns are drawn by the photo
+        script; by hand, point at, Tab to or press a button. Open a menu with a click.
+      </p>
+      {BUTTON_PURPOSES.map((purpose) => (
+        <section key={purpose} data-purpose={purpose} aria-labelledby={`purpose-${purpose}`} className="mt-8">
+          <h2 id={`purpose-${purpose}`} className="text-base font-semibold">
+            {purpose}
+          </h2>
+          <p className="text-sm text-muted-foreground">{SAMPLE[purpose].forWhat}</p>
+          {purpose === "link" ? (
+            <>
+              <p data-link-line className="mt-2 text-sm">
+                In a sentence, with an address and with an icon: read{" "}
+                <ActionButton purpose="link" linkIn="text" href="https://example.com/docs">the docs</ActionButton>{" "}
+                and{" "}
+                <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" icon={BookOpen}>
+                  the guide
+                </ActionButton>{" "}
+                now.
+              </p>
+              <p className="mt-2 text-sm">
+                On a row of its own, outside any sentence, with an address and as one that does something:
+              </p>
+              <div data-link-standalone className="mt-1 flex flex-col items-start gap-1">
+                <div>
+                  <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">
+                    Open the docs on its own
+                  </ActionButton>
+                </div>
+                <div>
+                  <ActionButton purpose="link" linkIn="standalone">Do something on its own</ActionButton>
+                </div>
+              </div>
+            </>
+          ) : null}
+          <div className="mt-2 w-full overflow-x-auto">
+            <table className="min-w-max border-separate border-spacing-y-2">
+              <StateHeads first="size" />
+              <tbody>
+                {BUTTON_SIZES.map((size) => (
+                  <Fragment key={size}>
+                    {[false, true].map((iconOnly) =>
+                      iconOnly && purpose === "link" ? null : (
+                        <tr key={String(iconOnly)} data-size={size} data-icon-only={iconOnly ? "" : undefined}>
+                          <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
+                            {iconOnly ? `${size}, icon only` : size}
+                          </th>
+                          {STATES.map((state) => (
+                            <td
+                              key={state}
+                              data-state={state}
+                              data-open-cell={state === "open" && OPENS.includes(purpose) ? `${purpose}-${size}${iconOnly ? "-icon" : ""}` : undefined}
+                              className="pr-4"
+                            >
+                              <Cell purpose={purpose} size={size} iconOnly={iconOnly} state={state} />
+                            </td>
+                          ))}
+                        </tr>
+                      ),
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      {SPLITS.map((purpose) => (
+        <section key={purpose} data-split={purpose} aria-labelledby={`split-${purpose}`} className="mt-8">
+          <h2 id={`split-${purpose}`} className="text-base font-semibold">
+            split button, {purpose}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            A main action and an arrow that opens a menu of further choices. The states show the main half; focus and
+            open are the arrow's. Disabled disables both halves; loading is the main half's, and the arrow opens nothing
+            while it shows.
+          </p>
+          <div className="mt-2 w-full overflow-x-auto">
+            <table className="min-w-max border-separate border-spacing-y-2">
+              <StateHeads first="size" />
+              <tbody>
+                {BUTTON_SIZES.map((size) => (
+                  <tr key={size} data-size={size}>
+                    <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
+                      {size}
+                    </th>
+                    {STATES.map((state) => (
+                      <td
+                        key={state}
+                        data-state={state}
+                        data-open-cell={state === "open" ? `split-${purpose}-${size}` : undefined}
+                        className="pr-4"
+                      >
+                        <SplitButton
+                          purpose={purpose}
+                          size={size}
+                          icon={Plus}
+                          disabled={state === "disabled"}
+                          loading={state === "loading"}
+                          onClick={() => {}}
+                          menuLabel="More ways to start"
+                          menu={<Menu />}
+                        >
+                          New agent…
+                        </SplitButton>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      <div data-gallery-tail aria-hidden="true" className="h-96" />
+    </main>
+  )
+}

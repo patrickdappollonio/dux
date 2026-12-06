@@ -492,7 +492,10 @@ describe("StandaloneAgentDialog name step", () => {
     render(<StandaloneAgentDialog />)
     await settle()
     fireEvent.change(nameField(), { target: { value: "kept-name" } })
-    fireEvent.click(screen.getByRole("button", { name: "Use an existing folder or project…" }))
+    const useExisting = screen.getByRole("button", { name: "Use an existing folder or project…" })
+    // A standing-alone link: underlined in the link colour at rest.
+    expect(useExisting.className.split(" ")).toEqual(expect.arrayContaining(["underline", "text-primary"]))
+    fireEvent.click(useExisting)
     expect(screen.getByRole("heading", { name: "Use an existing folder or project" })).toBeTruthy()
     expect(shortcutRows()).toHaveLength(2)
     fireEvent.click(screen.getByRole("button", { name: /New standalone agent/ }))

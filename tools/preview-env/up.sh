@@ -23,11 +23,19 @@ require_port DUX_PORT "$DUX_PORT"
 if [ -n "${DUX_TUI_PORT:-}" ]; then
   require_port DUX_TUI_PORT "$DUX_TUI_PORT"
 fi
+if [ -n "${DUX_BUTTONS_PORT:-}" ]; then
+  require_port DUX_BUTTONS_PORT "$DUX_BUTTONS_PORT"
+fi
 
-# The TUI-journey port rides along with the web port so a second stack that moves
-# DUX_PORT cannot collide; set DUX_TUI_PORT explicitly to break the pairing.
+# The TUI-journey and button-page ports ride along with the web port so a second
+# stack that moves DUX_PORT cannot collide; set either explicitly to break the
+# pairing. screens/buttons.sh derives the button port the same way.
 DUX_TUI_PORT="${DUX_TUI_PORT:-$((DUX_PORT + 208))}"
+DUX_BUTTONS_PORT="${DUX_BUTTONS_PORT:-$((DUX_PORT + 6))}"
 BASE_IMAGE="${BASE_IMAGE:-archlinux:latest}"
+# The button sample page is served from the same checkout this binary is built
+# from, mounted read-only into the container.
+DUX_WEB_SRC="${DUX_WEB_SRC:-$SRC/crates/dux-web/web}"
 
 # The container's name. Resolved below, once compose can be asked which project
 # this is; empty until then, which compose reads as its own default.
@@ -61,7 +69,7 @@ if docker info > /dev/null 2>&1; then
   run_docker() {
     (
       cd "$HERE"
-      export DUX_BIN DUX_PORT DUX_TUI_PORT BASE_IMAGE DUX_SCREENS DUX_NO_TAILSCALE DUX_PREVIEW_CONTAINER
+      export DUX_BIN DUX_PORT DUX_TUI_PORT DUX_BUTTONS_PORT BASE_IMAGE DUX_SCREENS DUX_NO_TAILSCALE DUX_PREVIEW_CONTAINER DUX_WEB_SRC
       docker compose "$@"
     )
   }
@@ -76,7 +84,7 @@ else
     if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
       project="export COMPOSE_PROJECT_NAME=$(printf '%q' "$COMPOSE_PROJECT_NAME") && "
     fi
-    sg docker -c "cd $(printf '%q' "$HERE") && ${project}export DUX_PREVIEW_CONTAINER=$(printf '%q' "$DUX_PREVIEW_CONTAINER") DUX_BIN=$(printf '%q' "$DUX_BIN") DUX_PORT=$(printf '%q' "$DUX_PORT") DUX_TUI_PORT=$(printf '%q' "$DUX_TUI_PORT") BASE_IMAGE=$(printf '%q' "$BASE_IMAGE") DUX_SCREENS=$(printf '%q' "$DUX_SCREENS") DUX_NO_TAILSCALE=$(printf '%q' "$DUX_NO_TAILSCALE") && docker compose $quoted"
+    sg docker -c "cd $(printf '%q' "$HERE") && ${project}export DUX_PREVIEW_CONTAINER=$(printf '%q' "$DUX_PREVIEW_CONTAINER") DUX_BIN=$(printf '%q' "$DUX_BIN") DUX_PORT=$(printf '%q' "$DUX_PORT") DUX_TUI_PORT=$(printf '%q' "$DUX_TUI_PORT") DUX_BUTTONS_PORT=$(printf '%q' "$DUX_BUTTONS_PORT") BASE_IMAGE=$(printf '%q' "$BASE_IMAGE") DUX_SCREENS=$(printf '%q' "$DUX_SCREENS") DUX_NO_TAILSCALE=$(printf '%q' "$DUX_NO_TAILSCALE") DUX_WEB_SRC=$(printf '%q' "$DUX_WEB_SRC") && docker compose $quoted"
   }
   docker_raw() {
     local quoted

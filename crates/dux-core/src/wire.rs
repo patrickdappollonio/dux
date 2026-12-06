@@ -973,6 +973,19 @@ impl std::fmt::Display for StaleSet {
 
 impl std::error::Error for StaleSet {}
 
+/// A change refused because another change is in the way: nothing was written,
+/// and the same change can succeed shortly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusyRefusal(pub String);
+
+impl std::fmt::Display for BusyRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BusyRefusal {}
+
 /// Persistence (config file or SQLite) failure surfaced as HTTP 500 instead of 400.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistenceError(pub String);
@@ -984,6 +997,24 @@ impl std::fmt::Display for PersistenceError {
 }
 
 impl std::error::Error for PersistenceError {}
+
+/// A change that failed after part of it was saved: its sentence, and the
+/// record, already ended as partly applied, that a program reads it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartlySaved {
+    /// What was saved, what was not, and what the person can do next.
+    pub message: String,
+    /// The id of the change's operation record.
+    pub record: String,
+}
+
+impl std::fmt::Display for PartlySaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PartlySaved {}
 
 /// Whether an engine error's text is a [`StaleSet`] refusal, which a route
 /// answers `409 {"error":"changed"}` rather than `400`.
@@ -1336,6 +1367,13 @@ pub struct WireCommandOutcome {
     /// The effective global default provider after [`WireCommand::SaveProviders`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
+    /// The command's `config.toml` write outlasted the wait and is followed under
+    /// `status`'s key, so the change is accepted but not yet saved.
+    #[serde(skip)]
+    pub still_writing: bool,
+    /// The key of the busy following that write, whose final ends the change's record.
+    #[serde(skip)]
+    pub still_writing_key: Option<String>,
 }
 
 impl WireCommandOutcome {
@@ -1502,6 +1540,18 @@ impl ProjectAddResult {
 
 /// The authoritative "added" status message from a `PersistProject::Add` reaction, or `None`
 /// for any other reaction. It is the engine's real outcome, dedup message included.
+/// What a project add answers: the busy of its `config.toml` write when that is
+/// still running, since the add is not saved until it ends; else the added line.
+pub(crate) fn added_project_status(reaction: &EventReaction) -> Option<WireStatus> {
+    wire_statuses_from_reaction(reaction)
+        .into_iter()
+        .find(|status| {
+            StatusTone::from_wire(&status.tone) == StatusTone::Busy && status.key.is_some()
+        })
+        .or_else(|| added_status_message(reaction).map(|message| WireStatus::new("info", message)))
+        .or_else(|| wire_status_from_reaction(reaction))
+}
+
 pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusText> {
     if let EventReaction::ProjectPersistenceOutcome(outcome) = reaction
         && let ProjectPersistenceView::Added { status_message, .. } = &outcome.view
@@ -1813,6 +1863,7 @@ enum WireCommandMapping {
     Unhandled(WireCommand),
 }
 
+#[derive(Clone)]
 struct SettingsUiBehaviorPatch {
     copy_on_select: Option<bool>,
     compose_bar: Option<String>,
@@ -1866,6 +1917,7 @@ impl SettingsUiBehaviorPatch {
     }
 }
 
+#[derive(Clone)]
 struct SettingsUiDisplayPatch {
     status_clear_seconds: Option<u16>,
     attention_grace_seconds: Option<u64>,
@@ -1917,6 +1969,7 @@ impl SettingsUiDisplayPatch {
     }
 }
 
+#[derive(Clone)]
 struct SettingsDefaultsPatch {
     enable_randomized_pet_name_by_default: Option<bool>,
     default_provider: Option<String>,
@@ -1933,6 +1986,7 @@ impl SettingsDefaultsPatch {
     }
 }
 
+#[derive(Clone)]
 struct SettingsCapabilitiesPatch {
     web_notifications: Option<bool>,
     hyperlinks: Option<bool>,
@@ -2192,7 +2246,10 @@ impl Engine {
             WireCommand::SaveProviders { .. } => Some(StaleSet::Providers),
             _ => None,
         };
+        self.late_config_saves.begin_command();
         let mut outcome = self.apply_wire_inner(command)?;
+        outcome.still_writing_key = self.late_config_saves.command_left_writing();
+        outcome.still_writing = outcome.still_writing_key.is_some();
         if holds_until_final
             && let Some(reservation) = reservation
             && let Some(key) = outcome
@@ -2358,9 +2415,7 @@ impl Engine {
                 // Surface Added explicitly and relay rollback errors verbatim.
                 let core = self.wire_to_command(command)?;
                 let reaction = self.apply(core)?;
-                let status = added_status_message(&reaction)
-                    .map(|message| WireStatus::new("info", message))
-                    .or_else(|| wire_status_from_reaction(&reaction));
+                let status = added_project_status(&reaction);
                 Ok(WireDispatch::handled(
                     WireCommandOutcome::with_optional_status(status),
                 ))
@@ -2603,7 +2658,7 @@ impl Engine {
                 Ok(WireDispatch::handled(WireCommandOutcome::quiet()))
             }
             WireCommand::ToggleGithubIntegration {} => {
-                let status = self.toggle_github_integration();
+                let status = self.toggle_github_integration()?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     status,
                 )))
@@ -2718,6 +2773,41 @@ impl Engine {
         )
     }
 
+    /// The config with `apply`'s change, refused while it would change something
+    /// a save still being written holds, even to what memory has now.
+    fn settings_candidate(
+        &self,
+        apply: impl Fn(&mut crate::config::Config) + Copy,
+    ) -> anyhow::Result<crate::config::Config> {
+        if let Some(refusal) = self.change_in_the_way(apply) {
+            return Err(BusyRefusal(refusal.to_string()).into());
+        }
+        let mut candidate = self.config.clone();
+        apply(&mut candidate);
+        Ok(candidate)
+    }
+
+    /// Save a settings candidate memory has not taken: `None` once it is saved, the
+    /// busy while it is still being written, and dux's own failure to write as one.
+    fn save_settings_candidate(
+        &mut self,
+        candidate: crate::config::Config,
+        subject: &str,
+    ) -> anyhow::Result<Option<WireStatus>> {
+        match self.save_config_waited(candidate, subject) {
+            crate::engine::WaitedSave::Saved => Ok(None),
+            crate::engine::WaitedSave::NotSaved(why) => {
+                Err(PersistenceError(format!("saving to config failed: {why}")).into())
+            }
+            crate::engine::WaitedSave::InTheWay(refusal) => {
+                Err(BusyRefusal(refusal.to_string()).into())
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                Ok(Some(WireStatus::from_update(&busy)))
+            }
+        }
+    }
+
     /// Persist the browser tab title and favicon color, writing a candidate first so the
     /// endpoint answers success or failure synchronously. An empty body is a no-op; a bad
     /// favicon is rejected.
@@ -2731,14 +2821,23 @@ impl Engine {
         if title.is_none() && favicon.is_none() {
             return Ok(WireStatus::new("info", "Nothing to update."));
         }
-        let mut candidate = self.config.clone();
-        if let Some(raw) = title {
-            candidate.server.title = crate::config_effective::effective_server_title(&raw);
-        }
-        if let Some(raw) = favicon {
-            candidate.server.favicon = crate::config_effective::parse_server_favicon(&raw)
-                .ok_or_else(|| anyhow::anyhow!("unknown favicon color \"{raw}\""))?;
-        }
+        let title = title.map(|raw| crate::config_effective::effective_server_title(&raw));
+        let favicon = match favicon {
+            Some(raw) => Some(
+                crate::config_effective::parse_server_favicon(&raw)
+                    .ok_or_else(|| anyhow::anyhow!("unknown favicon color \"{raw}\""))?,
+            ),
+            None => None,
+        };
+        let apply = |config: &mut crate::config::Config| {
+            if let Some(title) = &title {
+                config.server.title.clone_from(title);
+            }
+            if let Some(favicon) = &favicon {
+                config.server.favicon.clone_from(favicon);
+            }
+        };
+        let candidate = self.settings_candidate(apply)?;
         // Idempotent: skip the write (and the fan-out) when nothing changed.
         if candidate.server.title == self.config.server.title
             && candidate.server.favicon == self.config.server.favicon
@@ -2748,9 +2847,11 @@ impl Engine {
         }
         // Persist eagerly so a disk failure is surfaced before the endpoint
         // replies; only commit to the running config once the write succeeds.
-        self.config_writer
-            .save_eager(candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+        if let Some(busy) =
+            self.save_settings_candidate(candidate.clone(), "the instance name and favicon")?
+        {
+            return Ok(busy);
+        }
         self.config.server.title = candidate.server.title;
         self.config.server.favicon = candidate.server.favicon;
         // Loud: a tab title and a favicon are about as small as an indicator
@@ -2807,8 +2908,7 @@ impl Engine {
             terminal_font_size,
         } = patch;
 
-        let mut candidate = self.config.clone();
-        SettingsUiBehaviorPatch {
+        let behavior = SettingsUiBehaviorPatch {
             copy_on_select,
             compose_bar,
             mobile_accessory_bar,
@@ -2820,9 +2920,8 @@ impl Engine {
             hide_finished_pull_requests,
             tab_reaches_agent,
             extended_keys,
-        }
-        .apply_to(&mut candidate);
-        SettingsUiDisplayPatch {
+        };
+        let display = SettingsUiDisplayPatch {
             status_clear_seconds,
             attention_grace_seconds,
             attention_indicator,
@@ -2833,18 +2932,22 @@ impl Engine {
             terminal_font_family,
             terminal_font_size,
             nerd_font_icons,
-        }
-        .apply_to(&mut candidate);
-        SettingsDefaultsPatch {
+        };
+        let defaults = SettingsDefaultsPatch {
             enable_randomized_pet_name_by_default,
             default_provider,
-        }
-        .apply_to(&mut candidate);
-        SettingsCapabilitiesPatch {
+        };
+        let capabilities = SettingsCapabilitiesPatch {
             web_notifications,
             hyperlinks,
-        }
-        .apply_to(&mut candidate);
+        };
+        let apply = |config: &mut crate::config::Config| {
+            behavior.clone().apply_to(config);
+            display.clone().apply_to(config);
+            defaults.clone().apply_to(config);
+            capabilities.clone().apply_to(config);
+        };
+        let candidate = self.settings_candidate(apply)?;
 
         // Idempotent: skip the write and fan-out when nothing changed after clamping; the
         // whole-struct compare cannot go stale as fields are added. Config equality ignores a
@@ -2861,9 +2964,9 @@ impl Engine {
 
         // Persist eagerly so a disk failure is reported before the endpoint replies, then adopt
         // the candidate whole: it differs from `self.config` only in the patched fields.
-        self.config_writer
-            .save_eager(candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+        if let Some(busy) = self.save_settings_candidate(candidate.clone(), "your Preferences")? {
+            return Ok(Some(busy));
+        }
         self.config = candidate;
         if default_changed {
             self.reconcile_missing_providers();
@@ -3031,19 +3134,28 @@ impl Engine {
     /// Flip `ui.github_integration` and persist it. Disabling clears cached statuses and disarms
     /// sync; enabling launches the `gh` host probe and nothing else, whose completion arms the
     /// work. The eager save runs first, so a failed write leaves nothing mutated.
-    fn toggle_github_integration(&mut self) -> WireStatus {
+    fn toggle_github_integration(&mut self) -> anyhow::Result<WireStatus> {
         let next = !self.github_integration_enabled;
         let state = if next { "enabled" } else { "disabled" };
         // Persist a candidate config first; only mutate runtime state + PR sync
         // once the write succeeds.
         let mut candidate = self.config.clone();
         candidate.ui.github_integration = next;
-        if let Err(err) = self.config_writer.save_eager(candidate) {
-            let verb = if next { "enable" } else { "disable" };
-            return WireStatus::new(
-                "error",
-                format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
-            );
+        match self.save_config_waited(candidate, "the GitHub integration switch") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(err) => {
+                let verb = if next { "enable" } else { "disable" };
+                return Ok(WireStatus::new(
+                    "error",
+                    format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
+                ));
+            }
+            crate::engine::WaitedSave::InTheWay(refusal) => {
+                return Err(BusyRefusal(refusal.to_string()).into());
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                return Ok(WireStatus::from_update(&busy));
+            }
         }
         self.github_integration_enabled = next;
         self.config.ui.github_integration = next;
@@ -3060,7 +3172,10 @@ impl Engine {
         } else {
             "Background PR syncing stopped and cached statuses cleared. Turn it back on in Preferences."
         };
-        WireStatus::new("info", format!("GitHub integration {state}. {detail}"))
+        Ok(WireStatus::new(
+            "info",
+            format!("GitHub integration {state}. {detail}"),
+        ))
     }
 
     /// Force-kill one running agent's PTY without deleting its session or worktree: drop the
@@ -3771,11 +3886,7 @@ impl Engine {
                     checked: Some(plain),
                 })?;
                 let reaction = self.apply(cmd)?;
-                let status = match added_status_message(&reaction) {
-                    Some(message) => Some(WireStatus::new("info", message)),
-                    None => wire_status_from_reaction(&reaction),
-                };
-                return Ok(status);
+                return Ok(added_project_status(&reaction));
             }
         };
         let path_str = validated.to_string_lossy().to_string();

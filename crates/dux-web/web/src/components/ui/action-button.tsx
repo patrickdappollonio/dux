@@ -1,0 +1,393 @@
+import type { ComponentProps, ComponentType, ReactNode } from "react"
+
+import { Spinner, type RingSize } from "@/components/Spinner"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+
+/** What a button is for; the look follows from it.
+ * - `primary`: the main action of a surface, filled; at most one per cluster.
+ * - `standard`: any other real action, outlined.
+ * - `quiet`: no border or fill at rest; icon-only controls, and items inside a
+ *   toolbar, menu, tab strip, list or control strip.
+ * - `danger`: a destructive action.
+ * - `link`: words that go somewhere, underlined at rest. */
+export type ButtonPurpose = "primary" | "standard" | "quiet" | "danger" | "link"
+export const BUTTON_PURPOSES = ["primary", "standard", "quiet", "danger", "link"] as const satisfies readonly ButtonPurpose[]
+
+/** Height on a computer: 24, 28, 32 or 36px. On a phone and under a finger every size is 44px. */
+export type ButtonSize = "xs" | "sm" | "md" | "lg"
+export const BUTTON_SIZES = ["xs", "sm", "md", "lg"] as const satisfies readonly ButtonSize[]
+
+export type ButtonIcon = ComponentType<{ className?: string; "data-icon"?: string }>
+
+const VARIANT = {
+  primary: "default",
+  standard: "outline",
+  quiet: "ghost",
+  danger: "destructive",
+  link: "link",
+} as const satisfies Record<ButtonPurpose, string>
+
+const WORDS_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg" } as const satisfies Record<ButtonSize, string>
+const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg" } as const satisfies Record<ButtonSize, string>
+
+export const TOUCH_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-11"
+const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
+
+/** How a button reaches a finger's size on a phone and under a finger.
+ * - `grow`: the button itself is 44px tall.
+ * - `overhang`: the button keeps its height and its press area reaches 40px
+ *   above and below it; the call site names the neighbours on that axis that
+ *   leave the room, which must be inert or measurably clear. */
+export type ButtonTouch = "grow" | "overhang"
+
+// The press area overhangs the padding box (the border is 1px) by half of what
+// it lacks of 40px: xs 22px, sm 26px, md 30px and lg 34px inside the border.
+const OVERHANG = {
+  xs: "after:-inset-y-[9px]",
+  sm: "after:-inset-y-[7px]",
+  md: "after:-inset-y-[5px]",
+  lg: "after:-inset-y-[3px]",
+} as const satisfies Record<ButtonSize, string>
+const OVERHANG_AREA = "relative after:absolute after:inset-x-0 after:hidden max-md:after:block pointer-coarse:after:block"
+
+/** The look of a button purpose at `size`, touch floor included, for the family's own pieces. */
+export function purposeLook(
+  purpose: Exclude<ButtonPurpose, "link">,
+  size: ButtonSize,
+  iconOnly: boolean,
+  touch: ButtonTouch = "grow",
+) {
+  return {
+    variant: VARIANT[purpose],
+    size: iconOnly ? ICON_SIZE[size] : WORDS_SIZE[size],
+    className: cn(
+      touch === "grow" ? TOUCH_HEIGHT : cn(OVERHANG_AREA, OVERHANG[size]),
+      iconOnly && TOUCH_WIDTH,
+      // A fill stops inside its transparent border unless it paints the border
+      // box, and would sit 2px shorter than an outlined button beside it.
+      FILLED.includes(purpose) && "bg-clip-border",
+    ),
+  }
+}
+
+const FILLED: readonly ButtonPurpose[] = ["primary", "danger"]
+
+// The spinner is the size of the icon it stands in for: a button's icon follows
+// its size, a standing-alone link's is always 16px.
+const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
+const LINK_SPINNER: RingSize = "md"
+
+// A button without an icon that can load keeps room for the spinner at rest:
+// the size's own side padding plus half the spinner and its gap on each side,
+// which the spinner takes over while it shows, so the width never changes.
+// Button: xs 8px + (12px + 4px) / 2, sm 10px + (14px + 4px) / 2, md and lg 10px + (16px + 6px) / 2.
+const ROOM_FOR_SPINNER = { xs: "px-4", sm: "px-[19px]", md: "px-[21px]", lg: "px-[21px]" } as const satisfies Record<ButtonSize, string>
+// Link: its size's padding plus (16px + 4px) / 2.
+const LINK_ROOM_FOR_SPINNER = { xs: "px-[18px]", sm: "px-5", md: "px-5", lg: "px-5" } as const satisfies Record<ButtonSize, string>
+
+// A button that takes no press but keeps the keyboard focus: base-ui marks it
+// aria-disabled rather than disabled, so the dimming is keyed to that.
+const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
+
+export const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
+
+/** What a family button shows before its words, and the class that keeps its
+ * width, for a `loading` state that is `undefined` on a button that never loads. */
+export function loadingLead(
+  size: ButtonSize,
+  Icon: ButtonIcon | undefined,
+  iconOnly: boolean,
+  loading: boolean | undefined,
+  link = false,
+): { lead: ReactNode; room: string | false } {
+  const spinner = <Spinner kind="ring" size={link ? LINK_SPINNER : SPINNER[size]} />
+  const lead = loading
+    ? Icon && !iconOnly
+      ? // Marked as the icon it replaces, so the button keeps that icon's padding.
+        <span data-icon="inline-start" className="contents">{spinner}</span>
+      : spinner
+    : Icon
+      ? <Icon data-icon="inline-start" />
+      : null
+  const room = loading === false && !Icon && !iconOnly && (link ? LINK_ROOM_FOR_SPINNER : ROOM_FOR_SPINNER)[size]
+  return { lead, room }
+}
+
+/** Whether a link runs inside a line of text or stands alone on its own row. */
+export type LinkPlacement = "text" | "standalone"
+export const LINK_PLACEMENTS = ["text", "standalone"] as const satisfies readonly LinkPlacement[]
+
+const LINK =
+  "border-0 bg-clip-padding text-primary underline underline-offset-4 leading-[inherit] transition-colors select-none hover:decoration-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+const LINK_TEXT = cn(
+  LINK,
+  "inline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+)
+
+function linkLook(linkIn: LinkPlacement, size: ButtonSize) {
+  if (linkIn === "text") {
+    return { variant: "link" as const, className: LINK_TEXT }
+  }
+  return {
+    variant: "link" as const,
+    className: cn(
+      buttonVariants({ variant: "link", size: WORDS_SIZE[size] }),
+      LINK,
+      TOUCH_HEIGHT,
+      "inline-flex items-center justify-center gap-1 rounded-md",
+    ),
+  }
+}
+
+/** Where a quiet button with words sits, which is what makes it read as an action. The
+ * place already groups controls, so the words need no border to be seen as one. */
+export type QuietPlace = "toolbar" | "menu" | "tabStrip" | "list" | "controlStrip"
+export const QUIET_PLACES = ["toolbar", "menu", "tabStrip", "list", "controlStrip"] as const satisfies readonly QuietPlace[]
+
+type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
+type AnchorPassed = Omit<ComponentProps<"a">, "className" | "style" | "children" | "href" | "target" | "rel">
+
+type Shared = {
+  size?: ButtonSize
+  children: string
+  /** A spinner in place of the icon, no press, busy to a screen reader, and the
+   * keyboard focus kept. Pass it, `false` at rest, on any button that can load:
+   * one without an icon keeps the spinner's room at rest so its width holds. */
+  loading?: boolean
+}
+/** `fill` stretches the button across the cell that holds it and lets its
+ * words wrap, at least a finger tall at any width: a phone's stacked buttons. */
+export type ButtonWidth = "fit" | "fill"
+
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth; touch?: ButtonTouch }
+type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
+// An address makes the button an anchor that opens it, keeping the purpose's
+// look; while disabled or loading it is a button, since an anchor cannot be.
+type OtherWords = WordsBase & {
+  purpose: Exclude<ButtonPurpose, "link" | "quiet">
+  quietIn?: undefined
+  href?: string
+  newTab?: boolean
+}
+// A link says where it sits; an address makes it a real link, and only an address can take a new tab.
+type LinkBase = {
+  purpose: "link"
+  iconOnly?: false
+  icon?: ButtonIcon
+  quietIn?: undefined
+}
+// In a sentence a link is a plain anchor: no size of its own, and always its address.
+type LinkInText = AnchorPassed &
+  LinkBase & {
+    children: string
+    linkIn: "text"
+    href: string
+    newTab?: boolean
+    size?: undefined
+    disabled?: undefined
+    loading?: undefined
+    width?: undefined
+  }
+type LinkWithAddress = AnchorPassed &
+  Shared &
+  LinkBase & { linkIn: "standalone"; href: string; newTab?: boolean; disabled?: boolean; width?: ButtonWidth }
+// Without an address a link only stands alone, as a button, so anchor-only attributes would be ignored.
+type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
+  linkIn: "standalone"
+  width?: ButtonWidth
+  href?: undefined
+  newTab?: undefined
+  download?: undefined
+  hrefLang?: undefined
+  media?: undefined
+  ping?: undefined
+  referrerPolicy?: undefined
+  type?: undefined
+  disabled?: boolean
+}
+// An icon-only button says its words to a screen reader only.
+type IconOnly = {
+  width?: undefined
+  touch?: undefined
+  iconOnly: true
+  icon: ButtonIcon
+  purpose: Exclude<ButtonPurpose, "link">
+  href?: undefined
+  newTab?: undefined
+  quietIn?: undefined
+  linkIn?: undefined
+}
+
+type ButtonProps = Passed & Shared & (QuietWords | OtherWords | IconOnly)
+type LinkProps = LinkInText | LinkWithAddress | LinkWithoutAddress
+
+export type ActionButtonProps = ButtonProps | LinkProps
+
+/** The app's button: a screen picks it by purpose and passes words and an icon. */
+export function ActionButton(props: ActionButtonProps) {
+  if (props.purpose === "link") return <LinkAction {...props} />
+  const {
+    purpose,
+    size = "md",
+    icon: Icon,
+    iconOnly = false,
+    quietIn: _quietIn,
+    loading,
+    width = "fit",
+    touch = "grow",
+    href,
+    newTab = false,
+    children,
+    ...rest
+  } = props
+  const look = purposeLook(purpose, size, iconOnly, touch)
+  const { lead, room } = loadingLead(size, Icon, iconOnly, loading)
+  const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
+  const className = cn(look.className, room, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)
+  if (href !== undefined && rest.disabled !== true && loading !== true) {
+    return (
+      <a
+        data-slot="button"
+        href={href}
+        target={newTab ? "_blank" : undefined}
+        rel={newTab ? "noopener noreferrer" : undefined}
+        aria-label={rest["aria-label"]}
+        onClick={rest.onClick as ComponentProps<"a">["onClick"]}
+        className={cn(buttonVariants({ variant: look.variant, size: look.size }), className)}
+      >
+        {lead}
+        {children}
+      </a>
+    )
+  }
+  return (
+    <Button
+      {...rest}
+      variant={look.variant}
+      size={look.size}
+      className={className}
+      disabled={rest.disabled === true || loading === true}
+      focusableWhenDisabled={rest.focusableWhenDisabled ?? (loading ? true : undefined)}
+      aria-busy={loading ? true : undefined}
+      aria-label={iconOnly ? children : rest["aria-label"]}
+    >
+      {lead}
+      {iconOnly ? null : children}
+    </Button>
+  )
+}
+
+function LinkAction({
+  purpose: _purpose,
+  size,
+  icon: Icon,
+  iconOnly: _iconOnly,
+  quietIn: _quietIn,
+  linkIn,
+  href,
+  newTab = false,
+  disabled = false,
+  loading,
+  width = "fit",
+  children,
+  onClick,
+  onAuxClick,
+  onKeyDown,
+  ...anchor
+}: LinkProps) {
+  const look = linkLook(linkIn, size ?? "md")
+  const standalone = loadingLead(size ?? "md", Icon, false, loading, true)
+  const icon =
+    linkIn === "text" ? (
+      Icon ? <Icon data-icon="inline-start" className="inline size-[1em] align-[-0.125em]" /> : null
+    ) : (
+      standalone.lead
+    )
+  const content = (
+    <>
+      {icon}
+      {Icon && linkIn === "text" ? " " : null}
+      {children}
+    </>
+  )
+  const busy = loading === true
+  const className = cn(
+    look.className,
+    standalone.room,
+    linkIn === "standalone" && width === "fill" && FILL,
+    disabled && "opacity-50 cursor-not-allowed!",
+    busy && KEEPS_FOCUS,
+  )
+  // Loading takes no press, as disabled does, but keeps the focus it has.
+  const inert = disabled || busy
+  const block = (event: { preventDefault(): void; stopPropagation(): void }) => {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  if (href === undefined) {
+    return (
+      <button
+        {...(anchor as unknown as ComponentProps<"button">)}
+        type="button"
+        data-slot="button"
+        className={className}
+        disabled={disabled}
+        aria-disabled={inert || undefined}
+        aria-busy={busy || undefined}
+        onClick={(event) => {
+          if (busy) {
+            block(event)
+            return
+          }
+          ;(onClick as ComponentProps<"button">["onClick"])?.(event)
+        }}
+        onAuxClick={onAuxClick as ComponentProps<"button">["onAuxClick"]}
+        onKeyDown={(event) => {
+          if (busy && (event.key === "Enter" || event.key === " ")) {
+            block(event)
+            return
+          }
+          ;(onKeyDown as ComponentProps<"button">["onKeyDown"])?.(event)
+        }}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <a
+      {...anchor}
+      data-slot="button"
+      {...(disabled ? { role: "link", tabIndex: -1 } : busy ? { role: "link", tabIndex: 0 } : { href })}
+      target={newTab && !inert ? "_blank" : undefined}
+      rel={newTab && !inert ? "noopener noreferrer" : undefined}
+      aria-disabled={inert || undefined}
+      aria-busy={busy || undefined}
+      className={className}
+      onClick={(event) => {
+        if (inert) {
+          block(event)
+          return
+        }
+        onClick?.(event)
+      }}
+      onAuxClick={(event) => {
+        if (inert) {
+          block(event)
+          return
+        }
+        onAuxClick?.(event)
+      }}
+      onKeyDown={(event) => {
+        if (inert && (event.key === "Enter" || event.key === " ")) {
+          block(event)
+          return
+        }
+        onKeyDown?.(event)
+      }}
+    >
+      {content}
+    </a>
+  )
+}

@@ -1407,7 +1407,7 @@ impl Planned {
 }
 
 /// `path` with `force_connected=true` appended when `if_attached` says to go ahead.
-fn with_force(mut path: String, if_attached: IfAttached) -> String {
+pub(crate) fn with_force(mut path: String, if_attached: IfAttached) -> String {
     if if_attached == IfAttached::GoAhead {
         let separator = if path.contains('?') { '&' } else { '?' };
         path.push(separator);
@@ -1511,7 +1511,11 @@ pub fn perform(
 ///
 /// Fails when the dux cannot be reached, refuses the change, or stopped
 /// answering about a change that may already be saved.
-pub fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<String, CliError> {
+pub fn perform_answered(
+    client: &Client,
+    change: &AnsweredChange,
+    wait: Duration,
+) -> Result<String, CliError> {
     let reply = client.send(super::transport::Request {
         method: change.method,
         path: change.path.clone(),
@@ -1525,9 +1529,68 @@ pub fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<Stri
     if reply.status == 200 {
         return Ok(format!("{}\n", change.success));
     }
+    if reply.status == 202 {
+        return still_writing(client, change, &reply, wait);
+    }
     Err(client
         .server_error(&reply)
         .unwrap_or_else(|| client.refusal(&reply)))
+}
+
+/// A change the dux took and was still writing to `config.toml` when it answered:
+/// wait up to `wait` for the record the reply names, then answer how it ended.
+fn still_writing(
+    client: &Client,
+    change: &AnsweredChange,
+    reply: &super::transport::Response,
+    wait: Duration,
+) -> Result<String, CliError> {
+    let (stated, record) = wait_for_the_write(client, reply, wait)?;
+    let others = stated.others_sentence();
+    if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
+        return Ok(format!("{}\n", change.success));
+    }
+    Err(CliError::new(
+        Exit::Failed,
+        format!("{}{others}", record.message),
+    ))
+}
+
+/// What a reply that answered "still being written" stated, and the record it
+/// named once that record ended, waited for up to `wait`.
+///
+/// # Errors
+///
+/// An unknown outcome when the reply names no record or the wait runs out.
+pub(crate) fn wait_for_the_write(
+    client: &Client,
+    reply: &super::transport::Response,
+    wait: Duration,
+) -> Result<(super::stated::Stated, OperationRecord), CliError> {
+    let stated = super::stated::Stated::read(reply)
+        .filter(|stated| stated.failure == super::stated::Failure::StillWriting);
+    let operation = reply.header(super::stated::OPERATION_HEADER);
+    let (Some(stated), Some(operation)) = (stated, operation) else {
+        return Err(CliError::new(
+            Exit::Unknown,
+            format!(
+                "{} took the change but did not say how to learn whether it was saved, so \
+                 whether it was is unknown.\nCheck what is set now before running the command \
+                 again.",
+                client.target()
+            ),
+        ));
+    };
+    let pending = OperationRecord {
+        id: operation.to_string(),
+        kind: String::new(),
+        state: RecordState::Running,
+        message: String::new(),
+        created: Vec::new(),
+        removed: Vec::new(),
+        parts: Vec::new(),
+    };
+    Ok((stated, client.wait(pending, wait)?))
 }
 
 /// Wait for the create `refused` named to finish, or, when it named none, send the create
@@ -7967,7 +8030,125 @@ mod settings_tests {
         );
     }
 
-    use crate::client::stated::{Failure, Stated, project_no_answer_sentence};
+    use crate::client::stated::{Failure, OPERATION_HEADER, Stated, project_no_answer_sentence};
+
+    /// [`super::perform_answered`] with a wait long enough for any answer here.
+    fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<String, CliError> {
+        super::perform_answered(client, change, Duration::from_secs(10))
+    }
+
+    /// The reply of a project PATCH still writing `field`, with its record `op-9`.
+    fn still_writing_reply(field: &str, done: &[&str], not_tried: &[&str]) -> Reply {
+        let mut headers = stated(Failure::StillWriting, field, done, not_tried);
+        headers.push((OPERATION_HEADER, "op-9".to_string()));
+        Reply::with_headers(
+            202,
+            &headers,
+            "dux is still writing the startup command for project \"app\" to config.toml, \
+             because the disk is slow or another program or an earlier write holds the file; \
+             it says here when the write ends.",
+        )
+    }
+
+    fn record(state: &str, message: &str) -> Reply {
+        Reply::json(
+            200,
+            &format!(
+                r#"{{"id":"op-9","kind":"config.write","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
+            ),
+        )
+    }
+
+    /// A setting still being written is waited for, and its late success is a
+    /// success; nothing printed promises a later message.
+    #[test]
+    fn a_setting_still_being_written_waits_for_its_late_success() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => still_writing_reply("startup_command", &[], &[]),
+            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => record(
+                "succeeded",
+                "dux finished writing the startup command for project app to config.toml.",
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let printed = perform_answered(&dux.client, &planned).expect("saved");
+        assert!(!printed.contains("says here"), "{printed}");
+        assert_eq!(printed, format!("{}\n", planned.success));
+    }
+
+    /// A setting whose late write fails exits as failed with dux's sentence.
+    #[test]
+    fn a_setting_still_being_written_that_then_fails_is_a_failure() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => still_writing_reply("startup_command", &[], &[]),
+            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => record(
+                "failed",
+                "dux could not write the startup command to config.toml.",
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let failed = perform_answered(&dux.client, &planned).expect_err("failed");
+        assert_eq!(failed.exit, Exit::Failed);
+        assert_eq!(
+            failed.message,
+            "dux could not write the startup command to config.toml."
+        );
+    }
+
+    /// A wait that runs out before dux says how the write ended is an unknown outcome.
+    #[test]
+    fn a_setting_still_being_written_past_the_wait_is_unknown() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => still_writing_reply("startup_command", &[], &[]),
+            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => record("running", ""),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(&dux.client, "app", &startup_command("make setup")).unwrap();
+        let unknown = super::perform_answered(&dux.client, &planned, Duration::from_millis(600))
+            .expect_err("unknown");
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert!(
+            unknown.message.contains("outcome is unknown"),
+            "{}",
+            unknown.message
+        );
+    }
+
+    /// A change that stopped at a field still being written, leaving fields after
+    /// it unattempted, exits as partly applied and says which parts, even once
+    /// that field is saved.
+    #[test]
+    fn a_change_stopped_at_a_field_still_being_written_is_partly_applied() {
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("PATCH", "/api/v1/projects/p1") => {
+                still_writing_reply("auto_reopen_agents", &["provider"], &["startup_command"])
+            }
+            ("GET", path) if path.starts_with("/api/v1/operations/op-9") => record(
+                "succeeded",
+                "dux finished writing the auto-reopen setting for project app to config.toml.",
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = projects_set(
+            &dux.client,
+            "app",
+            &ProjectChanges {
+                provider: Some(Some("claude".to_string())),
+                auto_reopen: Some(false),
+                startup_command: Some(Some("make setup".to_string())),
+            },
+        )
+        .unwrap();
+        let partly = perform_answered(&dux.client, &planned).expect_err("partly applied");
+        assert_eq!(partly.exit, Exit::Failed);
+        assert_eq!(
+            partly.message,
+            "dux finished writing the auto-reopen setting for project app to config.toml. \
+             Already saved before that: the provider. Not attempted: the startup command."
+        );
+    }
 
     /// What a route states for a change that stopped at `field`.
     fn stated(

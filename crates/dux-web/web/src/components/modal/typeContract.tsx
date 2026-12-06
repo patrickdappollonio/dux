@@ -6,6 +6,7 @@ import { Modal } from "./Modal"
 import type { ModalAction } from "./types"
 
 const act: ModalAction = { label: "Go", tone: "primary", onSelect: () => {} }
+const lead = { label: "Delete…", tone: "destructive", onSelect: () => {} } as const
 const common = { open: true, onClose: () => {}, title: "x" }
 const search = { value: "", onChange: () => {}, label: "Search" }
 
@@ -58,6 +59,13 @@ export function ModalTypeContract() {
       <Modal kind="picker" {...common} search={{ ...search, fieldProps: { className: "x" } }} />
       {/* @ts-expect-error a search field's element is the modal's, which focuses it */}
       <Modal kind="picker" {...common} search={{ ...search, fieldProps: { ref: null } }} />
+      <Modal kind="form" {...common} submit={act} footerLeading={[{ ...lead, disabled: true }]} />
+      {/* @ts-expect-error a form's leading action has no busy state */}
+      <Modal kind="form" {...common} submit={act} footerLeading={[{ ...lead, busy: true }]} />
+      {/* @ts-expect-error a form's leading action is a button, never a link */}
+      <Modal kind="form" {...common} submit={act} footerLeading={[{ ...lead, href: "https://example.com" }]} />
+      {/* @ts-expect-error only a form's leading action is unavailable without a reason */}
+      <Modal kind="form" {...common} submit={{ ...act, disabled: true }} />
     </>
   )
 }

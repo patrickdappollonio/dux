@@ -27,7 +27,7 @@ use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::{git, logger};
 use anyhow::Result;
-use dux_core::engine::Engine;
+use dux_core::engine::{Engine, ProjectChange, ProjectSave, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::{TerminalOwner, TerminalOwnerRef};
 use dux_core::project_browser::leading_branch_for_project;
@@ -1095,16 +1095,25 @@ impl App {
         }
         match saved {
             Some(Ok(BaseSaved::Saved)) => {
-                self.rebuild_config_projects();
-                if let Err(error) = self
-                    .engine
-                    .config_writer
-                    .save_eager(self.engine.config.clone())
-                {
-                    self.set_error(format!(
-                        "Project branch was detected, but config.toml could not be updated: \
-                         {error}"
-                    ));
+                let mut candidate = self.engine.config.clone();
+                candidate.projects = self.rebuilt_config_projects();
+                let subject = dux_core::status_text!["the branch of project ", q(project_name)];
+                match self.engine.save_config_waited(candidate.clone(), subject) {
+                    WaitedSave::Saved => self.engine.config.projects = candidate.projects,
+                    WaitedSave::NotSaved(error) => {
+                        self.engine.config.projects = candidate.projects;
+                        self.set_error(format!(
+                            "Project branch was detected, but config.toml could not be \
+                             updated: {error}"
+                        ));
+                    }
+                    WaitedSave::InTheWay(refusal) => self.set_error(format!(
+                        "Project branch was detected, but config.toml was not updated. {}",
+                        self.engine.terminal_refusal(&refusal)
+                    )),
+                    WaitedSave::StillWriting(busy) => {
+                        self.apply_reaction(EventReaction::Status(busy));
+                    }
                 }
             }
             Some(Err(error)) => self.set_error(format!(
@@ -1709,6 +1718,7 @@ impl App {
 
     fn apply_project_removal(
         &mut self,
+        change: ProjectChange<'_>,
         status_op_id: Option<&str>,
         config_error_prefix: &'static str,
         success_message: String,
@@ -1717,6 +1727,7 @@ impl App {
         self.ensure_selectable_left_item();
         self.reload_changed_files();
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             config_error_prefix,
             success_message,
@@ -1725,6 +1736,7 @@ impl App {
 
     fn apply_default_provider_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         provider: Option<ProviderKind>,
         global_default: &ProviderKind,
@@ -1744,6 +1756,7 @@ impl App {
             ),
         };
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Provider preference saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1754,12 +1767,14 @@ impl App {
 
     fn apply_auto_reopen_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         auto_reopen_agents: Option<bool>,
         status_op_id: Option<&str>,
     ) {
         let enabled = auto_reopen_agents.unwrap_or(true);
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Auto-reopen preference saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1774,6 +1789,7 @@ impl App {
 
     fn apply_startup_command_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         startup_command: Option<String>,
         status_op_id: Option<&str>,
@@ -1785,6 +1801,7 @@ impl App {
             None => format!("Startup command cleared for project \"{project_name}\"."),
         };
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Startup command saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1795,12 +1812,14 @@ impl App {
 
     fn apply_env_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         changes: &std::collections::BTreeMap<String, Option<String>>,
         status_op_id: Option<&str>,
     ) {
         let success_message = super::render::project_env_saved_message(changes, project_name);
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Environment variables saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1811,29 +1830,34 @@ impl App {
 
     fn save_runtime_projects_and_finish_status(
         &mut self,
+        change: ProjectChange<'_>,
         status_op_id: Option<&str>,
         config_error_prefix: &str,
         success_message: String,
     ) {
+        let before = self.engine.config.projects.clone();
         self.update_config_projects_from_runtime();
         match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_project_change_waited(before, change, "the project change")
         {
-            Ok(()) => {
+            ProjectSave::Saved => {
                 if !self.resolve_persist_op(status_op_id, &PersistFinalOutcome::Saved) {
                     self.set_info(success_message);
                 }
             }
-            Err(error) => {
-                let error = error.clone();
+            ProjectSave::NotSaved(error) => {
                 if !self.resolve_persist_op(
                     status_op_id,
                     &PersistFinalOutcome::ConfigWriteFailed(error.clone()),
                 ) {
                     self.set_error(format!("{config_error_prefix}: {error}"));
                 }
+            }
+            // The save's own busy takes over from the operation's, which ends quietly.
+            ProjectSave::StillWriting(busy) => {
+                self.resolve_persist_op(status_op_id, &PersistFinalOutcome::StillWriting);
+                self.apply_reaction(EventReaction::Status(busy));
             }
         }
     }
@@ -1857,6 +1881,7 @@ impl App {
             }
             ProjectPersistenceView::Removed { project_name } => {
                 self.apply_project_removal(
+                    ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was removed from the database, but config.toml could not be updated",
                     format!("Removed project \"{project_name}\" from app"),
@@ -1864,6 +1889,7 @@ impl App {
             }
             ProjectPersistenceView::Deleted { project_name } => {
                 self.apply_project_removal(
+                    ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was deleted from the database, but config.toml could not be updated",
                     format!("Deleted project \"{project_name}\" and all its agents"),
@@ -1875,6 +1901,7 @@ impl App {
                 global_default,
             } => {
                 self.apply_default_provider_update(
+                    ProjectChange::of(&action),
                     &project_name,
                     provider,
                     &global_default,
@@ -1886,6 +1913,7 @@ impl App {
                 auto_reopen_agents,
             } => {
                 self.apply_auto_reopen_update(
+                    ProjectChange::of(&action),
                     &project_name,
                     auto_reopen_agents,
                     status_op_id.as_deref(),
@@ -1896,6 +1924,7 @@ impl App {
                 startup_command,
             } => {
                 self.apply_startup_command_update(
+                    ProjectChange::of(&action),
                     &project_name,
                     startup_command,
                     status_op_id.as_deref(),
@@ -1905,7 +1934,12 @@ impl App {
                 project_name,
                 changes,
             } => {
-                self.apply_env_update(&project_name, &changes, status_op_id.as_deref());
+                self.apply_env_update(
+                    ProjectChange::of(&action),
+                    &project_name,
+                    &changes,
+                    status_op_id.as_deref(),
+                );
             }
         }
     }

@@ -596,11 +596,11 @@ fn a_config_reset_refuses_while_another_dux_holds_the_lock_and_touches_nothing()
     }
 }
 
-/// Answer each request on a socket in `dir` from `reply`, as a running dux
-/// would, and hold `dux.lock` naming that socket.
+/// Answer each request on a socket in `dir` from `reply`, given its method and
+/// path, as a running dux would, and hold `dux.lock` naming that socket.
 fn serve_as_dux(
     dir: &std::path::Path,
-    reply: fn(&str) -> (u16, &'static str),
+    reply: fn(&str, &str) -> (u16, &'static str),
 ) -> dux_core::lockfile::SingleInstanceLock {
     use std::io::{BufRead, BufReader, Write};
     let socket = dir.join("dux.sock");
@@ -617,10 +617,12 @@ fn serve_as_dux(
                     break;
                 }
             }
-            let path = request_line.split_whitespace().nth(1).unwrap_or_default();
+            let mut words = request_line.split_whitespace();
+            let method = words.next().unwrap_or_default();
+            let path = words.next().unwrap_or_default();
             let (status, body) = match path {
                 "/api/v1/build" => (200, r#"{"version":"v1","process":"p","api":1}"#),
-                other => reply(other),
+                other => reply(method, other),
             };
             let _ = write!(
                 reader.get_mut(),
@@ -646,7 +648,7 @@ fn serve_as_dux(
 #[test]
 fn an_operation_is_shown_and_exits_with_the_code_of_its_outcome() {
     let dir = home("operations-show");
-    let _dux = serve_as_dux(&dir, |path| match path {
+    let _dux = serve_as_dux(&dir, |_, path| match path {
         "/api/v1/operations/op-ok" => (
             200,
             r#"{"id":"op-ok","kind":"tab.close","state":"succeeded","message":"Closed the tab.","created":[],"removed":[],"parts":[]}"#,
@@ -674,6 +676,98 @@ fn an_operation_is_shown_and_exits_with_the_code_of_its_outcome() {
     let run = dux_in(&dir, &["operations", "show", "op-gone"], &[]);
     assert_eq!(run.code(), 1);
     assert!(run.stderr().contains("op-gone"), "{}", run.stderr());
+}
+
+/// The provider set a running dux lists: the ones dux ships, and `mine`, which
+/// an agent uses.
+static PROVIDERS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let settings = r#"{"command":"x","args":[],"resume_args":[],"resume_wait_timeout_ms":0,
+        "install_hint":null,"forward_scroll":null,"web_dragdrop_paste":"bare"}"#;
+    let unused = r#"{"is_default":false,"projects":[],"agents":[],"tabs":[]}"#;
+    let mut entries: Vec<String> = ["claude", "codex", "opencode", "copilot", "grok"]
+        .iter()
+        .map(|name| {
+            format!(
+                r#"{{"name":"{name}","built_in":true,"settings":{settings},"shipped":{settings},"usage":{unused}}}"#
+            )
+        })
+        .collect();
+    entries.push(format!(
+        r#"{{"name":"mine","built_in":false,"settings":{settings},"shipped":null,"usage":
+        {{"is_default":false,"projects":[],"agents":[{{"id":"a1","name":"feat","running":true}}],"tabs":[]}}}}"#
+    ));
+    format!(
+        r#"{{"default_provider":"claude","version":"v1","providers":[{}]}}"#,
+        entries.join(",")
+    )
+});
+
+#[test]
+fn dangerously_ignore_connected_on_a_provider_rename_or_removal_reaches_the_save() {
+    let dir = home("provider-force");
+    let _dux = serve_as_dux(&dir, |method, path| match (method, path) {
+        ("GET", "/api/v1/providers") => (200, PROVIDERS.as_str()),
+        ("PUT", "/api/v1/providers?force_connected=true") => (200, r#"{"message":"Went ahead."}"#),
+        ("PUT", "/api/v1/providers") => (423, "Another device is driving agent feat."),
+        _ => (404, "{}"),
+    });
+    for change in [&["rename", "mine", "yours"][..], &["rm", "mine"]] {
+        let mut args = vec!["providers"];
+        args.extend_from_slice(change);
+        args.push("--yes");
+        let run = dux_in(&dir, &args, &[]);
+        assert_eq!(run.code(), 3, "{args:?}: {}", run.stderr());
+        assert!(
+            run.stderr()
+                .starts_with("Another device is driving agent feat.\n"),
+            "{args:?}: {}",
+            run.stderr()
+        );
+        args.push("--dangerously-ignore-connected");
+        let run = dux_in(&dir, &args, &[]);
+        assert_eq!(run.code(), 0, "{args:?}: {}", run.stderr());
+        assert_eq!(run.stdout(), "Went ahead.\n", "{args:?}");
+    }
+}
+
+#[test]
+fn a_provider_change_against_a_remote_that_does_not_answer_stops_and_leaves_this_machine_s_file() {
+    let dir = home("provider-gone-remote");
+    let config = "[providers.mine]\ncommand = \"my-cli\"\n";
+    std::fs::write(dir.join("config.toml"), config).expect("write the config");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("find a free port")
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let run = dux_in(&dir, &["remote", "add", "gone", &url], &[]);
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    for change in [
+        &["add", "extra", "--command", "x"][..],
+        &["edit", "mine", "--command", "other"],
+        &["rename", "mine", "yours"],
+        &["rm", "mine"],
+        &["set-default", "mine"],
+    ] {
+        for (selected, env) in [
+            (&["--remote", "gone"][..], &[][..]),
+            (&[], &[("DUX_REMOTE", "gone")][..]),
+        ] {
+            let mut args = selected.to_vec();
+            args.push("providers");
+            args.extend_from_slice(change);
+            args.push("--yes");
+            let run = dux_in(&dir, &args, env);
+            assert_eq!(run.code(), 4, "{args:?} {env:?}: {}", run.stderr());
+            assert!(run.stderr().contains("gone"), "{args:?}: {}", run.stderr());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("config.toml")).expect("read the config"),
+                config,
+                "{args:?} {env:?}"
+            );
+            assert!(!dir.join("dux.lock").exists(), "{args:?} {env:?}");
+        }
+    }
 }
 
 #[test]

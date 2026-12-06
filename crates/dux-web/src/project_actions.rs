@@ -309,6 +309,10 @@ async fn add_project(
             )
             .await
         {
+            Ok((outcome, op)) if outcome.still_writing => crate::rest_common::still_writing(
+                operation_accepted(&op),
+                outcome.still_writing_key.as_deref(),
+            ),
             Ok((_, op)) => operation_accepted(&op),
             Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
         };
@@ -326,6 +330,20 @@ async fn add_project(
         Ok(outcome) => outcome,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    // Not created yet: the add is undone if its config.toml write then fails.
+    if outcome.still_writing {
+        let record = outcome.still_writing_key.clone();
+        return crate::rest_common::still_writing(
+            (
+                StatusCode::ACCEPTED,
+                Json(Accepted {
+                    op_id: record.clone(),
+                }),
+            )
+                .into_response(),
+            record.as_deref(),
+        );
+    }
 
     // A plain add resolves on the reactor and mints no keyed op, so there is
     // nothing to watch; the worker-backed adds final under the op watched here.
@@ -406,6 +424,23 @@ async fn remove_project(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
+    if let Err(error) = &result
+        && dux_core::operations::is_in_the_way(error)
+    {
+        return crate::rest_common::in_the_way(error.clone());
+    }
+    // Not removed yet: config.toml still lists the project if its write then fails.
+    if let Ok(guarded) = &result
+        && guarded.outcome.still_writing
+    {
+        let record = guarded.outcome.still_writing_key.clone();
+        let accepted = if operation.asked() {
+            delete_operation_response(result.and_then(super::rest_common::Guarded::followed))
+        } else {
+            StatusCode::ACCEPTED.into_response()
+        };
+        return crate::rest_common::still_writing(accepted, record.as_deref());
+    }
     if operation.asked() {
         return delete_operation_response(result.and_then(super::rest_common::Guarded::followed));
     }
@@ -546,15 +581,7 @@ async fn patch_project(
             .save_project_setting(command, scope.clone())
             .await
         {
-            let (status, error, stated) = save_failure(failure, settings[index]);
-            let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
-            let stated = Stated {
-                failure: stated,
-                field: Some(fields[index].clone()),
-                done: fields[..index].to_vec(),
-                not_tried: fields[index + 1..].to_vec(),
-            };
-            return with_stated((status, message).into_response(), &stated);
+            return stopped_at(failure, index, &settings, &fields);
         }
     }
 
@@ -604,26 +631,85 @@ fn refused_env_step(
     ))
 }
 
-/// The status, sentence and stated failure a project setting's failed save
-/// answers with. A field saved to the database but not config.toml is the one
-/// 500; a program reads what came of it from the stated failure, not the status.
-fn save_failure(failure: ProjectSaveFailure, setting: &str) -> (StatusCode, String, Failure) {
+/// The status, sentence, stated failure and followed operation a project
+/// setting's failed save answers with. A field saved to the database but not
+/// config.toml is the one 500; a program reads what came of it from the stated
+/// failure, not the status.
+fn save_failure(
+    failure: ProjectSaveFailure,
+    setting: &str,
+) -> (StatusCode, String, Failure, Option<String>) {
     match failure {
-        ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error, Failure::Refused),
-        ProjectSaveFailure::HalfSaved(error) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
+        ProjectSaveFailure::NotSaved(error) => {
+            (StatusCode::BAD_REQUEST, error, Failure::Refused, None)
         }
+        ProjectSaveFailure::InTheWay(error) => {
+            (StatusCode::CONFLICT, error, Failure::InTheWay, None)
+        }
+        ProjectSaveFailure::HalfSaved(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            error,
+            Failure::HalfSaved,
+            None,
+        ),
+        // Accepted, not failed: the busy toast it raised gets the outcome, and the
+        // record it names ends with it.
+        ProjectSaveFailure::StillWriting {
+            sentence,
+            operation,
+        } => (
+            StatusCode::ACCEPTED,
+            sentence,
+            Failure::StillWriting,
+            operation,
+        ),
         ProjectSaveFailure::NoAnswer => (
             StatusCode::SERVICE_UNAVAILABLE,
             project_no_answer_sentence(setting),
             Failure::NoAnswer,
+            None,
         ),
         ProjectSaveFailure::NotSent => (
             StatusCode::SERVICE_UNAVAILABLE,
             project_no_answer_sentence(setting),
             Failure::NotSent,
+            None,
         ),
     }
+}
+
+/// `response` with the operation a still-writing save is followed as, if any.
+fn with_operation(mut response: Response, operation: Option<String>) -> Response {
+    if let Some(operation) = operation
+        && let Ok(value) = axum::http::HeaderValue::from_str(&operation)
+    {
+        response
+            .headers_mut()
+            .insert(dux_core::client::stated::OPERATION_HEADER, value);
+    }
+    response
+}
+
+/// The answer of a PATCH that stopped at field `index`, as words in `settings`
+/// and as body fields in `fields`.
+fn stopped_at(
+    failure: ProjectSaveFailure,
+    index: usize,
+    settings: &[&str],
+    fields: &[String],
+) -> Response {
+    let (status, error, stated, operation) = save_failure(failure, settings[index]);
+    let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
+    let stated = Stated {
+        failure: stated,
+        field: Some(fields[index].clone()),
+        done: fields[..index].to_vec(),
+        not_tried: fields[index + 1..].to_vec(),
+    };
+    with_operation(
+        with_stated((status, message).into_response(), &stated),
+        operation,
+    )
 }
 
 #[derive(Deserialize)]
@@ -670,14 +756,17 @@ async fn change_project_env_var(
     match state.engine.save_project_setting(command, scope).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(failure) => {
-            let (status, message, failure) = save_failure(failure, "environment");
+            let (status, message, failure, operation) = save_failure(failure, "environment");
             let stated = Stated {
                 failure,
                 field: Some("env".to_string()),
                 done: Vec::new(),
                 not_tried: Vec::new(),
             };
-            with_stated((status, message).into_response(), &stated)
+            with_operation(
+                with_stated((status, message).into_response(), &stated),
+                operation,
+            )
         }
     }
 }
@@ -1075,6 +1164,50 @@ mod tests {
             review_copy_branch: None,
             review_copy_by_flag: false,
         }
+    }
+
+    /// A plain add whose config.toml write outlasts the wait is never answered
+    /// as created: it states that it is still being written, names the record
+    /// that ends with the write, and that record ends once the write lands.
+    #[tokio::test]
+    async fn a_project_add_still_being_written_is_accepted_not_created() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let config = engine.paths.config_path.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+
+        let resp = app.clone().oneshot(post_add(&path)).await.unwrap();
+        drop(held);
+        assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        assert_eq!(
+            header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            Some("still-writing")
+        );
+        let record = header(dux_core::client::stated::OPERATION_HEADER).expect("a record");
+        let ended = json_body(
+            app.oneshot(
+                Request::get(format!("/api/v1/operations/{record}?wait_seconds=20"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(ended["state"], "succeeded", "{ended}");
     }
 
     #[tokio::test]
@@ -2068,7 +2201,9 @@ mod tests {
             .unwrap()
     }
 
-    fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
+    fn router_with_project_engine(
+        setup: impl FnOnce(&mut dux_core::engine::Engine),
+    ) -> (tempfile::TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
@@ -2110,13 +2245,62 @@ mod tests {
             .unwrap();
         drop(store);
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
-            engine
-                .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
-                .to_owned(),
-        ));
+        setup(&mut engine);
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
+    }
+
+    fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
+        router_with_project_engine(|engine| {
+            engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
+                engine
+                    .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
+                    .to_owned(),
+            ));
+        })
+    }
+
+    /// The removal route held by a followed change to `p1`, as a browser or the
+    /// command line would leave it.
+    fn router_with_p1_held_by_an_operation() -> (tempfile::TempDir, axum::Router) {
+        use dux_core::engine::InFlightKey;
+        use dux_core::operations::{Hold, OperationKind};
+        router_with_project_engine(|engine| {
+            engine.open_operation("op-remove", OperationKind::ProjectRemove);
+            engine
+                .operations
+                .admit(
+                    Some("op-remove"),
+                    &[],
+                    &[Hold::exclusive(InFlightKey::Project("p1".to_string()))],
+                )
+                .expect("hold p1");
+        })
+    }
+
+    #[tokio::test]
+    async fn a_project_removal_in_the_way_of_an_operation_is_stated_in_the_header() {
+        let (_tmp, app) = router_with_p1_held_by_an_operation();
+
+        let response = app.oneshot(delete_project_req("p1")).await.unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::client::stated::FAILURE_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some(dux_core::client::stated::Failure::InTheWay.token())
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains("Another change is still running here"),
+            "{body}"
+        );
+        assert!(body.contains("op-remove"), "{body}");
     }
 
     #[tokio::test]

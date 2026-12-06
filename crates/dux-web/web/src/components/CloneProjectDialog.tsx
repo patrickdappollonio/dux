@@ -6,7 +6,7 @@ import {
 } from "@/components/AgentNameFields"
 import { ErrorLine } from "@/components/ErrorLine"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { FormGroup } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
@@ -160,13 +160,10 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
       <ErrorLine>{form.error}</ErrorLine>
       {pr?.hasProjects && (
         <div className="flex justify-start">
-          <Button
-            variant="link"
-            className="h-auto px-0 max-md:min-h-10 pointer-coarse:min-h-10 text-muted-foreground"
-            onClick={chooseExistingProjectForClone}
-          >
+          {/* It leads to the project picker, alone under the form. */}
+          <ActionButton purpose="link" linkIn="standalone" onClick={chooseExistingProjectForClone}>
             Choose an existing project
-          </Button>
+          </ActionButton>
         </div>
       )}
     </Modal>

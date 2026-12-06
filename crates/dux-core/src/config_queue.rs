@@ -19,6 +19,9 @@ const EAGER_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
     Duration::from_secs(2)
 };
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a followed save may wait: past the write lock's own wait for the
+/// write ahead of it and then for itself, with room for the disk.
+const LATE_SAVE_LIMIT: Duration = Duration::from_secs(30);
 
 enum WriteMsg {
     /// A lazy save is waiting in the [`LazySlot`].
@@ -30,6 +33,7 @@ enum WriteMsg {
         /// Providers this save renames, old name to new.
         provider_renames: Vec<(String, String)>,
         reply: SyncSender<Result<(), String>>,
+        ticket: Ticket,
     },
     Flush(SyncSender<()>),
     Pause(SyncSender<()>),
@@ -46,6 +50,132 @@ enum WriteMsg {
     Shutdown,
 }
 
+/// How far the writer got with one eager save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Queued,
+    Started,
+    /// Its caller gave up on it before the writer started it: it is never written.
+    Withdrawn,
+    Answered,
+}
+
+/// Where one eager save stands, shared by its caller and the writer. Each moves
+/// it only under the lock, so a caller that stops waiting and the writer agree on its fate.
+#[derive(Debug)]
+struct TicketState {
+    stage: Stage,
+    /// The caller stopped waiting, so memory did not take this save.
+    detached: bool,
+}
+
+type Ticket = Arc<Mutex<TicketState>>;
+
+fn new_ticket() -> Ticket {
+    Arc::new(Mutex::new(TicketState {
+        stage: Stage::Queued,
+        detached: false,
+    }))
+}
+
+fn lock_ticket(ticket: &Ticket) -> MutexGuard<'_, TicketState> {
+    ticket.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why an eager save did not answer that it was saved.
+#[derive(Debug)]
+pub enum EagerSaveError {
+    /// Nothing from this save reached `config.toml`, nor will: why, as a clause.
+    NotSaved(String),
+    /// The writer had not finished it when the wait ran out; it ends on its own.
+    StillWriting(PendingConfigSave),
+}
+
+/// An eager save the writer had not finished when its caller stopped waiting,
+/// whether it was queued behind another write or being written.
+#[derive(Debug)]
+pub struct PendingConfigSave {
+    reply: Receiver<Result<(), String>>,
+    ticket: Ticket,
+    limit: Duration,
+}
+
+/// A followed save the writer was still writing when its limit ran out.
+#[derive(Debug)]
+pub struct StalledConfigSave {
+    reply: Receiver<Result<(), String>>,
+}
+
+impl PendingConfigSave {
+    /// How long [`Self::wait_within_limit`] waits.
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// Block, on a worker thread and never the engine's, until the writer ends the
+    /// save or its limit runs out. A save still queued then is withdrawn and never
+    /// written; one being written is handed back as stalled.
+    ///
+    /// # Errors
+    ///
+    /// [`StalledConfigSave`] when the writer was still writing it at the limit.
+    pub fn wait_within_limit(self) -> Result<Result<(), String>, StalledConfigSave> {
+        match self.reply.recv_timeout(self.limit) {
+            Ok(result) => Ok(result),
+            Err(RecvTimeoutError::Disconnected) => Ok(Err(WRITER_DIED.into())),
+            Err(RecvTimeoutError::Timeout) => {
+                let mut state = lock_ticket(&self.ticket);
+                match state.stage {
+                    Stage::Queued => {
+                        state.stage = Stage::Withdrawn;
+                        Ok(Err(format!(
+                            "config.toml stayed busy with earlier writes for {} seconds, so dux \
+                             withdrew this change before writing it",
+                            self.limit.as_secs()
+                        )))
+                    }
+                    Stage::Started => {
+                        drop(state);
+                        Err(StalledConfigSave { reply: self.reply })
+                    }
+                    Stage::Answered | Stage::Withdrawn => Ok(self
+                        .reply
+                        .try_recv()
+                        .unwrap_or_else(|_| Err(WRITER_DIED.into()))),
+                }
+            }
+        }
+    }
+
+    /// Block until the writer ends the save, however long that takes.
+    ///
+    /// # Errors
+    ///
+    /// The write's own failure, or the writer thread ending without an answer.
+    pub fn wait(self) -> Result<(), String> {
+        StalledConfigSave { reply: self.reply }.wait()
+    }
+}
+
+impl StalledConfigSave {
+    /// Block until the writer ends the save, for a worker thread.
+    ///
+    /// # Errors
+    ///
+    /// The write's own failure, or the writer thread ending without an answer.
+    pub fn wait(self) -> Result<(), String> {
+        self.reply
+            .recv()
+            .unwrap_or_else(|_| Err(WRITER_DIED.into()))
+    }
+}
+
+const WRITER_DIED: &str = "the config writer thread ended before it answered";
+
+/// Why a followed save behind a newer write is not written: its older snapshot would undo it.
+const OLDER_THAN_WRITTEN: &str = "a newer change to config.toml was written before dux reached \
+     this one, and writing it after that would undo the newer change, so dux did not write it";
+
 /// The process's one ordered, off-thread config writer: each save is an atomic three-way patch
 /// against the text dux last read.
 #[derive(Debug)]
@@ -54,6 +184,8 @@ pub struct ConfigWriteQueue {
     writer: Option<JoinHandle<()>>,
     lazy: Arc<LazySlot>,
     last_written: LastWritten,
+    eager_wait: Duration,
+    late_limit: Duration,
 }
 
 /// The order of every save plus the newest lazy save not yet taken, so a stalled
@@ -94,6 +226,7 @@ impl LazySlot {
         config: Config,
         provider_renames: Vec<(String, String)>,
         reply: SyncSender<Result<(), String>>,
+        ticket: Ticket,
     ) -> bool {
         let mut state = self.lock();
         state.seq += 1;
@@ -103,6 +236,7 @@ impl LazySlot {
             config: Box::new(config),
             provider_renames,
             reply,
+            ticket,
         })
         .is_ok()
     }
@@ -217,6 +351,8 @@ impl ConfigWriteQueue {
             writer: Some(writer),
             lazy,
             last_written,
+            eager_wait: EAGER_TIMEOUT,
+            late_limit: LATE_SAVE_LIMIT,
         }
     }
 
@@ -234,14 +370,14 @@ impl ConfigWriteQueue {
         self.lazy.save_lazy(&self.tx, config);
     }
 
-    /// Awaited write: blocks for the result up to the eager timeout. A dead writer
-    /// returns an error rather than hanging.
+    /// Awaited write: blocks for the result up to the eager wait. Past it, a save the
+    /// writer has not started is withdrawn, and one it is writing is handed back to follow.
     ///
     /// # Errors
     ///
-    /// Fails when the writer thread is gone, does not answer within its timeout, or the save itself
-    /// fails.
-    pub fn save_eager(&self, config: Config) -> Result<(), String> {
+    /// [`EagerSaveError::NotSaved`] when the writer is gone, the save failed or was
+    /// withdrawn; [`EagerSaveError::StillWriting`] when it is being written still.
+    pub fn save_eager(&self, config: Config) -> Result<(), EagerSaveError> {
         self.save_eager_renaming_providers(config, Vec::new())
     }
 
@@ -256,31 +392,43 @@ impl ConfigWriteQueue {
         &self,
         config: Config,
         provider_renames: Vec<(String, String)>,
-    ) -> Result<(), String> {
+    ) -> Result<(), EagerSaveError> {
         let (reply, rx) = mpsc::sync_channel(1);
-        if !self
-            .lazy
-            .send_eager(&self.tx, config, provider_renames, reply)
-        {
-            return Err("config writer thread is gone; config was not saved".into());
+        let ticket = new_ticket();
+        if !self.lazy.send_eager(
+            &self.tx,
+            config,
+            provider_renames,
+            reply,
+            Arc::clone(&ticket),
+        ) {
+            return Err(EagerSaveError::NotSaved(
+                "config writer thread is gone; config was not saved".into(),
+            ));
         }
-        match rx.recv_timeout(EAGER_TIMEOUT) {
-            Ok(res) => res,
-            Err(RecvTimeoutError::Disconnected) => {
-                Err("config writer thread died; config was not saved".into())
-            }
+        let died =
+            || EagerSaveError::NotSaved("config writer thread died; config was not saved".into());
+        match rx.recv_timeout(self.eager_wait) {
+            Ok(res) => res.map_err(EagerSaveError::NotSaved),
+            Err(RecvTimeoutError::Disconnected) => Err(died()),
             Err(RecvTimeoutError::Timeout) => {
-                if self
-                    .writer
-                    .as_ref()
-                    .is_none_or(std::thread::JoinHandle::is_finished)
-                {
-                    Err("config writer thread died; config was not saved".into())
-                } else {
-                    Err(
-                        "config write timed out (disk may be stalled); config may not be saved"
-                            .into(),
-                    )
+                let mut state = lock_ticket(&ticket);
+                match state.stage {
+                    // A queued save is followed too: the write ahead of it may end in time
+                    // for it to land, and only the writer can tell.
+                    Stage::Queued | Stage::Started => {
+                        state.detached = true;
+                        drop(state);
+                        Err(EagerSaveError::StillWriting(PendingConfigSave {
+                            reply: rx,
+                            ticket,
+                            limit: self.late_limit,
+                        }))
+                    }
+                    // Answered between the timeout and the lock: the reply is waiting.
+                    _ => rx
+                        .try_recv()
+                        .map_or_else(|_| Err(died()), |res| res.map_err(EagerSaveError::NotSaved)),
                 }
             }
         }
@@ -356,7 +504,21 @@ impl ConfigWriteQueue {
             writer: None,
             lazy: Arc::default(),
             last_written: Arc::default(),
+            eager_wait: EAGER_TIMEOUT,
+            late_limit: LATE_SAVE_LIMIT,
         }
+    }
+
+    /// Test-only: how long an eager save waits before it is followed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_eager_wait(&mut self, wait: Duration) {
+        self.eager_wait = wait;
+    }
+
+    /// Test-only: how long a followed save may wait before it is withdrawn or stalled.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_late_limit(&mut self, limit: Duration) {
+        self.late_limit = limit;
     }
 }
 
@@ -637,6 +799,28 @@ impl WriterState {
         }
         self.base = Some(base);
     }
+
+    /// A save memory never took wrote `written`: the base keeps the config memory
+    /// has and learns only the keys the file now expresses.
+    fn record_unadopted_write(&mut self, written: &str) {
+        let Some(base) = self.base.take() else {
+            return;
+        };
+        let kept = Base {
+            seen: union_seen(Some(&base.seen), written, &base.config.projects),
+            config: base.config,
+        };
+        if let Ok(mut last) = self.last_written.lock() {
+            *last = (
+                last.0 + 1,
+                Some(crate::config::SourceText::written(
+                    &kept.seen,
+                    kept.config.clone(),
+                )),
+            );
+        }
+        self.base = Some(kept);
+    }
 }
 
 fn handle_writer_input(
@@ -656,7 +840,15 @@ fn handle_writer_input(
             config,
             provider_renames,
             reply,
+            ticket,
         })) => {
+            {
+                let mut started = lock_ticket(&ticket);
+                if started.stage == Stage::Withdrawn {
+                    return WriterControl::Continue;
+                }
+                started.stage = Stage::Started;
+            }
             // A lazy save newer than this one stays pending: it was taken
             // from the slot ahead of this eager message, after being made.
             if state
@@ -667,10 +859,17 @@ fn handle_writer_input(
                 state.pending = None;
                 state.deadline = None;
             }
-            // A newer save is already on disk; this older snapshot would
-            // undo it.
+            // A newer save is already on disk; this older snapshot would undo it. Memory
+            // took a save its caller waited for, so the newer one holds it; not a detached one.
             if seq < state.written_seq {
-                let _ = reply.send(Ok(()));
+                let mut fate = lock_ticket(&ticket);
+                let result = if fate.detached {
+                    Err(OLDER_THAN_WRITTEN.to_string())
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(result);
+                fate.stage = Stage::Answered;
                 return WriterControl::Continue;
             }
             let result = save_against_base(
@@ -681,7 +880,15 @@ fn handle_writer_input(
                 Durability::Fsync,
             )
             .map_err(|e| format!("{e:#}"));
+            // Held until the answer is sent, so a caller timing out now sees it.
+            let mut fate = lock_ticket(&ticket);
             match &result {
+                // Memory did not take a save its caller stopped waiting for, so the base
+                // stays what memory has: later saves then leave its keys as written.
+                Ok(text) if fate.detached => {
+                    state.record_unadopted_write(text);
+                    state.written_seq = seq;
+                }
                 Ok(text) => {
                     state.record_write(*config, text);
                     state.written_seq = seq;
@@ -689,6 +896,7 @@ fn handle_writer_input(
                 Err(error) => crate::logger::error(&format!("eager config write failed: {error}")),
             }
             let _ = reply.send(result.map(|_| ()));
+            fate.stage = Stage::Answered;
         }
         // These write every lazy save made before them, so each takes the slot itself: its
         // notice may still be on its way, or may have come for an older save.
@@ -717,6 +925,13 @@ fn handle_writer_input(
         }
     }
     WriterControl::Continue
+}
+
+/// Answer an eager save that wrote nothing, marking it answered under its lock.
+fn answer(ticket: &Ticket, reply: &SyncSender<Result<(), String>>, result: Result<(), String>) {
+    let mut fate = lock_ticket(ticket);
+    let _ = reply.send(result);
+    fate.stage = Stage::Answered;
 }
 
 /// Move the writer's base to the config a reload adopted. What the reload read is
@@ -755,8 +970,14 @@ fn run_paused_writer(
             }
             Ok(WriteMsg::Shutdown) | Err(_) => return None,
             Ok(WriteMsg::Lazy) => {}
-            Ok(WriteMsg::Eager { reply, .. }) => {
-                let _ = reply.send(Err("config busy (reload in progress); retry".into()));
+            Ok(WriteMsg::Eager { reply, ticket, .. }) => {
+                if lock_ticket(&ticket).stage != Stage::Withdrawn {
+                    answer(
+                        &ticket,
+                        &reply,
+                        Err("config busy (reload in progress); retry".into()),
+                    );
+                }
             }
             Ok(WriteMsg::Flush(ack)) => {
                 let _ = ack.send(());
@@ -1135,7 +1356,7 @@ mod tests {
     #[test]
     fn save_eager_after_writer_gone_errors_not_hangs() {
         let q = ConfigWriteQueue::with_dead_writer();
-        let err = q.save_eager(Config::default()).unwrap_err();
+        let err = format!("{:?}", q.save_eager(Config::default()).unwrap_err());
         assert!(err.to_lowercase().contains("writer"), "got: {err}");
     }
 
@@ -1202,7 +1423,7 @@ mod tests {
         std::fs::write(&path, "[env]\n").unwrap();
         let q = ConfigWriteQueue::new(path.clone());
         let guard = q.quiesce();
-        let err = q.save_eager(Config::default()).unwrap_err();
+        let err = format!("{:?}", q.save_eager(Config::default()).unwrap_err());
         drop(guard);
         assert!(
             err.to_lowercase().contains("retry") || err.to_lowercase().contains("busy"),
@@ -1392,6 +1613,7 @@ mod tests {
                 config: Box::new(with_env("V", value)),
                 provider_renames: Vec::new(),
                 reply,
+                ticket: new_ticket(),
             })
             .unwrap();
             answer.recv().unwrap().unwrap();
@@ -1423,7 +1645,7 @@ mod tests {
         let (reply, answer) = mpsc::sync_channel(1);
         assert!(
             q.lazy
-                .send_eager(&q.tx, Config::default(), Vec::new(), reply)
+                .send_eager(&q.tx, Config::default(), Vec::new(), reply, queued())
         );
         let guard = q.quiesce();
         assert!(!guard.is_acknowledged());
@@ -1451,7 +1673,7 @@ mod tests {
         let (reply, answer) = mpsc::sync_channel(1);
         assert!(
             q.lazy
-                .send_eager(&q.tx, Config::default(), Vec::new(), reply)
+                .send_eager(&q.tx, Config::default(), Vec::new(), reply, queued())
         );
         for i in 0..300 {
             let mut cfg = Config::default();
@@ -1490,5 +1712,141 @@ mod tests {
         let saved = read(&path);
         assert!(saved.contains("AFTER = \"barrier\""), "{saved}");
         assert!(!saved.contains("N = "), "{saved}");
+    }
+
+    fn queued() -> Ticket {
+        new_ticket()
+    }
+
+    fn stalled_queue(path: &std::path::Path) -> ConfigWriteQueue {
+        std::fs::write(path, "[env]\n").unwrap();
+        let mut q = ConfigWriteQueue::with_base(path.to_path_buf(), &loaded(path));
+        q.set_eager_wait(Duration::from_millis(50));
+        q
+    }
+
+    fn still_writing(answer: Result<(), EagerSaveError>) -> PendingConfigSave {
+        match answer {
+            Err(EagerSaveError::StillWriting(pending)) => pending,
+            other => panic!("expected the save to be still writing, got {other:?}"),
+        }
+    }
+
+    /// A save the writer started and then waited on another program's lock for
+    /// is followed, not given up, and is saved once the lock is let go.
+    #[test]
+    fn a_save_held_up_by_the_lock_is_followed_to_saved() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let q = stalled_queue(&path);
+        let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let pending = still_writing(q.save_eager(with_env("V", "new")));
+        drop(held);
+        assert_eq!(pending.wait(), Ok(()));
+        assert!(read(&path).contains("V = \"new\""), "{}", read(&path));
+    }
+
+    /// A save still queued when its follow's limit runs out is withdrawn and never
+    /// reaches the file, even once the write ahead of it ends.
+    #[test]
+    fn a_save_still_queued_at_its_limit_is_withdrawn_and_never_lands() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut q = stalled_queue(&path);
+        q.set_late_limit(Duration::from_millis(100));
+        let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let first = still_writing(q.save_eager(with_env("A", "first")));
+        let mut second = with_env("A", "first");
+        second.env.insert("B".into(), "second".into());
+        let second = still_writing(q.save_eager(second));
+        let ended = second.wait_within_limit().expect("withdrawn, not stalled");
+        assert!(
+            ended.as_ref().is_err_and(|why| why.contains("withdrew")),
+            "{ended:?}"
+        );
+        drop(held);
+        assert_eq!(first.wait(), Ok(()));
+        q.flush();
+        let after = read(&path);
+        assert!(after.contains("A = \"first\""), "{after}");
+        assert!(!after.contains("B = "), "{after}");
+    }
+
+    /// A save the writer is still writing when its follow's limit runs out is
+    /// handed back as stalled, and its outcome still arrives.
+    #[test]
+    fn a_save_being_written_at_its_limit_is_stalled_and_still_ends() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut q = stalled_queue(&path);
+        q.set_late_limit(Duration::from_millis(100));
+        let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let pending = still_writing(q.save_eager(with_env("V", "late")));
+        let stalled = pending
+            .wait_within_limit()
+            .expect_err("still being written");
+        drop(held);
+        assert_eq!(stalled.wait(), Ok(()));
+        assert!(read(&path).contains("V = \"late\""), "{}", read(&path));
+    }
+
+    /// A save that waits behind a lazy save's flush, itself held on another
+    /// program's lock for about three seconds, lands and is answered as saved.
+    #[test]
+    fn a_save_queued_behind_a_held_lazy_flush_lands_and_is_saved() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let q = stalled_queue(&path);
+        let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
+        q.save_lazy(with_env("LAZY", "flushed"));
+        let (ack, flushed) = mpsc::sync_channel(1);
+        q.tx.send(WriteMsg::Flush(ack)).unwrap();
+        let pending = still_writing(q.save_eager(with_env("V", "queued")));
+        std::thread::sleep(Duration::from_secs(3));
+        drop(held);
+        flushed.recv().unwrap();
+        assert_eq!(pending.wait(), Ok(()));
+        assert!(read(&path).contains("V = \"queued\""), "{}", read(&path));
+    }
+
+    /// A followed save that then fails says so, and leaves the file as it was.
+    #[test]
+    fn a_followed_save_that_fails_reports_the_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let q = stalled_queue(&path);
+        let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let pending = still_writing(q.save_eager(with_env("V", "new")));
+        let mode = |bits| std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(dir.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = pending.wait();
+        std::fs::set_permissions(dir.path(), mode(0o700)).unwrap();
+        assert!(ended.is_err(), "{ended:?}");
+        assert!(!read(&path).contains("V = "), "{}", read(&path));
+    }
+
+    /// A late save memory never took stays in the file through the next save
+    /// memory makes, which still holds the values from before it.
+    #[test]
+    fn a_late_save_is_not_undone_by_the_next_save_from_memory() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let q = stalled_queue(&path);
+        let memory = loaded(&path);
+        let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let mut candidate = memory.clone();
+        candidate.env.insert("V".into(), "late".into());
+        let pending = still_writing(q.save_eager(candidate));
+        drop(held);
+        assert_eq!(pending.wait(), Ok(()));
+        let mut next = memory;
+        next.ui.copy_on_select = !next.ui.copy_on_select;
+        q.save_lazy(next);
+        q.flush();
+        let after = read(&path);
+        assert!(after.contains("V = \"late\""), "{after}");
+        assert!(after.contains("copy_on_select"), "{after}");
     }
 }

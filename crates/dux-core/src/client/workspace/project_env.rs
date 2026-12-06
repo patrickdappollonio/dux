@@ -199,7 +199,16 @@ mod tests {
     use crate::client::connect::{Target, connect};
     use crate::client::stated::{Failure, Stated};
     use crate::client::test_server::{BUILD, FakeDux, Reply, Seen, private_dir};
-    use crate::client::workspace::perform_answered;
+
+    /// [`crate::client::workspace::perform_answered`] with a wait long enough
+    /// for any answer here.
+    fn perform_answered(client: &Client, change: &AnsweredChange) -> Result<String, CliError> {
+        crate::client::workspace::perform_answered(
+            client,
+            change,
+            std::time::Duration::from_secs(10),
+        )
+    }
 
     const PROJECTS: &str = r#"[{"id":"p1","name":"app","path":"/src/app",
         "env":{"API_TOKEN":"s3cret","PORT":"8080","1BAD":"x"}}]"#;

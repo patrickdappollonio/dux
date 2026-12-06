@@ -1,5 +1,4 @@
 import { useCallback, useId, useRef } from "react"
-import type { ReactNode } from "react"
 import { Copy, RotateCcw, Trash2, TriangleAlert } from "lucide-react"
 
 import {
@@ -344,8 +343,11 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           setItems(added.items)
           return { key: added.key, filter: filter === "built-in" ? "all" : undefined }
         }}
-        itemMenu={(item) => ({
-          label: `Actions for ${item.name.trim() || "this provider"}`,
+        itemMenu={(item, place) => ({
+          label:
+            item.name.trim() === ""
+              ? `Actions for untitled provider ${place}`
+              : `Actions for ${item.name.trim()}`,
           sheetTitle: item.name.trim() || "Untitled provider",
           groups: [
             [
@@ -383,7 +385,12 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             ],
           ],
         })}
-        renderDetail={(item, { phone, disabled, menu, primaryFocusRef }) => (
+        deleteAction={{
+          label: "Delete…",
+          canDelete: (item) => !item.built_in,
+          onSelect: (item) => setDeleteKey(item.key),
+        }}
+        renderDetail={(item, { phone, disabled, primaryFocusRef }) => (
           <ProviderFields
             item={item}
             allItems={items}
@@ -391,7 +398,6 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             showErrors={shouldShowProviderErrors(item, touched)}
             phone={phone}
             disabled={disabled}
-            menu={menu}
             primaryFocusRef={primaryFocusRef}
             onChange={(patch) => patchProvider(item.key, patch)}
           />
@@ -504,7 +510,6 @@ function ProviderFields({
   showErrors,
   phone,
   disabled,
-  menu,
   primaryFocusRef,
   onChange,
 }: {
@@ -514,7 +519,6 @@ function ProviderFields({
   showErrors: boolean
   phone: boolean
   disabled: boolean
-  menu: ReactNode
   primaryFocusRef: (el: HTMLElement | null) => void
   onChange: (patch: DraftProviderPatch) => void
 }) {
@@ -560,7 +564,6 @@ function ProviderFields({
         layout="stacked"
         control="single"
         label="Name"
-        after={menu}
         notes={nameNotes}
         error={showErrors && errors.name ? renderProse(errors.name) : undefined}
       >

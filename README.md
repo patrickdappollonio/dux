@@ -360,7 +360,8 @@ remote dux instead.
 dux macros ls            # Also: show <name>, add <name> <text> [--surface], rm <name>
 dux env ls               # Names only; --show prints the values too
 dux env set API_TOKEN    # Asks for the value; --stdin reads it from a pipe. Also: rm <name>
-dux providers ls         # Also: show <name>
+dux providers ls         # Also: show <name>, add <name> --command <program>, edit <name>,
+                         # rename <name> <new-name>, rm <name> [--default], set-default <name>
 dux keys ls              # Every action, its keys, and whether you changed them
 dux themes ls            # The themes the picker offers, the current one marked
 ```

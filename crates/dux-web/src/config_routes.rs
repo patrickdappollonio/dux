@@ -257,26 +257,48 @@ async fn remove_global_env_var(
 struct SetVersion {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// The sentence of a change still being written, which memory has not taken yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
 }
 
-/// Run a whole-set save: `200 {"version"}` with the version the set is at now, or
-/// [`config_refusal`]'s answer.
+/// A set's answer: `200 {"version"}`, or `202 {"version","message"}` while its
+/// `config.toml` write still runs, `version` then being the set's before the change.
+fn set_answer(outcome: dux_core::wire::WireCommandOutcome) -> Response {
+    if outcome.still_writing {
+        return crate::rest_common::still_writing(
+            (
+                StatusCode::ACCEPTED,
+                Json(SetVersion {
+                    version: outcome.version,
+                    message: outcome.status.map(|status| status.message),
+                }),
+            )
+                .into_response(),
+            outcome.still_writing_key.as_deref(),
+        );
+    }
+    Json(SetVersion {
+        version: outcome.version,
+        message: None,
+    })
+    .into_response()
+}
+
+/// Run a whole-set save: [`set_answer`]'s answer, or [`config_refusal`]'s.
 async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
-        Ok(outcome) => Json(SetVersion {
-            version: outcome.version,
-        })
-        .into_response(),
+        Ok(outcome) => set_answer(outcome),
         Err(e) => config_refusal(e),
     }
 }
 
-/// Run a one-entry change. It finishes inside the call, so a followed change's
-/// record is already final when it answers.
+/// Run a one-entry change. A followed change's record ends with its
+/// `config.toml` write, which may outlast the call.
 async fn change_one_entry(
     state: &AppState,
     headers: &HeaderMap,
@@ -287,15 +309,16 @@ async fn change_one_entry(
     let scope = scope_from_headers(headers, &state.connections);
     if operation.asked() {
         return match state.engine.apply_wire_operation(cmd, scope, kind).await {
+            Ok((outcome, record)) if outcome.still_writing => crate::rest_common::still_writing(
+                operation_accepted(&record),
+                outcome.still_writing_key.as_deref(),
+            ),
             Ok((_, record)) => operation_accepted(&record),
             Err(e) => config_refusal(e),
         };
     }
     match state.engine.apply_wire_recorded(cmd, scope, kind).await {
-        Ok(outcome) => Json(SetVersion {
-            version: outcome.version,
-        })
-        .into_response(),
+        Ok(outcome) => set_answer(outcome),
         Err(e) => config_refusal(e),
     }
 }
@@ -311,6 +334,9 @@ fn config_refusal(error: String) -> Response {
     }
     if error.starts_with("unknown macro") || error.starts_with("unknown global environment") {
         return (StatusCode::NOT_FOUND, error).into_response();
+    }
+    if dux_core::operations::is_in_the_way(&error) {
+        return crate::rest_common::in_the_way(error);
     }
     refusal(error, StatusCode::BAD_REQUEST)
 }
@@ -364,7 +390,8 @@ struct SaveProvidersReply {
     segments: Option<Vec<dux_core::prose::ProseSegment>>,
 }
 
-/// `PUT /api/v1/providers`: replace the whole provider set in one validated save.
+/// `PUT /api/v1/providers`: replace the whole provider set in one validated save. A save
+/// the engine never answered, or never received, states so in the reply's headers.
 async fn save_providers(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -372,7 +399,7 @@ async fn save_providers(
 ) -> Response {
     match state
         .engine
-        .apply_wire_scoped_err(
+        .apply_wire_reported(
             WireCommand::SaveProviders {
                 providers: body.providers,
                 default_provider: body.default_provider,
@@ -383,20 +410,71 @@ async fn save_providers(
         .await
     {
         Ok(outcome) => {
+            let code = if outcome.still_writing {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
             let (message, segments) = match outcome.status {
                 Some(status) => (status.message, status.segments),
                 None => ("Saved provider settings.".to_string(), None),
             };
-            Json(SaveProvidersReply {
-                version: outcome.version,
-                default_provider: outcome.default_provider,
-                message,
-                segments,
-            })
-            .into_response()
+            let reply = (
+                code,
+                Json(SaveProvidersReply {
+                    version: outcome.version,
+                    default_provider: outcome.default_provider,
+                    message,
+                    segments,
+                }),
+            )
+                .into_response();
+            if outcome.still_writing {
+                return crate::rest_common::still_writing(
+                    reply,
+                    outcome.still_writing_key.as_deref(),
+                );
+            }
+            reply
         }
-        Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
-        Err(e) => config_refusal(e.message),
+        Err(failure) => providers_refusal(failure),
+    }
+}
+
+/// How a provider save the engine did not make answers.
+fn providers_refusal(failure: crate::engine_actor::WireFailure) -> Response {
+    use crate::engine_actor::{WireError, WireFailure};
+    match failure {
+        WireFailure::Refused(WireError {
+            message,
+            partly_saved: Some(record),
+            ..
+        }) => crate::rest_common::partly_saved(message, &record),
+        WireFailure::Refused(e) if e.internal => {
+            (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response()
+        }
+        WireFailure::Refused(e) if e.busy => crate::rest_common::with_stated(
+            config_refusal(e.message),
+            &dux_core::client::stated::Stated {
+                failure: dux_core::client::stated::Failure::InTheWay,
+                field: None,
+                done: Vec::new(),
+                not_tried: Vec::new(),
+            },
+        ),
+        WireFailure::Refused(e) => config_refusal(e.message),
+        failure => {
+            let stated = dux_core::client::stated::Stated {
+                failure: failure.failure(),
+                field: None,
+                done: Vec::new(),
+                not_tried: Vec::new(),
+            };
+            crate::rest_common::with_stated(
+                config_refusal(WireError::from(failure).message),
+                &stated,
+            )
+        }
     }
 }
 
@@ -857,15 +935,30 @@ async fn set_tailscale_mode(
 // ── Shared dispatch ─────────────────────────────────────────────────────────────
 
 /// Dispatch a config-mutating wire command, scoping its status toasts to the
-/// originating connection: `200 OK` on success, `400` with the engine's message otherwise.
+/// originating connection: `200 OK` on success, `202` with the busy's sentence while its
+/// `config.toml` write is still running, `500` for dux's own failure to write, `400` otherwise.
 async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
-        .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
+        .apply_wire_scoped_err(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
+        Ok(outcome) if outcome.still_writing => crate::rest_common::still_writing(
+            (
+                StatusCode::ACCEPTED,
+                outcome
+                    .status
+                    .map_or_else(String::new, |status| status.message),
+            )
+                .into_response(),
+            outcome.still_writing_key.as_deref(),
+        ),
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
+        Err(e) if dux_core::operations::is_in_the_way(&e.message) => {
+            crate::rest_common::in_the_way(e.message)
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.message).into_response(),
     }
 }
 
@@ -876,6 +969,43 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::test_support::router_no_auth;
+    use dux_core::test_scratch::ScratchDir;
+
+    /// A provider save that failed after part of it was saved answers with the
+    /// half-saved statement and the record a program reads it by, not a bare 500.
+    #[tokio::test]
+    async fn a_partly_saved_provider_save_names_its_record() {
+        let refusal = providers_refusal(crate::engine_actor::WireFailure::Refused(
+            crate::engine_actor::WireError {
+                message: "Could not save provider settings.".to_string(),
+                attached: None,
+                internal: false,
+                busy: false,
+                stale_order: false,
+                partly_saved: Some("op-9".to_string()),
+            },
+        ));
+        assert_eq!(refusal.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let header = |name: &str| {
+            refusal
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            Some("half-saved")
+        );
+        assert_eq!(
+            header(dux_core::client::stated::OPERATION_HEADER).as_deref(),
+            Some("op-9")
+        );
+        let body = axum::body::to_bytes(refusal.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body, "Could not save provider settings.");
+    }
 
     fn json_req(method: &str, uri: &str, body: &str) -> Request<axum::body::Body> {
         Request::builder()
@@ -1348,6 +1478,63 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         global_env_routes_change_one_variable(&app).await;
+    }
+
+    /// A change whose config.toml write outlasts the wait: followed (a macro),
+    /// its record settles on how the write ended, not on the busy; unfollowed (a
+    /// variable), a 202 with the sentence, never a plain 200.
+    #[tokio::test]
+    async fn a_macro_change_still_being_written_ends_its_record_with_the_write() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let config = engine.paths.config_path.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let (status, record) = answer(
+            &app,
+            json_req(
+                "PUT",
+                "/api/v1/macros/late?operation=1",
+                r#"{"text":"echo late","surface":"agent"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert_eq!(record["state"], "running", "{record}");
+        let id = record["id"].as_str().unwrap().to_string();
+        let (status, body) = answer(
+            &app,
+            json_req("PUT", "/api/v1/global-env/LATER", r#"{"value":"1"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("dux is still writing")),
+            "{body}"
+        );
+        drop(held);
+        let (status, record) = answer(
+            &app,
+            Request::get(format!("/api/v1/operations/{id}?wait_seconds=20"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(record["state"], "succeeded", "{record}");
+        assert!(
+            record["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("dux finished writing the macros"),
+            "{record}"
+        );
     }
 
     /// Set and remove one global variable through its per-entry routes, and check
@@ -1877,6 +2064,106 @@ mod tests {
     }
 
     // ── Settings PATCH (grouped Settings modal) ──────────────────────────────
+
+    /// Preferences whose config.toml write outlasts the wait are accepted with the
+    /// sentence that says so and the record that ends with the write, never
+    /// answered as failed; a second change to them meanwhile is refused as in
+    /// the way; and they are then written.
+    #[tokio::test]
+    async fn set_settings_still_being_written_is_accepted_and_then_written() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let config = engine.paths.config_path.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let patch = || {
+            json_req(
+                "PATCH",
+                "/api/v1/config/settings",
+                r#"{"ui":{"status_clear_seconds":9}}"#,
+            )
+        };
+        let resp = app.clone().oneshot(patch()).await.unwrap();
+        let header = |resp: &Response, name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        let status = resp.status();
+        assert_eq!(
+            header(&resp, dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            Some("still-writing")
+        );
+        let record = header(&resp, dux_core::client::stated::OPERATION_HEADER)
+            .expect("the record that ends with the write");
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert!(
+            body.starts_with("dux is still writing your Preferences to config.toml"),
+            "{body}"
+        );
+        let again = app.clone().oneshot(patch()).await.unwrap();
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            header(&again, dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            Some("in-the-way")
+        );
+        drop(held);
+        let (status, ended) = answer(
+            &app,
+            Request::get(format!("/api/v1/operations/{record}?wait_seconds=20"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{ended}");
+        assert_eq!(ended["state"], "succeeded", "{ended}");
+        assert_eq!(ended["kind"], "config.write", "{ended}");
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !read_raw_config_text(&app)
+                .await
+                .contains("status_clear_seconds = 9")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the late write lands");
+    }
+
+    /// Preferences dux itself could not write are its failure, not the request's.
+    #[tokio::test]
+    async fn set_settings_dux_could_not_write_is_a_500() {
+        let (tmp, app) = router_no_auth();
+        let config = tmp.path().join("config.toml");
+        let _ = std::fs::remove_file(&config);
+        std::fs::create_dir(&config).unwrap();
+        let resp = app
+            .oneshot(json_req(
+                "PATCH",
+                "/api/v1/config/settings",
+                r#"{"ui":{"status_clear_seconds":9}}"#,
+            ))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+    }
 
     #[tokio::test]
     async fn set_settings_accepts_a_valid_ui_patch() {

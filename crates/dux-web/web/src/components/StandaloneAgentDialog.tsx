@@ -6,7 +6,7 @@ import { FolderBrowseList } from "@/components/FolderBrowseList"
 import { Modal, type ModalButtonAction, useModalLifetime } from "@/components/modal"
 import { ProjectShortcutList } from "@/components/ProjectShortcutList"
 import { ProviderSelect } from "@/components/ProviderSelect"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -208,16 +208,12 @@ function useNewFolderStep(
         </FormGroup>
         <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} />
         <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
-        {/* 40px under a finger and on a phone; on a computer its neighbours, the
-          * field and the footer's rule, are clear of it by the body's gap. */}
-        <Button
-          variant="ghost"
-          className="self-start max-md:min-h-10 pointer-coarse:min-h-10"
-          onClick={onUseExisting}
-        >
-          <FolderOpen data-icon="inline-start" />
-          Use an existing folder or project…
-        </Button>
+        {/* It leads to another step of the dialog, alone under the form. */}
+        <div className="self-start">
+          <ActionButton purpose="link" linkIn="standalone" icon={FolderOpen} onClick={onUseExisting}>
+            Use an existing folder or project…
+          </ActionButton>
+        </div>
       </>
     ),
   }

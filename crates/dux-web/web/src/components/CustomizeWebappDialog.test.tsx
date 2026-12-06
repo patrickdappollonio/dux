@@ -1418,6 +1418,10 @@ describe("CustomizeWebappDialog closing", () => {
     expect(
       editProviders.compareDocumentPosition(openConfig) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    for (const action of [editProviders, openConfig]) {
+    // A standard button: outlined at rest.
+    expect(action.className.split(" ")).toContain("border-border")
+    }
     expect(editProviders.disabled).toBe(false)
 
     fireEvent.change(screen.getByLabelText("Instance name"), { target: { value: "renamed" } })

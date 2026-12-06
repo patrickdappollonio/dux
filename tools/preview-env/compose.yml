@@ -1,16 +1,19 @@
 # Isolated dux preview stack. Brought up by ./up.sh, which builds the dux binary
-# on the host and exports DUX_BIN, DUX_PORT, DUX_TUI_PORT and BASE_IMAGE before
-# invoking compose.
+# on the host and exports DUX_BIN, DUX_PORT, DUX_TUI_PORT, DUX_BUTTONS_PORT and
+# BASE_IMAGE before invoking compose.
 #
 # Every variable here has a default, deliberately: compose interpolates the whole
 # file whatever service or profile you asked for, so a required-variable form on
 # the capture service would make a bare `./up.sh` and even a bare
 # `docker compose down` fail over a screenshot journey neither of them runs. The
-# defaults are the same paths the scripts pass, so running compose by hand does
-# the same thing the scripts do.
+# defaults are the same paths and the same default ports the scripts pass, so
+# running compose by hand does what the scripts do for the default stack; the
+# ports derived from DUX_PORT and the container name of another project come only
+# from up.sh.
 #
-# Isolation: the long-running preview shares only the read-only binary. Its
-# config, sessions, and repos live in Docker volumes. The opt-in capture profile
+# Isolation: the long-running preview shares the read-only dux binary and, for
+# the button sample page, the read-only web sources. Its config, sessions, and
+# repos live in Docker volumes. The opt-in capture profile
 # additionally mounts one journey read-only and its output directory. Neither
 # service can reach the host's ~/.config/dux. Every published port is loopback.
 services:
@@ -36,8 +39,15 @@ services:
       # mapping needs a container restart and a journey script cannot add one;
       # nothing listens on it until a journey configures that port. Loopback
       # only, exactly like its sibling, and it moves with DUX_PORT (up.sh
-      # derives it as DUX_PORT + 208) so a second stack collides on neither.
+      # derives it as DUX_PORT + 208; compose itself does not, so a compose command
+      # run by hand sets DUX_TUI_PORT, else this stays 8998).
       - "127.0.0.1:${DUX_TUI_PORT:-8998}:8998"
+      # The button sample page's Vite server, started only by screens/buttons.sh
+      # and stopped again when it is done. Loopback only, like its siblings, and
+      # it moves with DUX_PORT only through up.sh (DUX_PORT + 6, so 8790 pairs
+      # with 8796); a compose command run by hand sets DUX_BUTTONS_PORT, else this
+      # stays 8796.
+      - "127.0.0.1:${DUX_BUTTONS_PORT:-8796}:8796"
     environment:
       - DUX_PORT=8790
       # The screenshot tool's two switches, both off for an ordinary preview.
@@ -53,6 +63,9 @@ services:
       # Read-only, and inert unless DUX_SCREENS asks the entrypoint to install
       # them, so mounting them costs a plain preview nothing.
       - ./screens/fixtures:/fixtures:ro
+      # The button sample page's web sources, read-only. Nothing serves it until
+      # screens/buttons.sh starts Vite inside this container.
+      - ${DUX_WEB_SRC:-../../crates/dux-web/web}:/web:ro
       - dux-data:/data
       - dux-repos:/repos
     # A PTY-heavy app; the defaults are enough (Docker provides /dev/ptmx), but

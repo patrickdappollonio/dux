@@ -1053,16 +1053,13 @@ describe("the changes pane's multi-select", () => {
     expect(within(row).getAllByTestId("tooltip-content")).toHaveLength(1)
   })
 
-  // One baseline: the path and the +N/-N counts sit in one items-baseline
-  // container, so the digits stop reading as superscript beside the path.
-  it("puts the path and its counts in one baseline container, in that order", () => {
+  // The counts follow the path inside its row, so a screen reader reads the
+  // name first; where they sit on the row is the browser checks' to measure.
+  it("puts the path's counts after it in its row", () => {
     render(<ChangedFiles />)
     const path = screen.getByText("a.ts")
     const row = path.closest('[role="row"]') as HTMLElement
     const counts = within(row).getByText("+1")
-    const box = path.closest(".items-baseline")
-    expect(box).toBeTruthy()
-    expect(box!.contains(counts)).toBe(true)
     expect(
       path.compareDocumentPosition(counts) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()

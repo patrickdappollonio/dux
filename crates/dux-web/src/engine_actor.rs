@@ -101,9 +101,14 @@ pub(crate) struct WireError {
     pub(crate) message: String,
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
     pub(crate) internal: bool,
+    /// Another change is in the way; the same change can succeed shortly.
+    pub(crate) busy: bool,
     /// The change was refused because a list it carried is no longer current
     /// ([`dux_core::wire::StaleOrder`]).
     pub(crate) stale_order: bool,
+    /// The record of a change that failed after part of it was saved
+    /// ([`dux_core::wire::PartlySaved`]), already ended as partly applied.
+    pub(crate) partly_saved: Option<String>,
 }
 
 impl From<String> for WireError {
@@ -112,7 +117,9 @@ impl From<String> for WireError {
             message,
             attached: None,
             internal: false,
+            busy: false,
             stale_order: false,
+            partly_saved: None,
         }
     }
 }
@@ -958,14 +965,36 @@ pub(crate) enum ProjectSaveFailure {
     /// Nothing changed: the change was refused before it reached the worker,
     /// or the session database could not be written.
     NotSaved(String),
+    /// Nothing changed: an earlier change to the project is still being
+    /// saved or written, and the same change can succeed once it ends.
+    InTheWay(String),
     /// The session database holds the change and memory follows it, but
     /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
+    /// The session database holds the change and `config.toml` is still being
+    /// written; its outcome follows as a status, and ends the operation record
+    /// named, when there is one.
+    StillWriting {
+        sentence: String,
+        operation: Option<String>,
+    },
     /// The engine stopped answering after the request was sent, so nobody can say
     /// whether the change was saved.
     NoAnswer,
     /// The request never reached the engine, so nothing was saved.
     NotSent,
+}
+
+impl ProjectSaveFailure {
+    /// The engine refused the change before it reached the worker.
+    fn refused(error: &anyhow::Error) -> Self {
+        let error = error.to_string();
+        if dux_core::operations::is_in_the_way(&error) {
+            Self::InTheWay(error)
+        } else {
+            Self::NotSaved(error)
+        }
+    }
 }
 
 /// Why a change sent to the engine did not succeed.
@@ -3067,14 +3096,41 @@ impl EngineService {
                 }
                 return;
             }
-            ProjectPersistenceView::Added { .. } => Ok(()),
-            _ => engine.persist_projects_to_config(),
-        };
-        let Err(e) = config_written else {
-            if let Some(waiting) = waiting {
-                let _ = waiting.reply.send(Ok(()));
+            ProjectPersistenceView::Added { .. } => dux_core::engine::ProjectSave::Saved,
+            _ => {
+                let subject = match named {
+                    Some((setting, project_name)) => {
+                        dux_core::status_text!["the ", setting, " for project ", q(project_name)]
+                    }
+                    None => StatusText::plain("the project change"),
+                };
+                engine.persist_project_change(
+                    dux_core::engine::ProjectChange::of(&outcome.action),
+                    subject,
+                )
             }
-            return;
+        };
+        let e = match config_written {
+            dux_core::engine::ProjectSave::Saved => {
+                if let Some(waiting) = waiting {
+                    let _ = waiting.reply.send(Ok(()));
+                }
+                return;
+            }
+            dux_core::engine::ProjectSave::NotSaved(e) => e,
+            dux_core::engine::ProjectSave::StillWriting(busy) => {
+                let busy = WireStatus::from_update(&busy);
+                // The followed write's record is under the busy's key.
+                let operation = busy.key.clone();
+                let _ = self.status.send(busy.clone());
+                if let Some(waiting) = waiting {
+                    let _ = waiting.reply.send(Err(ProjectSaveFailure::StillWriting {
+                        sentence: busy.message,
+                        operation,
+                    }));
+                }
+                return;
+            }
         };
         let message = match named {
             Some((setting, project_name)) => dux_core::status_text![
@@ -3084,10 +3140,10 @@ impl EngineService {
                 q(project_name),
                 " was saved to the database, but config.toml could not be updated, so it can \
                  revert the next time dux starts: ",
-                format!("{e:#}"),
+                e.clone(),
             ],
             None => StatusText::plain(format!(
-                "Saved to the database, but config.toml could not be updated: {e:#}"
+                "Saved to the database, but config.toml could not be updated: {e}"
             )),
         };
         // The browser that asked raises this sticky itself, so no status here
@@ -3569,8 +3625,7 @@ impl EngineService {
                                 .insert(save_id, PendingProjectSave { reply });
                         }
                         Err(error) => {
-                            let _ =
-                                reply.send(Err(ProjectSaveFailure::NotSaved(error.to_string())));
+                            let _ = reply.send(Err(ProjectSaveFailure::refused(&error)));
                         }
                     }
                 }
@@ -4500,7 +4555,12 @@ fn handle_apply_wire_request(
             internal: e
                 .downcast_ref::<dux_core::wire::PersistenceError>()
                 .is_some(),
+            busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some()
+                || e.downcast_ref::<dux_core::operations::InTheWay>().is_some(),
             stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
+            partly_saved: e
+                .downcast_ref::<dux_core::wire::PartlySaved>()
+                .map(|partly| partly.record.clone()),
             message: e.to_string(),
         }
     });

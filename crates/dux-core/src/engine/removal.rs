@@ -495,12 +495,16 @@ impl Engine {
             .project_deletions
             .get(project_id)
             .is_some_and(|deletion| deletion.was_real);
-        let config_failure = if was_real {
-            self.persist_projects_to_config()
-                .err()
-                .map(|error| ("config.toml".to_string(), format!("{error:#}")))
-        } else {
-            None
+        let mut still_writing = None;
+        let config_failure = match was_real.then(|| self.persist_project_removal(project_id)) {
+            Some(crate::engine::ProjectSave::NotSaved(error)) => {
+                Some(("config.toml".to_string(), error))
+            }
+            Some(crate::engine::ProjectSave::StillWriting(busy)) => {
+                still_writing = Some(busy);
+                None
+            }
+            Some(crate::engine::ProjectSave::Saved) | None => None,
         };
         if let Some(deletion) = self
             .removal_coordination
@@ -513,8 +517,26 @@ impl Engine {
             deletion.persist_failure = records_failure.or(config_failure);
         }
         let mut reactions = vec![EventReaction::RebuildLeftItems];
+        if let Some(busy) = still_writing {
+            reactions.push(EventReaction::Status(busy));
+        }
         reactions.extend(self.finish_project_deletion_if_done(project_id));
         reactions
+    }
+
+    /// Save the project list without the project being deleted.
+    fn persist_project_removal(&mut self, project_id: &str) -> crate::engine::ProjectSave {
+        let subject = self
+            .removal_coordination
+            .project_deletions
+            .get(project_id)
+            .map_or_else(
+                || crate::status_text::StatusText::from("the project removal"),
+                |deletion| {
+                    crate::status_text!["the removal of project ", q(deletion.project_name.clone())]
+                },
+            );
+        self.persist_project_change(crate::engine::ProjectChange::Removed(project_id), subject)
     }
 
     fn finish_project_deletion_if_done(&mut self, project_id: &str) -> Option<EventReaction> {

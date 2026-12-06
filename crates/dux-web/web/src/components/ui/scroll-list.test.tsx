@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import type * as React from "react"
+import { createPortal } from "react-dom"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { ScrollList, ScrollListRows, scrollListMoveTarget } from "@/components/ui/scroll-list"
+import {
+  ScrollList,
+  ScrollListGridRow,
+  ScrollListRows,
+  scrollListMoveTarget,
+} from "@/components/ui/scroll-list"
 
 // jsdom does no layout, so a test sets the numbers a browser would report.
 function setMetrics(el: HTMLElement, m: { scrollTop: number; scrollHeight: number; clientHeight: number }) {
@@ -251,6 +258,170 @@ describe("ScrollListRows", () => {
     expect(onMove.mock.calls.map(([i]) => i)).toEqual([2, 0, 0, 2])
     expect(fireEvent.keyDown(listbox, { key: "a" })).toBe(true)
     expect(onMove).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe("ScrollListRows as a grid of rows with an action", () => {
+  // A menu button opens its menu on the up and down arrows and stops the key there.
+  const ownKeys = vi.fn((event: React.KeyboardEvent) => event.stopPropagation())
+
+  function Grid({
+    onMove,
+    onPress,
+    pressByKey = true,
+  }: {
+    onMove: (index: number) => void
+    onPress?: () => void
+    pressByKey?: boolean
+  }) {
+    const names = ["One", "Two", "Three"]
+    return (
+      <ScrollListRows gap="tight" semantics="grid" label="Things" movement={{ count: 3, onMove }}>
+        {names.map((name, index) => (
+          <ScrollListGridRow
+            key={name}
+            index={index}
+            selected={index === 0}
+            tabbable={index === 0}
+            disabled={false}
+            height="regular"
+            entry={<span>{name}</span>}
+            action={
+              index === 2 ? undefined : (
+                <button type="button" tabIndex={-1} onKeyDown={ownKeys}>
+                  {`Actions for ${name}`}
+                </button>
+              )
+            }
+            onPress={onPress}
+            pressByKey={pressByKey}
+          />
+        ))}
+      </ScrollListRows>
+    )
+  }
+
+  afterEach(() => ownKeys.mockClear())
+
+  it("names each row by its entry alone, and draws an action's cell only for a row that has one", () => {
+    render(<Grid onMove={() => {}} />)
+    const grid = screen.getByRole("treegrid", { name: "Things" })
+    const rows = within(grid).getAllByRole("row")
+    expect(rows.map((row) => row.getAttribute("aria-selected"))).toEqual(["true", "false", "false"])
+    expect(screen.getByRole("row", { name: "Two" })).toBe(rows[1])
+    expect(rows.map((row) => [...row.children].map((cell) => cell.getAttribute("role")))).toEqual([
+      ["gridcell", "gridcell"],
+      ["gridcell", "gridcell"],
+      ["gridcell"],
+    ])
+    expect(within(rows[1]).getByRole("button", { name: "Actions for Two" })).toBeTruthy()
+  })
+
+  it("moves from a row with the arrows, Home and End, and reaches its action with the forward arrow", () => {
+    const onMove = vi.fn()
+    render(<Grid onMove={onMove} />)
+    const two = screen.getByRole("row", { name: "Two" })
+    for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+      expect(fireEvent.keyDown(two, { key })).toBe(false)
+    }
+    expect(onMove.mock.calls.map(([i]) => i)).toEqual([2, 0, 0, 2])
+
+    two.focus()
+    expect(fireEvent.keyDown(two, { key: "ArrowRight" })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions for Two" }))
+    const three = screen.getByRole("row", { name: "Three" })
+    three.focus()
+    fireEvent.keyDown(three, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(three)
+  })
+
+  it("moves from an action as from its row, before the action's own keys, and goes back to its row", () => {
+    const onMove = vi.fn()
+    render(<Grid onMove={onMove} />)
+    const action = screen.getByRole("button", { name: "Actions for Two" })
+    for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+      expect(fireEvent.keyDown(action, { key })).toBe(false)
+    }
+    expect(onMove.mock.calls.map(([i]) => i)).toEqual([2, 0, 0, 2])
+    expect(ownKeys).not.toHaveBeenCalled()
+
+    action.focus()
+    expect(fireEvent.keyDown(action, { key: "ArrowLeft" })).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole("row", { name: "Two" }))
+    expect(onMove).toHaveBeenCalledTimes(4)
+  })
+
+  it("leaves keys from an action's open menu to the menu", () => {
+    const onMove = vi.fn()
+    render(
+      <ScrollListRows gap="tight" semantics="grid" label="Things" movement={{ count: 1, onMove }}>
+        <ScrollListGridRow
+          index={0}
+          selected
+          tabbable
+          disabled={false}
+          height="regular"
+          entry="One"
+          action={createPortal(<button type="button">Duplicate</button>, document.body)}
+        />
+      </ScrollListRows>,
+    )
+    expect(fireEvent.keyDown(screen.getByRole("button", { name: "Duplicate" }), { key: "ArrowDown" })).toBe(true)
+    expect(onMove).not.toHaveBeenCalled()
+  })
+
+  // The caller hands over the drag's movement as data; the row moves itself
+  // along the list's one axis, and starts a drag from its entry only.
+  it("moves a dragged row by the offset it is given, and starts a drag from its entry", () => {
+    const start = vi.fn()
+    const row = (offsetY: number | null) => (
+      <ScrollListRows gap="tight" semantics="grid" label="Things">
+        <ScrollListGridRow
+          index={0}
+          selected
+          tabbable
+          disabled={false}
+          height="regular"
+          entry="One"
+          drag={{
+            nodeRef: () => {},
+            offsetY,
+            transition: "transform 200ms ease",
+            listeners: { onPointerDown: start },
+            dragging: offsetY !== null,
+          }}
+        />
+      </ScrollListRows>
+    )
+    const { rerender } = render(row(12.6))
+    const one = screen.getByRole("row", { name: "One" })
+    expect(one.style.transform).toBe("translate3d(0, 13px, 0)")
+    expect(one.style.transition).toBe("transform 200ms ease")
+    fireEvent.pointerDown(one.firstElementChild!)
+    expect(start).toHaveBeenCalledTimes(1)
+    rerender(row(null))
+    expect(one.style.transform).toBe("")
+  })
+
+  it("presses a row with a click on its entry, and with Enter or Space when asked", () => {
+    const onPress = vi.fn()
+    render(<Grid onMove={() => {}} onPress={onPress} />)
+    const two = screen.getByRole("row", { name: "Two" })
+    fireEvent.click(two.firstElementChild!)
+    fireEvent.keyDown(two, { key: "Enter" })
+    fireEvent.keyDown(two, { key: " " })
+    expect(onPress).toHaveBeenCalledTimes(3)
+  })
+
+  it("ignores Enter and Space on a row that is not pressed by keys, and still presses it with a click", () => {
+    const onPress = vi.fn()
+    render(<Grid onMove={() => {}} onPress={onPress} pressByKey={false} />)
+    const two = screen.getByRole("row", { name: "Two" })
+    expect(fireEvent.keyDown(two, { key: "Enter" })).toBe(true)
+    expect(fireEvent.keyDown(two, { key: " " })).toBe(true)
+    expect(onPress).not.toHaveBeenCalled()
+    fireEvent.click(two.firstElementChild!)
+    expect(onPress).toHaveBeenCalledTimes(1)
   })
 })
 

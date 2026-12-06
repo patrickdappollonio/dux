@@ -61,6 +61,10 @@ pub enum InFlightKey {
     GlobalEnv,
     /// The `[providers.*]` tables and `[defaults] provider`, as one thing.
     ProviderList,
+    /// One project's `[[projects]]` entry in `config.toml`, by project id.
+    ProjectEntry(String),
+    /// One other setting in `config.toml`, by its dotted path.
+    ConfigSetting(String),
 }
 
 impl InFlightKey {

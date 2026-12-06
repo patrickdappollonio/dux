@@ -174,16 +174,21 @@ function seed(state: Partial<DuxState> = {}, snapshot: ProvidersSnapshot = makeS
 
 function listedNames(): string[] {
   return screen
-    .getAllByRole("option")
+    .getAllByRole("row")
     .map((r) => r.querySelector(".font-medium")?.textContent ?? "(missing)")
 }
 
 function row(name: string): HTMLElement {
   const found = screen
-    .getAllByRole("option")
+    .getAllByRole("row")
     .find((r) => r.querySelector(".font-medium")?.textContent === name)
   if (!found) throw new Error(`no row ${name}`)
   return found
+}
+
+// The row's cell that names the entry: where a click or a drag lands.
+function entry(name: string): HTMLElement {
+  return row(name).querySelector<HTMLElement>('[role="gridcell"]')!
 }
 
 async function click(el: HTMLElement) {
@@ -260,7 +265,7 @@ describe("ProvidersDialog framing, loading and list", () => {
     expect(within(aiderRow).getByText("Yours")).toBeTruthy()
 
     // Editing aider's command live-updates its row icon and unsaved dot.
-    await click(aiderRow)
+    await click(entry("aider"))
     await change(screen.getByLabelText("Command"), "/opt/bin/claude")
     expect(row("aider").querySelector('[data-provider-mark="claude"]')).toBeTruthy()
     expect(within(row("aider")).getByText("Unsaved changes:")).toBeTruthy()
@@ -370,7 +375,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     await pickOption(await screen.findByRole("option", { name: "In double quotes" }))
     expect(dialog.textContent).toContain('"/home/you/My Project/it\'s here.png"')
 
-    await click(row("aider"))
+    await click(entry("aider"))
     const aiderPaste = screen.getByRole("combobox", { name: "Dropped file paths" })
     expect(aiderPaste.textContent).toContain("With backslashes")
     expect(dialog.textContent).toContain("/home/you/My\\ Project/it\\'s\\ here.png")
@@ -410,7 +415,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     expect(screen.getByText(/Close the opening double quote/)).toBeTruthy()
 
     // Switch to another provider: off-screen error line appears with "Show the provider".
-    await click(row("claude"))
+    await click(entry("claude"))
     expect(screen.getByText(/invalid arguments line/)).toBeTruthy()
     await click(screen.getByRole("button", { name: "Show the provider" }))
     await settle()
@@ -436,7 +441,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     render(<ProvidersDialog />)
     await settle()
 
-    await click(row("aider"))
+    await click(entry("aider"))
     const waitInput = screen.getByLabelText("Wait for a reopened session") as HTMLInputElement
     // Plain text + inputMode="numeric" avoids real browsers turning `-`, `1.` or `1e` into empty badInput values.
     expect(waitInput.type).toBe("text")
@@ -481,7 +486,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     await settle()
 
     // Invalid quote in "Arguments to reopen a session" flags that field and focuses it on "Show the provider".
-    await click(row("aider"))
+    await click(entry("aider"))
     await change(screen.getByLabelText("Arguments to reopen a session (optional)"), "--resume 'open")
     expect(
       screen.getByLabelText("Arguments to reopen a session (optional)").getAttribute("aria-invalid"),
@@ -489,7 +494,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     expect(screen.getByText("Close the opening single quote in these arguments.")).toBeTruthy()
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
 
-    await click(row("codex"))
+    await click(entry("codex"))
     expect(screen.getByText(/invalid arguments line for reopening a session/)).toBeTruthy()
     await click(screen.getByRole("button", { name: "Show the provider" }))
     await settle()
@@ -500,7 +505,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     await change(screen.getByLabelText("Arguments to reopen a session (optional)"), "")
 
     // Clear optional fields on built-in codex: shipped diff notes appear and Save sends explicit empty/0/null values.
-    await click(row("codex"))
+    await click(entry("codex"))
     await change(screen.getByLabelText("Arguments to reopen a session (optional)"), "")
     await change(screen.getByLabelText("Wait for a reopened session"), "0")
     await change(screen.getByLabelText("Install hint (optional)"), "")
@@ -532,7 +537,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull()
     expect(screen.getByLabelText("Command").getAttribute("aria-invalid")).toBeNull()
 
-    await click(screen.getByRole("button", { name: "Actions for this provider" }))
+    await click(screen.getByRole("button", { name: /^Actions for untitled provider / }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const confirmDelete = await screen.findByRole("dialog", { name: "Delete this provider?" })
     await click(within(confirmDelete).getByRole("button", { name: "Delete" }))
@@ -570,7 +575,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     expect(screen.getByText(/has a space in it/)).toBeTruthy()
 
     // 3b. Duplicating a provider with an empty command shows the Command error on the duplicate immediately.
-    await click(row("aider"))
+    await click(entry("aider"))
     await change(screen.getByLabelText("Command"), "")
     await click(screen.getByRole("button", { name: "Actions for aider" }))
     await click(await screen.findByRole("menuitem", { name: "Duplicate" }))
@@ -609,7 +614,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
     expect(screen.getByLabelText("Name")).toHaveProperty("disabled", false)
 
     // Switch to changed built-in codex: shows changed dot + shipped notes, reset enabled and confirms.
-    await click(row("codex"))
+    await click(entry("codex"))
     expect(screen.getByText(/dux ships this provider with no arguments\./)).toBeTruthy()
     expect(screen.getAllByText("Changed from what dux ships:").length).toBeGreaterThan(0)
 
@@ -632,12 +637,12 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await settle()
 
     // Unused custom provider does not show the in-use follow note when renamed.
-    await click(row("scratch"))
+    await click(entry("scratch"))
     await change(screen.getByLabelText("Name"), "scratch-2")
     expect(screen.queryByText(/everything using it follows the new name/)).toBeNull()
 
     // In-use custom provider does show the note.
-    await click(row("aider"))
+    await click(entry("aider"))
     await change(screen.getByLabelText("Name"), "aider-pro")
     expect(screen.getByText(/everything using it follows the new name/)).toBeTruthy()
 
@@ -652,7 +657,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await settle()
 
     // Unused custom provider ("scratch") gets short confirm.
-    await click(row("scratch"))
+    await click(entry("scratch"))
     await click(screen.getByRole("button", { name: "Actions for scratch" }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const shortConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
@@ -665,7 +670,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
     expect(listedNames()).not.toContain("scratch")
 
     // In-use provider ("aider") lists project, agent and tab chips + move/running/new-conversation copy.
-    await click(row("aider"))
+    await click(entry("aider"))
     await click(screen.getByRole("button", { name: "Actions for aider" }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const fullConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
@@ -679,6 +684,94 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await click(within(fullConfirm).getByRole("button", { name: "Delete" }))
     await settle()
     expect(listedNames()).not.toContain("aider")
+  })
+
+  it("puts each provider's menu on its row without selecting it, and deletes that row", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    // claude is selected when the dialog opens.
+    await click(screen.getByRole("button", { name: "Actions for scratch" }))
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent)
+    expect(items).toEqual(["Duplicate", "Delete…"])
+    expect(row("scratch").getAttribute("aria-selected")).toBe("false")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+
+    await click(screen.getByRole("menuitem", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    expect(confirm.textContent).toContain("Nothing uses scratch.")
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    expect(listedNames()).not.toContain("scratch")
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+  })
+
+  it("names each row's menu for its own provider, even when several are untitled", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+
+    const labels = screen
+      .getAllByRole("button", { name: /^Actions for untitled provider / })
+      .map((button) => button.getAttribute("aria-label"))
+    expect(labels).toHaveLength(2)
+    expect(new Set(labels).size).toBe(2)
+
+    // The number is the row's place on screen, here under the filter.
+    const filter = screen.getByRole("radiogroup", { name: "Show providers" })
+    await click(within(filter).getByRole("radio", { name: /Yours/ }))
+    const places = screen
+      .getAllByRole("row")
+      .flatMap((r, index) =>
+        within(r).queryByRole("button", { name: /^Actions for untitled provider / })
+          ? [index + 1]
+          : [],
+      )
+    expect(places).toHaveLength(2)
+    for (const place of places) {
+      expect(
+        screen.getByRole("button", { name: `Actions for untitled provider ${place}` }),
+      ).toBeTruthy()
+    }
+  })
+
+  it("offers a visible Delete… button for the selected provider that confirms and deletes it", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+    await click(entry("scratch"))
+
+    const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+    await click(within(footer).getByRole("button", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    expect(confirm.textContent).toContain("Nothing uses scratch.")
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    expect(listedNames()).not.toContain("scratch")
+  })
+
+  it("omits the visible Delete… button for a provider dux ships and shows it for a custom one", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+    const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+
+    expect(within(footer).queryByRole("button", { name: "Delete…" })).toBeNull()
+    await click(entry("aider"))
+    expect(within(footer).getByRole("button", { name: "Delete…" })).toBeTruthy()
+  })
+
+  it("leaves no actions menu beside the Name field", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    const nameGroup = screen.getByLabelText("Name").closest("[data-form-layout]")
+    expect(nameGroup?.querySelector("button")).toBeNull()
+    expect(screen.getByRole("button", { name: "Actions for claude" })).toBeTruthy()
   })
 
   it("restores focus to the actions trigger after ConfirmResetProvider (Cancel and Confirm) and cancelling ConfirmDeleteProvider", async () => {
@@ -704,7 +797,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
       await settle()
 
       // Reset confirm -> Cancel restores focus to "Actions for codex", not document.body or an earlier field.
-      await click(row("codex"))
+      await click(entry("codex"))
       const commandInput = screen.getByLabelText("Command")
       commandInput.focus()
       const codexMenu = screen.getByRole("button", { name: "Actions for codex" })
@@ -751,7 +844,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
       expect(document.activeElement).toBe(codexMenu)
 
       // Delete confirm -> Cancel restores focus to "Actions for aider", not document.body.
-      await click(row("aider"))
+      await click(entry("aider"))
       const aiderMenu = screen.getByRole("button", { name: "Actions for aider" })
       aiderMenu.focus()
       await click(aiderMenu)
@@ -822,7 +915,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
     render(<ProvidersDialog />)
     await settle()
 
-    await click(row("aider"))
+    await click(entry("aider"))
     await click(screen.getByRole("button", { name: "Actions for aider" }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
 
@@ -861,7 +954,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await change(screen.getByLabelText("Name"), "temp")
     await change(screen.getByLabelText("Command"), "temp-cli")
 
-    await click(row("aider"))
+    await click(entry("aider"))
     await click(screen.getByRole("button", { name: "Actions for aider" }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const aiderConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
@@ -870,9 +963,9 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await click(within(aiderConfirm).getByRole("button", { name: "Delete" }))
     await settle()
 
-    await click(row("temp"))
+    await click(entry("temp"))
     await change(screen.getByLabelText("Name"), "")
-    await click(screen.getByRole("button", { name: "Actions for this provider" }))
+    await click(screen.getByRole("button", { name: /^Actions for untitled provider / }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const untitledConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
     expect(untitledConfirm.textContent).toContain("This untitled provider is currently in use:")
@@ -923,7 +1016,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     seed({ providersConflict: null, providersDrivenRefusal: drivenSentence })
     rerender(<ProvidersDialog />)
     // Make an edit so "Set edits aside" is offered.
-    await click(row("aider"))
+    await click(entry("aider"))
     await change(screen.getByLabelText("Command"), "aider-next")
 
     expect(screen.getByRole("alert").textContent).toContain("being driven from Chrome on macOS")
@@ -983,7 +1076,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     render(<ProvidersDialog />)
     await settle()
 
-    await click(row("aider"))
+    await click(entry("aider"))
     await change(screen.getByLabelText("Command"), "aider-next")
 
     await click(screen.getByRole("button", { name: "Cancel" }))
@@ -1005,7 +1098,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(screen.queryByLabelText("Command")).toBeNull()
     expect(screen.queryByText(/Saved to/)).toBeNull()
 
-    await click(row("aider"))
+    await click(entry("aider"))
     await settle()
     expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "aider")
@@ -1015,7 +1108,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
 
     await click(screen.getByRole("button", { name: "Back to all providers" }))
     await settle()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(document.activeElement).toBe(row("aider"))
   })
 
@@ -1040,7 +1133,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     phone = true
     render(<ProvidersDialog />)
     await settle()
-    await click(row("aider"))
+    await click(entry("aider"))
     await settle()
 
     const phoneScroll = screen.getByRole("radiogroup", { name: "Scrolling" })
@@ -1056,6 +1149,28 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(phonePaste.className).toContain("w-full")
     expect(phonePaste.className).not.toContain("sm:w-56")
     expect(phonePaste.className).not.toContain("w-56")
+  })
+
+  it("keeps Delete… off the list step and in the edit step", async () => {
+    phone = true
+    render(<ProvidersDialog />)
+    await settle()
+
+    expect(screen.getByRole("treegrid")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
+
+    await click(entry("aider"))
+    await settle()
+    expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Delete…" })).toBeTruthy()
+
+    await click(screen.getByRole("button", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
+    expect(listedNames()).not.toContain("aider")
   })
 
   it("supports New, Show the provider, Reset, and Delete flows on phone", async () => {
@@ -1077,22 +1192,21 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
     expect(document.activeElement).toBe(screen.getByLabelText("Command"))
 
-    // Delete from the edit step's menu returns to the list without the deleted provider.
-    await click(screen.getByRole("button", { name: "Actions for phone-tool" }))
-    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    // The footer's Delete… on the edit step returns to the list without the deleted provider.
+    await click(screen.getByRole("button", { name: "Delete…" }))
     const deleteConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
     await click(within(deleteConfirm).getByRole("button", { name: "Delete" }))
     await settle()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(listedNames()).not.toContain("phone-tool")
 
-    // Resetting a changed built-in (codex) from the phone edit step restores its shipped values.
-    await click(row("codex"))
-    await settle()
+    // Resetting a changed built-in (codex) from its row menu restores its shipped values.
     await click(screen.getByRole("button", { name: "Actions for codex" }))
     await click(await screen.findByRole("menuitem", { name: "Put back the shipped values…" }))
     const resetConfirm = await screen.findByRole("dialog", { name: "Put back the shipped values?" })
     await click(within(resetConfirm).getByRole("button", { name: "Put back shipped values" }))
+    await settle()
+    await click(entry("codex"))
     await settle()
     expect(screen.getByLabelText("Command")).toHaveProperty("value", "codex")
     expect(screen.getByLabelText("Arguments (optional)")).toHaveProperty("value", "")
