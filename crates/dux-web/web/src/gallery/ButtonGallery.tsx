@@ -114,7 +114,8 @@ function StateHeads({ first }: { first: string }) {
 }
 
 /** Every purpose at every size in every state, and the split button, drawn by
- * the real components. Served only by `buttons.html`, never by the app. */
+ * the real components. Served only by `buttons.html` in the preview container,
+ * never by the app. */
 export function ButtonGallery() {
   return (
     <main className="min-h-svh bg-background px-4 py-6 text-foreground md:px-8">

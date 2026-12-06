@@ -38,6 +38,9 @@ services:
       # only, exactly like its sibling, and it moves with DUX_PORT (up.sh
       # derives it as DUX_PORT + 208) so a second stack collides on neither.
       - "127.0.0.1:${DUX_TUI_PORT:-8998}:8998"
+      # The button sample page's Vite server, started only by screens/buttons.sh
+      # and stopped again when it is done. Loopback only, like its siblings.
+      - "127.0.0.1:${DUX_BUTTONS_PORT:-8796}:8796"
     environment:
       - DUX_PORT=8790
       # The screenshot tool's two switches, both off for an ordinary preview.
@@ -53,6 +56,9 @@ services:
       # Read-only, and inert unless DUX_SCREENS asks the entrypoint to install
       # them, so mounting them costs a plain preview nothing.
       - ./screens/fixtures:/fixtures:ro
+      # The button sample page's web sources, read-only. Nothing serves it until
+      # screens/buttons.sh starts Vite inside this container.
+      - ${DUX_WEB_SRC:-../../crates/dux-web/web}:/web:ro
       - dux-data:/data
       - dux-repos:/repos
     # A PTY-heavy app; the defaults are enough (Docker provides /dev/ptmx), but

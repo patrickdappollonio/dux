@@ -320,6 +320,34 @@ on every reshoot: the pet name in `tui-name-new-agent.png`, the run timestamp in
 `tui-startup-command-log.png`, and how far a streaming fixture has counted in any
 shot of a working agent. Everything else should come back the same.
 
+## Button sample page
+
+The button family has a sample page of its own, `crates/dux-web/web/buttons.html`,
+which draws every purpose at every size in every state with the real components.
+It is not part of the app's build (Vite's build reads `index.html` alone), and it
+is served from inside the preview container rather than by a development server
+on the host:
+
+```bash
+cd tools/preview-env/screens
+./buttons.sh                 # photograph it into ../shots/buttons/
+./buttons.sh --serve         # serve it in the container, print its address, Ctrl-C stops it
+```
+
+`buttons.sh` makes sure the running preview has the checkout's web sources
+mounted read-only at `/web` and its Vite port published (`DUX_BUTTONS_PORT`,
+default 8796, loopback only), restarting the preview once when either is
+missing. It then starts Vite inside the container from `/web` with
+`src/gallery/vite.buttons.config.mjs`, waits for the page, and stops Vite again
+when the shoot is done. The page's own dependencies are the checkout's
+`node_modules`, mounted with the sources; that config puts Vite's cache and
+config temp files under the container's `/tmp`, so the read-only sources (and
+the host's cache) are never written. The pictures land in `shots/buttons/`:
+`buttons-computer.png`,
+`buttons-phone.png`, and `open-<purpose>-<size>.png` for every open menu. Each
+picture is checked for ink, and each menu picture is refused when its menu is not
+in frame.
+
 ## Browser checks
 
 `checks/` holds a committed suite that drives the web UI in a browser and says,
@@ -397,6 +425,7 @@ host (`BASE_IMAGE=<image> ./up.sh`) or use the in-container build.
 | `tui-driver.js` | Container: seed disposable state, run one journey, and export capture artifacts. |
 | `tui-journey.example.js` | Minimal example that agents copy into ignored, task-specific journeys. |
 | `screens/reshoot.sh` | Host: regenerate the docs screenshots under `website/public/screens`. |
+| `screens/buttons.sh` / `screens/buttons.js` | Host: serve the button sample page inside the preview and photograph it into `shots/buttons/`. |
 | `screens/seed.js` | The one idempotent workspace every browser scene is shot against. |
 | `screens/scenes/` | One committed journey per docs screenshot, named after the PNG. |
 | `screens/fixtures/` | The stand-in `gh` and transcript provider a screenshot run installs. |

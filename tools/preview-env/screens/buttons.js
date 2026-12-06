@@ -1,13 +1,14 @@
-// Photographs the button family's sample page that buttons.sh serves: the whole
-// page at a computer's width and at a phone's, with the hover, focus and pressed
-// columns forced through the DevTools protocol (a page cannot hover itself), and
-// then each menu the open column holds, opened by a click, one picture each.
+// Photographs the button family's sample page that buttons.sh serves from Vite
+// inside the preview container: the whole page at a computer's width and at a
+// phone's, with the hover, focus and pressed columns forced through the DevTools
+// protocol (a page cannot hover itself), and then each menu the open column
+// holds, opened by a click, one picture each.
 //
 //   CHROME=<path-to-chrome> node buttons.js <page url> <output directory>
 //
-// It needs puppeteer-core in tools/preview-env and a server serving the page;
-// buttons.sh does both. It clears only its own output folder, ../shots/buttons,
-// and checks every picture, blank or menu-less, before writing it.
+// It needs puppeteer-core in tools/preview-env and the page served; buttons.sh
+// does both. It clears only its own output folder, ../shots/buttons, and checks
+// every picture, blank or menu-less, before writing it.
 const fs = require("fs")
 const path = require("path")
 const puppeteer = require("puppeteer-core")
