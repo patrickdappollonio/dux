@@ -468,7 +468,7 @@ pub(crate) fn inspect_pr_destination(
     Err(crate::status_text![
         n(destination.display()),
         " already holds something that isn't a checkout of ",
-        n(format!("{}/{}", target.host, target.owner_repo)),
+        n(target.repository()),
         ". Pick another folder."
     ])
 }
@@ -909,7 +909,7 @@ fn refuse_project_already_checked_out(
         owner_repo: Some(target.owner_repo.clone()),
         number: Some(target.number),
     };
-    let repository = format!("{}/{}", target.host, target.owner_repo);
+    let repository = target.repository();
     let resolution = crate::pr_reference::resolve_reference_projects(
         &reference,
         &pull_request.projects,
@@ -1275,10 +1275,7 @@ fn refuse_unaddable_checkout(
             return Err(refuse(crate::status_text![
                 n(dest.display()),
                 " no longer holds a checkout of ",
-                n(format!(
-                    "{}/{}",
-                    request.target.host, request.target.owner_repo
-                )),
+                n(request.target.repository()),
                 "."
             ]));
         }

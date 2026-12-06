@@ -7,9 +7,13 @@ order: 55
 
 dux is a terminal UI, a web UI, and a command line. Everything you can see in the sidebar
 you can list from a shell, and the command line covers creating and removing projects,
-agents and tabs, renaming agents, and changing their settings; starting and stopping
-agents and tabs; an agent's pull requests; and the resources kept in `config.toml` —
-macros, providers, keys, themes and the environment, each with its own commands:
+agents and tabs, renaming agents, and changing their settings; switching a project's base
+branch; starting and stopping agents and tabs, forced or not; placing the sidebar's rows and an agent's
+tabs in the order you want; repairing an agent by
+recreating its missing working copy or running its startup command again, and reading
+that command's logs; an agent's pull requests; asking the running dux to reload its
+config; and the resources kept in `config.toml` — macros, providers, keys, themes and the
+environment, each with its own commands:
 
 ```bash
 dux projects ls
@@ -29,6 +33,7 @@ with that same text.
 
 Projects, agents, tabs, worktrees, terminals and connections live in the dux that is
 running, so the command line asks that dux rather than reading anything behind its back.
+`dux reload` asks that dux to read its `config.toml` again, so it needs one running too.
 Any dux will do: the terminal UI, the web server you flipped to, the terminal UI serving
 in the background, or `dux server`. Nothing needs turning on.
 
@@ -54,18 +59,27 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux projects set <project>`](/docs/cli-reference#dux-projects-set) | Changes the project's default provider (`--provider`, or `--inherit-provider`), whether its agents may reopen when dux starts (`--auto-reopen` or `--no-auto-reopen`), and the startup command (`--startup-command`, or `--no-startup-command`). When a multi-field change saves some settings and not others, it says exactly which and exits non-zero. |
 | [`dux projects add <path>`](/docs/cli-reference#dux-projects-add) | Adds a project. `--name` names it, `--checkout-default` checks the repository's default branch out first, and `--init` makes a plain folder a git repository with a first commit. |
 | [`dux projects rm <project>`](/docs/cli-reference#dux-projects-rm) | Removes a project and its agents from dux. Their worktrees stay on disk unless you add `--delete-worktrees`; then the lines before the confirmation say, for each worktree, how many of its files are not committed and will be deleted with it, as the agent delete dialogs do, whenever that is any at all (or that dux could not look). |
+| [`dux projects set-base <project> <branch>`](/docs/cli-reference#dux-projects-set-base) | Switches the project's folder to that branch and makes it the branch new agents start from, as **Change base branch…** does. The branch can be local or one only `origin` has. It asks first, naming the project, its folder and the branch, and prints how the checkout ended: git refuses a switch that would lose uncommitted changes in the folder, and a branch an agent has checked out cannot be the base. Both exit 1 with dux's own sentence. |
+| [`dux projects startup logs <project>`](/docs/cli-reference#dux-projects-startup-logs) | Prints the newest log of the project's startup command, from any of its agents' worktrees. `--list` prints every log's name and time, newest first, and `--name <log>` prints that one. |
 | [`dux projects worktrees ls <project>`](/docs/cli-reference#dux-projects-worktrees-ls) | Every worktree the project has, which agent holds it, and whether it is dirty, in use, or being removed. |
+| [`dux projects move <project> <to>`](/docs/cli-reference#dux-projects-move) | Places a project among projects: `top`, `bottom`, `up`, `down`, or a position counted from 1. |
 | [`dux agents ls`](/docs/cli-reference#dux-agents-ls), `show <agent>` | Agents and their state. `--project` keeps one project's; `--worktrees` prints just each agent's id and folder. `show` prints the agent's provider and whether it reopens when dux starts. |
 | [`dux agents rename <agent> <name>`](/docs/cli-reference#dux-agents-rename) | Renames an agent. `--rename-branch` renames its git branch too, and the question warns when the branch has a pushed copy or an open pull request that keeps the old name. |
 | [`dux agents set <agent>`](/docs/cli-reference#dux-agents-set) | Changes the agent's provider (`--provider`) or whether it may reopen when dux starts (`--auto-reopen` or `--no-auto-reopen`). A provider change takes effect when the agent next starts; a running agent keeps its current provider. |
 | [`dux agents add`](/docs/cli-reference#dux-agents-add) | Creates an agent: in a project, from a pull request, as a fork, or in a folder of your own. See [Creating an agent](#creating-an-agent). |
 | [`dux agents rm <agent>`](/docs/cli-reference#dux-agents-rm) | Deletes an agent. `--delete-worktree` removes its worktree too, and the line before the confirmation says how many of the worktree's files are not committed and will be deleted with it, as the delete dialogs do, whenever that is any at all (or that dux could not look). `--delete-branch` or `--keep-branch` decides the branch the worktree is on, and `--delete-other-branches` or `--keep-other-branches` decides every other branch it has been on, like the delete dialogs' two boxes. With a branch flag and `--delete-worktree`, the command reads the agent's branches first: the confirmation names each branch it will delete, the line before it says how many commits deleting them loses when that is any at all, and each is deleted only at the commit it pointed at when the command read it. The project's own branch is never deleted, and the confirmation says so. When a branch flag names only one of the two, keep or delete, the other is decided as the dialogs' box starts, ticked or not, and the confirmation names what that deletes and what it keeps, so `--keep-other-branches` alone still deletes the branch dux created for the agent when the dialog would. When dux could not read the branch the worktree is on, the confirmation says that branch is kept. When git could not count the unpushed commits a branch would lose, that branch is kept and the line before the confirmation says why, as the dialogs do; a flag asking to delete it is refused before anything is asked. With no branch flag at all, the command reads no branches and counts no commits, so none of that applies: the confirmation names no branch, and dux decides by who made each one, so only the branch dux created for the agent goes, and only while dux can prove it is still that branch. Without `--delete-worktree` every branch is kept. The branch delete flags need `--delete-worktree`, because git will not delete a branch a worktree still has checked out. For a standalone agent, `--delete-folder` deletes its folder too, with everything in it; only a folder dux created can be, since a request to remove a folder you chose is refused. `--keep-folder` keeps the folder even when dux created it. With neither, a folder dux created goes and a folder you chose stays. |
-| [`dux agents stop <agent>`](/docs/cli-reference#dux-agents-stop), `start <agent>` | Stops everything an agent runs, or starts it again. |
+| [`dux agents stop <agent>`](/docs/cli-reference#dux-agents-stop), `start <agent>` | Stops everything an agent runs, or starts it again. A stop asks its programs to shut down and waits the configured grace for them; `--force` ends them at once, cutting off whatever they were doing, and the question says so. A start picks the conversation back up when the provider can; `start --force` ends a running provider and starts it fresh, without its conversation, and the question says that too. |
+| [`dux agents recreate <agent>`](/docs/cli-reference#dux-agents-recreate) | Checks the agent's branch out again at the path of its working copy when that folder is gone, as **Recreate working copy…** does. It has dux look at the folder first, so it works right after the folder was deleted even with nothing showing the agent, and it is refused while the folder is there. It asks first, naming the agent, the folder and the branch, and prints how the checkout ended. `--restart-tabs` also stops the running tabs whose program cannot follow the recreated folder and starts them again once it is back; the question names them. When the copy is back but a restarted tab could not start, the command says both, names the tab, and exits 1 as a change that partly failed does. |
+| [`dux agents startup rerun <agent>`](/docs/cli-reference#dux-agents-startup-rerun) | Runs the project's startup command again in the agent's worktree. It asks first, naming the agent, its worktree and the project, and prints how the run ended; a run that failed exits 1. |
+| [`dux agents startup logs <agent>`](/docs/cli-reference#dux-agents-startup-logs) | Prints the newest log of the startup command in the agent's worktree. `--list` prints every log's name and time, newest first, and `--name <log>` prints that one. There is no follow mode: run it again once the command has ended. A standalone agent has no startup command, so it has no logs, and the command says so. |
+| [`dux agents move <agent> <to>`](/docs/cli-reference#dux-agents-move) | Places an agent in the sidebar, among the agents and terminal rows it shows: `top`, `bottom`, `up`, `down`, or a position counted from 1. `top` and `bottom` go as far as the sidebar can show the agent, so a running agent stays above the ones that are not; `up` and `down` move it one place the sidebar can show, past the next row you see; and a position it cannot show the agent at is refused, naming the ones it can. A real move switches the sidebar's sort to your own manual order; a move that changes nothing says so, succeeds and leaves the setting alone. |
+| [`dux agents sort <mode>`](/docs/cli-reference#dux-agents-sort) | Chooses how the sidebar sorts: `active`, `updated`, `created`, `name` (A to Z), `name_desc` (Z to A), or `manual`. |
 | [`dux agents tabs ls <agent>`](/docs/cli-reference#dux-agents-tabs-ls) | The agent's provider tabs and whether each is running. |
 | [`dux agents tabs add <agent>`](/docs/cli-reference#dux-agents-tabs-add) | Adds a tab, running the project's provider unless `--provider` names another. |
 | [`dux agents tabs rm`](/docs/cli-reference#dux-agents-tabs-rm), `start`, `stop` `<agent> <tab>` | Closes, starts or stops one tab. Stopping keeps the tab, closing removes it. |
 | [`dux agents tabs set <agent> <tab> --provider <name>`](/docs/cli-reference#dux-agents-tabs-set) | Changes the provider one tab runs. The running tab keeps its current provider until its next start. |
 | [`dux agents tabs make-first <agent> <tab>`](/docs/cli-reference#dux-agents-tabs-make-first) | Makes a tab the agent's first: the one that starts and resumes the agent, whose provider becomes the agent's. Nothing restarts. |
+| [`dux agents tabs move <agent> <tab> <to>`](/docs/cli-reference#dux-agents-tabs-move) | Places a tab among the agent's tabs: `top`, `bottom`, `up`, `down`, or a position counted from 1. The tab that starts and resumes the agent keeps that role wherever it now sits; the command says so when the tab you moved is that one. |
 | [`dux agents prs ls <agent>`](/docs/cli-reference#dux-agents-prs-ls) | The agent's pull requests in its order, the one its banner shows first, then the hidden ones, each with its link. See [Pull requests](#pull-requests). |
 | [`dux agents prs attach <agent> <ref>`](/docs/cli-reference#dux-agents-prs-attach) | Attaches a pull request from any repository, beside the ones the agent has. |
 | [`dux agents prs detach`](/docs/cli-reference#dux-agents-prs-detach), [`hide`](/docs/cli-reference#dux-agents-prs-hide), [`unhide`](/docs/cli-reference#dux-agents-prs-unhide) `<agent> <ref>` | Detaches one you attached, hides one dux found, or shows a hidden one again in the place it had. |
@@ -75,6 +89,7 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux terminals ls`](/docs/cli-reference#dux-terminals-ls) | Every terminal, who owns it, and for a project or standalone terminal the row it is a tab of. |
 | [`dux terminals add`](/docs/cli-reference#dux-terminals-add) | Opens a terminal: in an agent's worktree with `--agent`, at a project's root with `--project`, or a standalone one in your home folder with neither. Each of the last two is a new row of the agents list; `--row <row>` opens one as another tab of a row that is already there instead. |
 | [`dux terminals rm <terminal>`](/docs/cli-reference#dux-terminals-rm) | Closes a terminal. With `--row`, closes the whole row it is a tab of, every tab of it. |
+| [`dux terminals move <terminal> <to>`](/docs/cli-reference#dux-terminals-move) | Places a project or standalone terminal row in the sidebar, among the agents and the other terminal rows: `top`, `bottom`, `up`, `down`, or a position counted from 1, which go and are refused as for `dux agents move`. An agent's own terminal has no row of its own: it docks under the agent, so the command says so and tells you to move the agent instead. |
 | [`dux macros ls`](/docs/cli-reference#dux-macros-ls), `show`, `add`, `rm` | Macros. `add <name> <text>` takes `--surface agent`, `terminal` or `both` (`agent` by default) and replaces a macro of the same name. |
 | [`dux providers ls`](/docs/cli-reference#dux-providers-ls), `show <name>` | Providers, built-in and your own. |
 | [`dux providers add <name> --command <program>`](/docs/cli-reference#dux-providers-add) | Adds a provider. Its other settings are flags: `--arg` (once per argument), `--resume-arg`, `--resume-wait-timeout <ms>`, `--install-hint`, `--forward-scroll auto`, `always` or `never`, and `--file-drop-paste`. |
@@ -87,6 +102,7 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux env ls`](/docs/cli-reference#dux-env-ls), `set <name>`, `rm <name>` | The global environment. |
 | [`dux server logs`](/docs/cli-reference#dux-server-logs), `dux server connections ls` | The server's log (`-f` follows it, `--lines <N>` picks how many lines to start from) and who is connected; see [Server mode](/docs/server-mode#the-servers-own-log). |
 | [`dux remote …`](/docs/cli-reference#dux-remote) | Other machines' duxes; see [below](#another-machines-dux). |
+| [`dux reload`](/docs/cli-reference#dux-reload) | Asks the running dux to read its `config.toml` again, as **Reload config** does, and prints how it took the file. It exits 0 when the settings are in force, printing dux's own sentence; 1 when dux applied them only partly or kept its current ones; 3 when dux refused the reload because another change is in the way; 4 when no dux answers; and 6 when the wait ran out before dux said how the reload went. It changes no setting, so unlike `dux config` it goes to the dux `--remote`, `DUX_REMOTE` or the default remote names. |
 | [`dux operations show <id>`](/docs/cli-reference#dux-operations-show) | Where a change started earlier stands. |
 
 A project, agent, tab or terminal is named by its id or by its name; a macro is named by
@@ -237,9 +253,18 @@ command returns. If part of a change failed, the command says which part and exi
 
 Changing an agent's provider or auto-reopen, a tab's provider, a project's settings, and
 every `dux providers` change are saved before dux answers, so they have no separate
-operation to follow and take no `--no-wait` or `--wait-timeout`. `dux agents rename` is followed as an operation
+operation to follow and take no `--no-wait` or `--wait-timeout`. When dux answers that a
+project setting is still being written to `config.toml` (the disk is slow, or another
+program holds the file), `dux projects set` waits the usual time for that write to end and
+prints how it ended; a wait that runs out says the outcome is unknown and exits 6. `dux agents rename` is followed as an operation
 like any other change; with `--rename-branch` the branch moves on a worker after dux
-accepts it, so the command waits for git's outcome and offers the same two flags.
+accepts it, so the command waits for git's outcome and offers the same two flags. So do
+`dux projects set-base`, `dux agents recreate` and `dux agents startup rerun`: each waits
+for the checkout or the run itself, not for dux to accept it. With `--no-wait`, a rerun
+still running prints only its id on standard output, like every other change, and says on
+standard error that it started and how to read its log. `dux reload`
+waits for the running dux's verdict on the file and takes the same two flags, but asks
+nothing first.
 
 - `--no-wait` prints the change's id and returns at once.
 - `--wait-timeout <seconds>` waits a different time than usual. The usual time is
@@ -266,8 +291,9 @@ change is still working on, from anywhere, is refused with what is in the way.
 
 ## Nobody gets cut off by accident
 
-Deleting or stopping an agent, closing or stopping a tab, closing a terminal
-and removing a project are refused while somebody else is using what they would end: the
+Deleting or stopping an agent, starting one with `--force`, recreating its working copy
+with `--restart-tabs`, closing or stopping a tab, closing a terminal and removing a
+project are refused while somebody else is using what they would end: the
 terminal UI showing it with no take-over card over it, or a browser that was driving it and
 looking at it when its connection dropped, while nobody has driven it since. A device driving it is refused as below instead,
 and a browser or terminal UI that only shows the take-over card is in nobody's way. The
@@ -301,13 +327,14 @@ This agent is being driven from Chrome on macOS right now, and only the device d
 The command line cannot take over. Add --dangerously-ignore-connected to make the change anyway.
 ```
 
-That covers `dux agents start`, `stop`, `rm`, `rename` and `set`, `dux agents tabs add`,
-`set`, `start`, `stop`, `make-first` and `rm`, `dux terminals add --agent` and `--row`,
-and `dux terminals rm`, with or without `--row`. It also covers a command that would
-reach a driven agent without naming it: `dux projects rm` on the project it is in,
-`dux agents start` on another agent that runs in the same folder, which would stop it, and
-`dux providers rename` and `rm` on a provider the agent uses; the refusal then names that
-agent. The command exits 3. The same flag,
+That covers `dux agents start`, `stop`, `rm`, `rename`, `set`, `recreate` and
+`startup rerun`, `dux agents tabs add`, `set`, `start`, `stop`, `make-first`, `move` and `rm`,
+`dux terminals add --agent` and `--row`, and `dux terminals rm`, with or without `--row`.
+It also covers a command that would reach a driven agent without naming it:
+`dux projects rm` on the project it is in, `dux projects set-base` on the project whose
+folder it works in, `dux agents start` or `recreate --restart-tabs` on another agent
+that runs in the same folder, which would stop it, and `dux providers rename` and `rm` on
+a provider the agent uses; the refusal then names that agent. The command exits 3. The same flag,
 `--dangerously-ignore-connected`, makes the change anyway. While nobody is driving, nothing
 is refused on this account.
 
@@ -341,7 +368,9 @@ lists without a default provider, or does not list at all, takes its default pro
 that database when dux starts, so it may keep the old name the same way. With dux stopped,
 every other provider's section of the file is left exactly as it was.
 
-Keys and themes are read-only here: change them in the terminal UI or the file.
+Keys and themes are read-only here: change them in the terminal UI or the file. After
+editing the file by hand, `dux reload` makes the running dux take it on and says whether
+it did.
 
 The environment's values are usually secrets, so they are treated like it:
 

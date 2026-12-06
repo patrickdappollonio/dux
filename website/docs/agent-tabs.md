@@ -122,6 +122,8 @@ and tell you when it is already at that end.
 
 - **New tabs** always join at the right-hand end.
 - **The order is kept** across restarts, and is shared between the terminal UI and the web.
+- **From the command line:** `dux agents tabs move <agent> <tab> <to>` places a tab
+  among the agent's tabs.
 - **Order is only for looking at.** Moving the first tab does not change which tab is the
   agent's first, and resume never depends on position.
 - **A strip reorders within itself.** A tab never moves to another agent.

@@ -487,6 +487,10 @@ pub enum WireCommand {
     ReorderProjects {
         /// Every project, in the new order.
         project_ids: Vec<String>,
+        /// The project ids the caller read; when present and no longer the
+        /// current order, the reorder is refused with [`StaleOrder`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_project_ids: Option<Vec<String>>,
     },
     /// Persist a global runtime order for every companion terminal, whatever its owner;
     /// `terminal_ids` must list exactly the current set. Runtime-only, so it resets on restart.
@@ -503,6 +507,14 @@ pub enum WireCommand {
         #[serde(default)]
         after_agent: Option<String>,
     },
+    /// Place a row in the sidebar in one step: the agents' order, the terminal
+    /// order, the project and standalone rows' places and the sort, all at once.
+    /// Refused as a whole with [`StaleOrder`] when any list changed since the
+    /// caller read it.
+    ApplySidebarOrder {
+        /// The whole order, and the order it was computed from.
+        order: SidebarOrder,
+    },
     /// Put one terminal row's tabs in a new order; `terminal_ids` must list exactly the row's
     /// tabs, the first naming the row. Runtime-only, like the terminals.
     ReorderTerminalRowTabs {
@@ -518,6 +530,10 @@ pub enum WireCommand {
         session_id: String,
         /// Every tab of the agent, in the new order.
         tab_ids: Vec<String>,
+        /// The tab ids the caller read; when present and no longer the current
+        /// strip, the reorder is refused with [`StaleOrder`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_tab_ids: Option<Vec<String>>,
     },
     /// Swap which CLI a session uses, validated against the configured provider list. It does
     /// not relaunch a running agent: the new provider applies on the next launch, and the current
@@ -875,6 +891,7 @@ impl WireCommand {
                 | WireCommand::ToggleRandomizedPetNameDefault {}
                 | WireCommand::TogglePrBannerPosition {}
                 | WireCommand::SetAgentSort { .. }
+                | WireCommand::ApplySidebarOrder { .. }
                 | WireCommand::ToggleCopyOnSelect {}
                 | WireCommand::ToggleGithubIntegration {}
                 | WireCommand::ToggleAlwaysShowTabStrip {}
@@ -986,6 +1003,55 @@ pub fn is_stale_set(message: &str) -> bool {
     [StaleSet::Macros, StaleSet::GlobalEnv, StaleSet::Providers]
         .iter()
         .any(|stale| stale.to_string() == message)
+}
+
+/// A move refused because the list changed after the command read it. Nothing
+/// was applied; the command reads the list again and retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaleOrder;
+
+impl std::fmt::Display for StaleOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "The list changed after this command read it, so nothing was moved. \
+             Run the command again to place the row from the new order.",
+        )
+    }
+}
+
+impl std::error::Error for StaleOrder {}
+
+/// One project or standalone terminal row placed right after an agent in the
+/// sidebar's hand-placed order, or first when `after_agent` is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SidebarPlacement {
+    /// The terminal whose row moves.
+    pub terminal_id: String,
+    /// The agent its row sits right after; absent for the top.
+    #[serde(default)]
+    pub after_agent: Option<String>,
+}
+
+/// The whole sidebar order one move wants, beside the order it was computed
+/// from. Every list must match what the engine holds, or the move is refused
+/// as stale and nothing changes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SidebarOrder {
+    /// Every live agent id, in the order the command read.
+    pub expected_session_ids: Vec<String>,
+    /// Every terminal id, in the manual order the command read.
+    pub expected_terminal_ids: Vec<String>,
+    /// The sort mode in force when the command read the list.
+    pub expected_sort: String,
+    /// Every agent id, in the new stored order.
+    pub session_ids: Vec<String>,
+    /// Every terminal id, in the new manual order.
+    pub terminal_ids: Vec<String>,
+    /// The project and standalone terminal rows whose place moves.
+    #[serde(default)]
+    pub placements: Vec<SidebarPlacement>,
+    /// The sort mode to leave in force.
+    pub sort: String,
 }
 
 /// Settings for one provider in a [`WireCommand::SaveProviders`] payload.
@@ -1282,6 +1348,13 @@ pub struct WireCommandOutcome {
     /// The effective global default provider after [`WireCommand::SaveProviders`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
+    /// The command's `config.toml` write outlasted the wait and is followed under
+    /// `status`'s key, so the change is accepted but not yet saved.
+    #[serde(skip)]
+    pub still_writing: bool,
+    /// The key of the busy following that write, whose final ends the change's record.
+    #[serde(skip)]
+    pub still_writing_key: Option<String>,
 }
 
 impl WireCommandOutcome {
@@ -1448,6 +1521,18 @@ impl ProjectAddResult {
 
 /// The authoritative "added" status message from a `PersistProject::Add` reaction, or `None`
 /// for any other reaction. It is the engine's real outcome, dedup message included.
+/// What a project add answers: the busy of its `config.toml` write when that is
+/// still running, since the add is not saved until it ends; else the added line.
+pub(crate) fn added_project_status(reaction: &EventReaction) -> Option<WireStatus> {
+    wire_statuses_from_reaction(reaction)
+        .into_iter()
+        .find(|status| {
+            StatusTone::from_wire(&status.tone) == StatusTone::Busy && status.key.is_some()
+        })
+        .or_else(|| added_status_message(reaction).map(|message| WireStatus::new("info", message)))
+        .or_else(|| wire_status_from_reaction(reaction))
+}
+
 pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusText> {
     if let EventReaction::ProjectPersistenceOutcome(outcome) = reaction
         && let ProjectPersistenceView::Added { status_message, .. } = &outcome.view
@@ -2121,7 +2206,10 @@ impl Engine {
             WireCommand::SaveProviders { .. } => Some(StaleSet::Providers),
             _ => None,
         };
+        self.late_config_saves.begin_command();
         let mut outcome = self.apply_wire_inner(command)?;
+        outcome.still_writing_key = self.late_config_saves.command_left_writing();
+        outcome.still_writing = outcome.still_writing_key.is_some();
         if holds_until_final
             && let Some(reservation) = reservation
             && let Some(key) = outcome
@@ -2149,6 +2237,30 @@ impl Engine {
     }
 
     fn apply_wire_inner(&mut self, command: WireCommand) -> anyhow::Result<WireCommandOutcome> {
+        // A move that carries the list it was computed from is checked and
+        // applied whole here, before the commands that only know the new order.
+        let command = match command {
+            WireCommand::ApplySidebarOrder { order } => {
+                self.apply_sidebar_order(order)?;
+                return Ok(WireCommandOutcome::quiet());
+            }
+            WireCommand::ReorderProjects {
+                project_ids,
+                expected_project_ids: Some(expected),
+            } => {
+                self.reorder_projects_expecting(&expected, &project_ids)?;
+                return Ok(WireCommandOutcome::quiet());
+            }
+            WireCommand::ReorderAgentTabs {
+                session_id,
+                tab_ids,
+                expected_tab_ids: Some(expected),
+            } => {
+                self.reorder_agent_tabs_expecting(&session_id, &expected, &tab_ids)?;
+                return Ok(WireCommandOutcome::quiet());
+            }
+            other => other,
+        };
         // The groups own disjoint sets of variants, so the order they are offered in does not
         // matter; what no group claims uses the shared tail below.
         let mut pending = command;
@@ -2263,9 +2375,7 @@ impl Engine {
                 // Surface Added explicitly and relay rollback errors verbatim.
                 let core = self.wire_to_command(command)?;
                 let reaction = self.apply(core)?;
-                let status = added_status_message(&reaction)
-                    .map(|message| WireStatus::new("info", message))
-                    .or_else(|| wire_status_from_reaction(&reaction));
+                let status = added_project_status(&reaction);
                 Ok(WireDispatch::handled(
                     WireCommandOutcome::with_optional_status(status),
                 ))
@@ -2623,6 +2733,24 @@ impl Engine {
         )
     }
 
+    /// Save a settings candidate memory has not taken: `None` once it is saved, the
+    /// busy while it is still being written, and dux's own failure to write as one.
+    fn save_settings_candidate(
+        &mut self,
+        candidate: crate::config::Config,
+        subject: &str,
+    ) -> anyhow::Result<Option<WireStatus>> {
+        match self.save_config_waited(candidate, subject) {
+            crate::engine::WaitedSave::Saved => Ok(None),
+            crate::engine::WaitedSave::NotSaved(why) => {
+                Err(PersistenceError(format!("saving to config failed: {why}")).into())
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                Ok(Some(WireStatus::from_update(&busy)))
+            }
+        }
+    }
+
     /// Persist the browser tab title and favicon color, writing a candidate first so the
     /// endpoint answers success or failure synchronously. An empty body is a no-op; a bad
     /// favicon is rejected.
@@ -2653,9 +2781,11 @@ impl Engine {
         }
         // Persist eagerly so a disk failure is surfaced before the endpoint
         // replies; only commit to the running config once the write succeeds.
-        self.config_writer
-            .save_eager(candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+        if let Some(busy) =
+            self.save_settings_candidate(candidate.clone(), "the instance name and favicon")?
+        {
+            return Ok(busy);
+        }
         self.config.server.title = candidate.server.title;
         self.config.server.favicon = candidate.server.favicon;
         // Loud: a tab title and a favicon are about as small as an indicator
@@ -2766,9 +2896,9 @@ impl Engine {
 
         // Persist eagerly so a disk failure is reported before the endpoint replies, then adopt
         // the candidate whole: it differs from `self.config` only in the patched fields.
-        self.config_writer
-            .save_eager(candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+        if let Some(busy) = self.save_settings_candidate(candidate.clone(), "your Preferences")? {
+            return Ok(Some(busy));
+        }
         self.config = candidate;
         if default_changed {
             self.reconcile_missing_providers();
@@ -2943,12 +3073,18 @@ impl Engine {
         // once the write succeeds.
         let mut candidate = self.config.clone();
         candidate.ui.github_integration = next;
-        if let Err(err) = self.config_writer.save_eager(candidate) {
-            let verb = if next { "enable" } else { "disable" };
-            return WireStatus::new(
-                "error",
-                format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
-            );
+        match self.save_config_waited(candidate, "the GitHub integration switch") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(err) => {
+                let verb = if next { "enable" } else { "disable" };
+                return WireStatus::new(
+                    "error",
+                    format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
+                );
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                return WireStatus::from_update(&busy);
+            }
         }
         self.github_integration_enabled = next;
         self.config.ui.github_integration = next;
@@ -3676,11 +3812,7 @@ impl Engine {
                     checked: Some(plain),
                 })?;
                 let reaction = self.apply(cmd)?;
-                let status = match added_status_message(&reaction) {
-                    Some(message) => Some(WireStatus::new("info", message)),
-                    None => wire_status_from_reaction(&reaction),
-                };
-                return Ok(status);
+                return Ok(added_project_status(&reaction));
             }
         };
         let path_str = validated.to_string_lossy().to_string();
@@ -5305,7 +5437,7 @@ impl Engine {
             WireCommand::ReloadConfig {} => Command::ReloadConfig,
             WireCommand::RecoverConfig {} => Command::RecoverConfig,
             WireCommand::ReorderAgents { session_ids } => Command::ReorderAgents { session_ids },
-            WireCommand::ReorderProjects { project_ids } => {
+            WireCommand::ReorderProjects { project_ids, .. } => {
                 Command::ReorderProjects { project_ids }
             }
             WireCommand::ReorderTerminals { terminal_ids } => {
@@ -5328,6 +5460,7 @@ impl Engine {
             WireCommand::ReorderAgentTabs {
                 session_id,
                 tab_ids,
+                ..
             } => Command::ReorderAgentTabs {
                 session_id,
                 tab_ids,
@@ -5497,14 +5630,19 @@ impl Engine {
             | WireCommand::ReorderProjects { .. }
             | WireCommand::ReorderTerminals { .. }
             | WireCommand::PlaceTerminalInList { .. }
+            | WireCommand::ApplySidebarOrder { .. }
             | WireCommand::ReorderTerminalRowTabs { .. }
             | WireCommand::ReorderAgentTabs { .. }
-            | WireCommand::WatchChangedFiles { .. } => {
-                unreachable!(
-                    "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-hide-finished-pull-requests/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
-                )
-            }
+            | WireCommand::WatchChangedFiles { .. } => Self::unreachable_changes_command(),
         })
+    }
+
+    /// The variants `apply_wire` handles before the mapping above; reaching
+    /// here means that interception broke.
+    fn unreachable_changes_command() -> ! {
+        unreachable!(
+            "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-hide-finished-pull-requests/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
+        )
     }
 
     fn session_or_unknown(&self, session_id: &str) -> anyhow::Result<&crate::model::AgentSession> {
@@ -14047,6 +14185,7 @@ mod tests {
             cmd,
             WireCommand::ReorderProjects {
                 project_ids: vec!["c".to_string(), "a".to_string(), "b".to_string()],
+                expected_project_ids: None,
             }
         );
     }
@@ -14057,6 +14196,7 @@ mod tests {
         let cmd = engine
             .wire_to_command(WireCommand::ReorderProjects {
                 project_ids: vec!["c".to_string(), "a".to_string()],
+                expected_project_ids: None,
             })
             .expect("reconstruct");
         match cmd {

@@ -23,6 +23,9 @@ pub enum OperationKind {
     /// Removing a project.
     #[serde(rename = "project.remove")]
     ProjectRemove,
+    /// Switching a project's folder to another branch and making it the base.
+    #[serde(rename = "project.set_base")]
+    ProjectSetBase,
     /// Creating an agent.
     #[serde(rename = "agent.create")]
     AgentCreate,
@@ -38,6 +41,12 @@ pub enum OperationKind {
     /// Starting an agent.
     #[serde(rename = "agent.start")]
     AgentStart,
+    /// Checking an agent's branch out again where its missing working copy was.
+    #[serde(rename = "agent.recreate")]
+    AgentRecreate,
+    /// Running a project's startup command again in an agent's worktree.
+    #[serde(rename = "agent.startup_rerun")]
+    StartupRerun,
     /// Opening a tab.
     #[serde(rename = "tab.create")]
     TabCreate,
@@ -93,6 +102,21 @@ pub enum OperationKind {
     /// order.
     #[serde(rename = "pr.move")]
     PrMove,
+    /// Placing a row in the sidebar, and switching its sort when a move does.
+    #[serde(rename = "sidebar.move")]
+    SidebarMove,
+    /// Placing a project among projects.
+    #[serde(rename = "project.move")]
+    ProjectMove,
+    /// Placing a tab among an agent's tabs.
+    #[serde(rename = "tab.move")]
+    TabMove,
+    /// Choosing how the sidebar sorts its rows.
+    #[serde(rename = "sidebar.sort")]
+    SidebarSort,
+    /// Changing a project's settings, followed while `config.toml` is still being written.
+    #[serde(rename = "project.set")]
+    ProjectSet,
 }
 
 impl OperationKind {
@@ -102,11 +126,14 @@ impl OperationKind {
         match self {
             Self::ProjectAdd => "adding a project",
             Self::ProjectRemove => "removing a project",
+            Self::ProjectSetBase => "changing a project's base branch",
             Self::AgentCreate => "creating an agent",
             Self::AgentRename => "renaming an agent",
             Self::AgentDelete => "deleting an agent",
             Self::AgentStop => "stopping an agent",
             Self::AgentStart => "starting an agent",
+            Self::AgentRecreate => "recreating an agent's working copy",
+            Self::StartupRerun => "rerunning a startup command",
             Self::TabCreate => "opening a tab",
             Self::TabClose => "closing a tab",
             Self::TabStart => "starting a tab",
@@ -125,6 +152,11 @@ impl OperationKind {
             Self::PrShow => "showing a pull request again",
             Self::PrSort => "sorting pull requests",
             Self::PrMove => "moving a pull request",
+            Self::SidebarMove => "moving a row in the sidebar",
+            Self::ProjectMove => "moving a project",
+            Self::TabMove => "moving a tab",
+            Self::SidebarSort => "sorting the sidebar",
+            Self::ProjectSet => "changing a project's settings",
         }
     }
 }
@@ -267,6 +299,8 @@ pub enum PartKind {
 pub enum PartOutcome {
     /// A worktree taken off disk.
     Removed,
+    /// A worktree checked out again where its gone folder was.
+    Recreated,
     /// Left where it was, because nobody asked for it to go or it was not
     /// dux's to remove.
     Kept,
@@ -284,7 +318,10 @@ impl PartOutcome {
     fn done(self) -> bool {
         matches!(
             self,
-            PartOutcome::Removed | PartOutcome::Deleted | PartOutcome::AlreadyGone
+            PartOutcome::Removed
+                | PartOutcome::Recreated
+                | PartOutcome::Deleted
+                | PartOutcome::AlreadyGone
         )
     }
 
@@ -1081,13 +1118,18 @@ struct Settle {
 /// The key a dispatched command's work is still running under, if it is: the
 /// create op it minted, or the key of the busy it answered with.
 fn running_key(outcome: &crate::wire::WireCommandOutcome) -> Option<String> {
-    outcome.created_op_id.clone().or_else(|| {
-        outcome
-            .status
-            .as_ref()
-            .filter(|status| StatusTone::from_wire(&status.tone) == StatusTone::Busy)
-            .and_then(|status| status.key.clone())
-    })
+    // A change whose `config.toml` write still runs is not saved until that write ends.
+    outcome
+        .created_op_id
+        .clone()
+        .or_else(|| outcome.still_writing_key.clone())
+        .or_else(|| {
+            outcome
+                .status
+                .as_ref()
+                .filter(|status| StatusTone::from_wire(&status.tone) == StatusTone::Busy)
+                .and_then(|status| status.key.clone())
+        })
 }
 
 /// What an agent delete did to the worktree and its branches, from the
@@ -1297,7 +1339,9 @@ impl crate::engine::Engine {
         let now = Instant::now();
         let before = IdSnapshot::of(self);
         self.operation_in_dispatch = Some(id.clone());
+        self.late_config_saves.begin_command();
         let result = self.apply(command);
+        let still_writing = self.late_config_saves.command_left_writing();
         self.operation_in_dispatch = None;
         // Held back again behind a reload this drain started: nothing has
         // happened yet, so the record waits for the drain that runs it.
@@ -1312,14 +1356,18 @@ impl crate::engine::Engine {
             Ok(reaction) => {
                 self.operations
                     .note(&id, &before.changes_to(&IdSnapshot::of(self)));
-                let mut status = crate::wire::added_status_message(reaction)
-                    .map(|message| crate::wire::WireStatus::new("info", message))
-                    .or_else(|| crate::wire::wire_status_from_reaction(reaction));
+                let mut status = if crate::wire::added_status_message(reaction).is_some() {
+                    crate::wire::added_project_status(reaction)
+                } else {
+                    crate::wire::wire_status_from_reaction(reaction)
+                };
                 let settled = crate::wire::settled_final_from_reaction(reaction, status.as_ref());
-                let running = status
-                    .as_ref()
-                    .filter(|s| StatusTone::from_wire(&s.tone) == StatusTone::Busy)
-                    .and_then(|s| s.key.clone());
+                let running = still_writing.or_else(|| {
+                    status
+                        .as_ref()
+                        .filter(|s| StatusTone::from_wire(&s.tone) == StatusTone::Busy)
+                        .and_then(|s| s.key.clone())
+                });
                 // The client already holds the id, so a key the run mints is
                 // waited on rather than taken as the id.
                 self.settle_operation(

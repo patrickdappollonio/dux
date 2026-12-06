@@ -1,7 +1,7 @@
 //! Shared test fixtures for engine submodule unit tests. Test-only.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -14,6 +14,7 @@ use crate::lockfile::SingleInstanceLock;
 use crate::model::{
     AgentSession, AgentTab, GhStatus, Project, ProjectBranchStatus, ProviderKind, SessionStatus,
 };
+use crate::pty::PtyClient;
 use crate::storage::SessionStore;
 
 /// Construct a minimally-wired `Engine` for tests, alongside the scratch
@@ -157,6 +158,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         last_foreground_refresh: None,
         pending_web_checkout_ops: HashMap::new(),
         pending_web_project_saves: std::collections::HashSet::new(),
+        late_config_saves: crate::engine::LateConfigSaves::default(),
         pending_change_base_ops: HashMap::new(),
         pending_web_add_project_ops: HashMap::new(),
         pending_web_pr_lookup_ops: HashMap::new(),
@@ -187,6 +189,62 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         let _ = prune.join();
     }
     engine
+}
+
+/// Run `git` in `dir`, failing the test when it does not succeed.
+pub(crate) fn git(dir: &Path, args: &[&str]) {
+    let out = crate::test_git::fixture_git()
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository in `root` with one commit, for a test that needs git history.
+pub(crate) fn repo(root: &Path) -> PathBuf {
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--initial-branch=main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("f.txt"), "hi").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+    repo
+}
+
+/// One dux-made worktree `name` under project `p1`'s worktrees folder, holding
+/// an agent `s-<name>` pushed onto `engine`.
+pub(crate) fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
+    let worktree = root.join("worktrees").join("p1-name").join(name);
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        repo,
+        &["worktree", "add", "-b", name, worktree.to_str().unwrap()],
+    );
+    let mut session = sample_session(&format!("s-{name}"), "p1", name);
+    if let Some(managed) = session.workspace.as_managed_mut() {
+        managed.worktree_path = worktree.to_string_lossy().into_owned();
+    }
+    engine.sessions.push(session);
+    worktree
+}
+
+/// A live `cat` provider in `cwd`, for a test that needs a running PTY.
+pub(crate) fn spawn_cat(cwd: &Path) -> PtyClient {
+    PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
+}
+
+/// Send `SIGKILL` to the process `pid`, ignoring an id that names no process.
+pub(crate) fn kill(pid: i32) {
+    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
 }
 
 /// A Support-tab record (`agent_tabs` entry) owned by `session_id`.
@@ -386,4 +444,36 @@ pub(crate) fn delete_through_pipeline(
             }
         }
     }
+}
+
+/// Drive a removal's reaper and worker events until it reports; answers the
+/// worker's result and fails the test when the removal never reports.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "test helper: the Result is the worker's answer under test, and a worker that never answers fails the test by panicking"
+)]
+pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+        else {
+            continue;
+        };
+        let outcome = match &event {
+            crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } => {
+                Some(result.clone().map(|_| ()))
+            }
+            _ => None,
+        };
+        engine.process_worker_event(event);
+        if let Some(outcome) = outcome {
+            return outcome;
+        }
+    }
+    panic!("the removal never reported");
 }

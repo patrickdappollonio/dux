@@ -28,8 +28,8 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound, operation_accepted,
-    refusal, scope_from_headers, ticket_accepted, unknown_session,
+    ForceConnectedQuery, OperationQuery, changed_or_refusal, dispatch_guarded, id_within_bound,
+    operation_accepted, refusal, scope_from_headers, ticket_accepted, unknown_session,
 };
 use crate::server::AppState;
 use std::sync::Arc;
@@ -129,6 +129,9 @@ async fn create_tab(
 #[derive(Deserialize)]
 struct ReorderTabsBody {
     tab_ids: Vec<String>,
+    /// The strip the caller read; when present, a changed strip answers 409.
+    #[serde(default)]
+    expected_tab_ids: Option<Vec<String>>,
 }
 
 /// 200 body for a tab reorder: the lowest workspace revision certain to show the
@@ -145,6 +148,7 @@ struct ReorderedTabs {
 async fn reorder_tabs(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
     headers: HeaderMap,
     Json(body): Json<ReorderTabsBody>,
 ) -> Response {
@@ -154,17 +158,23 @@ async fn reorder_tabs(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::ReorderAgentTabs {
-                session_id: id,
-                tab_ids: body.tab_ids,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
+    let command = WireCommand::ReorderAgentTabs {
+        session_id: id,
+        tab_ids: body.tab_ids,
+        expected_tab_ids: body.expected_tab_ids,
+    };
+    let scope = scope_from_headers(&headers, &state.connections);
+    if operation.asked() {
+        return match state
+            .engine
+            .apply_wire_operation_err(command, scope, OperationKind::TabMove)
+            .await
+        {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(e) => changed_or_refusal(e),
+        };
+    }
+    match state.engine.apply_wire_scoped_err(command, scope).await {
         Ok(_) => {
             let published = state
                 .engine
@@ -177,7 +187,7 @@ async fn reorder_tabs(
             })
             .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => changed_or_refusal(e),
     }
 }
 

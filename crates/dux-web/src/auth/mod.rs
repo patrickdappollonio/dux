@@ -491,18 +491,25 @@ impl AuthState {
         self.revision.send_modify(|n| *n += 1);
     }
 
-    /// Work out who a request is and whether it may pass. Refreshes a valid
-    /// session's last use (any request counts as activity).
-    pub(crate) async fn assess(&self, facts: RequestFacts, headers: &HeaderMap) -> Assessment {
+    /// The current snapshot, how the request classifies against it, and whether
+    /// the blocklist refuses it.
+    fn classify_now(&self, facts: &RequestFacts) -> (Arc<AuthSnapshot>, Classification, bool) {
         let snapshot = self.snapshot();
         let exposure = self.exposure();
         let interfaces = self.interfaces();
-        let classification = provenance::classify(&facts, &exposure, &interfaces);
+        let classification = provenance::classify(facts, &exposure, &interfaces);
         let blocked = self.admission.is_blocked(
             &snapshot.blocks,
             &classification,
             &own_addresses(&exposure, &interfaces, facts.arrival),
         );
+        (snapshot, classification, blocked)
+    }
+
+    /// Work out who a request is and whether it may pass. Refreshes a valid
+    /// session's last use (any request counts as activity).
+    pub(crate) async fn assess(&self, facts: RequestFacts, headers: &HeaderMap) -> Assessment {
+        let (snapshot, classification, blocked) = self.classify_now(&facts);
         let cookie_port = facts
             .arrival
             .and_then(Arrival::local)
@@ -570,15 +577,8 @@ impl AuthState {
         facts: &RequestFacts,
         session: Option<&TokenDigest>,
     ) -> Option<u16> {
-        let snapshot = self.snapshot();
-        let exposure = self.exposure();
-        let interfaces = self.interfaces();
-        let classification = provenance::classify(facts, &exposure, &interfaces);
-        if self.admission.is_blocked(
-            &snapshot.blocks,
-            &classification,
-            &own_addresses(&exposure, &interfaces, facts.arrival),
-        ) {
+        let (snapshot, classification, blocked) = self.classify_now(facts);
+        if blocked {
             return Some(socket::CLOSE_BLOCKED);
         }
         // As in `assess`: the control socket's client is this machine's own
@@ -887,15 +887,7 @@ impl AuthState {
     /// Whether the request in `facts` is refused by the blocklist right now,
     /// judged afresh rather than from its assessment.
     fn blocked_now(&self, facts: &RequestFacts) -> bool {
-        let snapshot = self.snapshot();
-        let exposure = self.exposure();
-        let interfaces = self.interfaces();
-        let classification = provenance::classify(facts, &exposure, &interfaces);
-        self.admission.is_blocked(
-            &snapshot.blocks,
-            &classification,
-            &own_addresses(&exposure, &interfaces, facts.arrival),
-        )
+        self.classify_now(facts).2
     }
 
     /// Start a session for a right password under `generation`, unless the address was

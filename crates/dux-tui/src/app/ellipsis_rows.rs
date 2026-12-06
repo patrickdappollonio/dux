@@ -18,17 +18,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::components::wrap_lines::display_width;
-use super::test_support::{default_bindings, test_app};
+use super::test_support::{default_bindings, render_at, test_app};
 use super::*;
 
 /// Forty columns of CJK: wider than every column cap these rows use.
 const LONG_CJK: &str = "日本語のとても長い名前がここにありますよ";
-
-fn render_at(app: &mut App, width: u16, height: u16) -> Buffer {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
-    terminal.draw(|frame| app.render(frame)).expect("render");
-    terminal.backend().buffer().clone()
-}
 
 /// Row `y` as a terminal shows it: `(x, glyph)` for every glyph, skipping the
 /// cells a wide glyph covers.

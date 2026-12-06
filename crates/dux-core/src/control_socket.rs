@@ -68,7 +68,7 @@ impl fmt::Display for Unavailable {
                 folder.display()
             ),
             Self::Unproven { path, err } => {
-                let err = err.to_string().replace(['\n', '\r'], " ");
+                let err = one_line(err);
                 write!(
                     f,
                     "a socket is already at {} and dux could not tell whether anything still \
@@ -79,7 +79,7 @@ impl fmt::Display for Unavailable {
             }
             Self::Io { path, step, err } => {
                 // One line whatever the OS put in its message.
-                let err = err.to_string().replace(['\n', '\r'], " ");
+                let err = one_line(err);
                 write!(f, "{step} {} failed: {err}", path.display())
             }
         }
@@ -121,13 +121,7 @@ impl ControlSocket {
             });
         }
         remove_dead_socket(path)?;
-        let io = |step: &'static str| {
-            move |err: io::Error| Unavailable::Io {
-                path: path.to_path_buf(),
-                step,
-                err,
-            }
-        };
+        let io = |step: &'static str| move |err: io::Error| io_unavailable(path, step, err);
         let listener = UnixListener::bind(path).map_err(io("binding"))?;
         let socket = Self {
             listener,
@@ -186,6 +180,20 @@ fn in_private_folder(path: &Path) -> bool {
         .is_ok_and(|meta| meta.uid() == current_uid() && meta.mode() & 0o022 == 0)
 }
 
+/// An I/O failure naming the socket path and the step it happened on.
+fn io_unavailable(path: &Path, step: &'static str, err: io::Error) -> Unavailable {
+    Unavailable::Io {
+        path: path.to_path_buf(),
+        step,
+        err,
+    }
+}
+
+/// One line whatever the OS put in its message.
+fn one_line(err: &io::Error) -> String {
+    err.to_string().replace(['\n', '\r'], " ")
+}
+
 /// Remove a socket nobody serves on any more. A path that is not a socket, or
 /// a socket a live process still holds, is refused rather than removed.
 fn remove_dead_socket(path: &Path) -> Result<(), Unavailable> {
@@ -193,11 +201,7 @@ fn remove_dead_socket(path: &Path) -> Result<(), Unavailable> {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => {
-            return Err(Unavailable::Io {
-                path: path.to_path_buf(),
-                step: "reading",
-                err,
-            });
+            return Err(io_unavailable(path, "reading", err));
         }
     };
     if !meta.file_type().is_socket() {
@@ -236,11 +240,8 @@ fn remove_dead_socket(path: &Path) -> Result<(), Unavailable> {
             });
         }
     }
-    std::fs::remove_file(path).map_err(|err| Unavailable::Io {
-        path: path.to_path_buf(),
-        step: "removing the leftover socket",
-        err,
-    })
+    std::fs::remove_file(path)
+        .map_err(|err| io_unavailable(path, "removing the leftover socket", err))
 }
 
 /// How long a leftover socket that accepts a connection has to answer before

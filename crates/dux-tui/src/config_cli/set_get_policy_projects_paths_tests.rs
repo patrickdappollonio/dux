@@ -1,32 +1,8 @@
 //! `set` and `get` on files holding a misspelled minimum, projects, a
 //! provider that would turn into a retired stock block, and malformed paths.
+use super::test_support::{NoSecrets, paths_in};
 use super::*;
 use dux_core::config::ServerCliOverrides;
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
-
-fn paths_in(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 /// Whether the terminal UI starts with `text`, as its start runs.
 fn terminal_ui_starts(text: &str) -> bool {

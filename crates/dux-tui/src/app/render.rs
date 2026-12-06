@@ -1391,10 +1391,7 @@ pub(super) fn delete_agent_branch_checkbox_prose(branches: &[&str]) -> Prose {
     let mut label = Prose::new();
     match branches {
         [] => {}
-        [branch] => {
-            label.push_text("Also delete the branch ");
-            label.push_name(*branch);
-        }
+        [branch] => label = dux_core::delete_agent_prose::current_branch_label_prose(branch),
         _ => {
             label.push_text("Also delete the branches ");
             for (index, branch) in branches.iter().enumerate() {
@@ -1454,7 +1451,7 @@ pub(super) fn delete_worktree_checkbox_label(branch: Option<&str>) -> String {
 /// [`delete_worktree_checkbox_label`] with the branch marked as a name.
 pub(super) fn delete_worktree_checkbox_prose(branch: Option<&str>) -> Prose {
     match branch {
-        Some(branch) => Prose::new().text("Also delete the branch ").name(branch),
+        Some(branch) => dux_core::delete_agent_prose::current_branch_label_prose(branch),
         None => Prose::new(),
     }
 }
@@ -6434,25 +6431,12 @@ impl App {
         let area = self.centered_modal(66, 55, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let move_down = self.bindings.label_for(Action::MoveDown);
-        let move_up = self.bindings.label_for(Action::MoveUp);
-        let confirm_key = self.bindings.label_for(Action::Confirm);
-        let close_key = self.bindings.label_for(Action::CloseOverlay);
         let picks = if prompt.serving {
             "apply now"
         } else {
             "save for next time"
         };
-        let bottom_spans = modal_hint_line(
-            &self.theme,
-            &[
-                Hint::key(move_down, "down"),
-                Hint::key(move_up, "up"),
-                Hint::key(confirm_key, picks),
-                Hint::key(close_key, "cancel").pinned(),
-            ],
-            area.width.saturating_sub(2),
-        );
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), picks);
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -6575,20 +6559,7 @@ impl App {
         let area = self.centered_modal(60, 60, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let move_down = self.bindings.label_for(Action::MoveDown);
-        let move_up = self.bindings.label_for(Action::MoveUp);
-        let confirm_key = self.bindings.label_for(Action::Confirm);
-        let close_key = self.bindings.label_for(Action::CloseOverlay);
-        let bottom_spans = modal_hint_line(
-            &self.theme,
-            &[
-                Hint::key(move_down, "down"),
-                Hint::key(move_up, "up"),
-                Hint::key(confirm_key, "apply"),
-                Hint::key(close_key, "cancel").pinned(),
-            ],
-            area.width.saturating_sub(2),
-        );
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), "apply");
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -7091,7 +7062,7 @@ impl App {
         let area = self.centered_modal(72, 42, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let bottom_spans = self.provider_picker_footer(area.width.saturating_sub(2));
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), "choose");
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -7199,7 +7170,7 @@ impl App {
         let area = self.centered_modal(72, 42, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let bottom_spans = self.provider_picker_footer(area.width.saturating_sub(2));
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), "choose");
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -7288,7 +7259,7 @@ impl App {
         let area = self.centered_modal(64, 60, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let bottom_spans = self.provider_picker_footer(area.width.saturating_sub(2));
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), "choose");
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -7432,20 +7403,7 @@ impl App {
         let area = self.centered_modal(64, 34, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let confirm_key = self.bindings.label_for(Action::Confirm);
-        let close_key = self.bindings.label_for(Action::CloseOverlay);
-        let move_down = self.bindings.label_for(Action::MoveDown);
-        let move_up = self.bindings.label_for(Action::MoveUp);
-        let bottom_spans = modal_hint_line(
-            &self.theme,
-            &[
-                Hint::key(move_down, "down"),
-                Hint::key(move_up, "up"),
-                Hint::key(confirm_key, "open"),
-                Hint::key(close_key, "cancel").pinned(),
-            ],
-            area.width.saturating_sub(2),
-        );
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), "open");
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -7518,25 +7476,12 @@ impl App {
         let area = self.centered_modal(78, 58, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let confirm_key = self.bindings.label_for(Action::Confirm);
-        let close_key = self.bindings.label_for(Action::CloseOverlay);
-        let move_down = self.bindings.label_for(Action::MoveDown);
-        let move_up = self.bindings.label_for(Action::MoveUp);
-        let bottom_spans = modal_hint_line(
-            &self.theme,
-            &[
-                Hint::key(move_down, "down"),
-                Hint::key(move_up, "up"),
-                Hint::key(
-                    confirm_key,
-                    match prompt.selected {
-                        Some(ManagerSelection::Leftover(_)) => "actions",
-                        Some(ManagerSelection::Worktree(_)) | None => "remove",
-                    },
-                ),
-                Hint::key(close_key, "cancel").pinned(),
-            ],
+        let bottom_spans = self.picker_footer(
             area.width.saturating_sub(2),
+            match prompt.selected {
+                Some(ManagerSelection::Leftover(_)) => "actions",
+                Some(ManagerSelection::Worktree(_)) | None => "remove",
+            },
         );
 
         let [details_area, list_area] = Layout::default()
@@ -8103,20 +8048,7 @@ impl App {
         let area = self.centered_modal(78, 58, frame.area());
         self.clear_overlay_area(frame, area);
 
-        let confirm_key = self.bindings.label_for(Action::Confirm);
-        let close_key = self.bindings.label_for(Action::CloseOverlay);
-        let move_down = self.bindings.label_for(Action::MoveDown);
-        let move_up = self.bindings.label_for(Action::MoveUp);
-        let bottom_spans = modal_hint_line(
-            &self.theme,
-            &[
-                Hint::key(move_down, "down"),
-                Hint::key(move_up, "up"),
-                Hint::key(confirm_key, "use"),
-                Hint::key(close_key, "cancel").pinned(),
-            ],
-            area.width.saturating_sub(2),
-        );
+        let bottom_spans = self.picker_footer(area.width.saturating_sub(2), "use");
 
         let [details_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -15358,15 +15290,16 @@ pub(crate) fn top_bar_branch_suffix(current: &str, initial: &str) -> String {
 }
 
 impl App {
-    /// The one footer the three provider pickers share; every key is resolved through the
-    /// bindings, so a rebind cannot make the hint lie.
-    fn provider_picker_footer(&self, width: u16) -> Line<'static> {
+    /// The one footer the picker modals share: down, up, the modal's confirm
+    /// verb and the pinned cancel; every key is resolved through the bindings,
+    /// so a rebind cannot make the hint lie.
+    fn picker_footer(&self, width: u16, confirm: &'static str) -> Line<'static> {
         modal_hint_line(
             &self.theme,
             &[
                 Hint::key(self.bindings.label_for(Action::MoveDown), "down"),
                 Hint::key(self.bindings.label_for(Action::MoveUp), "up"),
-                Hint::key(self.bindings.label_for(Action::Confirm), "choose"),
+                Hint::key(self.bindings.label_for(Action::Confirm), confirm),
                 Hint::key(self.bindings.label_for(Action::CloseOverlay), "cancel").pinned(),
             ],
             width,

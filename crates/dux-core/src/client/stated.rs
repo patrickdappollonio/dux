@@ -14,6 +14,9 @@ pub const FIELD_HEADER: &str = "x-dux-field";
 pub const DONE_HEADER: &str = "x-dux-done";
 /// The request fields after the failure that were never tried, comma separated.
 pub const NOT_TRIED_HEADER: &str = "x-dux-not-tried";
+/// The operation record that ends with a write still running, read as
+/// `GET /api/v1/operations/{id}`.
+pub const OPERATION_HEADER: &str = "x-dux-operation";
 
 /// What came of a change a dux could not wholly make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,15 +34,19 @@ pub enum Failure {
     /// Refused because another change is in the way: nothing was changed, and
     /// the same request can succeed shortly; the body says why.
     InTheWay,
+    /// Saved to the session database and still being written to `config.toml`;
+    /// the record [`OPERATION_HEADER`] names ends with the write.
+    StillWriting,
 }
 
 impl Failure {
-    const ALL: [Failure; 5] = [
+    const ALL: [Failure; 6] = [
         Failure::Refused,
         Failure::HalfSaved,
         Failure::NoAnswer,
         Failure::NotSent,
         Failure::InTheWay,
+        Failure::StillWriting,
     ];
 
     /// The value of [`FAILURE_HEADER`] that names it.
@@ -50,6 +57,7 @@ impl Failure {
             Failure::NoAnswer => "no-answer",
             Failure::NotSent => "not-sent",
             Failure::InTheWay => "in-the-way",
+            Failure::StillWriting => "still-writing",
         }
     }
 }
@@ -107,13 +115,28 @@ impl Stated {
         })
     }
 
+    /// What the request saved before the field it stopped at and never tried
+    /// after it, as sentences to follow another; empty when neither.
+    pub(crate) fn others_sentence(&self) -> String {
+        let mut sentence = String::new();
+        if let Some(done) = the_fields(&self.done) {
+            let _ = write!(sentence, " Already saved before that: {done}.");
+        }
+        if let Some(not_tried) = the_fields(&self.not_tried) {
+            let _ = write!(sentence, " Not attempted: {not_tried}.");
+        }
+        sentence
+    }
+
     /// The sentence a command prints for a failure whose body is only the
     /// browser's, built from what the dux stated; `None` when the body is the
     /// dux's own reason and is printed as it is.
     pub(crate) fn sentence(&self, target: &str) -> Option<String> {
         let field = self.field.as_deref().map_or("the change", field_words);
         let mut sentence = match self.failure {
-            Failure::Refused | Failure::HalfSaved | Failure::InTheWay => return None,
+            Failure::Refused | Failure::HalfSaved | Failure::InTheWay | Failure::StillWriting => {
+                return None;
+            }
             Failure::NoAnswer => format!(
                 "{target} stopped answering before it said whether {field} was changed, so it \
                  may or may not have been."

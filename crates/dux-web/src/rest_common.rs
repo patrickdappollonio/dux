@@ -221,6 +221,30 @@ pub fn unknown_session() -> Response {
     (StatusCode::NOT_FOUND, "unknown session").into_response()
 }
 
+/// The 503 returned when the engine actor is gone, so a dead engine is
+/// distinguishable from a real (possibly empty) payload.
+pub fn engine_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the engine is unavailable; retry shortly",
+    )
+        .into_response()
+}
+
+/// 404 for an unknown or over-length project id.
+pub fn unknown_project() -> Response {
+    (StatusCode::NOT_FOUND, "unknown project").into_response()
+}
+
+/// The 500 for a blocking task that panicked or was cancelled, naming the task.
+pub fn blocking_failed(what: &str, error: &tokio::task::JoinError) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("{what} task failed: {error}"),
+    )
+        .into_response()
+}
+
 /// Whether a wire outcome is a soft refusal returned through an error status.
 pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
     outcome
@@ -238,6 +262,20 @@ pub(crate) fn refusal(error: String, otherwise: StatusCode) -> Response {
         otherwise
     };
     (status, error).into_response()
+}
+
+/// The answer to a move refused because its list changed: `409
+/// {"error":"changed"}`, which the command line reads as a stale order and
+/// tells the person to run again.
+pub(crate) fn changed_or_refusal(error: crate::engine_actor::WireError) -> Response {
+    if error.stale_order {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({ "error": "changed", "message": error.message })),
+        )
+            .into_response();
+    }
+    refusal(error.message, StatusCode::BAD_REQUEST)
 }
 
 /// Map a delete command's accepted, soft-refused, and hard-error outcomes.
@@ -414,6 +452,27 @@ pub(crate) async fn dispatch_guarded_unrecorded(
     dispatch_under_guard(state, command, headers, None, force, client).await
 }
 
+/// A change the client asked to follow (`?operation=1`) whose work outlives the
+/// request: `202` with the record its final ends, or the refusal.
+pub(crate) async fn followed_change(
+    state: &crate::server::AppState,
+    command: dux_core::wire::WireCommand,
+    headers: &HeaderMap,
+    kind: dux_core::operations::OperationKind,
+    operation: &OperationQuery,
+    force: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
+) -> Response {
+    match dispatch_guarded(state, command, headers, kind, operation, force, client).await {
+        Ok(Ok(guarded)) => match guarded.followed() {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(missing) => (StatusCode::INTERNAL_SERVER_ERROR, missing).into_response(),
+        },
+        Ok(Err(error)) => refusal(error, StatusCode::BAD_REQUEST),
+        Err(refused) => refused.into_response(),
+    }
+}
+
 /// `record` is the change's operation record kind and whether the client asked
 /// to follow it, or `None` for a change that keeps no record.
 async fn dispatch_under_guard(
@@ -513,12 +572,7 @@ pub(crate) async fn require_configured_provider(
         )
             .into_response()
             .into()),
-        None => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the engine is unavailable; retry shortly",
-        )
-            .into_response()
-            .into()),
+        None => Err(engine_unavailable().into()),
     }
 }
 
@@ -702,6 +756,15 @@ impl IdempotencyCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move is answered as changed by the refusal's type, never by its words.
+    #[test]
+    fn only_a_stale_order_refusal_answers_changed() {
+        let worded_alike = changed_or_refusal(crate::engine_actor::WireError::from(
+            dux_core::wire::StaleOrder.to_string(),
+        ));
+        assert_eq!(worded_alike.status(), StatusCode::BAD_REQUEST);
+    }
 
     #[test]
     fn config_counts_and_sizes_convert_without_losing_their_top_values() {

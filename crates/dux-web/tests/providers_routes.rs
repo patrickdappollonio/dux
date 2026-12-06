@@ -16,8 +16,10 @@ use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::router;
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -26,6 +28,9 @@ use tower::ServiceExt;
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) \
                       AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 struct TestHarness {
     app: axum::Router,
@@ -124,14 +129,7 @@ fn harness_with(
     std::fs::create_dir_all(&repo).expect("create repo dir");
     init_git_repo(&repo);
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create worktrees dir");
     std::fs::write(
         &paths.config_path,
@@ -660,6 +658,66 @@ async fn put_providers_edits_builtin_overrides_and_puts_back_shipped_values_surv
             assert_eq!(p["settings"], p["shipped"], "provider {}", p["name"]);
         }
     }
+}
+
+/// A provider save whose config.toml write outlasts the wait answers 202 with
+/// the sentence, refuses a second save meanwhile, and is adopted once it lands.
+#[tokio::test]
+async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands() {
+    let h = harness_with(
+        "",
+        |_, _| {},
+        |engine| {
+            engine
+                .config_writer
+                .set_eager_wait(Duration::from_millis(50));
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .push(json!({"name": "aider", "settings": {"command": "sh"}}));
+    let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
+        .expect("hold the write lock");
+
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    assert!(
+        reply["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("dux is still writing the provider settings")),
+        "{reply}"
+    );
+    let (_, meanwhile) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(meanwhile["version"], initial["version"], "not adopted yet");
+    let (status, refused) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert!(
+        refused
+            .as_str()
+            .is_some_and(|m| m.contains("still being written")),
+        "{refused}"
+    );
+
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+            if after["providers"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|p| p["name"] == "aider"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the late save is adopted");
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(disk.contains("[providers.aider]"), "{disk}");
 }
 
 #[tokio::test]

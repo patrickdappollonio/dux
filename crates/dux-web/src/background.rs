@@ -397,14 +397,7 @@ mod tests {
     /// `App::run` would have left them in.
     fn engine_in_tempdir() -> (dux_core::engine::Engine, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         // The terminal UI spawned the four global workers before it started
@@ -1283,14 +1276,7 @@ mod tests {
         agent_provider: Option<&str>,
     ) -> (dux_core::engine::Engine, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         std::fs::write(&paths.config_path, config_toml).expect("write config");
         if let Some(provider) = agent_provider {

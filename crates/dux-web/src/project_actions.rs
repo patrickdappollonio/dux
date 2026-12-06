@@ -21,9 +21,10 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
-    await_new_project, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, id_within_bound, idempotency_key, operation_accepted,
-    require_configured_provider, scope_from_headers, with_stated,
+    await_new_project, changed_or_refusal, create_failed, delete_operation_response,
+    delete_wire_response, dispatch_guarded, engine_unavailable, followed_change, id_within_bound,
+    idempotency_key, operation_accepted, require_configured_provider, scope_from_headers,
+    unknown_project, with_stated,
 };
 use crate::server::AppState;
 
@@ -535,38 +536,65 @@ async fn patch_project(
             .save_project_setting(command, scope.clone())
             .await
         {
-            // A field saved to the database but not config.toml is this route's one 500;
-            // a program reads what came of it from the stated failure, not the status.
-            let (status, error, stated) = match failure {
-                ProjectSaveFailure::NotSaved(error) => {
-                    (StatusCode::BAD_REQUEST, error, Failure::Refused)
-                }
-                ProjectSaveFailure::HalfSaved(error) => {
-                    (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
-                }
-                ProjectSaveFailure::NoAnswer => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    project_no_answer_sentence(settings[index]),
-                    Failure::NoAnswer,
-                ),
-                ProjectSaveFailure::NotSent => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    project_no_answer_sentence(settings[index]),
-                    Failure::NotSent,
-                ),
-            };
-            let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
-            let stated = Stated {
-                failure: stated,
-                field: Some(fields[index].clone()),
-                done: fields[..index].to_vec(),
-                not_tried: fields[index + 1..].to_vec(),
-            };
-            return with_stated((status, message).into_response(), &stated);
+            return stopped_at(failure, index, &settings, &fields);
         }
     }
 
     StatusCode::OK.into_response()
+}
+
+/// The answer of a PATCH that stopped at field `index`, as words in `settings`
+/// and as body fields in `fields`. A field saved to the database but not
+/// config.toml is its one 500; a program reads what came of it from the stated
+/// failure, not the status.
+fn stopped_at(
+    failure: ProjectSaveFailure,
+    index: usize,
+    settings: &[&str],
+    fields: &[String],
+) -> Response {
+    let mut operation = None;
+    let (status, error, stated) = match failure {
+        ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error, Failure::Refused),
+        ProjectSaveFailure::HalfSaved(error) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
+        }
+        // Accepted, not failed: the busy toast it raised gets the outcome, and the
+        // record it names ends with it.
+        ProjectSaveFailure::StillWriting {
+            sentence,
+            operation: record,
+        } => {
+            operation = record;
+            (StatusCode::ACCEPTED, sentence, Failure::StillWriting)
+        }
+        ProjectSaveFailure::NoAnswer => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            project_no_answer_sentence(settings[index]),
+            Failure::NoAnswer,
+        ),
+        ProjectSaveFailure::NotSent => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            project_no_answer_sentence(settings[index]),
+            Failure::NotSent,
+        ),
+    };
+    let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
+    let stated = Stated {
+        failure: stated,
+        field: Some(fields[index].clone()),
+        done: fields[..index].to_vec(),
+        not_tried: fields[index + 1..].to_vec(),
+    };
+    let mut response = with_stated((status, message).into_response(), &stated);
+    if let Some(operation) = operation
+        && let Ok(value) = axum::http::HeaderValue::from_str(&operation)
+    {
+        response
+            .headers_mut()
+            .insert(dux_core::client::stated::OPERATION_HEADER, value);
+    }
+    response
 }
 
 /// A field's failure, followed by the fields the same PATCH saved before it
@@ -596,25 +624,35 @@ fn the_settings(settings: &[&str]) -> Option<String> {
 #[derive(Deserialize)]
 struct ReorderBody {
     project_ids: Vec<String>,
+    /// The order the caller read; when present, a changed list answers 409.
+    #[serde(default)]
+    expected_project_ids: Option<Vec<String>>,
 }
 
 async fn reorder_projects(
     State(state): State<AppState>,
+    Query(operation): Query<OperationQuery>,
     headers: HeaderMap,
     Json(body): Json<ReorderBody>,
 ) -> Response {
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::ReorderProjects {
-                project_ids: body.project_ids,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
+    let command = WireCommand::ReorderProjects {
+        project_ids: body.project_ids,
+        expected_project_ids: body.expected_project_ids,
+    };
+    let scope = scope_from_headers(&headers, &state.connections);
+    if operation.asked() {
+        return match state
+            .engine
+            .apply_wire_operation_err(command, scope, OperationKind::ProjectMove)
+            .await
+        {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(e) => changed_or_refusal(e),
+        };
+    }
+    match state.engine.apply_wire_scoped_err(command, scope).await {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => changed_or_refusal(e),
     }
 }
 
@@ -680,10 +718,14 @@ struct ChangeBaseBranchBody {
 }
 
 /// "Change base branch": answers `200` once the engine takes it, `400` with the
-/// engine's sentence for what it refuses, and `404` for an unknown project.
+/// engine's sentence for what it refuses, and `404` for an unknown project;
+/// followed (`?operation=1`), `202` with a record the checkout's final ends.
 async fn change_base_branch(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force_connected): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
     headers: HeaderMap,
     Json(body): Json<ChangeBaseBranchBody>,
 ) -> Response {
@@ -703,15 +745,25 @@ async fn change_base_branch(
     if !project_exists(&state, &id).await {
         return unknown_project();
     }
+    let command = WireCommand::ChangeProjectBaseBranch {
+        project_id: id,
+        branch: body.branch,
+    };
+    if operation.asked() {
+        return followed_change(
+            &state,
+            command,
+            &headers,
+            OperationKind::ProjectSetBase,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
+    }
     match state
         .engine
-        .apply_wire_scoped(
-            WireCommand::ChangeProjectBaseBranch {
-                project_id: id,
-                branch: body.branch,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
+        .apply_wire_scoped(command, scope_from_headers(&headers, &state.connections))
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
@@ -727,18 +779,6 @@ async fn project_exists(state: &AppState, id: &str) -> bool {
         .spine()
         .await
         .is_some_and(|spine| spine.projects.iter().any(|p| p.id == id))
-}
-
-fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
-}
-
-fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
 }
 
 #[cfg(test)]
@@ -1531,7 +1571,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK, "{body}");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "PATCH {body} answered: {}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     /// Wait until the project's three scalar settings read `expected`, as the
@@ -1635,14 +1684,7 @@ mod tests {
 
     fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
             &paths.config_path,
@@ -1769,14 +1811,7 @@ mod tests {
         // the moment anything looks, so the reply has to carry the record as
         // the change left it rather than read it back.
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;

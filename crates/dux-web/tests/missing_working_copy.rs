@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::changes::{PollTimings, with_poll_timings};
@@ -18,12 +18,20 @@ use dux_web::server::{RouterParams, build_app};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
-const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
+use engine_tick::TEST_ENGINE_TICK;
 const TEST_POLL_TIMINGS: PollTimings = PollTimings {
     active: Duration::from_millis(40),
     idle: Duration::from_millis(200),
     existence: Duration::from_millis(40),
 };
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn run_git(cwd: &Path, args: &[&str]) {
     let out = dux_core::test_git::fixture_git()
@@ -83,6 +91,18 @@ async fn boot_with_repo() -> (
     std::path::PathBuf,
     std::path::PathBuf,
 ) {
+    boot_with_timings(TEST_POLL_TIMINGS).await
+}
+
+/// [`boot_with_repo`] with the changes watcher's cadences chosen by the test.
+async fn boot_with_timings(
+    timings: PollTimings,
+) -> (
+    SocketAddr,
+    dux_core::test_scratch::ScratchDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -101,14 +121,7 @@ async fn boot_with_repo() -> (
     dux_core::git::add_worktree_new_branch_at(&repo, &worktree, "feat", Some("main"))
         .expect("the agent's working copy");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
         store
@@ -134,21 +147,10 @@ async fn boot_with_repo() -> (
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
-    let app = with_poll_timings(TEST_POLL_TIMINGS, || {
+    let app = with_poll_timings(timings, || {
         build_app(handle, axum::Router::new(), RouterParams::plain_http())
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp, worktree, repo)
 }
 
@@ -376,6 +378,82 @@ async fn recreating_the_working_copy_puts_it_back_at_the_same_path() {
     wait_for_missing(addr, WorkingCopy::Present).await;
 }
 
+/// Followed as an operation, the recreate answers a record that ends with the
+/// checkout's own outcome, so a client learns the copy is back rather than only
+/// that it was asked for.
+#[tokio::test]
+async fn a_followed_recreate_ends_with_the_checkouts_own_outcome() {
+    let (addr, _tmp, worktree) = boot().await;
+    std::fs::remove_dir_all(&worktree).unwrap();
+    wait_for_missing(addr, WorkingCopy::Missing).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s1/recreate-working-copy?operation=1"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 202, "the recreate is followed");
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    assert_eq!(record["kind"], "agent.recreate", "{record}");
+    let id = record["id"].as_str().expect("the record has an id");
+    let ended: serde_json::Value = reqwest::get(format!(
+        "http://{addr}/api/v1/operations/{id}?wait_seconds=20"
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON");
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    assert!(
+        ended["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Recreated the working copy for agent \"feat\"")),
+        "{ended}"
+    );
+    assert!(worktree.join("seed.txt").exists(), "the copy is back");
+}
+
+/// Asked whether the working copy is there, dux looks at the folder now rather
+/// than answering what it last saw, and keeps what it found: right after the
+/// folder is deleted, with nobody showing the agent, the answer is that it is
+/// gone and the agent is listed as one to recreate.
+#[tokio::test]
+async fn asked_about_the_working_copy_dux_looks_at_the_folder_now() {
+    let (addr, _tmp, worktree) = boot().await;
+    let client = reqwest::Client::new();
+    let look = |id: &'static str| {
+        let client = client.clone();
+        async move {
+            let resp = client
+                .get(format!("http://{addr}/api/v1/sessions/{id}/working-copy"))
+                .send()
+                .await
+                .expect("send the request");
+            let status = resp.status().as_u16();
+            (status, resp.text().await.unwrap_or_default())
+        }
+    };
+
+    assert_eq!(look("s1").await, (200, r#"{"missing":false}"#.to_string()));
+    std::fs::remove_dir_all(&worktree).unwrap();
+    assert_eq!(look("s1").await, (200, r#"{"missing":true}"#.to_string()));
+    let listed: serde_json::Value = client
+        .get(format!("http://{addr}/api/v1/sessions"))
+        .send()
+        .await
+        .expect("send the request")
+        .json()
+        .await
+        .expect("the response body is JSON");
+    let workspace = &listed[0]["workspace"];
+    assert_eq!(workspace["worktree_missing"], true, "{workspace}");
+    assert!(workspace["recreate"].is_object(), "{workspace}");
+    assert_eq!(look("nope").await.0, 404);
+}
+
 /// An id with nothing to recreate is refused in a sentence rather than acted on:
 /// the same act is a menu item, a palette command and this route.
 #[tokio::test]
@@ -503,4 +581,73 @@ async fn recreating_one_working_copy_leaves_an_unreachable_sibling_alone() {
         "and its directory still works: {}",
         String::from_utf8_lossy(&status.stderr)
     );
+}
+
+/// The look finds the folder gone before the watcher's poll does, so the watcher
+/// later finds nothing new to say: the look must empty the browser's file list.
+#[tokio::test]
+async fn a_look_that_finds_the_folder_gone_empties_a_browsers_changes_pane() {
+    let slow = Duration::from_secs(600);
+    let (addr, _tmp, worktree, _repo) = boot_with_timings(PollTimings {
+        active: slow,
+        idle: slow,
+        existence: slow,
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let (events, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+        .await
+        .unwrap();
+    let (mut sink, stream) = events.split();
+    sink.send(Message::Text(
+        r#"{"subscribe":["session:s1:changes"]}"#.into(),
+    ))
+    .await
+    .unwrap();
+    let frames = collect_frames(stream);
+
+    std::fs::write(worktree.join("new.txt"), "x\n").unwrap();
+    let changes_url = format!("http://{addr}/api/v1/sessions/s1/changes");
+    let body: serde_json::Value = client
+        .get(&changes_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["unstaged"].as_array().map(Vec::len), Some(1), "{body}");
+    let before = frames.lock().unwrap().len();
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    let look = client
+        .get(format!("http://{addr}/api/v1/sessions/s1/working-copy"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(look.text().await.unwrap(), r#"{"missing":true}"#);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let told = frames.lock().unwrap()[before..]
+            .iter()
+            .any(|f| f["event"] == "session.changes");
+        if told {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the browser was never told the file list changed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let body: serde_json::Value = client
+        .get(&changes_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["unstaged"], serde_json::json!([]), "{body}");
 }

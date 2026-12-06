@@ -24,6 +24,8 @@ pub mod browse_routes;
 pub mod build_routes;
 pub mod changes;
 pub mod changes_routes;
+#[cfg(test)]
+mod command_line_ordering_tests;
 /// The asset extensions the embedded web UI carries Brotli-compressed.
 pub mod compressible_exts;
 pub mod config_routes;
@@ -2367,22 +2369,14 @@ impl ServeCore {
 
         // Read everything the router and the watcher need before the conversion
         // loop below moves the listeners into the tokio set.
-        let bound_ips: Vec<std::net::IpAddr> = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .map(|a| a.ip())
-            .collect();
+        let bound_addrs = bound_addresses(&listeners);
+        let bound_ips: Vec<std::net::IpAddr> =
+            bound_addrs.iter().map(std::net::SocketAddr::ip).collect();
         // Both in-app serves are LOCAL MODE: loopback plus, when wanted, the
         // Tailscale leg. The primary is the loopback listener.
         let tailscale = config.server.tailscale_mode();
-        let primary = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .find(|a| a.ip().is_loopback());
-        let tailscale_leg = listeners
-            .iter()
-            .filter_map(|l| l.local_addr().ok())
-            .find(|a| !a.ip().is_loopback());
+        let primary = bound_addrs.iter().copied().find(|a| a.ip().is_loopback());
+        let tailscale_leg = bound_addrs.iter().copied().find(|a| !a.ip().is_loopback());
 
         let tokio_listeners = adopt_listeners(&runtime, listeners)?;
 
@@ -2629,6 +2623,14 @@ impl<Tick, Status, Wait> std::fmt::Debug for FlipTurns<Tick, Status, Wait> {
     }
 }
 
+/// The local address of every listener that still has one.
+fn bound_addresses(listeners: &[std::net::TcpListener]) -> Vec<SocketAddr> {
+    listeners
+        .iter()
+        .filter_map(|l| l.local_addr().ok())
+        .collect()
+}
+
 /// The flip's console, recording into its status screen's log ring and the browser
 /// count its connection registry keeps.
 fn flip_console(
@@ -2654,9 +2656,8 @@ fn flip_console(
     }
     // Both in-app serves are LOCAL MODE: the loopback leg is the required one
     // and anything else is the best-effort Tailscale leg.
-    let legs: Vec<(SocketAddr, bool)> = listeners
-        .iter()
-        .filter_map(|l| l.local_addr().ok())
+    let legs: Vec<(SocketAddr, bool)> = bound_addresses(listeners)
+        .into_iter()
         .map(|addr| (addr, addr.ip().is_loopback()))
         .collect();
     console.banner(&serve_banner(
@@ -3137,7 +3138,7 @@ mod tests {
         Reachability, bind_plan_addrs, plain_http_banner, reachability, safety_note,
         tailscale_bind_warning,
     };
-    use dux_core::config::{DuxPaths, PlanAddr, TailscaleMode};
+    use dux_core::config::{PlanAddr, TailscaleMode};
     use dux_core::engine::Command;
 
     #[tokio::test]
@@ -3202,14 +3203,7 @@ mod tests {
     async fn a_leg_that_goes_away_reaches_the_surfaces_as_well_as_the_console() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let (handle, ends) = crate::engine_actor::build_actor_channels(&engine);
@@ -3272,14 +3266,7 @@ mod tests {
     async fn a_flapping_leg_is_one_sentence_and_one_answer_when_it_settles() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let (handle, ends) = crate::engine_actor::build_actor_channels(&engine);
@@ -3360,14 +3347,7 @@ mod tests {
     async fn a_bind_that_fails_warns_the_surfaces_and_not_only_the_console() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let (handle, ends) = crate::engine_actor::build_actor_channels(&engine);
@@ -3909,14 +3889,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let file_root = tmp.path().join("not-a-dir");
         std::fs::write(&file_root, "x").unwrap();
-        let paths = DuxPaths {
-            root: file_root.clone(),
-            config_path: file_root.join("config.toml"),
-            sessions_db_path: file_root.join("sessions.sqlite3"),
-            worktrees_root: file_root.join("worktrees"),
-            lock_path: file_root.join("dux.lock"),
-            socket_path: file_root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&file_root);
         let mut err = Vec::new();
         let result = super::bootstrap_or_report(
             &paths,
@@ -3954,14 +3927,7 @@ mod tests {
     fn a_forced_quit_logs_the_same_lines_in_either_mode() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         engine.config.terminal.command = "sh".to_string();
@@ -4086,14 +4052,7 @@ mod tests {
     fn a_forced_quit_lets_pending_config_writes_land() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let mut config = engine.config.clone();
@@ -4113,14 +4072,7 @@ mod tests {
     fn the_flip_owner_leaves_the_exit_to_a_hatch_that_took_it() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let handle = super::ForceQuitHandle::default();
@@ -4206,14 +4158,7 @@ mod tests {
     async fn dux_server_drops_its_engine_before_a_forced_exit() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let mut config = engine.config.clone();
@@ -4279,17 +4224,6 @@ mod tests {
         );
     }
 
-    fn paths_in(root: &std::path::Path) -> DuxPaths {
-        DuxPaths {
-            root: root.to_path_buf(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        }
-    }
-
     /// `dux server`'s console keeps `server.log` beside printing, at the path
     /// `[server] log_path` names.
     #[test]
@@ -4297,7 +4231,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = dux_core::config::Config::default();
         config.server.log_path = "logs/web.log".to_string();
-        let (console, access_log) = super::build_console(&config, &paths_in(dir.path()));
+        let (console, access_log) =
+            super::build_console(&config, &crate::test_support::test_paths(dir.path()));
         assert_eq!(access_log, crate::server::AccessLog::On);
         console.error("listener lost");
         console.flush();
@@ -4316,8 +4251,11 @@ mod tests {
         std::fs::write(&blocker, "a file where the log's folder should be").unwrap();
         let mut config = dux_core::config::Config::default();
         config.server.log_path = blocker.join("server.log").to_string_lossy().into_owned();
-        assert!(super::open_server_log(&config, &paths_in(dir.path())).is_none());
-        let (console, _) = super::build_console(&config, &paths_in(dir.path()));
+        assert!(
+            super::open_server_log(&config, &crate::test_support::test_paths(dir.path())).is_none()
+        );
+        let (console, _) =
+            super::build_console(&config, &crate::test_support::test_paths(dir.path()));
         console.info("still printing");
         console.flush();
     }
@@ -6546,14 +6484,7 @@ mod auth_warning_mode_tests {
     const ALARM: &str = "No password is set and dux is reachable beyond this machine";
 
     fn engine_in(tmp: &std::path::Path) -> dux_core::engine::Engine {
-        let paths = DuxPaths {
-            root: tmp.to_path_buf(),
-            config_path: tmp.join("config.toml"),
-            sessions_db_path: tmp.join("sessions.sqlite3"),
-            worktrees_root: tmp.join("worktrees"),
-            lock_path: tmp.join("dux.lock"),
-            socket_path: tmp.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         crate::test_support::bootstrap_test_engine(&paths).unwrap()
     }

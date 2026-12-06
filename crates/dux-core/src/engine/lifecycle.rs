@@ -1076,10 +1076,7 @@ impl Engine {
             return (None, tab_id.as_str().to_string());
         };
         let session = self.sessions.iter().find(|s| s.id == sid);
-        let branch = session.map_or_else(
-            || sid.to_string(),
-            crate::model::AgentSession::display_label,
-        );
+        let branch = self.session_label_or_id(sid);
         let label = if self.is_slot_tab_of(SessionIdRef::new(sid), tab_id) {
             branch
         } else {
@@ -1137,7 +1134,7 @@ impl Engine {
             .companion_terminals
             .iter_mut()
             .filter_map(|(id, terminal)| {
-                if terminal.client.is_exited() || terminal.client.try_wait().is_some() {
+                if pty_has_exited(&mut terminal.client) {
                     Some((id.clone(), terminal.label.clone()))
                 } else {
                     None
@@ -1383,12 +1380,7 @@ impl Engine {
     /// Ask one agent to shut down from outside its own app, leaving it in the list
     /// as `Detached`; every live tab is `SIGTERMed` and the reaper force-kills the rest.
     pub fn begin_detach_session(&mut self, session_id: &str) -> DetachSessionOutcome {
-        let Some(label) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map(super::super::model::AgentSession::display_label)
-        else {
+        let Some(label) = self.session_label(session_id) else {
             return DetachSessionOutcome::UnknownSession;
         };
         // Tabs a working-copy recreate is restarting are dormant while their old
@@ -1444,12 +1436,7 @@ impl Engine {
     /// End every one of an agent's provider processes AT ONCE and leave it Detached:
     /// the panic button's path, with no grace; an in-flight polite detach is overtaken.
     pub(crate) fn force_detach_session(&mut self, session_id: &str) -> ForceDetachOutcome {
-        let Some(label) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map(super::super::model::AgentSession::display_label)
-        else {
+        let Some(label) = self.session_label(session_id) else {
             return ForceDetachOutcome::UnknownSession;
         };
         let tabs = self.tab_ids_for_session(session_id);
@@ -1549,7 +1536,7 @@ impl Engine {
         let mut forced_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut remaining = Vec::with_capacity(self.terminating_ptys.len());
         for mut entry in std::mem::take(&mut self.terminating_ptys) {
-            let exited = entry.client.is_exited() || entry.client.try_wait().is_some();
+            let exited = pty_has_exited(&mut entry.client);
             if exited {
                 crate::logger::debug(&format!(
                     "reaped terminating {:?} {} (\"{}\") after a clean exit",
@@ -2235,10 +2222,7 @@ impl Engine {
                 })
                 .into_reaction();
         }
-        let label = self.session_by_id(session_id).map_or_else(
-            || session_id.to_string(),
-            super::super::model::AgentSession::display_label,
-        );
+        let label = self.session_label_or_id(session_id);
         for (id, _) in &tabs {
             let owner = self.terminating_owner_for_tab(session_id, id.as_ref_id());
             self.begin_close_provider(id, label.clone(), Some(owner));
@@ -2517,10 +2501,7 @@ impl Engine {
     ) -> Option<crate::status_text::StatusText> {
         let restart = self.restart_awaiting(tab_id)?;
         let (_, provider) = restart.tabs.iter().find(|(id, _)| id == tab_id)?;
-        let label = self.session_by_id(&restart.session_id).map_or_else(
-            || restart.session_id.clone(),
-            super::super::model::AgentSession::display_label,
-        );
+        let label = self.session_label_or_id(&restart.session_id);
         Some(crate::working_copy::restart_pending_launch_refusal(
             &label,
             provider.as_str(),
@@ -3577,6 +3558,69 @@ mod recreate_tests {
         assert!(engine.pending_tab_restarts.is_empty());
     }
 
+    /// A followed recreate whose copy came back but whose restarted tab could
+    /// not start ends partly done: the record names the copy as recreated, and
+    /// its sentence names the tab that needs attention.
+    #[test]
+    fn a_followed_recreate_with_a_tab_needing_attention_is_partly_done() {
+        let (mut engine, _tmp, _cwd) = agent_running("codex", &[]);
+        engine
+            .config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex is configured")
+            .command = "dux-test-no-such-cli".to_string();
+        let crate::engine::EventReaction::Status(busy) = engine
+            .begin_recreate_working_copy("s1", crate::engine::TabsAfterRecreate::Restart)
+            .expect("the dispatch runs")
+        else {
+            panic!("a dispatch owes a busy")
+        };
+        let key = busy.key.expect("keyed");
+        // As a followed change's record is: under the key of the busy it waits on.
+        engine.open_operation(&key, crate::operations::OperationKind::AgentRecreate);
+        checkout_lands(&mut engine);
+        let sweep = restart_completes(&mut engine);
+        let crate::engine::Final::Message { tone, text, .. } = &sweep.finals[0].outcome else {
+            panic!("expected a message")
+        };
+        engine
+            .operations
+            .finish_by_key(&key, *tone, text, None, Instant::now());
+
+        let record = engine
+            .operations
+            .view(&key, Instant::now())
+            .expect("the record");
+        assert_eq!(record.state, crate::operations::OperationState::Partial);
+        assert!(
+            record
+                .message
+                .starts_with("Recreated the working copy for agent"),
+            "{}",
+            record.message
+        );
+        assert!(
+            record
+                .message
+                .contains("dux could not start the Codex tab again"),
+            "{}",
+            record.message
+        );
+        assert_eq!(
+            record
+                .parts
+                .iter()
+                .map(|part| (part.part, part.outcome))
+                .collect::<Vec<_>>(),
+            [(
+                crate::operations::PartKind::Worktree,
+                crate::operations::PartOutcome::Recreated
+            )]
+        );
+    }
+
     /// Force-stopping the agent while its tabs shut down is the newer request:
     /// nothing starts again, and the spinner is still answered, saying so.
     #[test]
@@ -4144,7 +4188,9 @@ mod tests {
     use super::{REAPED_DRAIN_GRACE, agent_pty_ready_to_prune};
     use super::{format_shutdown_result, format_shutdown_start};
     use crate::engine::Engine;
-    use crate::engine::test_support::{sample_project, sample_session, sample_tab, test_engine};
+    use crate::engine::test_support::{
+        sample_project, sample_session, sample_tab, spawn_cat, test_engine,
+    };
     use crate::model::SessionStatus;
     use crate::pty::PtyClient;
     use tempfile::TempDir;
@@ -4165,10 +4211,6 @@ mod tests {
     /// Spawn a real `cat`-backed `PtyClient` in the given working directory.
     /// `cat` echoes stdin and exits 0 on EOF, and exits on SIGTERM, making it
     /// a safe stand-in for both clean-exit and shutdown tests.
-    fn spawn_cat(cwd: &Path) -> PtyClient {
-        PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
-    }
-
     /// A clean exit (code 0) of an EXTRA tab is the user deliberately ending
     /// that conversation (e.g. typing /exit): prune closes the tab's row too,
     /// so no dead pill lingers in the strip. Nothing of value is lost: the

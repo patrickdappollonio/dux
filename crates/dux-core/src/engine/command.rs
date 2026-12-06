@@ -1374,11 +1374,18 @@ impl Engine {
         // Eager save through the queue, with rollback: persist synchronously and
         // restore the previous env if the write fails.
         let previous = std::mem::replace(&mut self.config.env, env);
-        if let Err(e) = self.config_writer.save_eager(self.config.clone()) {
-            self.config.env = previous;
-            return EventReaction::Status(StatusUpdate::error(format!(
-                "Couldn't save global environment variables: {e}"
-            )));
+        match self.save_config_waited(self.config.clone(), "the global environment variables") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(e) => {
+                self.config.env = previous;
+                return EventReaction::Status(StatusUpdate::error(format!(
+                    "Couldn't save global environment variables: {e}"
+                )));
+            }
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                self.config.env = previous;
+                return EventReaction::Status(busy);
+            }
         }
         let msg = if self.config.env.is_empty() {
             "Global environment variables cleared.".to_string()
@@ -1528,12 +1535,20 @@ impl Engine {
     fn apply_update_macros(&mut self, macros: crate::config::MacrosConfig) -> EventReaction {
         // A failed write is reported as a possibly stale file rather than
         // reverting the user's change.
-        self.config.macros = macros;
+        let previous = std::mem::replace(&mut self.config.macros, macros);
         let count = self.config.macros.entries.len();
-        if let Err(e) = self.config_writer.save_eager(self.config.clone()) {
-            return EventReaction::Status(StatusUpdate::error(format!(
-                "Macros updated this session, but saving to config failed: {e}"
-            )));
+        match self.save_config_waited(self.config.clone(), "the macros") {
+            crate::engine::WaitedSave::Saved => {}
+            crate::engine::WaitedSave::NotSaved(e) => {
+                return EventReaction::Status(StatusUpdate::error(format!(
+                    "Macros updated this session, but saving to config failed: {e}"
+                )));
+            }
+            // Memory takes them once the write lands, so no other save writes them first.
+            crate::engine::WaitedSave::StillWriting(busy) => {
+                self.config.macros = previous;
+                return EventReaction::Status(busy);
+            }
         }
         let msg = if count == 0 {
             "All macros removed. The macro list is now empty.".to_string()
@@ -1802,26 +1817,35 @@ impl Engine {
         }
         self.remove_project_from_runtime(project_id);
         let detail = crate::engine::removal::removed_agents_detail(removed.len());
-        if was_real && let Err(error) = self.persist_projects_to_config() {
-            return Ok(EventReaction::Status(StatusUpdate::error(
-                crate::status_text![
+        let removed_status = StatusUpdate::info(crate::status_text![
+            "Removed project ",
+            q(project_name),
+            format!("{}. Worktrees were kept on disk.", detail)
+        ]);
+        if !was_real {
+            return Ok(EventReaction::Status(removed_status));
+        }
+        match self.persist_project_change(
+            crate::engine::ProjectChange::Removed(project_id),
+            crate::status_text!["the removal of project ", q(project_name)],
+        ) {
+            crate::engine::WaitedSave::Saved => Ok(EventReaction::Status(removed_status)),
+            crate::engine::WaitedSave::NotSaved(error) => Ok(EventReaction::Status(
+                StatusUpdate::error(crate::status_text![
                     "Removed ",
                     q(project_name),
                     format!(
                         "{} from dux, but updating config.toml failed: \
-                 {}. The project may reappear on restart. Check the file is writable.",
+                     {}. The project may reappear on restart. Check the file is writable.",
                         detail, error
                     )
-                ],
-            )));
+                ]),
+            )),
+            crate::engine::WaitedSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
+                EventReaction::Status(removed_status),
+                EventReaction::Status(busy),
+            ])),
         }
-        Ok(EventReaction::Status(StatusUpdate::info(
-            crate::status_text![
-                "Removed project ",
-                q(project_name),
-                format!("{}. Worktrees were kept on disk.", detail)
-            ],
-        )))
     }
 
     fn project_has_pending_deletion(&self, project_id: &str) -> bool {
@@ -1922,11 +1946,23 @@ impl Engine {
         let project_id = project.id.clone();
         let previous_config_projects = self.config.projects.clone();
         self.projects.push(project.clone());
-        match self.persist_projects_to_config() {
-            Ok(()) => Ok(project_added_reaction(project, project_id, status_message)),
-            Err(error) => {
-                Ok(self.rollback_project_add(&project_id, previous_config_projects, &error))
+        match self.persist_project_change(
+            crate::engine::ProjectChange::Added(&project_id),
+            crate::status_text!["project ", q(project.name.clone())],
+        ) {
+            crate::engine::WaitedSave::Saved => {
+                Ok(project_added_reaction(project, project_id, status_message))
             }
+            crate::engine::WaitedSave::NotSaved(error) => Ok(self.rollback_project_add(
+                &project_id,
+                previous_config_projects,
+                &anyhow::anyhow!(error),
+            )),
+            // Kept for now; taken back out of the database if the write then fails.
+            crate::engine::WaitedSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
+                project_added_reaction(project, project_id, status_message),
+                EventReaction::Status(busy),
+            ])),
         }
     }
 
@@ -2098,6 +2134,132 @@ impl Engine {
             .map(|(i, id)| (id.as_str(), i))
             .collect();
         reorder_in_place(&mut self.projects, |p| new_pos.get(p.id.as_str()).copied());
+        Ok(())
+    }
+
+    /// [`Self::reorder_projects`], refused as [`crate::wire::StaleOrder`] when
+    /// the list is no longer the one the caller read.
+    pub(crate) fn reorder_projects_expecting(
+        &mut self,
+        expected: &[String],
+        project_ids: &[String],
+    ) -> anyhow::Result<()> {
+        let current: Vec<String> = self.projects.iter().map(|p| p.id.clone()).collect();
+        if current != expected {
+            anyhow::bail!(crate::wire::StaleOrder);
+        }
+        self.reorder_projects(project_ids)
+    }
+
+    /// [`Self::reorder_agent_tabs`], refused as [`crate::wire::StaleOrder`]
+    /// when the strip is no longer the one the caller read.
+    pub(crate) fn reorder_agent_tabs_expecting(
+        &mut self,
+        session_id: &str,
+        expected: &[String],
+        tab_ids: &[String],
+    ) -> anyhow::Result<()> {
+        if !self.sessions.iter().any(|s| s.id == session_id) {
+            anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
+        }
+        let current: Vec<String> = self
+            .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
+            .into_iter()
+            .map(TabId::into_string)
+            .collect();
+        if current != expected {
+            anyhow::bail!(crate::wire::StaleOrder);
+        }
+        self.reorder_agent_tabs(session_id, tab_ids)
+    }
+
+    fn current_agent_sort_name(&self) -> String {
+        crate::config_effective::agent_sort_name(crate::config_effective::effective_agent_sort(
+            &self.config.ui.agent_sort,
+        ))
+        .to_string()
+    }
+
+    /// Whether every list the order was computed from is still the engine's.
+    pub(crate) fn check_sidebar_order_is_current(
+        &self,
+        order: &crate::wire::SidebarOrder,
+    ) -> anyhow::Result<()> {
+        use crate::wire::StaleOrder;
+        let sessions: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        let terminals: Vec<String> = self
+            .terminal_views()
+            .into_iter()
+            .map(|terminal| terminal.id)
+            .collect();
+        if sessions != order.expected_session_ids
+            || terminals != order.expected_terminal_ids
+            || self.current_agent_sort_name() != order.expected_sort
+        {
+            anyhow::bail!(StaleOrder);
+        }
+        Ok(())
+    }
+
+    /// [`Command::ApplySidebarOrder`]'s one step: check that every list is still
+    /// the one the command read, validate the whole new order, and only then
+    /// apply it.
+    pub(crate) fn apply_sidebar_order(
+        &mut self,
+        order: crate::wire::SidebarOrder,
+    ) -> anyhow::Result<()> {
+        use crate::model::TerminalOwnerRef;
+        use crate::wire::StaleOrder;
+
+        self.check_sidebar_order_is_current(&order)?;
+        let current_sessions: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        let current_terminals: Vec<String> = self
+            .terminal_views()
+            .into_iter()
+            .map(|terminal| terminal.id)
+            .collect();
+        let current_sort = self.current_agent_sort_name();
+        if crate::config_effective::parse_agent_sort(&order.sort).is_none() {
+            let known: Vec<&str> = crate::config_effective::AGENT_SORTS
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            anyhow::bail!(
+                "There is no sidebar sort \"{}\". Choose one of: {}.",
+                order.sort,
+                known.join(", ")
+            );
+        }
+        validate_reorder(&current_sessions, &order.session_ids, "agent")
+            .map_err(|_| anyhow::Error::from(StaleOrder))?;
+        validate_reorder(&current_terminals, &order.terminal_ids, "terminal")
+            .map_err(|_| anyhow::Error::from(StaleOrder))?;
+
+        let session_ids: std::collections::HashSet<&str> =
+            current_sessions.iter().map(String::as_str).collect();
+        for placement in &order.placements {
+            let Some(terminal) = self.companion_terminals.get(&placement.terminal_id) else {
+                anyhow::bail!(StaleOrder);
+            };
+            if matches!(terminal.owner.as_ref(), TerminalOwnerRef::Session(_)) {
+                anyhow::bail!(StaleOrder);
+            }
+            if let Some(anchor) = &placement.after_agent
+                && !session_ids.contains(anchor.as_str())
+            {
+                anyhow::bail!(StaleOrder);
+            }
+        }
+
+        self.reorder_agents(&order.session_ids)?;
+        self.reorder_terminals(&order.terminal_ids)?;
+        for placement in order.placements {
+            self.place_terminal_in_list(&placement.terminal_id, placement.after_agent);
+        }
+        if current_sort != order.sort {
+            self.config.ui.agent_sort = order.sort;
+            self.config_writer.save_lazy(self.config.clone());
+        }
         Ok(())
     }
 }
@@ -3313,6 +3475,171 @@ mod tests {
             .map(|_| ())
             .expect_err("duplicate id must error");
         assert!(err.to_string().contains("duplicate"), "err: {err}");
+    }
+
+    #[test]
+    fn a_sidebar_order_applies_every_list_and_the_sort_together() {
+        use crate::model::{TerminalOwner, TerminalOwnerRef};
+        use crate::wire::{SidebarOrder, SidebarPlacement};
+
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            let session = sample_session(id, "p1", id);
+            engine.session_store.upsert_session(&session).unwrap();
+            engine.sessions.push(session);
+        }
+        insert_terminal(&mut engine, "t1", 0);
+        engine
+            .companion_terminals
+            .get_mut("t1")
+            .expect("inserted")
+            .owner = TerminalOwner::Project("p1".to_string());
+        engine
+            .terminal_rows
+            .open(TerminalOwner::Project("p1".to_string()), "t1", 0, None);
+
+        engine
+            .apply_sidebar_order(SidebarOrder {
+                expected_session_ids: vec!["a".into(), "b".into()],
+                expected_terminal_ids: vec!["t1".into()],
+                expected_sort: "active".into(),
+                session_ids: vec!["b".into(), "a".into()],
+                terminal_ids: vec!["t1".into()],
+                placements: vec![SidebarPlacement {
+                    terminal_id: "t1".into(),
+                    after_agent: Some("b".into()),
+                }],
+                sort: "manual".into(),
+            })
+            .expect("apply the whole order");
+
+        let order: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, vec!["b", "a"]);
+        assert_eq!(engine.config.ui.agent_sort, "manual");
+        assert_eq!(engine.terminal_list_after("t1"), Some("b"));
+        assert_eq!(
+            engine
+                .companion_terminals
+                .get("t1")
+                .map(|terminal| terminal.owner.as_ref()),
+            Some(TerminalOwnerRef::Project("p1"))
+        );
+    }
+
+    #[test]
+    fn a_stale_sidebar_order_changes_nothing() {
+        use crate::wire::SidebarOrder;
+
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            engine.sessions.push(sample_session(id, "p1", id));
+        }
+        insert_terminal(&mut engine, "t1", 0);
+        let before_sort = engine.config.ui.agent_sort.clone();
+
+        let err = engine
+            .apply_sidebar_order(SidebarOrder {
+                expected_session_ids: vec!["b".into(), "a".into()],
+                expected_terminal_ids: vec!["t1".into()],
+                expected_sort: "active".into(),
+                session_ids: vec!["b".into(), "a".into()],
+                terminal_ids: vec!["t1".into()],
+                placements: Vec::new(),
+                sort: "manual".into(),
+            })
+            .expect_err("a stale order is refused");
+        assert!(
+            err.downcast_ref::<crate::wire::StaleOrder>().is_some(),
+            "{err}"
+        );
+
+        let order: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, vec!["a", "b"]);
+        assert_eq!(engine.config.ui.agent_sort, before_sort);
+        assert_eq!(engine.companion_terminals["t1"].sort_order, 0);
+    }
+
+    #[test]
+    fn a_sidebar_order_the_store_cannot_save_changes_nothing() {
+        use crate::wire::SidebarOrder;
+
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            let session = sample_session(id, "p1", id);
+            engine.session_store.upsert_session(&session).unwrap();
+            engine.sessions.push(session);
+        }
+        insert_terminal(&mut engine, "t1", 0);
+        insert_terminal(&mut engine, "t2", 1);
+        rusqlite::Connection::open(&engine.paths.sessions_db_path)
+            .unwrap()
+            .execute("DROP TABLE agent_sessions", [])
+            .unwrap();
+        let before_sort = engine.config.ui.agent_sort.clone();
+
+        engine
+            .apply_sidebar_order(SidebarOrder {
+                expected_session_ids: vec!["a".into(), "b".into()],
+                expected_terminal_ids: vec!["t1".into(), "t2".into()],
+                expected_sort: "active".into(),
+                session_ids: vec!["b".into(), "a".into()],
+                terminal_ids: vec!["t2".into(), "t1".into()],
+                placements: Vec::new(),
+                sort: "manual".into(),
+            })
+            .expect_err("the store cannot save the agents' order");
+
+        let order: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, vec!["a", "b"]);
+        assert_eq!(engine.companion_terminals["t1"].sort_order, 0);
+        assert_eq!(engine.companion_terminals["t2"].sort_order, 1);
+        assert_eq!(engine.config.ui.agent_sort, before_sort);
+    }
+
+    #[test]
+    fn a_stale_project_order_is_refused_as_stale() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo/one"));
+        engine.projects.push(sample_project("p2", "/repo/two"));
+        let before: Vec<String> = engine.projects.iter().map(|p| p.id.clone()).collect();
+
+        let err = engine
+            .reorder_projects_expecting(
+                &["p2".to_string(), "p1".to_string()],
+                &["p2".to_string(), "p1".to_string()],
+            )
+            .expect_err("the projects did not change");
+        assert!(
+            err.downcast_ref::<crate::wire::StaleOrder>().is_some(),
+            "{err}"
+        );
+        let after: Vec<String> = engine.projects.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_stale_tab_order_is_refused_as_stale() {
+        let (mut engine, _tmp) = test_engine();
+        let session = sample_session("s1", "p1", "feat");
+        engine.sessions.push(session);
+
+        let err = engine
+            .reorder_agent_tabs_expecting(
+                "s1",
+                &["a-tab-that-is-gone".to_string()],
+                &["s1-slot".to_string()],
+            )
+            .expect_err("the strip did not change");
+        assert!(
+            err.downcast_ref::<crate::wire::StaleOrder>().is_some(),
+            "{err}"
+        );
+        let tabs: Vec<String> = engine
+            .ordered_tab_ids_for_session(SessionIdRef::new("s1"))
+            .into_iter()
+            .map(TabId::into_string)
+            .collect();
+        assert_eq!(tabs, vec!["s1-slot"]);
     }
 
     #[test]

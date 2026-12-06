@@ -242,6 +242,14 @@ impl Engine {
         })
     }
 
+    /// Reserve `scope`, or answer `None` for an empty one that guards nothing.
+    fn reserve_nonempty(&self, scope: Scope) -> Result<Option<Reservation>, Attached> {
+        if scope.is_empty() {
+            return Ok(None);
+        }
+        self.reserve_destruction(scope).map(Some)
+    }
+
     /// The reservation for a guarded [`Command`], or `None` for any other.
     pub(crate) fn guard_command(&self, command: &Command) -> Result<Option<Reservation>, Attached> {
         let scope = match command {
@@ -258,11 +266,7 @@ impl Engine {
             }
             Command::DeleteTerminalRow { row_id } => self.terminal_row_scope(row_id),
             Command::DispatchAgentLaunch { request } => {
-                let scope = self.launch_conflict_scope(&request.session.id);
-                if scope.is_empty() {
-                    return Ok(None);
-                }
-                scope
+                return self.reserve_nonempty(self.launch_conflict_scope(&request.session.id));
             }
             Command::PersistProject { action, .. } => match action.as_ref() {
                 crate::engine::ProjectPersistenceAction::Remove { project_id, .. } => {
@@ -291,10 +295,7 @@ impl Engine {
                 if *force {
                     scope.extend(self.agent_scope(session_id));
                 }
-                if scope.is_empty() {
-                    return Ok(None);
-                }
-                scope
+                return self.reserve_nonempty(scope);
             }
             WireCommand::CloseAgentTab { tab_id, .. }
             | WireCommand::StopAgentTab { tab_id, .. } => {
@@ -309,11 +310,7 @@ impl Engine {
                 session_id,
                 restart_tabs: true,
             } => {
-                let scope = self.recreate_restart_scope(session_id);
-                if scope.is_empty() {
-                    return Ok(None);
-                }
-                scope
+                return self.reserve_nonempty(self.recreate_restart_scope(session_id));
             }
             _ => return Ok(None),
         };

@@ -1,19 +1,6 @@
 //! `dux config set` on a file whose `[keys]` is written inline.
+use super::test_support::NoSecrets;
 use super::*;
-
-struct NoSecrets;
-impl SecretSource for NoSecrets {
-    fn read_stdin(&mut self) -> Result<Password> {
-        bail!("no stdin")
-    }
-    fn prompt_twice(
-        &mut self,
-        _: &str,
-        _: Option<Meter<'_>>,
-    ) -> Result<Option<(Password, Password)>> {
-        Ok(None)
-    }
-}
 
 /// The terminal UI will not start with this file (its start refuses it), so
 /// `set` must say so, not only that the change applies at the next start.

@@ -214,6 +214,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         reloaded_projects: None,
         pending_web_checkout_ops: HashMap::new(),
         pending_web_project_saves: std::collections::HashSet::new(),
+        late_config_saves: dux_core::engine::LateConfigSaves::default(),
         pending_change_base_ops: HashMap::new(),
         pending_web_add_project_ops: HashMap::new(),
         pending_web_pr_lookup_ops: HashMap::new(),
@@ -326,14 +327,7 @@ mod tests {
     fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         (tmp, paths)
     }

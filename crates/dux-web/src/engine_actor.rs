@@ -15,7 +15,7 @@ use dux_core::engine::{
     Command, Engine, EventReaction, InFlightKey, ProjectPersistenceView, PrunedPtyKind,
 };
 use dux_core::ids::{TabId, TabIdRef};
-use dux_core::model::TerminalOwner;
+use dux_core::model::{TerminalOwner, TerminalRoute};
 use dux_core::operations::{OperationKind, OperationView};
 use dux_core::pty::{PtyClient, PtyViewerGuard};
 use dux_core::status_text::StatusText;
@@ -103,6 +103,9 @@ pub(crate) struct WireError {
     pub(crate) internal: bool,
     /// Another change is in the way; the same change can succeed shortly.
     pub(crate) busy: bool,
+    /// The change was refused because a list it carried is no longer current
+    /// ([`dux_core::wire::StaleOrder`]).
+    pub(crate) stale_order: bool,
 }
 
 impl From<String> for WireError {
@@ -112,6 +115,7 @@ impl From<String> for WireError {
             attached: None,
             internal: false,
             busy: false,
+            stale_order: false,
         }
     }
 }
@@ -960,6 +964,13 @@ pub(crate) enum ProjectSaveFailure {
     /// The session database holds the change and memory follows it, but
     /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
+    /// The session database holds the change and `config.toml` is still being
+    /// written; its outcome follows as a status, and ends the operation record
+    /// named, when there is one.
+    StillWriting {
+        sentence: String,
+        operation: Option<String>,
+    },
     /// The engine stopped answering after the request was sent, so nobody can say
     /// whether the change was saved.
     NoAnswer,
@@ -1263,6 +1274,19 @@ impl EngineHandle {
         origin: StatusScope,
         kind: OperationKind,
     ) -> Result<(WireCommandOutcome, OperationView), String> {
+        self.apply_wire_operation_err(command, origin, kind)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    /// [`apply_wire_operation`](Self::apply_wire_operation), keeping what kind
+    /// of refusal it was.
+    pub(crate) async fn apply_wire_operation_err(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        kind: OperationKind,
+    ) -> Result<(WireCommandOutcome, OperationView), WireError> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
@@ -1279,16 +1303,15 @@ impl EngineHandle {
                 RowAsker::current(),
             ))
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
+            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
         let outcome = rx
             .await
-            .map_err(|_| "engine reply dropped".to_string())?
-            .map_err(|e| e.message)?;
+            .map_err(|_| WireError::from("engine reply dropped".to_string()))??;
         let record = outcome
             .operation
             .clone()
             .map(|record| *record)
-            .ok_or_else(|| MISSING_OPERATION_RECORD.to_string())?;
+            .ok_or_else(|| WireError::from(MISSING_OPERATION_RECORD.to_string()))?;
         Ok((outcome, record))
     }
 
@@ -1361,16 +1384,8 @@ impl EngineHandle {
         &self,
         through: RowChange,
     ) -> Result<dux_core::engine::DrivenFolders, crate::rest_common::RouteRejection> {
-        use axum::response::IntoResponse;
-        let unavailable = || {
-            crate::rest_common::RouteRejection::from(
-                (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    "the engine is unavailable; retry shortly",
-                )
-                    .into_response(),
-            )
-        };
+        let unavailable =
+            || crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable());
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::AdmitRowChange(
@@ -1743,6 +1758,14 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
+    /// Whether companion terminal `terminal_id` exists and is owned at `route`, so a
+    /// nested route can refuse a terminal that belongs elsewhere.
+    pub async fn terminal_at_route(&self, terminal_id: &str, route: TerminalRoute<'_>) -> bool {
+        self.terminal_owner_of(terminal_id.to_string())
+            .await
+            .is_some_and(|owner| owner.is_at_route(route))
+    }
+
     /// The owner (session or project) of companion terminal `terminal_id`, or `None`
     /// when the terminal is unknown, so a nested route can check its path owner.
     pub async fn terminal_owner_of(&self, terminal_id: String) -> Option<TerminalOwner> {
@@ -1902,17 +1925,13 @@ impl EngineHandle {
     pub(crate) async fn managed_working_copies(
         &self,
         session_ids: Vec<String>,
-    ) -> Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)> {
+    ) -> Option<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
+        self.req_tx
             .send(EngineRequest::ManagedWorkingCopies(session_ids, tx))
             .await
-            .is_err()
-        {
-            return Vec::new();
-        }
-        rx.await.unwrap_or_default()
+            .ok()?;
+        rx.await.ok()
     }
 
     pub(crate) async fn record_managed_worktree_status(
@@ -3058,14 +3077,44 @@ impl EngineService {
                 }
                 return;
             }
-            ProjectPersistenceView::Added { .. } => Ok(()),
-            _ => engine.persist_projects_to_config(),
-        };
-        let Err(e) = config_written else {
-            if let Some(waiting) = waiting {
-                let _ = waiting.reply.send(Ok(()));
+            ProjectPersistenceView::Added { .. } => dux_core::engine::WaitedSave::Saved,
+            _ => {
+                let subject = match named {
+                    Some((setting, project_name)) => {
+                        dux_core::status_text!["the ", setting, " for project ", q(project_name)]
+                    }
+                    None => StatusText::plain("the project change"),
+                };
+                engine.persist_project_change(
+                    dux_core::engine::ProjectChange::of(&outcome.action),
+                    subject,
+                )
             }
-            return;
+        };
+        let e = match config_written {
+            dux_core::engine::WaitedSave::Saved => {
+                if let Some(waiting) = waiting {
+                    let _ = waiting.reply.send(Ok(()));
+                }
+                return;
+            }
+            dux_core::engine::WaitedSave::NotSaved(e) => e,
+            dux_core::engine::WaitedSave::StillWriting(busy) => {
+                let busy = WireStatus::from_update(&busy);
+                // A record under the busy's key ends with the write, for a client to wait on.
+                let operation = busy.key.clone();
+                if let Some(key) = &operation {
+                    engine.open_operation(key, dux_core::operations::OperationKind::ProjectSet);
+                }
+                let _ = self.status.send(busy.clone());
+                if let Some(waiting) = waiting {
+                    let _ = waiting.reply.send(Err(ProjectSaveFailure::StillWriting {
+                        sentence: busy.message,
+                        operation,
+                    }));
+                }
+                return;
+            }
         };
         let message = match named {
             Some((setting, project_name)) => dux_core::status_text![
@@ -3075,10 +3124,10 @@ impl EngineService {
                 q(project_name),
                 " was saved to the database, but config.toml could not be updated, so it can \
                  revert the next time dux starts: ",
-                format!("{e:#}"),
+                e.clone(),
             ],
             None => StatusText::plain(format!(
-                "Saved to the database, but config.toml could not be updated: {e:#}"
+                "Saved to the database, but config.toml could not be updated: {e}"
             )),
         };
         // The browser that asked raises this sticky itself, so no status here
@@ -4492,6 +4541,7 @@ fn handle_apply_wire_request(
                 .downcast_ref::<dux_core::wire::PersistenceError>()
                 .is_some(),
             busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some(),
+            stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
             message: e.to_string(),
         }
     });
@@ -5865,14 +5915,7 @@ mod tests {
     fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         (tmp, paths)
     }

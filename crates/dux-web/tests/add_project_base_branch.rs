@@ -12,13 +12,21 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dux_core::config::{DuxPaths, ProviderCommandConfig};
+use dux_core::config::ProviderCommandConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::router;
+use engine_tick::TEST_ENGINE_TICK;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = dux_core::test_git::fixture_git()
@@ -103,14 +111,7 @@ async fn boot() -> Fixture {
     let (repo, feature_commit) = repo_on_a_feature_branch(tmp.path());
 
     let state = tmp.path().join("dux");
-    let paths = DuxPaths {
-        root: state.clone(),
-        config_path: state.join("config.toml"),
-        sessions_db_path: state.join("sessions.sqlite3"),
-        worktrees_root: state.join("worktrees"),
-        lock_path: state.join("dux.lock"),
-        socket_path: state.join("dux.sock"),
-    };
+    let paths = paths_in(&state);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
@@ -127,18 +128,7 @@ async fn boot() -> Fixture {
     );
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     Fixture {
         addr,
         tmp,
@@ -647,6 +637,63 @@ async fn a_folder_with_conflicting_changes_refuses_the_switch_and_keeps_the_base
         git(&f.repo, &["symbolic-ref", "--short", "HEAD"]),
         "feature"
     );
+}
+
+/// The change followed as an operation, as the command line asks for it:
+/// the record it answers with, read again once it has an outcome.
+async fn followed_base_change(f: &Fixture, project_id: &str, branch: &str) -> serde_json::Value {
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/{project_id}/base-branch?operation=1",
+            f.addr
+        ))
+        .json(&serde_json::json!({ "branch": branch }))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(resp.status().as_u16(), 202, "the change is followed");
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    assert_eq!(record["kind"], "project.set_base", "{record}");
+    let id = record["id"].as_str().expect("the record has an id");
+    reqwest::get(format!(
+        "http://{}/api/v1/operations/{id}?wait_seconds=20",
+        f.addr
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON")
+}
+
+/// Followed as an operation, the change ends with the checkout's own outcome,
+/// so a client learns whether the folder switched, not only that it was asked.
+#[tokio::test]
+async fn a_followed_base_change_ends_with_the_checkouts_own_outcome() {
+    let f = boot().await;
+    local_branch_off_main(&f.repo, "develop", "README.md");
+    let project_id = add_project(&f, Checkout::AsIs).await;
+    std::fs::write(f.repo.join("README.md"), "edited in the folder\n").unwrap();
+
+    let refused = followed_base_change(&f, &project_id, "develop").await;
+    assert_eq!(refused["state"], "failed", "{refused}");
+    assert_eq!(
+        refused["message"],
+        format!(
+            "Couldn't check out \"develop\" in {}. Resolve in your terminal and retry.",
+            f.repo.canonicalize().unwrap().display()
+        )
+    );
+    assert_eq!(stored_base(&f, &project_id).as_deref(), Some("feature"));
+
+    git(&f.repo, &["checkout", "--", "README.md"]);
+    let switched = followed_base_change(&f, &project_id, "develop").await;
+    assert_eq!(switched["state"], "succeeded", "{switched}");
+    assert_eq!(
+        switched["message"],
+        "Checked out \"develop\" for project \"repo\". New worktrees branch from \"develop\" now."
+    );
+    wait_for_base(&f, &project_id, "develop").await;
 }
 
 #[tokio::test]

@@ -9,13 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use dux_core::config::{DuxPaths, ProjectConfig, ProviderCommandConfig};
+use dux_core::config::{ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
-const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+#[path = "support/engine_tick.rs"]
+mod engine_tick;
 use dux_web::server::router;
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde_json::json;
@@ -27,6 +29,12 @@ type ClientWs =
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
                       (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// A server with project `p1` and agent `s1`, whose working copy is a git
 /// repository with one committed file, `f.txt`, changed on disk. `s1` runs
@@ -59,14 +67,7 @@ async fn boot_with_terminal(
     run(&["commit", "-q", "-m", "init"]);
     std::fs::write(root.join("f.txt"), "two\n").expect("change the file");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
@@ -125,18 +126,7 @@ async fn boot_with_terminal(
     engine.config.terminal.args = args.iter().map(|arg| (*arg).to_string()).collect();
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 
@@ -375,6 +365,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("delete_project_terminal", Decision::Gated),
     ("delete_standalone_terminal", Decision::Gated),
     ("reorder_terminals", Decision::Gated),
+    ("apply_sidebar_order", Decision::Gated),
     ("add_terminal_row_tab", Decision::Gated),
     ("reorder_terminal_row_tabs", Decision::Gated),
     ("delete_terminal_row", Decision::Gated),
@@ -690,6 +681,70 @@ fn post(handler: &'static str, path: String, body: serde_json::Value) -> Ask {
     ask(handler, Method::POST, path, body)
 }
 
+/// A whole sidebar order that swaps the agent's own terminals, so the row
+/// guard judges it for that agent.
+fn sidebar_order_request(terminals: &Terminals) -> Ask {
+    let Terminals {
+        docked,
+        docked_too,
+        of_project,
+        standalone,
+        ..
+    } = terminals;
+    let before = json!([docked, docked_too, of_project, standalone]);
+    let order = json!([docked_too, docked, of_project, standalone]);
+    post(
+        "apply_sidebar_order",
+        "/api/v1/sidebar/order".into(),
+        json!({
+            "expected_session_ids": ["s1"],
+            "expected_terminal_ids": before,
+            "expected_sort": "active",
+            "session_ids": ["s1"],
+            "terminal_ids": order,
+            "placements": [],
+            "sort": "manual",
+        }),
+    )
+}
+
+/// A whole sidebar order, read from the lists the server shows, that moves
+/// only the row whose first tab is `terminal` to sit after `after_agent`.
+async fn sidebar_order_placing(
+    addr: SocketAddr,
+    terminal: &str,
+    after_agent: Option<&str>,
+) -> serde_json::Value {
+    let read = |path: &'static str| async move {
+        reqwest::get(format!("http://{addr}{path}"))
+            .await
+            .expect("read a list")
+            .json::<serde_json::Value>()
+            .await
+            .expect("a JSON answer")
+    };
+    let ids = |listed: &serde_json::Value| -> Vec<serde_json::Value> {
+        listed
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|item| item["id"].clone())
+            .collect()
+    };
+    let sessions = ids(&read("/api/v1/sessions").await);
+    let terminals = ids(&read("/api/v1/terminals").await);
+    let sort = read("/api/v1/bootstrap").await["agent_sort"].clone();
+    json!({
+        "expected_session_ids": sessions,
+        "expected_terminal_ids": terminals,
+        "expected_sort": sort,
+        "session_ids": sessions,
+        "terminal_ids": terminals,
+        "placements": [{ "terminal_id": terminal, "after_agent": after_agent }],
+        "sort": "manual",
+    })
+}
+
 fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
     let Terminals {
         docked,
@@ -746,6 +801,7 @@ fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
             "/api/v1/terminals/reorder".into(),
             order,
         ),
+        sidebar_order_request(terminals),
         ask(
             "patch_session",
             Method::PATCH,
@@ -1017,6 +1073,26 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
         }
     }
 
+    // Going ahead over everybody gets a sidebar order past the driver, as for
+    // every other gated change.
+    let sidebar = requests
+        .iter()
+        .find(|request| request.handler == "apply_sidebar_order")
+        .expect("the sidebar order is one of the gated requests");
+    let forced = send(
+        addr,
+        &Method::POST,
+        &format!("{}?force_connected=true", sidebar.path),
+        sidebar.body.as_ref(),
+        As::Nobody,
+    )
+    .await;
+    assert_ne!(
+        forced.0, 423,
+        "force_connected must go ahead over the driver: {}",
+        forced.1
+    );
+
     let agent = AGENT;
     let root = tmp.path();
     assert_eq!(
@@ -1140,6 +1216,82 @@ async fn one_device_drives_every_tab_of_a_terminal_row() {
     )
     .await;
     assert_eq!(status, 204, "a forced close of the row: {body}");
+}
+
+/// Placing a driven terminal row in the sidebar changes no row, from the
+/// browser's own request or as part of a whole sidebar order.
+#[tokio::test]
+async fn placing_a_driven_terminal_row_is_not_a_change_to_it() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = create_terminal_as(addr, "/api/v1/projects/p1/terminals", As::Nobody).await;
+    let mut firefox = Page::open(addr, FIREFOX).await;
+    let socket = firefox
+        .show(addr, &format!("/ws/projects/p1/terminals/{first}/pty"))
+        .await;
+    firefox.type_into(socket).await;
+    wait_until_driving(addr, &firefox.events, 1).await;
+    let close = send(
+        addr,
+        &Method::DELETE,
+        &format!("/api/v1/projects/p1/terminals/{first}"),
+        None,
+        As::Nobody,
+    )
+    .await;
+    assert_refused("closing the driven row", &close);
+
+    let place = json!({ "terminal_id": first, "after_agent": "s1" });
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/terminals/place",
+        Some(&place),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(answer.0, 200, "the browser's placement: {}", answer.1);
+    let order = sidebar_order_placing(addr, &first, None).await;
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sidebar/order",
+        Some(&order),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(answer.0, 200, "a sidebar order placing it: {}", answer.1);
+}
+
+/// A sidebar order the command read before the agent's terminals changed is
+/// refused as a changed list, not as a driven agent.
+#[tokio::test]
+async fn a_stale_sidebar_order_is_refused_as_changed_over_a_driven_agent() {
+    let (addr, _tmp) = boot().await;
+    let docked = create_terminal(addr, "/api/v1/sessions/s1/terminals").await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    let socket = driver.show(addr, "/ws/sessions/s1/pty").await;
+    driver.type_into(socket).await;
+    wait_until_driving(addr, &driver.events, 1).await;
+
+    let stale = json!({
+        "expected_session_ids": ["s1"],
+        "expected_terminal_ids": [],
+        "expected_sort": "active",
+        "session_ids": ["s1"],
+        "terminal_ids": [],
+        "placements": [],
+        "sort": "manual",
+    });
+    let (status, body) = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sidebar/order?operation=1",
+        Some(&stale),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(status, 409, "{docked}: {body}");
+    assert!(body.contains("\"changed\""), "{body}");
 }
 
 /// The driver's own requests go through, one per way a change reaches the
@@ -2096,4 +2248,190 @@ async fn a_reloaded_page_is_not_in_its_own_way() {
             "the reloaded page's delete (events socket closed first: {events_first}): {body}"
         );
     }
+}
+
+/// Agent `id` of project `p1` on `branch`, working in `folder`.
+fn managed_agent(
+    id: &str,
+    branch: &str,
+    folder: &std::path::Path,
+) -> dux_core::model::AgentSession {
+    let now = chrono::Utc::now();
+    dux_core::model::AgentSession {
+        id: id.to_string(),
+        slot_tab_id: format!("{id}-slot"),
+        provider: dux_core::model::ProviderKind::new("claude"),
+        title: None,
+        started_providers: Vec::new(),
+        desired_running: true,
+        auto_reopen_enabled: false,
+        status: dux_core::model::SessionStatus::Detached,
+        created_at: now,
+        updated_at: now,
+        last_focused_tab: None,
+        workspace: dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
+            project_id: "p1".to_string(),
+            project_path: None,
+            source_branch: "main".to_string(),
+            branch_name: branch.to_string(),
+            initial_branch: branch.to_string(),
+            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+            worktree_path: folder.to_string_lossy().into_owned(),
+        }),
+    }
+}
+
+/// A server with project `p1`, whose checkout is agent `s1`'s folder and has a
+/// startup command, and agent `s2` in a real worktree of it; `s2`'s folder is
+/// handed back.
+async fn boot_for_the_repair_commands() -> (
+    SocketAddr,
+    dux_core::test_scratch::ScratchDir,
+    std::path::PathBuf,
+) {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let run = |args: &[&str]| {
+        let ok = dux_core::test_git::fixture_git()
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&["config", "user.email", "t@example.com"]);
+    run(&["config", "user.name", "t"]);
+    std::fs::write(root.join("f.txt"), "one\n").expect("write the file");
+    run(&["add", "f.txt"]);
+    run(&["commit", "-q", "-m", "init"]);
+    let worktree = root.join("worktrees").join("p1").join("feat2");
+    std::fs::create_dir_all(worktree.parent().expect("a parent")).expect("make the parent");
+    dux_core::git::add_worktree_new_branch_at(&root, &worktree, "feat2", Some("main"))
+        .expect("s2's working copy");
+
+    let paths = paths_in(&root);
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: root.to_string_lossy().into_owned(),
+                name: Some("p1".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: Some("true".to_string()),
+                env: BTreeMap::new(),
+            })
+            .expect("save the test project");
+        for (id, branch, folder) in [("s1", "main", &root), ("s2", "feat2", &worktree)] {
+            store
+                .create_session(&managed_agent(id, branch, folder))
+                .expect("save the test agent");
+        }
+    }
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = router(handle);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback port");
+    let addr = listener.local_addr().expect("read the bound address");
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve the test router");
+    });
+    (addr, tmp, worktree)
+}
+
+/// `dux projects set-base`, `dux agents recreate` and `dux agents startup
+/// rerun`, sent by the command line's own client: refused in the server's
+/// sentence while a page drives the agents they change, and made when told to
+/// go ahead.
+#[tokio::test]
+async fn the_repair_commands_are_refused_over_a_driver_and_made_when_told_to_go_ahead() {
+    use dux_core::client::connect::{Target, connect};
+    use dux_core::client::workspace::{
+        IfAttached, RestartTabs, agents_recreate, agents_startup_rerun, perform, projects_set_base,
+    };
+
+    let (addr, tmp, gone) = boot_for_the_repair_commands().await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    for agent in ["s1", "s2"] {
+        let socket = driver
+            .show(addr, &format!("/ws/sessions/{agent}/pty"))
+            .await;
+        driver.type_into(socket).await;
+    }
+    wait_until_driving(addr, &driver.events, 2).await;
+    std::fs::remove_dir_all(&gone).expect("remove s2's working copy");
+
+    let lock = tmp.path().join("cli").join("dux.lock");
+    let target = Target::Remote {
+        name: "here".to_string(),
+        remote: dux_core::client::remotes::Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: None,
+            instance: None,
+        },
+    };
+    let (refused, made) = tokio::task::spawn_blocking(move || {
+        let client = connect(&target, &lock).expect("reach the dux");
+        let wait = Some(Duration::from_secs(30));
+        let run = |if_attached| {
+            [
+                projects_set_base(&client, "p1", "main", if_attached)
+                    .and_then(|planned| perform(&client, &planned, wait)),
+                agents_recreate(&client, "s2", RestartTabs::Leave, if_attached)
+                    .and_then(|planned| perform(&client, &planned, wait)),
+                agents_startup_rerun(&client, "s1", if_attached)
+                    .and_then(|planned| perform(&client, &planned, wait)),
+            ]
+        };
+        (run(IfAttached::Refuse), run(IfAttached::GoAhead))
+    })
+    .await
+    .expect("the commands ran");
+
+    let commands = [
+        "projects set-base",
+        "agents recreate",
+        "agents startup rerun",
+    ];
+    for (command, answer) in commands.iter().zip(&refused) {
+        let error = answer
+            .as_ref()
+            .expect_err(&format!("{command} is refused over the driver"));
+        assert_eq!(
+            error.exit,
+            dux_core::client::Exit::Refused,
+            "{command}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains("Firefox on Linux")
+                && error.message.contains("did not make the change"),
+            "{command} says who drives it: {}",
+            error.message
+        );
+    }
+    for (command, answer) in commands.iter().zip(&made) {
+        assert!(answer.is_ok(), "{command} goes ahead: {answer:?}");
+    }
+    assert!(gone.join("f.txt").exists(), "s2's working copy is back");
 }

@@ -1,15 +1,18 @@
-//! Asks the running local dux holding `dux.lock` to reload `config.toml` over
-//! the control socket and reports its operation record.
+//! Asks a running dux to reload `config.toml` and reports its operation record:
+//! the local one holding `dux.lock` after `dux config set`, or whichever dux
+//! `dux reload` selects.
 
 use std::path::Path;
 use std::time::Duration;
 
-use super::connect::{Target, connect};
+use super::connect::{Client, Target, connect};
 use super::transport::Method;
 use super::wait::RecordState;
 use super::{CliError, Exit};
 use crate::lockfile::LockFileContents;
 use crate::reload_signal::{LockHolder, lock_holder};
+
+const RELOAD_PATH: &str = "/api/v1/config/reload";
 
 /// How asking the local dux to reload ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +51,7 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
             };
         }
     };
-    let started = match client.change(Method::Post, "/api/v1/config/reload", None) {
+    let started = match client.change(Method::Post, RELOAD_PATH, None) {
         Ok(record) => record,
         Err(error) if matches!(error.exit, Exit::Refused | Exit::Failed) => {
             return ReloadAnswer::Refused(error.message);
@@ -74,12 +77,38 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
     }
 }
 
+/// `dux reload`: ask the dux `client` reaches to reload `config.toml`, wait up to
+/// `wait` (`None` prints the operation id at once), and print its own sentence.
+///
+/// # Errors
+///
+/// Fails with the dux's sentence when it refused the reload, kept its settings
+/// or only partly applied them; [`Exit::Unknown`] when the wait runs out.
+pub fn reload(client: &Client, wait: Option<Duration>) -> Result<String, CliError> {
+    let started = client.change(Method::Post, RELOAD_PATH, None)?;
+    let Some(wait) = wait else {
+        return Ok(format!("{}\n", started.id));
+    };
+    let record = client.wait(started, wait)?;
+    match record.state {
+        RecordState::Succeeded => Ok(format!("{}\n", record.message)),
+        RecordState::Partial => Err(CliError::new(Exit::Failed, record.message)),
+        RecordState::Failed => Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "The running dux kept its current settings. {}. Fix config.toml, then run \
+                 \"dux reload\" again.",
+                record.message.trim_end_matches('.')
+            ),
+        )),
+        RecordState::Running | RecordState::Unknown => super::wait::outcome(&record),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
-
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
     fn record(state: &str, message: &str) -> String {
         format!(
@@ -210,5 +239,80 @@ mod tests {
             ask_to_reload(&lock_path, Duration::from_secs(1)),
             ReloadAnswer::NotRunning
         );
+    }
+
+    /// `dux reload` against the dux `asked` and `outcome` describe, waiting
+    /// `wait`.
+    fn reload_with(
+        asked: (u16, String),
+        outcome: String,
+        wait: Option<Duration>,
+    ) -> Result<String, CliError> {
+        let dir = private_dir();
+        let (_fake, _lock) = running_dux_answering(dir.path(), asked, outcome);
+        let client = connect(&Target::Local, &dir.path().join("dux.lock")).unwrap();
+        reload(&client, wait)
+    }
+
+    #[test]
+    fn dux_reload_prints_the_running_duxs_own_outcome_and_exits_by_it() {
+        let accepted = || (202, record("running", ""));
+        let wait = Some(Duration::from_secs(10));
+        assert_eq!(
+            reload_with(
+                accepted(),
+                record("succeeded", "Configuration reloaded."),
+                wait
+            )
+            .unwrap(),
+            "Configuration reloaded.\n"
+        );
+        let partial =
+            reload_with(accepted(), record("partial", "One step failed."), wait).unwrap_err();
+        assert_eq!(
+            (partial.exit, partial.message.as_str()),
+            (Exit::Failed, "One step failed.")
+        );
+        let failed = reload_with(
+            accepted(),
+            record("failed", "Config reload failed: bad toml"),
+            wait,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (failed.exit, failed.message.as_str()),
+            (
+                Exit::Failed,
+                "The running dux kept its current settings. Config reload failed: bad toml. Fix \
+                 config.toml, then run \"dux reload\" again."
+            )
+        );
+        let refused = reload_with(
+            (
+                409,
+                r#"{"message":"another change is in the way"}"#.to_string(),
+            ),
+            String::new(),
+            wait,
+        )
+        .unwrap_err();
+        assert_eq!(refused.exit, Exit::Refused);
+    }
+
+    #[test]
+    fn dux_reload_not_waited_for_prints_its_id_and_one_the_wait_ran_out_on_is_unknown() {
+        let accepted = || (202, record("running", ""));
+        assert_eq!(
+            reload_with(accepted(), record("running", ""), None).unwrap(),
+            "op-9\n"
+        );
+        let unknown = reload_with(
+            accepted(),
+            record("running", ""),
+            Some(Duration::from_secs(1)),
+        )
+        .unwrap_err();
+        assert_eq!(unknown.exit, Exit::Unknown);
+        assert!(unknown.message.contains("op-9"), "{}", unknown.message);
     }
 }

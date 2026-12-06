@@ -64,43 +64,39 @@ pub struct AddProjectPlan {
     pub can_checkout_default: bool,
 }
 
+impl AddProjectPlan {
+    /// A plan that stops at `action`, with nothing to warn about and no
+    /// checkout offer.
+    fn stopped(action: AddProjectAction) -> Self {
+        Self {
+            action,
+            warning: AddProjectWarning::None,
+            can_checkout_default: false,
+        }
+    }
+}
+
 /// Computes the add-project plan without I/O, in precedence order:
 /// blocked > init > unborn commit > known default > heuristic warning > ready.
 pub fn add_project_plan(inspection: &AddProjectInspection) -> AddProjectPlan {
     match &inspection.path_kind {
         RepoPathKind::InsideWorkTree { root } => {
-            return AddProjectPlan {
-                action: AddProjectAction::Blocked {
-                    root: Some(root.to_string_lossy().to_string()),
-                },
-                warning: AddProjectWarning::None,
-                can_checkout_default: false,
-            };
+            return AddProjectPlan::stopped(AddProjectAction::Blocked {
+                root: Some(root.to_string_lossy().to_string()),
+            });
         }
         RepoPathKind::InsideGitDir { .. } => {
-            return AddProjectPlan {
-                action: AddProjectAction::Blocked { root: None },
-                warning: AddProjectWarning::None,
-                can_checkout_default: false,
-            };
+            return AddProjectPlan::stopped(AddProjectAction::Blocked { root: None });
         }
         RepoPathKind::NotARepo => {
-            return AddProjectPlan {
-                action: AddProjectAction::Init,
-                warning: AddProjectWarning::None,
-                can_checkout_default: false,
-            };
+            return AddProjectPlan::stopped(AddProjectAction::Init);
         }
         // Indeterminate fails open so a transient git error does not offer `git init`.
         RepoPathKind::BareRoot | RepoPathKind::WorkTreeRoot | RepoPathKind::Indeterminate => {}
     }
 
     if !inspection.has_commits {
-        return AddProjectPlan {
-            action: AddProjectAction::NeedsInitialCommit,
-            warning: AddProjectWarning::None,
-            can_checkout_default: false,
-        };
+        return AddProjectPlan::stopped(AddProjectAction::NeedsInitialCommit);
     }
 
     let (warning, can_checkout_default) =

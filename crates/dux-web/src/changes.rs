@@ -324,10 +324,9 @@ impl ChangesService {
     }
 
     async fn check_working_copies_exist(self: &Arc<Self>, sessions: Vec<String>) {
-        let targets = self.engine.managed_working_copies(sessions).await;
-        if targets.is_empty() {
+        let Some(targets) = self.engine.managed_working_copies(sessions).await else {
             return;
-        }
+        };
         futures_util::stream::iter(targets)
             .for_each_concurrent(POLL_FANOUT, |(session_id, worktree, known)| {
                 let svc = Arc::clone(self);
@@ -370,17 +369,18 @@ impl ChangesService {
                     if !observed.changes_panel_works()
                         && (observed != known || svc.has_cached_err(&session_id))
                     {
-                        let generation = svc.invalidation_of(&session_id);
-                        svc.store_ok_and_maybe_emit(
-                            &session_id,
-                            generation,
-                            Vec::new(),
-                            Vec::new(),
-                        )
-                        .await;
+                        svc.empty_for_missing_folder(&session_id).await;
                     }
                 }
             })
+            .await;
+    }
+
+    /// Replace the session's cached file lists with empty ones, telling a browser
+    /// that shows them, after a verdict that the agent's folder is gone.
+    pub(crate) async fn empty_for_missing_folder(self: &Arc<Self>, session_id: &str) {
+        let generation = self.invalidation_of(session_id);
+        self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
             .await;
     }
 
@@ -1079,7 +1079,7 @@ pub(crate) fn sorted_views(files: &[ChangedFile]) -> Vec<ChangedFileView> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dux_core::config::{DuxPaths, ProjectConfig};
+    use dux_core::config::ProjectConfig;
     use dux_core::storage::SessionStore;
 
     fn now() -> chrono::DateTime<chrono::Utc> {
@@ -1266,14 +1266,7 @@ mod tests {
         let wt_err = root.join("wt_err");
         std::fs::create_dir_all(&wt_err).unwrap();
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -1313,14 +1306,7 @@ mod tests {
     ) {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -2056,14 +2042,7 @@ mod tests {
         let standalone_dir = root.join("plain_folder");
         std::fs::create_dir_all(&standalone_dir).unwrap();
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();

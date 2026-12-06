@@ -1146,6 +1146,24 @@ fn acquire_ws_permit(
     }
 }
 
+/// The 403 answering a WebSocket upgrade whose `Origin` is not this server's.
+pub(crate) fn cross_origin_upgrade_refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        "cross-origin WebSocket upgrade rejected",
+    )
+        .into_response()
+}
+
+/// The 503 answering a WebSocket upgrade whose connection class is at its cap.
+fn too_many_ws_connections() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too many WebSocket connections; try again shortly",
+    )
+        .into_response()
+}
+
 /// Which PTY a nested socket streams: an agent session's provider PTY, a companion
 /// terminal's, or an extra tab's.
 enum PtyTarget {
@@ -1340,11 +1358,7 @@ async fn ws_session_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     // Validate the session before the upgrade, length-bound first, so a bad id is a clean
     // 404 rather than a socket that opens and closes.
@@ -1364,11 +1378,7 @@ async fn ws_session_pty_upgrade(
         "/ws/sessions/:id/pty",
         "max_websocket_agent_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1397,11 +1407,7 @@ async fn ws_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
@@ -1410,9 +1416,12 @@ async fn ws_terminal_pty_upgrade(
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
     // An unknown terminal, one owned elsewhere, or a project terminal is a 404.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Session(&id)) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Session(&id))
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
@@ -1420,11 +1429,7 @@ async fn ws_terminal_pty_upgrade(
         "/ws/sessions/:id/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1453,22 +1458,21 @@ async fn ws_project_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     if state.engine.project_path(id.clone()).await.is_none() {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return crate::rest_common::unknown_project();
     }
     // An unknown terminal, a session-owned one, or another project's is a 404.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Project(&id)) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Project(&id))
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
@@ -1477,11 +1481,7 @@ async fn ws_project_terminal_pty_upgrade(
         "/ws/projects/:id/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1510,18 +1510,17 @@ async fn ws_standalone_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Standalone) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Standalone)
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
@@ -1530,11 +1529,7 @@ async fn ws_standalone_terminal_pty_upgrade(
         "/ws/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1609,11 +1604,7 @@ async fn ws_tab_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tab) {
         return (StatusCode::NOT_FOUND, "unknown tab").into_response();
@@ -1629,11 +1620,7 @@ async fn ws_tab_pty_upgrade(
             "/ws/sessions/:id/tabs/:tab/pty",
             "max_websocket_agent_connections",
         ) else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too many WebSocket connections; try again shortly",
-            )
-                .into_response();
+            return too_many_ws_connections();
         };
         return upgrade_pty_socket(
             PtyUpgrade {
@@ -1673,11 +1660,7 @@ async fn ws_tab_pty_upgrade(
         "/ws/sessions/:id/tabs/:tab/pty",
         "max_websocket_tab_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     let context = PtySocketContext::of(&state, peer.ip(), permit, &headers);
     ws.max_message_size(MAX_WS_MESSAGE_SIZE)
@@ -2667,11 +2650,7 @@ async fn ws_events_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_events_semaphore,
@@ -2679,11 +2658,7 @@ async fn ws_events_upgrade(
         "/ws/events",
         "max_websocket_events_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     let context = EventsSocketContext {
         engine: state.engine.clone(),
@@ -3812,6 +3787,7 @@ mod tests {
     use dux_core::client::stated::{Failure, Stated};
 
     use crate::pty_owners::WriteClaim;
+    use crate::test_support::test_engine_handle;
     use tower::ServiceExt; // for `oneshot`
 
     #[test]
@@ -3864,25 +3840,6 @@ mod tests {
             Message::Close(None) => {}
             other => panic!("expected a plain close on shutdown, got {other:?}"),
         }
-    }
-
-    /// Boot a minimal headless engine handle for routing-only tests. The handle
-    /// just needs to exist: these tests assert on routing and the middleware
-    /// (host allowlist / origin check), which answer before the request would
-    /// reach the engine.
-    fn test_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.to_path_buf(),
-            config_path: tmp.join("config.toml"),
-            sessions_db_path: tmp.join("sessions.sqlite3"),
-            worktrees_root: tmp.join("worktrees"),
-            lock_path: tmp.join("dux.lock"),
-            socket_path: tmp.join("dux.sock"),
-        };
-        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        handle
     }
 
     async fn patch_project_provider(
@@ -4042,6 +3999,78 @@ mod tests {
                 not_tried: vec!["startup_command".to_string()],
             })
         );
+    }
+
+    /// A field whose config.toml write is still running when the wait ends is
+    /// accepted, never as plain success: a program reads which field is still
+    /// being written, which were never tried, and the record that ends with it.
+    #[tokio::test]
+    async fn project_patch_still_being_written_states_what_it_left_and_is_then_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let mut reloads = handle.subscribe_config_reloads();
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let app = router(handle);
+
+        let reply = patch_as_a_program(
+            app.clone(),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make","env":{"LATE_ENV":"1"}}"#,
+        )
+        .await;
+        drop(held);
+
+        let message = String::from_utf8_lossy(&reply.body).into_owned();
+        assert_eq!(reply.status, 202, "{message}");
+        assert!(
+            message.starts_with(
+                "dux is still writing the startup command for project \"p1\" to config.toml"
+            ) && message.ends_with("Not attempted: the environment."),
+            "{message}"
+        );
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::StillWriting,
+                field: Some("startup_command".to_string()),
+                done: Vec::new(),
+                not_tried: vec!["env".to_string()],
+            })
+        );
+        let operation = reply
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("the record to wait on")
+            .to_string();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let _ = reloads.recv().await;
+                let text = std::fs::read_to_string(&config).unwrap_or_default();
+                if text.contains("startup_command = \"make\"") {
+                    assert!(!text.contains("LATE_ENV"), "{text}");
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the late write lands and dux reloads it");
+        let record = app
+            .oneshot(
+                axum::http::Request::get(format!("/api/v1/operations/{operation}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(record.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(record["state"], "succeeded", "{record}");
     }
 
     /// A save the engine took and never answered is the browser's 503 with
@@ -4629,18 +4658,17 @@ mod tests {
     /// paths need not exist: the spine projection reads in-memory engine state, not
     /// the filesystem.
     fn seeded_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        use dux_core::config::{DuxPaths, ProjectConfig};
+        let (handle, _join) = crate::test_support::spawn_test_engine(seeded_engine(tmp));
+        handle
+    }
+
+    /// The engine [`seeded_engine_handle`] runs, before an actor owns it.
+    fn seeded_engine(tmp: &std::path::Path) -> dux_core::engine::Engine {
+        use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
         let root = tmp.to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -4684,9 +4712,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        handle
+        crate::test_support::bootstrap_test_engine(&paths).unwrap()
     }
 
     /// `GET /api/v1/workspace` returns the projects, sessions, and sidebar projection
@@ -7773,18 +7799,11 @@ mod tests {
     fn seeded_engine_handle_two_sessions(
         tmp: &std::path::Path,
     ) -> crate::engine_actor::EngineHandle {
-        use dux_core::config::{DuxPaths, ProjectConfig};
+        use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
         let root = tmp.to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();

@@ -1,5 +1,6 @@
 //! `get` of a table marks what comes from defaults; a secret setting never
 //! repeats an argument it was not meant to take.
+use super::test_support::NoSecrets;
 use super::*;
 
 fn paths_with(body: &str) -> (tempfile::TempDir, DuxPaths) {
@@ -39,19 +40,6 @@ fn a_tables_defaults_are_marked_and_the_files_own_entries_are_not() {
 /// says so without repeating it, whatever it was.
 #[test]
 fn a_secret_setting_never_repeats_an_unexpected_argument() {
-    struct NoSecrets;
-    impl SecretSource for NoSecrets {
-        fn read_stdin(&mut self) -> Result<Password> {
-            bail!("no stdin")
-        }
-        fn prompt_twice(
-            &mut self,
-            _: &str,
-            _: Option<Meter<'_>>,
-        ) -> Result<Option<(Password, Password)>> {
-            Ok(None)
-        }
-    }
     let (_tmp, paths) = paths_with("");
     for args in [
         vec!["server.auth.password", "--hunter2"],

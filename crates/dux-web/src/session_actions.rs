@@ -38,8 +38,9 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
-    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
-    delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
+    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op,
+    changed_or_refusal, create_failed, delete_operation_response, delete_wire_response,
+    dispatch_guarded, dispatch_guarded_unrecorded, engine_unavailable, followed_change,
     id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
     require_configured_provider, scope_from_headers, unknown_session,
 };
@@ -59,6 +60,7 @@ pub fn routes() -> Router<AppState> {
             post(check_pull_request_clone_destination),
         )
         .route("/api/v1/sessions/reorder-global", post(reorder_agents))
+        .route("/api/v1/sidebar/order", post(apply_sidebar_order))
         .route(
             "/api/v1/sessions/{id}",
             patch(patch_session).delete(delete_session),
@@ -92,6 +94,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/sessions/{id}/recreate-working-copy",
             post(recreate_working_copy),
+        )
+        .route(
+            "/api/v1/sessions/{id}/working-copy",
+            axum::routing::get(session_working_copy),
         )
         .route(
             "/api/v1/sessions/{id}/pull-requests",
@@ -1087,17 +1093,18 @@ async fn patch_session(
         && body.auto_reopen.is_none()
         && let Some(title) = body.title.clone()
     {
-        return followed_rename(
+        return followed_change(
             &state,
-            &headers,
-            &operation,
-            &force_connected,
-            &client,
             WireCommand::RenameSession {
                 session_id: id.clone(),
                 title,
                 rename_branch: body.rename_branch,
             },
+            &headers,
+            OperationKind::AgentRename,
+            &operation,
+            &force_connected,
+            &client,
         )
         .await;
     }
@@ -1246,43 +1253,6 @@ fn stopped_at(
     )
 }
 
-/// [`patch_session`] when the rename is followed as an operation: the record
-/// ends when the branch rename does.
-async fn followed_rename(
-    state: &AppState,
-    headers: &HeaderMap,
-    operation: &OperationQuery,
-    force_connected: &ForceConnectedQuery,
-    client: &crate::server::SocketClient,
-    command: WireCommand,
-) -> Response {
-    let result = match dispatch_guarded(
-        state,
-        command,
-        headers,
-        OperationKind::AgentRename,
-        operation,
-        force_connected,
-        client,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(refused) => return refused.into_response(),
-    };
-    match result {
-        Ok(guarded) => match guarded.record {
-            Some(record) => operation_accepted(&record),
-            None => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::engine_actor::MISSING_OPERATION_RECORD,
-            )
-                .into_response(),
-        },
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
-    }
-}
-
 // ── Reconnect ────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1344,10 +1314,13 @@ async fn reconnect_session(
 // ── Rerun startup command ────────────────────────────────────────────────────
 
 /// Re-run the agent's project startup command in its worktree; a missing session
-/// or project, or an absent command, is a 400.
+/// or project, or an absent command, is a 400. Followed, the record ends with the run.
 async fn rerun_startup_command(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force_connected): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
     if !id_within_bound(&id) {
@@ -1355,6 +1328,18 @@ async fn rerun_startup_command(
     }
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
+    }
+    if operation.asked() {
+        return followed_change(
+            &state,
+            WireCommand::RerunStartupCommand { session_id: id },
+            &headers,
+            OperationKind::StartupRerun,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
     }
     match state
         .engine
@@ -1447,9 +1432,11 @@ struct RecreateWorkingCopyBody {
 /// Check a managed agent's branch out again at the path its working copy used to
 /// occupy. Like the kill route it calls no `resolve_worktree`: a gone directory is
 /// the case this exists for. A restart stops tabs, so it goes through the guard.
+/// Followed, the record ends with the checkout, or with the restart it asked for.
 async fn recreate_working_copy(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
     Query(force_connected): Query<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
@@ -1459,10 +1446,31 @@ async fn recreate_working_copy(
         return unknown_session();
     }
     let restart_tabs = body.is_some_and(|Json(body)| body.restart_tabs);
+    if operation.asked() {
+        // The other followed agent changes answer an unknown id at their
+        // `resolve_worktree`, which this route cannot call.
+        match state.engine.session(id.clone()).await {
+            None => return engine_unavailable(),
+            Some(None) => return unknown_session(),
+            Some(Some(_)) => {}
+        }
+    }
     let command = WireCommand::RecreateWorkingCopy {
         session_id: id,
         restart_tabs,
     };
+    if operation.asked() {
+        return followed_change(
+            &state,
+            command,
+            &headers,
+            OperationKind::AgentRecreate,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
+    }
     let result =
         match dispatch_guarded_unrecorded(&state, command, &headers, &force_connected, &client)
             .await
@@ -1475,6 +1483,68 @@ async fn recreate_working_copy(
         Err(e) if e.contains("unknown session") => (StatusCode::NOT_FOUND, e).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+/// How long a look at an agent's folder may take before the answer says dux
+/// could not look; a stat on a hung mount can block.
+const WORKING_COPY_LOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What `GET /api/v1/sessions/:id/working-copy` found at a managed agent's folder.
+#[derive(Serialize)]
+struct WorkingCopyLook {
+    /// Whether the folder is gone from disk.
+    missing: bool,
+}
+
+/// Look at a managed agent's folder now, off the reactor, and keep the verdict,
+/// so a client with no browser showing the agent learns whether it is gone. A
+/// standalone agent is an unknown session, as on the other managed-only reads.
+async fn session_working_copy(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_session();
+    }
+    let Some(copies) = state.engine.managed_working_copies(vec![id.clone()]).await else {
+        return engine_unavailable();
+    };
+    let Some((_, worktree, known)) = copies.into_iter().next() else {
+        return unknown_session();
+    };
+    let looked = tokio::time::timeout(
+        WORKING_COPY_LOOK_TIMEOUT,
+        tokio::task::spawn_blocking(move || dux_core::git::managed_worktree_status(&worktree)),
+    )
+    .await;
+    let observed = match looked {
+        Ok(Ok(observed)) => observed,
+        Ok(Err(join)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("dux could not look at the agent's working copy: {join}"),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dux could not look at the agent's working copy within 10 seconds. Check that \
+                 its disk answers, then try again.",
+            )
+                .into_response();
+        }
+    };
+    if observed != known {
+        let applied = state
+            .engine
+            .record_managed_worktree_status(id.clone(), observed)
+            .await;
+        if applied && !observed.changes_panel_works() {
+            state.changes.empty_for_missing_folder(&id).await;
+        }
+    }
+    axum::Json(WorkingCopyLook {
+        missing: observed == dux_core::git::FolderRepoStatus::Missing,
+    })
+    .into_response()
 }
 
 // ── Pull requests ────────────────────────────────────────────────────────────
@@ -1783,15 +1853,34 @@ async fn reorder_agents(
     }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
+/// `POST /api/v1/sidebar/order`. Place a row in the sidebar in one step: the
+/// agent order, the terminal order, the project and standalone rows' places and
+/// the sort, all refused whole when any list is no longer the one sent.
+async fn apply_sidebar_order(
+    State(state): State<AppState>,
+    Query(operation): Query<OperationQuery>,
+    headers: HeaderMap,
+    Json(order): Json<dux_core::wire::SidebarOrder>,
+) -> Response {
+    let command = WireCommand::ApplySidebarOrder { order };
+    let scope = scope_from_headers(&headers, &state.connections);
+    if operation.asked() {
+        return match state
+            .engine
+            .apply_wire_operation_err(command, scope, OperationKind::SidebarMove)
+            .await
+        {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(e) => changed_or_refusal(e),
+        };
+    }
+    match state.engine.apply_wire_scoped_err(command, scope).await {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => changed_or_refusal(e),
+    }
 }
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1837,6 +1926,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let order = |expected_sort: &str| {
+            serde_json::json!({
+                "expected_session_ids": [],
+                "expected_terminal_ids": [],
+                "expected_sort": expected_sort,
+                "session_ids": [],
+                "terminal_ids": [],
+                "placements": [],
+                "sort": "manual",
+            })
+        };
+        let post = |body: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(post(order("active"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+        let resp = app.oneshot(post(order("active"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_command_line_sidebar_order_refuses_a_stale_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let post = |expected_sort: &str| {
+            let body = serde_json::json!({
+                "expected_session_ids": [],
+                "expected_terminal_ids": [],
+                "expected_sort": expected_sort,
+                "session_ids": [],
+                "terminal_ids": [],
+                "placements": [],
+                "sort": "manual",
+            });
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order?operation=1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(post("active")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+        let resp = app.oneshot(post("active")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_command_line_sidebar_order_refuses_a_stale_agent_or_terminal_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let sort = {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/bootstrap")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            body["agent_sort"].clone()
+        };
+        for (sessions, terminals) in [(vec!["gone"], vec![]), (vec![], vec!["gone"])] {
+            let body = serde_json::json!({
+                "expected_session_ids": sessions,
+                "expected_terminal_ids": terminals,
+                "expected_sort": sort,
+                "session_ids": sessions,
+                "terminal_ids": terminals,
+                "placements": [],
+                "sort": "manual",
+            });
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order?operation=1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], "changed", "{body}");
+        }
+    }
+
+    #[tokio::test]
     async fn rerun_startup_command_404_for_unknown_session() {
         let (_tmp, app) = router_no_auth();
         let resp = app
@@ -1851,6 +2048,51 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// Followed, a recreate of an agent dux does not know answers as a followed
+    /// rerun does: the same status and the same body.
+    #[tokio::test]
+    async fn a_followed_recreate_of_an_unknown_agent_answers_as_a_followed_rerun() {
+        let (_tmp, app) = router_no_auth();
+        let mut answers = Vec::new();
+        for action in ["rerun-startup-command", "recreate-working-copy"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/sessions/ghost/{action}?operation=1"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            answers.push((status, String::from_utf8_lossy(&body).into_owned()));
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert_eq!(answers[1], answers[0]);
+    }
+
+    /// With the engine not answering, the look answers as the recreate route does.
+    #[tokio::test]
+    async fn the_look_answers_engine_unavailable_when_the_engine_is_gone() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let router = crate::server::router(handle.clone());
+        handle.shutdown().await;
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sessions/s1/working-copy")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -2277,14 +2519,7 @@ mod tests {
         run_git(&repo, &["commit", "--allow-empty", "-m", "init"]);
         run_git(&repo, &["branch", existing_branch]);
 
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
             &paths.config_path,
@@ -2541,14 +2776,7 @@ mod tests {
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
     ) -> (TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
         let now = chrono::Utc::now();
@@ -2680,14 +2908,7 @@ mod tests {
     /// the keyed op, so the happy HTTP path is testable with zero gh calls.
     fn router_with_seeded_session_and_gh(id: &str) -> (TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let project_dir = tmp.path().join("plain-project");
         std::fs::create_dir_all(&project_dir).unwrap();
@@ -2855,6 +3076,52 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Each ordering route answers `?operation=1`, as the command line sends it,
+    /// with `202` and a finished record of its own kind.
+    #[tokio::test]
+    async fn every_ordering_route_answers_a_followed_change_with_its_record() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let routes = [
+            (
+                "/api/v1/sidebar/order?operation=1",
+                serde_json::json!({
+                    "expected_session_ids": ["s1"],
+                    "expected_terminal_ids": [],
+                    "expected_sort": "active",
+                    "session_ids": ["s1"],
+                    "terminal_ids": [],
+                    "placements": [],
+                    "sort": "manual",
+                }),
+                "sidebar.move",
+            ),
+            (
+                "/api/v1/projects/reorder?operation=1",
+                serde_json::json!({ "project_ids": [], "expected_project_ids": [] }),
+                "project.move",
+            ),
+            (
+                "/api/v1/sessions/s1/tabs/reorder?operation=1",
+                serde_json::json!({ "tab_ids": ["s1-slot"], "expected_tab_ids": ["s1-slot"] }),
+                "tab.move",
+            ),
+        ];
+        for (uri, body, kind) in routes {
+            let resp = send_json(&app, "POST", uri, Some(body)).await;
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record["kind"], kind, "{uri}");
+            assert_eq!(record["state"], "succeeded", "{uri}: {record}");
+        }
     }
 
     /// Every pull-request change answers `?operation=1` with `202` and a

@@ -19,6 +19,7 @@ use crate::wire::{
 };
 
 use super::Engine;
+use crate::config_queue::{EagerSaveError, PendingConfigSave};
 
 const MAX_NAMED_IN_SUMMARY: usize = 3;
 
@@ -458,6 +459,32 @@ impl std::fmt::Display for DefaultRemoved {
 
 impl std::error::Error for DefaultRemoved {}
 
+/// Why a provider save waits for the one before it, whose write outlasted the wait.
+const PROVIDERS_STILL_WRITING: &str = "The last provider settings save is still being written to \
+     config.toml, so these provider settings were not saved. Save again once dux says that \
+     write has ended.";
+
+/// How the `config.toml` write of a provider save ended within the wait.
+#[derive(Debug)]
+enum ProviderSaveWritten {
+    Saved,
+    /// Still being written; the database was left as it was.
+    StillWriting(PendingConfigSave),
+    /// The commit failed and the write putting the file back is still running.
+    PutBackStillWriting {
+        pending: PendingConfigSave,
+        error: String,
+    },
+}
+
+/// A provider save whose `config.toml` write outlasted the wait, adopted when it lands.
+#[derive(Debug)]
+pub struct LateProviderSave {
+    plan: ProviderSavePlan,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug)]
 struct ProviderSavePlan {
     candidate: Config,
     next_default: String,
@@ -770,6 +797,9 @@ impl Engine {
         if self.reloading {
             return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
+        if self.provider_save_still_writing() {
+            return Err(PersistenceError(PROVIDERS_STILL_WRITING.into()).into());
+        }
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
@@ -790,6 +820,9 @@ impl Engine {
         if self.reloading {
             return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
+        if self.provider_save_still_writing() {
+            return Err(PersistenceError(PROVIDERS_STILL_WRITING.into()).into());
+        }
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
@@ -801,18 +834,76 @@ impl Engine {
         }
 
         let updated_at = Utc::now();
-        self.persist_provider_save(&plan, updated_at)?;
+        match self.persist_provider_save(&plan, updated_at)? {
+            ProviderSaveWritten::Saved => {}
+            ProviderSaveWritten::StillWriting(pending) => {
+                let busy = self.follow_config_save(
+                    pending,
+                    "the provider settings",
+                    crate::engine::LateSaveFollowUp::Providers(Box::new(LateProviderSave {
+                        plan,
+                        updated_at,
+                    })),
+                );
+                return Ok(WireStatus::from_update(&busy));
+            }
+            ProviderSaveWritten::PutBackStillWriting { pending, error } => {
+                let busy = self.follow_config_save(
+                    pending,
+                    "the provider settings as they were before this save",
+                    crate::engine::LateSaveFollowUp::PutBackProviders,
+                );
+                return Err(PersistenceError(format!(
+                    "Could not save provider settings because committing stored provider \
+                     references failed ({error}). {}",
+                    busy.message
+                ))
+                .into());
+            }
+        }
         let status_text = self.apply_provider_save_to_memory(plan, updated_at);
         Ok(WireStatus::new("info", status_text))
     }
 
+    /// A provider save written after its caller stopped waiting: commit its stored
+    /// provider references and adopt it, as an in-time save would have.
+    pub(crate) fn adopt_late_provider_save(
+        &mut self,
+        save: LateProviderSave,
+    ) -> Result<(), String> {
+        let LateProviderSave { plan, updated_at } = save;
+        let needs_db = !plan.provider_replacements.is_empty()
+            || !plan.started_renames.is_empty()
+            || !plan.deleted.is_empty();
+        if needs_db {
+            let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+            self.session_store
+                .prepare_rewrite_providers(
+                    &plan.provider_replacements,
+                    &plan.started_renames,
+                    &deleted_set,
+                    updated_at,
+                )
+                .and_then(|tx| tx.commit().map_err(anyhow::Error::from))
+                .map_err(|err| {
+                    format!(
+                        "dux finished writing the provider settings to config.toml, but \
+                         updating the agents' stored provider references failed ({err:#})"
+                    )
+                })?;
+        }
+        self.apply_provider_save_to_memory(plan, updated_at);
+        Ok(())
+    }
+
     /// Stages SQLite updates in an uncommitted transaction, writes `config.toml`,
-    /// then commits, putting the previous settings back if the commit fails.
+    /// then commits, putting the previous settings back if the commit fails. A write
+    /// still running when the wait ends leaves the database as it was.
     fn persist_provider_save(
         &self,
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ProviderSaveWritten> {
         self.persist_provider_save_with(plan, updated_at, rusqlite::Transaction::commit)
     }
 
@@ -821,7 +912,7 @@ impl Engine {
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
         commit: impl FnOnce(rusqlite::Transaction<'s>) -> rusqlite::Result<()>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ProviderSaveWritten> {
         let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
         let needs_db = !plan.provider_replacements.is_empty()
             || !plan.started_renames.is_empty()
@@ -848,17 +939,24 @@ impl Engine {
             None
         };
 
-        if let Err(err) = self
+        match self
             .config_writer
             .save_eager_renaming_providers(plan.candidate.clone(), plan.renames.clone())
         {
-            drop(tx);
-            return Err(PersistenceError(format!(
-                "Could not save provider settings because writing config.toml failed ({err}). \
-                 Nothing was changed in config.toml or the session database. Check file \
-                 permissions and disk space, then try again."
-            ))
-            .into());
+            Ok(()) => {}
+            Err(EagerSaveError::NotSaved(err)) => {
+                drop(tx);
+                return Err(PersistenceError(format!(
+                    "Could not save provider settings because writing config.toml failed \
+                     ({err}). Nothing was changed in config.toml or the session database. \
+                     Check file permissions and disk space, then try again."
+                ))
+                .into());
+            }
+            Err(EagerSaveError::StillWriting(pending)) => {
+                drop(tx);
+                return Ok(ProviderSaveWritten::StillWriting(pending));
+            }
         }
 
         if let Some(tx) = tx
@@ -887,16 +985,22 @@ impl Engine {
                      put back{removed_note}. Check disk space and permissions, then try again."
                 ))
                 .into()),
-                Err(restore_err) => Err(PersistenceError(format!(
+                Err(EagerSaveError::NotSaved(restore_err)) => Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \
                      references failed ({err:#}), and putting the provider settings in \
                      config.toml back also failed ({restore_err}). Check config.toml and reload \
                      configuration before trying again."
                 ))
                 .into()),
+                Err(EagerSaveError::StillWriting(pending)) => {
+                    Ok(ProviderSaveWritten::PutBackStillWriting {
+                        pending,
+                        error: format!("{err:#}"),
+                    })
+                }
             };
         }
-        Ok(())
+        Ok(ProviderSaveWritten::Saved)
     }
 
     fn apply_provider_save_to_memory(

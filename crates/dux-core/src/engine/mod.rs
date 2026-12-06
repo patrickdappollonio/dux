@@ -13,6 +13,7 @@ mod events;
 mod folder_removal;
 mod followup;
 mod in_flight;
+mod late_config_save;
 mod lifecycle;
 mod pending_removals;
 mod pr_sync_control;
@@ -108,6 +109,10 @@ pub use followup::{FollowupOwner, WebFollowupOps, WebFollowupOpsView, owner_of_r
 pub use in_flight::{
     BranchRenameDispatch, BranchRenamePlan, BranchRenameRejection, InFlightKey, InFlightSet,
     ProjectFolderAction, RenameExpectation,
+};
+pub use late_config_save::{
+    LateConfigSave, LateConfigSaves, LateProjectChange, LateSaveFollowUp, ProjectChange,
+    WaitedSave, still_writing_sentence,
 };
 pub use lifecycle::{
     ClosedTabExit, DeferredWorktreeRemoval, DetachSessionOutcome, ForceDetachOutcome,
@@ -725,6 +730,9 @@ pub struct Engine {
     /// Project settings a browser asked for, by the id their completion carries; the
     /// web layer removes them when it answers, and routing reads them.
     pub pending_web_project_saves: HashSet<String>,
+    /// Config saves still being written after their caller stopped waiting, by
+    /// the key of the busy that follows each.
+    pub late_config_saves: LateConfigSaves,
     /// Repository clones for either surface: each one's op waiting on its worker,
     /// and the git processes quitting dux stops.
     pub clones: crate::clone_project::Clones,
@@ -2631,20 +2639,22 @@ impl Engine {
     }
 
     /// Rebuild config.toml's `[[projects]]` from the runtime projects and persist
-    /// through the shared writer, blocking until it confirms or times out.
+    /// through the shared writer, blocking until it confirms or the wait ends.
     ///
     /// # Errors
     ///
-    /// Returns an error when the config writer does not confirm the save.
-    pub fn persist_projects_to_config(&mut self) -> anyhow::Result<()> {
-        self.config.projects = self
+    /// As [`crate::config_queue::ConfigWriteQueue::save_eager`].
+    pub fn persist_projects_to_config(
+        &mut self,
+    ) -> Result<(), crate::config_queue::EagerSaveError> {
+        let mut projects = self
             .projects
             .iter()
             .map(project_to_project_config)
             .collect();
-        self.config_writer
-            .save_eager(self.config.clone())
-            .map_err(|e| anyhow::anyhow!(e))
+        self.keep_late_project_changes_out(&mut projects);
+        self.config.projects = projects;
+        self.config_writer.save_eager(self.config.clone())
     }
 
     /// Apply a freshly reloaded config to the running engine: refresh the GitHub flag,
@@ -3516,7 +3526,7 @@ impl Engine {
     /// The live repository verdict for the directory an agent lives in: a managed agent
     /// answers `WorkingRepo` until its working copy is gone, an unprobed folder `Unprobed`, an unknown id `Indeterminate`.
     pub fn folder_repo_status(&self, session_id: &str) -> crate::git::FolderRepoStatus {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             return crate::git::FolderRepoStatus::Indeterminate;
         };
         let default = match &session.workspace {
@@ -3576,7 +3586,7 @@ impl Engine {
     /// The sentence a surface owes before it touches an agent's directory, or `None`
     /// when it is there; one question for every door onto that directory.
     pub fn missing_directory_reason(&self, session_id: &str) -> Option<String> {
-        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let session = self.session_by_id(session_id)?;
         let status = self.folder_repo_status(session_id);
         if status != crate::git::FolderRepoStatus::Missing {
             return None;
@@ -3591,9 +3601,7 @@ impl Engine {
     /// Whether a managed agent's working copy is gone from disk; always false for a
     /// standalone agent, whose missing-folder sentence names a different remedy.
     pub fn working_copy_missing(&self, session_id: &str) -> bool {
-        self.sessions
-            .iter()
-            .find(|s| s.id == session_id)
+        self.session_by_id(session_id)
             .is_some_and(|s| s.workspace.as_managed().is_some())
             && self.folder_repo_status(session_id) == crate::git::FolderRepoStatus::Missing
     }
@@ -3659,7 +3667,7 @@ impl Engine {
     /// Ask, off the engine thread, what is at the directory an agent lives in, and post the
     /// answer as [`WorkerEvent::FolderRepoStatusReady`]; a no-op for an unknown id or one already probing.
     pub fn spawn_folder_repo_probe(&mut self, session_id: &str) {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             return;
         };
         let managed = session.workspace.as_managed().is_some();
@@ -4791,7 +4799,7 @@ impl Engine {
         }
         self.pr_last_checked
             .insert(session_id.to_string(), Instant::now());
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             return false;
         };
         // The workspace gate above already refused a standalone id, so a
@@ -4979,9 +4987,7 @@ impl Engine {
         // A worktree being removed takes no rename, and a branch rename holds its worktree
         // until completion; a title-only rename starts nothing and holds nothing.
         let managed = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .and_then(|s| s.workspace.as_managed())
             .cloned();
         if let Some(managed) = &managed {
@@ -5004,11 +5010,7 @@ impl Engine {
 
         // Capture the previous title before mutating, in case a failed branch
         // rename has to revert it.
-        let previous_title = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .and_then(|s| s.title.clone());
+        let previous_title = self.session_by_id(session_id).and_then(|s| s.title.clone());
 
         // Always write the title immediately; an empty name stores no custom title,
         // so the label follows the branch (or folder) again.
@@ -5044,7 +5046,7 @@ impl Engine {
             };
         }
 
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             // The session vanished before we could resolve its branch (the
             // optimistic write above also found nothing). Nothing to dispatch.
             return BranchRenamePlan::Noop;
@@ -5097,9 +5099,7 @@ impl Engine {
         branch: BranchRename,
     ) -> Option<BranchRenameRejection> {
         let branch_named = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .is_none_or(crate::model::AgentSession::supports_branch_git);
         if name.is_empty() {
             // An empty name resets the label to the branch (or folder); a branch cannot be
@@ -5131,7 +5131,7 @@ impl Engine {
             session.title = title;
             session.updated_at = Utc::now();
         }
-        if let Some(session) = self.sessions.iter().find(|s| s.id == session_id) {
+        if let Some(session) = self.session_by_id(session_id) {
             self.session_store.upsert_session(session)?;
         }
         Ok(())
@@ -5304,7 +5304,7 @@ impl Engine {
         state: &str,
         url: &str,
     ) -> anyhow::Result<StatusText> {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
         // The stored state column is constrained to the values
@@ -5393,7 +5393,7 @@ impl Engine {
                  gh CLI."
             );
         }
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
         let agent_name = session.display_label();
@@ -5697,7 +5697,7 @@ impl Engine {
     /// Resolve what git dux may do for one agent, or `None` for an unknown id (so a route can
     /// answer 404); the companion to [`Self::branch_git_workspace`], answering all parts at once.
     pub fn session_git_access(&self, session_id: &str) -> Option<SessionGitAccess> {
-        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let session = self.session_by_id(session_id)?;
         let status = self.folder_repo_status(session_id);
         Some(match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => {
@@ -5749,7 +5749,7 @@ impl Engine {
         feature: &str,
         remedy: &str,
     ) -> anyhow::Result<&crate::model::ManagedWorkspace> {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        let Some(session) = self.session_by_id(session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
         match session.workspace.as_managed() {
@@ -5877,9 +5877,7 @@ impl Engine {
     ) -> anyhow::Result<ReconnectPlan> {
         let force = mode == ReconnectMode::Force;
         let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
 
@@ -6214,6 +6212,19 @@ impl Engine {
         self.sessions.iter().find(|s| s.id == session_id)
     }
 
+    /// The display label of `session_id`, or `None` for an unknown id.
+    pub(crate) fn session_label(&self, session_id: &str) -> Option<String> {
+        self.session_by_id(session_id)
+            .map(crate::model::AgentSession::display_label)
+    }
+
+    /// The display label of `session_id`, falling back to the id itself when no
+    /// such agent exists.
+    pub(crate) fn session_label_or_id(&self, session_id: &str) -> String {
+        self.session_label(session_id)
+            .unwrap_or_else(|| session_id.to_string())
+    }
+
     /// Whether `tab_id` names `session`'s session-slot tab; the engine-side spelling
     /// of the session's own check, so no call site compares a tab id inline.
     pub fn is_slot_tab(&self, session: &AgentSession, tab_id: &TabIdRef) -> bool {
@@ -6409,9 +6420,7 @@ impl Engine {
         pty_size: (u16, u16),
     ) -> anyhow::Result<String> {
         let session = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .session_by_id(session_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
 
@@ -6764,14 +6773,10 @@ impl Engine {
 
         // Graceful PTY teardown, then clear every runtime map the tab keyed through
         // `clear_tab_runtime`; `begin_close_provider` only drops `providers`.
-        let label = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map_or_else(
-                || tab_id.to_string(),
-                super::model::AgentSession::display_label,
-            );
+        let label = self.session_by_id(session_id).map_or_else(
+            || tab_id.to_string(),
+            super::model::AgentSession::display_label,
+        );
         self.begin_close_provider(TabIdRef::new(tab_id), label, Some(owner));
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
@@ -6839,19 +6844,15 @@ impl Engine {
 
         // Resume eligibility for a retarget follows the launch rule: the selected provider
         // must be resume-eligible and no other live or launching tab may own it.
-        let resume_available = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .is_some_and(|session| {
-                self.tab_resume_decision(
-                    session,
-                    tab_id_ref,
-                    provider,
-                    crate::model::ConversationStart::Resume,
-                )
-                .is_resume()
-            });
+        let resume_available = self.session_by_id(session_id).is_some_and(|session| {
+            self.tab_resume_decision(
+                session,
+                tab_id_ref,
+                provider,
+                crate::model::ConversationStart::Resume,
+            )
+            .is_resume()
+        });
 
         Ok(ChangeAgentProviderOutcome {
             previous,
@@ -7144,7 +7145,7 @@ pub fn resolve_env_or_refuse(
 mod tests {
     use super::*;
     use crate::engine::test_support::{
-        sample_project, sample_session, sample_standalone_session, test_engine,
+        sample_project, sample_session, sample_standalone_session, sample_tab, test_engine,
     };
 
     /// Both surfaces print this confirmation word for word (the browser's copy
@@ -7173,16 +7174,9 @@ mod tests {
             .projects
             .push(crate::engine::test_support::sample_project("p1", "/tmp/p1"));
         engine.sessions.push(sample_session("s1", "p1", "b1"));
-        engine.agent_tabs.insert(
-            TabId::new("tab-b"),
-            crate::model::AgentTab {
-                id: "tab-b".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: Utc::now(),
-            },
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("tab-b"), sample_tab("tab-b", "s1", "codex", 1));
         (engine, tmp)
     }
 
@@ -8373,16 +8367,9 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         // An extra tab of session s1 (its own tab id, session_id = s1) is streaming,
         // while the session-slot tab (s1) is idle.
-        engine.agent_tabs.insert(
-            TabId::new("s1-x"),
-            AgentTab {
-                id: "s1-x".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("s1-x"), sample_tab("s1-x", "s1", "codex", 1));
         engine
             .pty_activity
             .insert("s1-x".to_string(), Instant::now());
@@ -8425,16 +8412,9 @@ mod tests {
     #[test]
     fn session_is_typing_rolls_up_any_tab() {
         let (mut engine, _tmp) = test_engine();
-        engine.agent_tabs.insert(
-            TabId::new("s1-x"),
-            AgentTab {
-                id: "s1-x".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("s1-x"), sample_tab("s1-x", "s1", "codex", 1));
 
         // Only the extra tab is being typed into; the session-slot tab is idle.
         engine.pty_input.insert("s1-x".to_string(), Instant::now());
@@ -13133,13 +13113,7 @@ mod tests {
         // Its slot tab stored too, as every agent's is.
         engine.session_store.create_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
 
@@ -13167,13 +13141,7 @@ mod tests {
         // Its slot tab stored too, as every agent's is.
         engine.session_store.create_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         let earlier =
@@ -13225,13 +13193,7 @@ mod tests {
         let other_session = sample_session("s2", "p1", "other");
         engine.session_store.upsert_session(&other_session).unwrap();
         engine.sessions.push(other_session);
-        let foreign_tab = AgentTab {
-            id: "tab-2".to_string(),
-            session_id: "s2".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let foreign_tab = sample_tab("tab-2", "s2", "codex", 1);
         engine.session_store.insert_agent_tab(&foreign_tab).unwrap();
         engine
             .agent_tabs
@@ -13261,23 +13223,12 @@ mod tests {
 #[cfg(test)]
 mod tab_ops_tests {
     use super::*;
-    use crate::engine::test_support::{sample_session, test_engine};
+    use crate::engine::test_support::{sample_session, sample_tab, spawn_cat, test_engine};
     use crate::model::{AgentTab, SessionStatus};
-    use crate::pty::PtyClient;
     use crate::worker::{AgentLaunchFailedData, AgentLaunchKind, AgentLaunchReadyData};
 
-    fn spawn_cat(cwd: &std::path::Path) -> PtyClient {
-        PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
-    }
-
     fn extra_tab(id: &str, session_id: &str, provider: &str) -> AgentTab {
-        AgentTab {
-            id: id.to_string(),
-            session_id: session_id.to_string(),
-            provider: ProviderKind::new(provider),
-            sort_order: 1,
-            created_at: Utc::now(),
-        }
+        sample_tab(id, session_id, provider, 1)
     }
 
     #[test]
@@ -13287,13 +13238,7 @@ mod tab_ops_tests {
         // Both providers have run in this worktree, so both are resume-eligible.
         session.started_providers = vec!["codex".into(), "claude".into()];
         engine.sessions.push(session.clone());
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
 
@@ -13750,13 +13695,7 @@ mod tab_ops_tests {
     fn close_tab_deletes_the_row_and_clears_runtime_maps() {
         let (mut engine, _tmp) = test_engine();
         engine.sessions.push(sample_session("s1", "p1", "feat"));
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         engine
@@ -13786,13 +13725,7 @@ mod tab_ops_tests {
         session.status = SessionStatus::Active;
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         engine
@@ -13823,13 +13756,7 @@ mod tab_ops_tests {
         session.status = SessionStatus::Active;
         engine.session_store.upsert_session(&session).unwrap();
         engine.sessions.push(session);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         engine
@@ -15224,13 +15151,7 @@ mod tab_ops_tests {
         // A dormant agent nobody asked to be reopened, which is what an extra
         // tab's launch must leave alone.
         engine.mark_session_desired_running("s1", crate::model::DesiredRunning::Stopped);
-        let tab = AgentTab {
-            id: "tab-1".to_string(),
-            session_id: "s1".to_string(),
-            provider: ProviderKind::new("codex"),
-            sort_order: 1,
-            created_at: chrono::Utc::now(),
-        };
+        let tab = sample_tab("tab-1", "s1", "codex", 1);
         engine.session_store.insert_agent_tab(&tab).unwrap();
         engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
         let session = engine.sessions[0].clone();
@@ -15369,14 +15290,11 @@ mod tab_ops_tests {
 #[cfg(test)]
 mod resource_monitor_targets_tests {
     use super::*;
-    use crate::engine::test_support::{sample_project, sample_session, test_engine};
-    use crate::model::{AgentTab, CompanionTerminal};
-    use crate::pty::PtyClient;
+    use crate::engine::test_support::{
+        sample_project, sample_session, sample_tab, spawn_cat, test_engine,
+    };
+    use crate::model::CompanionTerminal;
     use crate::worker::ResourceKind;
-
-    fn spawn_cat(cwd: &std::path::Path) -> PtyClient {
-        PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
-    }
 
     #[test]
     fn resource_monitor_targets_is_empty_with_no_live_ptys() {
@@ -15469,16 +15387,9 @@ mod resource_monitor_targets_tests {
         engine
             .providers
             .insert(TabId::new("s1-slot"), spawn_cat(worktree.path()));
-        engine.agent_tabs.insert(
-            TabId::new("tab-2"),
-            AgentTab {
-                id: "tab-2".to_string(),
-                session_id: "s1".to_string(),
-                provider: ProviderKind::new("codex"),
-                sort_order: 1,
-                created_at: Utc::now(),
-            },
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("tab-2"), sample_tab("tab-2", "s1", "codex", 1));
         engine
             .providers
             .insert(TabId::new("tab-2"), spawn_cat(worktree.path()));

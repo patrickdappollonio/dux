@@ -13,10 +13,11 @@ use std::fmt::Write as _;
 use std::io::Write;
 
 use crate::commands::{
-    AddAgentArgs, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format, GuardedChangeFlags,
-    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub,
-    ProviderGuardFlags, ProvidersSub, PrsSub, RemoteSource, RemoteSub, ServerSub, TabsSub,
-    TerminalsSub, ThemesSub, WorktreesSub,
+    AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
+    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub,
+    ProjectStartupSub, ProjectsSub, ProviderGuardFlags, ProvidersSub, PrsSub, ReloadCmd,
+    RemoteSource, RemoteSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub,
+    WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -208,6 +209,15 @@ pub(crate) fn operations(
             Ok((line(&wait::describe(&record)), code))
         }
     }
+}
+
+/// `dux reload`: the selected dux, which must be running, reads its config.toml
+/// again and says how it took it.
+pub(crate) fn reload(command: &ReloadCmd, selection: &Selection) -> Result<String, CliError> {
+    let (paths, client) = running(selection)?;
+    let wait = (!command.wait.no_wait)
+        .then(|| wait::wait_timeout(command.wait.wait_timeout, &paths.config_path));
+    dux_core::client::reload::reload(&client, wait)
 }
 
 /// `dux remote`: the saved remotes, and signing in to and out of one. Sentences that are not the
@@ -784,6 +794,9 @@ fn change_on_dux(
         )
     })?;
     let planned = plan(&client, &cwd)?;
+    if let Some(message) = planned.nothing_message() {
+        return Ok(message.to_string());
+    }
     if let Some(notice) = &planned.notice {
         note(err, notice);
     }
@@ -826,10 +839,14 @@ fn answer_on_dux(
     consent: output::Consent,
     plan: impl FnOnce(&connect::Client) -> Result<workspace::AnsweredChange, CliError>,
 ) -> Result<String, CliError> {
-    let (_, client) = running(selection)?;
+    let (paths, client) = running(selection)?;
     let planned = plan(&client)?;
     ask(&planned.question, client.target(), consent, Stdin::Free)?;
-    workspace::perform_answered(&client, &planned)
+    workspace::perform_answered(
+        &client,
+        &planned,
+        wait::wait_timeout(None, &paths.config_path),
+    )
 }
 
 /// [`answer_on_dux`] for a change another device may be driving.
@@ -919,11 +936,49 @@ pub(crate) fn projects(
             };
             workspace::projects_rm(client, &project, worktrees, force)
         }),
+        ProjectsSub::SetBase {
+            project,
+            branch,
+            guarded,
+        } => guarded_on_dux(selection, err, &guarded, |client, force| {
+            workspace::projects_set_base(client, &project, &branch, force)
+        }),
         ProjectsSub::Worktrees {
             command: WorktreesSub::Ls { project, list },
         } => read_on_dux(selection, |client| {
             workspace::worktrees_ls(client, &project, shape(&list))
         }),
+        ProjectsSub::Startup {
+            command: ProjectStartupSub::Logs { project, pick },
+        } => read_on_dux(selection, |client| {
+            workspace::projects_startup_logs(client, &project, log_pick(&pick))
+        }),
+        ProjectsSub::Move {
+            project,
+            to,
+            change,
+        } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::projects_move(client, &project, to)
+        }),
+    }
+}
+
+/// The log `--list` and `--name` pick.
+fn log_pick(flags: &StartupLogFlags) -> workspace::LogPick<'_> {
+    match (&flags.name, flags.list) {
+        (Some(name), _) => workspace::LogPick::Named(name),
+        (None, true) => workspace::LogPick::List,
+        (None, false) => workspace::LogPick::Newest,
+    }
+}
+
+/// What a pair of opposite flags answers: the first when given, else the
+/// second's opposite, else nothing.
+fn flag_pair_answer(pair: (bool, bool)) -> Option<bool> {
+    match pair {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
     }
 }
 
@@ -970,11 +1025,7 @@ pub(crate) fn agents(
             no_auto_reopen,
             guarded,
         } => {
-            let auto_reopen = match (auto_reopen, no_auto_reopen) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
+            let auto_reopen = flag_pair_answer((auto_reopen, no_auto_reopen));
             guarded_answer_on_dux(selection, &guarded, |client, force| {
                 workspace::agents_set(client, &agent, provider.as_deref(), auto_reopen, force)
             })
@@ -999,14 +1050,9 @@ pub(crate) fn agents(
         } => {
             // Neither flag of a pair leaves that box to how the branch came
             // to be, as the delete dialogs' defaults do.
-            let answer = |delete: bool, keep: bool| match (delete, keep) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
-            let branch = answer(delete_branch, keep_branch);
-            let others = answer(delete_other_branches, keep_other_branches);
-            let folder = answer(delete_folder, keep_folder);
+            let branch = flag_pair_answer((delete_branch, keep_branch));
+            let others = flag_pair_answer((delete_other_branches, keep_other_branches));
+            let folder = flag_pair_answer((delete_folder, keep_folder));
             let worktree = if delete_worktree {
                 workspace::Worktrees::Delete
             } else {
@@ -1016,18 +1062,46 @@ pub(crate) fn agents(
                 workspace::agents_rm(client, &agent, worktree, branch, others, folder, force)
             })
         }
-        AgentsSub::Stop { agent, guarded } => {
-            guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::agents_stop(client, &agent, force)
+        AgentsSub::Stop(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
+            workspace::agents_stop(client, &args.agent, args.force(), force)
+        }),
+        AgentsSub::Start(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
+            workspace::agents_start(client, &args.agent, args.force(), force)
+        }),
+        AgentsSub::Recreate(args) => {
+            guarded_on_dux(selection, err, &args.guarded, |client, force| {
+                workspace::agents_recreate(client, &args.agent, args.restart(), force)
             })
         }
-        AgentsSub::Start { agent, guarded } => {
-            guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::agents_start(client, &agent, force)
-            })
-        }
+        AgentsSub::Startup { command } => startup(command, selection, err),
         AgentsSub::Tabs { command } => tabs(command, selection, err),
         AgentsSub::Prs { command } => prs(command, selection, err),
+        AgentsSub::Move { agent, to, change } => {
+            change_on_dux(selection, err, &change, |client, _| {
+                workspace::agents_move(client, &agent, to)
+            })
+        }
+        AgentsSub::Sort { mode, change } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::agents_sort(client, &mode.name())
+        }),
+    }
+}
+
+/// `dux agents startup`.
+fn startup(
+    command: AgentStartupSub,
+    selection: &Selection,
+    err: &mut impl Write,
+) -> Result<String, CliError> {
+    match command {
+        AgentStartupSub::Rerun { agent, guarded } => {
+            guarded_on_dux(selection, err, &guarded, |client, force| {
+                workspace::agents_startup_rerun(client, &agent, force)
+            })
+        }
+        AgentStartupSub::Logs { agent, pick } => read_on_dux(selection, |client| {
+            workspace::agents_startup_logs(client, &agent, log_pick(&pick))
+        }),
     }
 }
 
@@ -1185,6 +1259,14 @@ fn tabs(command: TabsSub, selection: &Selection, err: &mut impl Write) -> Result
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::tabs_make_first(client, &agent, &tab, force)
         }),
+        TabsSub::Move {
+            agent,
+            tab,
+            to,
+            guarded,
+        } => guarded_on_dux(selection, err, &guarded, |client, force| {
+            workspace::tabs_move(client, &agent, &tab, to, force)
+        }),
     }
 }
 
@@ -1222,6 +1304,13 @@ pub(crate) fn terminals(
                 workspace::terminals_rm(client, &terminal, what, force)
             })
         }
+        TerminalsSub::Move {
+            terminal,
+            to,
+            change,
+        } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::terminals_move(client, &terminal, to)
+        }),
     }
 }
 

@@ -17,7 +17,8 @@ use super::{
     PrLookupFinalOutcome, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
     StartupCommandLogFocus, StartupCommandLogPrompt, TuiCheckoutInspectOutcome,
     TuiConfigReloadOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
-    build_visual_rows, manager_selectable_rows, selectable_project_worktree_indices,
+    build_visual_rows, manager_selectable_rows, project_display_name,
+    selectable_project_worktree_indices,
 };
 use crate::config::Config;
 use crate::keybindings::Action;
@@ -26,7 +27,7 @@ use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::{git, logger};
 use anyhow::Result;
-use dux_core::engine::Engine;
+use dux_core::engine::{Engine, ProjectChange, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::{TerminalOwner, TerminalOwnerRef};
 use dux_core::project_browser::leading_branch_for_project;
@@ -1005,7 +1006,7 @@ impl App {
         target_branch: &str,
         leading_branch: String,
     ) {
-        let display_name = project_display_name(path, name);
+        let display_name = project_display_name(name, path);
         let status_message = format!(
             "Checked out \"{target_branch}\" and added project \"{display_name}\" to workspace."
         );
@@ -1029,7 +1030,7 @@ impl App {
         setup: (bool, bool, Option<String>),
     ) {
         let (initialized_repo, seeded_gitignore, seed_warning) = setup;
-        let display_name = project_display_name(path, name);
+        let display_name = project_display_name(name, path);
         let repo = match (initialized_repo, seeded_gitignore) {
             (true, true) => RepoSetup::InitializedWithGitignore,
             (true, false) => RepoSetup::Initialized,
@@ -1095,15 +1096,19 @@ impl App {
         match saved {
             Some(Ok(BaseSaved::Saved)) => {
                 self.rebuild_config_projects();
-                if let Err(error) = self
+                let subject = dux_core::status_text!["the branch of project ", q(project_name)];
+                match self
                     .engine
-                    .config_writer
-                    .save_eager(self.engine.config.clone())
+                    .save_config_waited(self.engine.config.clone(), subject)
                 {
-                    self.set_error(format!(
+                    WaitedSave::Saved => {}
+                    WaitedSave::NotSaved(error) => self.set_error(format!(
                         "Project branch was detected, but config.toml could not be updated: \
                          {error}"
-                    ));
+                    )),
+                    WaitedSave::StillWriting(busy) => {
+                        self.apply_reaction(EventReaction::Status(busy));
+                    }
                 }
             }
             Some(Err(error)) => self.set_error(format!(
@@ -1708,6 +1713,7 @@ impl App {
 
     fn apply_project_removal(
         &mut self,
+        change: ProjectChange<'_>,
         status_op_id: Option<&str>,
         config_error_prefix: &'static str,
         success_message: String,
@@ -1716,6 +1722,7 @@ impl App {
         self.ensure_selectable_left_item();
         self.reload_changed_files();
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             config_error_prefix,
             success_message,
@@ -1724,6 +1731,7 @@ impl App {
 
     fn apply_default_provider_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         provider: Option<ProviderKind>,
         global_default: &ProviderKind,
@@ -1743,6 +1751,7 @@ impl App {
             ),
         };
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Provider preference saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1753,12 +1762,14 @@ impl App {
 
     fn apply_auto_reopen_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         auto_reopen_agents: Option<bool>,
         status_op_id: Option<&str>,
     ) {
         let enabled = auto_reopen_agents.unwrap_or(true);
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Auto-reopen preference saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1773,6 +1784,7 @@ impl App {
 
     fn apply_startup_command_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         startup_command: Option<String>,
         status_op_id: Option<&str>,
@@ -1784,6 +1796,7 @@ impl App {
             None => format!("Startup command cleared for project \"{project_name}\"."),
         };
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Startup command saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1794,12 +1807,14 @@ impl App {
 
     fn apply_env_update(
         &mut self,
+        change: ProjectChange<'_>,
         project_name: &str,
         env_count: usize,
         status_op_id: Option<&str>,
     ) {
         let success_message = super::render::project_env_saved_message(env_count, project_name);
         self.save_runtime_projects_and_finish_status(
+            change,
             status_op_id,
             &format!(
                 "Environment variables saved to the database for \"{project_name}\", but config.toml could not be updated"
@@ -1810,29 +1825,34 @@ impl App {
 
     fn save_runtime_projects_and_finish_status(
         &mut self,
+        change: ProjectChange<'_>,
         status_op_id: Option<&str>,
         config_error_prefix: &str,
         success_message: String,
     ) {
+        let before = self.engine.config.projects.clone();
         self.update_config_projects_from_runtime();
         match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_project_change_waited(before, change, "the project change")
         {
-            Ok(()) => {
+            WaitedSave::Saved => {
                 if !self.resolve_persist_op(status_op_id, &PersistFinalOutcome::Saved) {
                     self.set_info(success_message);
                 }
             }
-            Err(error) => {
-                let error = error.clone();
+            WaitedSave::NotSaved(error) => {
                 if !self.resolve_persist_op(
                     status_op_id,
                     &PersistFinalOutcome::ConfigWriteFailed(error.clone()),
                 ) {
                     self.set_error(format!("{config_error_prefix}: {error}"));
                 }
+            }
+            // The save's own busy takes over from the operation's, which ends quietly.
+            WaitedSave::StillWriting(busy) => {
+                self.resolve_persist_op(status_op_id, &PersistFinalOutcome::StillWriting);
+                self.apply_reaction(EventReaction::Status(busy));
             }
         }
     }
@@ -1856,6 +1876,7 @@ impl App {
             }
             ProjectPersistenceView::Removed { project_name } => {
                 self.apply_project_removal(
+                    ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was removed from the database, but config.toml could not be updated",
                     format!("Removed project \"{project_name}\" from app"),
@@ -1863,6 +1884,7 @@ impl App {
             }
             ProjectPersistenceView::Deleted { project_name } => {
                 self.apply_project_removal(
+                    ProjectChange::of(&action),
                     status_op_id.as_deref(),
                     "Project was deleted from the database, but config.toml could not be updated",
                     format!("Deleted project \"{project_name}\" and all its agents"),
@@ -1874,6 +1896,7 @@ impl App {
                 global_default,
             } => {
                 self.apply_default_provider_update(
+                    ProjectChange::of(&action),
                     &project_name,
                     provider,
                     &global_default,
@@ -1885,6 +1908,7 @@ impl App {
                 auto_reopen_agents,
             } => {
                 self.apply_auto_reopen_update(
+                    ProjectChange::of(&action),
                     &project_name,
                     auto_reopen_agents,
                     status_op_id.as_deref(),
@@ -1895,6 +1919,7 @@ impl App {
                 startup_command,
             } => {
                 self.apply_startup_command_update(
+                    ProjectChange::of(&action),
                     &project_name,
                     startup_command,
                     status_op_id.as_deref(),
@@ -1904,7 +1929,12 @@ impl App {
                 project_name,
                 env_count,
             } => {
-                self.apply_env_update(&project_name, env_count, status_op_id.as_deref());
+                self.apply_env_update(
+                    ProjectChange::of(&action),
+                    &project_name,
+                    env_count,
+                    status_op_id.as_deref(),
+                );
             }
         }
     }
@@ -2225,18 +2255,6 @@ fn is_agent_exit_prune(
     }
     engine.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(&pty.id))
         || (pty.agent_detached && slot_before_prune == Some(pty.id.as_str()))
-}
-
-fn project_display_name(path: &str, name: &str) -> String {
-    if name.trim().is_empty() {
-        Path::new(path)
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("project")
-            .to_string()
-    } else {
-        name.trim().to_string()
-    }
 }
 
 /// What adding a project with an initial commit did to its folder first.
@@ -4691,5 +4709,46 @@ mod tests {
             "{:?}",
             app.tui_fallback_tabs
         );
+    }
+
+    /// The sentence after a checkout-then-add or an initial-commit add names the
+    /// project by its given name, or its folder's own name when none was given.
+    #[test]
+    fn the_add_project_follow_up_sentences_name_the_project_not_its_path() {
+        let cases = [("My App", "My App"), ("", "repo")];
+        for (name, shown) in cases {
+            for initial_commit in [false, true] {
+                let mut app = crate::app::test_support::test_app(
+                    crate::app::test_support::default_bindings(),
+                );
+                let path = "/home/u/src/repo".to_string();
+                let reaction = if initial_commit {
+                    EventReaction::AddProjectAfterInitialCommit {
+                        path,
+                        name: name.to_string(),
+                        branch: "main".to_string(),
+                        leading_branch: "main".to_string(),
+                        initialized_repo: false,
+                        seeded_gitignore: false,
+                        seed_warning: None,
+                        status_op_id: None,
+                    }
+                } else {
+                    EventReaction::AddProjectAfterBranchCheckout {
+                        path,
+                        name: name.to_string(),
+                        target_branch: "main".to_string(),
+                        leading_branch: "main".to_string(),
+                        status_op_id: None,
+                    }
+                };
+                app.apply_reaction(reaction);
+                let (_, message) = app.status.most_recent_tui().expect("a status");
+                assert!(
+                    message.contains(&format!("added project \"{shown}\" to workspace")),
+                    "initial_commit={initial_commit} name={name:?}: {message}"
+                );
+            }
+        }
     }
 }

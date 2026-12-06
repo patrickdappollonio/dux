@@ -14,8 +14,6 @@
 //! * with every action rebound, no badge names a key that is not the rebound
 //!   one, except the few keys a surface handles without a binding.
 
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
@@ -24,7 +22,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Widget};
 
 use super::modal::tests::every_prompt;
-use super::test_support::{default_bindings, test_app};
+use super::test_support::{default_bindings, render_at, screen, test_app};
 use super::*;
 use crate::keybindings::{BINDING_DEFS, RuntimeBindings};
 use crate::theme::FocusState;
@@ -85,18 +83,6 @@ struct Badge {
     dim: bool,
 }
 
-fn screen(buf: &Buffer) -> String {
-    let width = usize::from(buf.area.width);
-    buf.content()
-        .iter()
-        .map(|c| c.symbol().to_string())
-        .collect::<Vec<_>>()
-        .chunks(width)
-        .map(<[std::string::String]>::concat)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Every key badge on screen: a `<` in a bracket color, bold key cells, and the
 /// matching `>`.
 fn badges(buf: &Buffer) -> Vec<Badge> {
@@ -146,12 +132,6 @@ fn badges(buf: &Buffer) -> Vec<Badge> {
         }
     }
     found
-}
-
-fn render_at(app: &mut App, width: u16, height: u16) -> Buffer {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
-    terminal.draw(|frame| app.render(frame)).expect("render");
-    terminal.backend().buffer().clone()
 }
 
 /// Paint one line on a surface of `bg`, the way a pane paints its hint row.

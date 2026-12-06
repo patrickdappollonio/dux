@@ -130,11 +130,7 @@ fn broken(detail: &str, classification: &super::provenance::Classification) -> R
 async fn close_upgrade(request: Request, code: u16) -> Response {
     let (mut parts, _) = request.into_parts();
     if !crate::server::same_origin_allowed(&parts.headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return crate::server::cross_origin_upgrade_refused();
     }
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws

@@ -514,6 +514,21 @@ struct Attachment {
     superseded: bool,
 }
 
+impl Connection {
+    /// Whether its peer has been heard from recently enough to count.
+    fn live(&self, now: Instant) -> bool {
+        self.heard.as_ref().is_none_or(|heard| !heard.quiet(now))
+    }
+}
+
+impl Attachment {
+    /// Whether this attachment counts at `now`: its page is looking at it, or
+    /// its peer has not gone quiet.
+    fn counts(&self, now: Instant) -> bool {
+        self.viewed_at.is_some() || !self.heard.as_ref().is_some_and(|heard| heard.quiet(now))
+    }
+}
+
 /// A terminal whose socket was lost while it drove and its page was being
 /// looked at, counted until `until` while [`State::still_lost`] holds.
 struct Presence {
@@ -1023,20 +1038,11 @@ impl Attachments {
     }
 }
 
-fn connection_live(connection: &Connection, now: Instant) -> bool {
-    connection
-        .heard
-        .as_ref()
-        .is_none_or(|heard| !heard.quiet(now))
-}
-
 impl State {
     /// See [`Attachments::linkable`].
     fn linkable(&self, id: &str, address: Option<IpAddr>, now: Instant) -> bool {
         self.connections.get(id).is_some_and(|connection| {
-            connection.facts.events
-                && connection.facts.address == address
-                && connection_live(connection, now)
+            connection.facts.events && connection.facts.address == address && connection.live(now)
         })
     }
 
@@ -1161,11 +1167,7 @@ impl State {
                 || attachment.pty_conn.is_some_and(|seat| seats.contains(&seat))
                 // Quiet and not looked at is a dead peer; a looked-at one keeps
                 // counting until its socket's watchdog ends it as lost.
-                || (attachment.viewed_at.is_none()
-                    && attachment
-                        .heard
-                        .as_ref()
-                        .is_some_and(|heard| heard.quiet(now)))
+                || !attachment.counts(now)
             {
                 continue;
             }
@@ -1203,15 +1205,13 @@ impl State {
         let mut listed: Vec<(chrono::DateTime<chrono::Utc>, ConnectionView)> = self
             .connections
             .iter()
-            .filter(|(_, connection)| connection_live(connection, now))
+            .filter(|(_, connection)| connection.live(now))
             .map(|(id, connection)| {
                 let mut attached: Vec<(&u64, &Attachment)> = self
                     .attachments
                     .iter()
                     .filter(|(_, attachment)| {
-                        attachment.connection == *id
-                            && (attachment.viewed_at.is_some()
-                                || !attachment.heard.as_ref().is_some_and(|h| h.quiet(now)))
+                        attachment.connection == *id && attachment.counts(now)
                     })
                     .collect();
                 attached.sort_by_key(|(token, _)| **token);

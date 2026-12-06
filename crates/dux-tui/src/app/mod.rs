@@ -53,7 +53,7 @@ use dux_core::clone_project::Clones;
 use dux_core::engine::{
     BranchSyncWait, GhProbeState, PrSyncControl, ReloadOrigin, RemovalCoordination,
 };
-use dux_core::engine::{Command, Engine};
+use dux_core::engine::{Command, Engine, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 pub(crate) use dux_core::model::CompanionTerminal;
 pub(crate) use dux_core::model::{TerminalOwner, TerminalOwnerRef};
@@ -960,6 +960,20 @@ fn changed_files_read_busy(label: &str) -> String {
     format!("Reading changed files for \"{label}\"\u{2026}")
 }
 
+/// A project's display name: the trimmed name the user gave, or the folder's
+/// own name when that is empty, or "project" for a path with no last part.
+pub(crate) fn project_display_name(name: &str, path: &str) -> String {
+    if name.trim().is_empty() {
+        PathBuf::from(path)
+            .file_name()
+            .and_then(|part| part.to_str())
+            .unwrap_or("project")
+            .to_string()
+    } else {
+        name.trim().to_string()
+    }
+}
+
 /// How long a selection-driven changed-files read may take before the status
 /// line explains the empty pane.
 pub(crate) const SLOW_CHANGED_FILES_READ: Duration = Duration::from_millis(300);
@@ -1129,6 +1143,9 @@ pub(crate) enum PersistFinalOutcome {
     /// SQLite succeeded but the post-worker config.toml write failed; carries
     /// the formatted error.
     ConfigWriteFailed(String),
+    /// SQLite succeeded and the config.toml write is still running; its own
+    /// busy follows it.
+    StillWriting,
 }
 
 /// A flip whose pre-flight succeeded, waiting for the run loop to hand it over.
@@ -4891,6 +4908,7 @@ impl App {
             last_foreground_refresh: None,
             pending_web_checkout_ops: HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: HashMap::new(),
             pending_web_add_project_ops: HashMap::new(),
             pending_web_pr_lookup_ops: HashMap::new(),
@@ -6396,19 +6414,21 @@ impl App {
     /// then route the save through `engine.config_writer.save_eager` so it joins the queue.
     pub(crate) fn update_config_projects_from_runtime(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
-        self.engine.config.projects = self
+        let mut projects = self
             .engine
             .projects
             .iter()
             .map(|project| runtime_project_to_config(project, &existing_projects))
             .collect();
+        self.engine.keep_late_project_changes_out(&mut projects);
+        self.engine.config.projects = projects;
     }
 
     /// Rebuild `config.projects` from the runtime projects, stripping `leading_branch` for
     /// portability, without writing to disk; the caller routes the save through the writer's queue.
     pub(crate) fn rebuild_config_projects(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
-        let config_project_configs = self
+        let mut config_project_configs = self
             .engine
             .projects
             .iter()
@@ -6418,6 +6438,8 @@ impl App {
                 config
             })
             .collect::<Vec<_>>();
+        self.engine
+            .keep_late_project_changes_out(&mut config_project_configs);
         if self.engine.config.projects != config_project_configs {
             self.engine.config.projects = config_project_configs;
         }
@@ -6866,16 +6888,17 @@ impl App {
         } else {
             "disabled"
         };
-        if let Err(err) = self
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), "the GitHub integration switch")
         {
-            self.set_error(format!(
+            WaitedSave::Saved => self.set_info(format!("GitHub integration {state}.")),
+            WaitedSave::NotSaved(err) => self.set_error(format!(
                 "GitHub integration toggled this session, but saving to config failed: {err}"
-            ));
-        } else {
-            self.set_info(format!("GitHub integration {state}."));
+            )),
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+            }
         }
         // Browsers hold the switch, GitHub availability and the clone dialog's hosts in their
         // bootstrap document, and turning the integration off starts no probe, so they refetch it here.

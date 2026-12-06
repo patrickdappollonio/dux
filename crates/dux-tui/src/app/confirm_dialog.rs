@@ -400,7 +400,7 @@ mod tests {
     use super::super::components::shared_button_width;
     use super::super::modal::tests::every_prompt;
     use super::super::modal::{ModalFamily, modal_spec};
-    use super::super::test_support::{default_bindings, test_app};
+    use super::super::test_support::{default_bindings, screen, test_app};
     use super::super::*;
     use super::{ConfirmBodyScroll, ConfirmOwner};
     use crate::app::components::ScrollViewRender;
@@ -425,13 +425,6 @@ mod tests {
 
     fn row_text(buf: &Buffer, y: u16, from: u16, to: u16) -> String {
         (from..to).map(|x| buf[(x, y)].symbol()).collect()
-    }
-
-    fn screen(buf: &Buffer) -> String {
-        (0..buf.area.height)
-            .map(|y| row_text(buf, y, 0, buf.area.width))
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 
     /// The words painted inside the modal's border ring, top to bottom. Two

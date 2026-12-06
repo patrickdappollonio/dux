@@ -23,6 +23,18 @@ pub(crate) fn bootstrap_test_engine(
     Ok(engine)
 }
 
+/// The paths of an engine rooted at `root`, every file named as in production.
+pub(crate) fn test_paths(root: &Path) -> dux_core::config::DuxPaths {
+    dux_core::config::DuxPaths {
+        root: root.to_path_buf(),
+        config_path: root.join("config.toml"),
+        sessions_db_path: root.join("sessions.sqlite3"),
+        worktrees_root: root.join("worktrees"),
+        lock_path: root.join("dux.lock"),
+        socket_path: root.join("dux.sock"),
+    }
+}
+
 /// Engine loop tick for web tests, so sequential requests do not each wait the
 /// 50 ms production tick.
 pub(crate) const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
@@ -36,14 +48,7 @@ pub(crate) fn spawn_test_engine(
 /// A minimal headless engine handle rooted at `tmp`; routing-only tests never
 /// drive a real agent through it.
 pub(crate) fn test_engine_handle(tmp: &Path) -> EngineHandle {
-    let paths = dux_core::config::DuxPaths {
-        root: tmp.to_path_buf(),
-        config_path: tmp.join("config.toml"),
-        sessions_db_path: tmp.join("sessions.sqlite3"),
-        worktrees_root: tmp.join("worktrees"),
-        lock_path: tmp.join("dux.lock"),
-        socket_path: tmp.join("dux.sock"),
-    };
+    let paths = test_paths(tmp);
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
     let (handle, _join) = spawn_test_engine(engine);
@@ -106,14 +111,7 @@ pub(crate) fn sample_agent(id: &str) -> dux_core::model::AgentSession {
 /// [`bootstrap_test_engine`] rooted at `tmp`, before an actor owns it, so a
 /// test can put state in it by hand first.
 pub(crate) fn unstarted_test_engine(tmp: &Path) -> dux_core::engine::Engine {
-    let paths = dux_core::config::DuxPaths {
-        root: tmp.to_path_buf(),
-        config_path: tmp.join("config.toml"),
-        sessions_db_path: tmp.join("sessions.sqlite3"),
-        worktrees_root: tmp.join("worktrees"),
-        lock_path: tmp.join("dux.lock"),
-        socket_path: tmp.join("dux.sock"),
-    };
+    let paths = test_paths(tmp);
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     bootstrap_test_engine(&paths).unwrap()
 }
@@ -123,14 +121,7 @@ mod tests {
     #[test]
     fn the_test_boot_cannot_launch_a_real_agent_cli() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = super::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = super::bootstrap_test_engine(&paths).unwrap();
         dux_core::test_provider::assert_fixture_config_is_harmless(&engine.config);

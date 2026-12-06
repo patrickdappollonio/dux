@@ -14,6 +14,7 @@ use super::{
     SLOW_DIFF_READ, SearchableList, StartupCommandLogPrompt, StartupLogViewer,
     TuiCheckoutInspectOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
     diff_read_busy, kill_running_matches, pick_project_matches, preflight_server_listeners,
+    project_display_name,
 };
 use crate::app::ui_jobs::RequestKind;
 use crate::config::provider_config;
@@ -25,7 +26,9 @@ use crate::{git, logger};
 use anyhow::Result;
 use dux_core::clone_project::UpfrontReviewCopy;
 use dux_core::engine::status_op::PendingStatusOp;
-use dux_core::engine::{Command, EventReaction, FinishDeleteSessionOutcome, WorktreeRemoval};
+use dux_core::engine::{
+    Command, EventReaction, FinishDeleteSessionOutcome, WaitedSave, WorktreeRemoval,
+};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::CompanionTerminal;
 use dux_core::model::TerminalOwner;
@@ -686,16 +689,7 @@ impl App {
         branch: String,
         leading_branch: String,
     ) -> Result<()> {
-        let path_buf = PathBuf::from(&path);
-        let display_name = if name.trim().is_empty() {
-            path_buf
-                .file_name()
-                .and_then(|part| part.to_str())
-                .unwrap_or("project")
-                .to_string()
-        } else {
-            name.trim().to_string()
-        };
+        let display_name = project_display_name(name, path);
         let status_message = format!("Added project \"{display_name}\" to workspace");
         self.finish_add_project_with_status(path, name, branch, leading_branch, status_message)
     }
@@ -709,15 +703,7 @@ impl App {
         status_message: String,
     ) -> Result<()> {
         let path_buf = PathBuf::from(&path);
-        let display_name = if name.trim().is_empty() {
-            path_buf
-                .file_name()
-                .and_then(|part| part.to_str())
-                .unwrap_or("project")
-                .to_string()
-        } else {
-            name.trim().to_string()
-        };
+        let display_name = project_display_name(name, path);
         let project_id = Uuid::new_v4().to_string();
         let project = Project {
             id: project_id,
@@ -1604,6 +1590,23 @@ impl App {
         }
     }
 
+    /// Begin the keyed status op a checkout inspection runs under, register it
+    /// for the worker's outcome, and return its id. Its final is the inspector's
+    /// outcome, cleared on `Done`.
+    fn begin_checkout_inspect_op(&mut self, busy: String) -> String {
+        let op = dux_core::engine::status_op(busy).resolve_in_handler(
+            |o: &TuiCheckoutInspectOutcome| match o {
+                TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
+            },
+        );
+        let pending = self.engine.begin_status_op(&op);
+        let status_op_id = op.id().to_string();
+        self.pending_checkout_inspect_ops
+            .insert(status_op_id.clone(), op);
+        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        status_op_id
+    }
+
     /// Spawn a worker that switches the source repo to `target_branch`;
     /// `carried_op_id` forwards an existing op or mints a keyed one.
     pub(crate) fn dispatch_non_default_branch_checkout(
@@ -1617,19 +1620,9 @@ impl App {
         let status_op_id = if let Some(id) = carried_op_id {
             id
         } else {
-            // The keyed busy is dismissed by the op's final; the visible outcome
-            // is authored elsewhere.
-            let op = dux_core::engine::status_op(format!(
+            self.begin_checkout_inspect_op(format!(
                 "Checking out \"{target_branch}\" in {path} {reason}..."
             ))
-            .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-                TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-            });
-            let pending = self.engine.begin_status_op(&op);
-            let id = op.id().to_string();
-            self.pending_checkout_inspect_ops.insert(id.clone(), op);
-            self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
-            id
         };
         let worker_tx = self.engine.worker_tx.clone();
         let guard = self.engine.checkout_move_guard();
@@ -1748,17 +1741,9 @@ impl App {
         };
         // The keyed busy is dismissed by the op's final; the visible final is the
         // add view's message or the engine's error.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Creating an initial commit in {path} before adding the project..."
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1810,17 +1795,9 @@ impl App {
         };
         // The keyed busy is dismissed by the op's final; the visible final is the
         // add view's message or the engine's error.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Initializing a git repository in {path} before adding the project..."
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1846,18 +1823,10 @@ impl App {
     pub(crate) fn dispatch_create_agent_branch_inspection(&mut self, project: Project) {
         // The keyed busy is dismissed by the op's final; the visible final comes
         // from the continuation handler or the engine's error.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Checking the current branch for project \"{}\" before creating an agent...",
             project.name
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -1932,18 +1901,10 @@ impl App {
         }
         // One op spans the whole chain: short-circuit terminals clear it, and the
         // Known case forwards this id through the switch worker.
-        let op = dux_core::engine::status_op(format!(
+        let status_op_id = self.begin_checkout_inspect_op(format!(
             "Checking the default branch for project \"{}\"...",
             project.name
-        ))
-        .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-            TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-        });
-        let pending = self.engine.begin_status_op(&op);
-        let status_op_id = op.id().to_string();
-        self.pending_checkout_inspect_ops
-            .insert(status_op_id.clone(), op);
-        self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
+        ));
         let worker_tx = self.engine.worker_tx.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
@@ -3464,16 +3425,23 @@ impl App {
         self.engine
             .config
             .set_default_provider(selected.provider.as_str());
-        if let Err(err) = self
+        match self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
+            .save_config_waited(self.engine.config.clone(), "the global default provider")
         {
-            self.engine.config = previous;
-            self.set_error(format!(
-                "Couldn't persist the global default provider change: {err}"
-            ));
-            return;
+            WaitedSave::Saved => {}
+            WaitedSave::NotSaved(err) => {
+                self.engine.config = previous;
+                self.set_error(format!(
+                    "Couldn't persist the global default provider change: {err}"
+                ));
+                return;
+            }
+            WaitedSave::StillWriting(busy) => {
+                self.engine.config = previous;
+                self.apply_reaction(EventReaction::Status(busy));
+                return;
+            }
         }
         self.engine.reconcile_missing_providers();
         self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
@@ -3569,6 +3537,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Provider preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let op_id = op.id().to_string();
         // Begun only once the engine took the change: a provider removed while
@@ -3630,6 +3599,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Auto-reopen preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -3751,6 +3721,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Startup command saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -3907,6 +3878,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Environment variables saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -4532,11 +4504,16 @@ impl App {
         };
         let previous = self.engine.config.ui.theme.clone();
         self.engine.config.ui.theme.clone_from(&selected.id);
-        if let Err(err) = self
+        let saved = self
             .engine
-            .config_writer
-            .save_eager(self.engine.config.clone())
-        {
+            .save_config_waited(self.engine.config.clone(), "the theme");
+        if let WaitedSave::StillWriting(busy) = saved {
+            self.engine.config.ui.theme = previous;
+            self.apply_reaction(EventReaction::Status(busy));
+            self.theme = theme;
+            return;
+        }
+        if let WaitedSave::NotSaved(err) = saved {
             self.engine.config.ui.theme = previous;
             self.set_error(format!(
                 "Couldn't persist the theme change: {err}. The new theme is loaded for this session only."
@@ -4819,6 +4796,7 @@ impl App {
             PersistFinalOutcome::ConfigWriteFailed(err) => dux_core::engine::Final::error(format!(
                 "Project was removed from the database, but config.toml could not be updated: {err}"
             )),
+            PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
         let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
@@ -6071,6 +6049,7 @@ mod tests {
             last_foreground_refresh: None,
             pending_web_checkout_ops: std::collections::HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: std::collections::HashMap::new(),
             pending_web_add_project_ops: std::collections::HashMap::new(),
             pending_web_pr_lookup_ops: std::collections::HashMap::new(),
@@ -6529,6 +6508,7 @@ mod tests {
             last_foreground_refresh: None,
             pending_web_checkout_ops: std::collections::HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: std::collections::HashMap::new(),
             pending_web_add_project_ops: std::collections::HashMap::new(),
             pending_web_pr_lookup_ops: std::collections::HashMap::new(),

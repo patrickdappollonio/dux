@@ -1295,6 +1295,21 @@ impl ChangedFileKind {
 }
 
 impl ChangedFile {
+    /// A row with no line counts, not binary, diffable, and not a rename: the
+    /// shape every listing row starts from.
+    pub(crate) fn new(status: String, path: String, kind: ChangedFileKind) -> Self {
+        Self {
+            status,
+            path,
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            diff_excluded: false,
+            renamed_from: None,
+            kind,
+        }
+    }
+
     /// True for a row that stands for a folder rather than one file.
     pub fn is_folder(&self) -> bool {
         match self.kind {

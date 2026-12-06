@@ -400,7 +400,9 @@ impl Client {
         }
         if let Some(stated) = super::stated::Stated::read(reply) {
             let exit = match stated.failure {
-                super::stated::Failure::NoAnswer => Exit::Unknown,
+                super::stated::Failure::NoAnswer | super::stated::Failure::StillWriting => {
+                    Exit::Unknown
+                }
                 super::stated::Failure::InTheWay => Exit::Refused,
                 super::stated::Failure::Refused
                 | super::stated::Failure::HalfSaved
@@ -417,6 +419,17 @@ impl Client {
             _ => Exit::Failed,
         };
         CliError::new(exit, reply_sentence(reply))
+    }
+
+    /// Whether `reply` is the `409 {"error":"changed"}` a move answers when its
+    /// list changed, which a command reads without matching English prose.
+    pub(crate) fn changed_refusal(reply: &Response) -> bool {
+        reply.status == 409
+            && serde_json::from_slice::<serde_json::Value>(&reply.body)
+                .ok()
+                .and_then(|body| body.get("error")?.as_str().map(str::to_string))
+                .as_deref()
+                == Some("changed")
     }
 
     fn check_sign_in(&self, remote: &Remote) -> Result<AuthStatus, CliError> {
