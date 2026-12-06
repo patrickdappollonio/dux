@@ -719,6 +719,31 @@ describe("a Preferences write", () => {
   )
 })
 
+describe("a switch dux took with no record", () => {
+  it.each([
+    ["the Changes pane", "/api/v1/ui/changes-pane", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setChangesPaneVisibility(false)],
+    ["the terminal-keys bar", "/api/v1/config/settings", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setAccessoryBarVisibility(false)],
+    ["the agent sort", "/api/v1/ui/agent-sort", (m: Awaited<ReturnType<typeof loadStore>>) => m.setAgentSort("name")],
+    ["hiding finished pull requests", "/api/v1/ui/toggle-hide-finished-pull-requests", (m: Awaited<ReturnType<typeof loadStore>>) => m.toggleHideFinishedPullRequests()],
+  ] as const)("shows dux's sentence once, as information, for %s", async (_what, route, flip) => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url) =>
+      url.includes(route)
+        ? Promise.resolve(
+            new Response(JSON.stringify({ message: "dux accepted the change." }), {
+              status: 202,
+              headers: { "content-type": "application/json" },
+            }),
+          )
+        : undefined
+    flip(mod)
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe("dux accepted the change.")
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
 describe("Reload config", () => {
   it("tells a reload whose record already says it failed in one notice, which dux's status for it does not repeat", async () => {
     const mod = await loadStore()

@@ -5349,7 +5349,10 @@ function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
 export function toggleHideFinishedPullRequests(): void {
   configApi
     .toggleHideFinishedPullRequests()
-    .catch(toastPullRequestRefusal("Could not change whether finished pull requests are hidden."))
+    .then(
+      tellUnrecorded,
+      toastPullRequestRefusal("Could not change whether finished pull requests are hidden."),
+    )
 }
 
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
@@ -7190,7 +7193,7 @@ export function closeExistingBranch(): void {
 /** Optimistically sets `config.ui.agent_sort` and persists it; rolls back on error. */
 export function setAgentSort(sort: FlatSortKey): void {
   setState({ agentSort: sort })
-  configApi.setAgentSort(sort).catch((e) => {
+  configApi.setAgentSort(sort).then(tellUnrecorded, (e) => {
     setState({ agentSort: null })
     notifyError(
       errorText(e, "Could not change the agent sort."),
@@ -8450,7 +8453,10 @@ export function setChangesPaneVisibility(next: boolean): Promise<boolean> {
   setState({ changesPaneOverride: next })
   return configApi
     .setChangesPaneVisible(next)
-    .then(() => true)
+    .then((taken) => {
+      tellUnrecorded(taken)
+      return true
+    })
     .catch((e) => {
       setState({ changesPaneOverride: null })
       notifyError(
@@ -8484,7 +8490,10 @@ export function setAccessoryBarVisibility(next: boolean): Promise<boolean> {
   // `quiet: true` suppresses the generic server toast because the bar visibly moving is confirmation.
   return configApi
     .patchSettings({ ui: { mobile_accessory_bar: next }, quiet: true })
-    .then(() => true)
+    .then((taken) => {
+      tellUnrecorded(taken)
+      return true
+    })
     .catch((e) => {
       // Roll back only if no newer tap replaced this optimistic value while in flight.
       if (state.mobileAccessoryBarOverride === next)

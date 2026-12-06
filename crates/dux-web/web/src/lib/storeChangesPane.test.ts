@@ -198,11 +198,11 @@ describe("Changes-pane visibility", () => {
     expect(mod.getSnapshot().changesPaneOverride).toBe(null)
   })
 
-  it("setInstanceIdentity resolves true on success and false on failure", async () => {
+  it("setInstanceIdentity resolves what dux took on success and null on failure", async () => {
     const mod = await loadStore()
     await expect(
       mod.setInstanceIdentity({ title: "prod dux", favicon: "blue" }),
-    ).resolves.toBe(true)
+    ).resolves.toEqual({ kind: "done" })
 
     fetchMock.mockImplementationOnce(
       async () =>
@@ -216,7 +216,7 @@ describe("Changes-pane visibility", () => {
     )
     await expect(
       mod.setInstanceIdentity({ title: "prod dux", favicon: "nope" }),
-    ).resolves.toBe(false)
+    ).resolves.toBeNull()
   })
 
   // `toggleChangesPane` is not reachable from a command palette on the web (the
