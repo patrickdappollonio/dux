@@ -582,17 +582,27 @@ where
                     "The request body is larger than this route takes, so nothing was changed.",
                 ))
             }
-            Err(rejection) => Err(unreadable_request(&rejection.body_text(), true)),
+            Err(rejection) => Err(unreadable_request(
+                &rejection.body_text(),
+                RequestPart::Body,
+            )),
         }
     }
+}
+
+/// The part of a request that could not be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestPart {
+    Body,
+    Query,
 }
 
 /// 400 `invalid` for a request body or query axum could not read, saying why.
 /// A body belongs to a change, so its sentence says nothing was changed; a
 /// query also serves plain reads, so its sentence does not.
-fn unreadable_request(why: &str, body: bool) -> crate::answer::Answer {
+fn unreadable_request(why: &str, part: RequestPart) -> crate::answer::Answer {
     let why = why.trim_end_matches('.');
-    let message = if body {
+    let message = if part == RequestPart::Body {
         format!(
             "dux could not read the request, so nothing was changed: {why}. Fix the request and \
              send it again."
@@ -620,7 +630,10 @@ where
     ) -> Result<Self, Self::Rejection> {
         match axum::extract::Query::<T>::from_request_parts(parts, state).await {
             Ok(axum::extract::Query(value)) => Ok(Self(value)),
-            Err(rejection) => Err(unreadable_request(&rejection.body_text(), false)),
+            Err(rejection) => Err(unreadable_request(
+                &rejection.body_text(),
+                RequestPart::Query,
+            )),
         }
     }
 }
