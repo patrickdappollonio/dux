@@ -87,7 +87,7 @@ import { cn } from "@/lib/utils"
 
 // Solid active fill: the tab primitive's default tint is too faint on this surface.
 const VIEW_TRIGGER =
-  "pointer-coarse:h-10 data-active:bg-foreground data-active:text-background dark:data-active:bg-foreground dark:data-active:text-background data-active:hover:text-background dark:data-active:hover:text-background"
+  "max-md:h-10 pointer-coarse:h-10 data-active:bg-foreground data-active:text-background dark:data-active:bg-foreground dark:data-active:text-background data-active:hover:text-background dark:data-active:hover:text-background"
 
 type View = "prs" | "branches"
 
@@ -177,9 +177,10 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
             onValueChange={(v) => setView(v as View)}
             className="min-w-0 flex-1"
           >
-            {/* Under a finger the list drops its inset so each trigger reaches
-                the 40px floor while the list stays at Sort's height. */}
-            <TabsList className="w-full group-data-horizontal/tabs:h-9 pointer-coarse:p-0 pointer-coarse:group-data-horizontal/tabs:h-10">
+            {/* At phone width and under a finger the list drops its inset so
+                each trigger reaches the 40px floor while the list stays at
+                Sort's height. */}
+            <TabsList className="w-full group-data-horizontal/tabs:h-9 max-md:p-0 max-md:group-data-horizontal/tabs:h-10 pointer-coarse:p-0 pointer-coarse:group-data-horizontal/tabs:h-10">
               <TabsTrigger value="prs" ref={prsTab} className={VIEW_TRIGGER}>
                 <GitPullRequest />
                 Pull requests

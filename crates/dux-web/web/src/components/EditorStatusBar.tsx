@@ -144,8 +144,10 @@ export function EditorStatusBar({
     if (at === null || at === document.body) fallbackFocus?.()?.focus()
   }, [plan.language, fallbackFocus])
   return (
-    // Fixed height prevents layout shift as bar items appear and disappear.
-    <div className="flex h-6.5 shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground pointer-coarse:h-10">
+    // Fixed height prevents layout shift as bar items appear and disappear. At
+    // phone width and under a finger its controls are a finger tall, so the bar
+    // is that and its 1px top border.
+    <div className="flex h-6.5 shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground max-md:h-10.25 pointer-coarse:h-10.25">
       {plan.path !== null && (
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <PathCopyButton path={plan.path} />
