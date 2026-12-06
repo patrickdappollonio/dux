@@ -28,7 +28,11 @@ export function AttachPullRequestDialog() {
   const countId = useId()
   const count = session ? sessionPrs(session).length : 0
   const empty = attachPullRequestDraft.trim() === ""
-  const { pending, refusal, confirm } = useConfirmWait(open, attachPullRequestTarget)
+  const { pending, refusal, confirm } = useConfirmWait(
+    open,
+    attachPullRequestTarget,
+    attachPullRequestDraft,
+  )
 
   async function handleSubmit() {
     const sessionId = attachPullRequestTarget

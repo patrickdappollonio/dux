@@ -10,7 +10,7 @@ import {
 
 import { chip as nameChip } from "@/lib/prose"
 import type { ConfirmAnswer, DuxState } from "@/lib/store"
-import { deferred, walkConfirmAnswers } from "@/test/confirmWaits"
+import { deferred, walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
 
 const successes: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
@@ -588,6 +588,58 @@ describe("StandaloneAgentDialog while dux has the create", () => {
     fireEvent.click(box)
     expect(box.getAttribute("aria-checked")).toBe("true")
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("brave-otter")
+  })
+
+  it("closes on dux's late answer that it made the agent when the person changed nothing after the app stopped waiting", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgentInNewFolder,
+      closed: closeStandaloneAgentPicker,
+    })
+  })
+
+  it("stays as the person left it on dux's late answer that it made the agent when they typed another name", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" })
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgentInNewFolder,
+      closed: closeStandaloneAgentPicker,
+      change: () => fireEvent.change(name, { target: { value: "calm-heron" } }),
+    })
+    expect(name.value).toBe("calm-heron")
+  })
+
+  it("closes the folder step on dux's late answer that it made the agent when the person changed nothing after the app stopped waiting", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+    })
+  })
+
+  it("keeps the folder step as the person left it on dux's late answer that it made the agent when they typed a name", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+      change: () =>
+        fireEvent.change(screen.getByRole("textbox", { name: "Agent name" }), {
+          target: { value: "site-helper" },
+        }),
+    })
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("site-helper")
   })
 
   it("draws the folder step's Back as unavailable", async () => {

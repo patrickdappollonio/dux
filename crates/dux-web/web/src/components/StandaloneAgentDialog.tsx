@@ -59,6 +59,8 @@ interface StepParts {
   description: string
   submit: ModalButtonAction
   body: ReactNode
+  /** What the step's create is about, as the person chose and typed it. */
+  draft: string
 }
 
 // Name step for creating a standalone agent in a new dux-managed folder;
@@ -177,6 +179,7 @@ function useNewFolderStep(
   }
 
   return {
+    draft: JSON.stringify([name, randomize, provider]),
     title: "New standalone agent",
     description:
       "Give the agent a name and dux creates a folder for it to run in: no project, no branch, no worktree.",
@@ -294,6 +297,7 @@ function useExistingFolderStep(
   }
 
   return {
+    draft: JSON.stringify([selected, name, provider]),
     title: "Use an existing folder or project",
     description:
       "Pick any folder and a standalone agent runs there directly: no branch, no worktree, and dux never creates, moves or removes the folder.",
@@ -399,11 +403,14 @@ function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () 
   const defaultProvider = useDux().bootstrap?.global_default_provider
   const [picked, setProvider] = useState<string | null>(null)
   const provider = picked ?? defaultProvider
+  // The shown step's draft, which the steps below work out after the wait.
+  const [draft, setDraft] = useState("")
   // One wait per step: a create pressed on one step is not the other's to show.
-  const wait = useConfirmWait(open, step)
+  const wait = useConfirmWait(open, step, draft)
   const named = useNewFolderStep(() => setStep("folder"), provider, setProvider, wait)
   const existing = useExistingFolderStep(provider, setProvider, wait)
   const shown = step === "name" ? named : existing
+  if (shown.draft !== draft) setDraft(shown.draft)
   return (
     <Modal
       kind="form"

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
-import { walkConfirmAnswers } from "@/test/confirmWaits"
+import { walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
 
 // Override `useDux` (seeded spine + target/draft) and spy the store actions the
 // dialog fires, while every other store export stays intact. The submit's HTTP
@@ -140,6 +140,27 @@ describe("AttachPullRequestDialog", () => {
       kept: () =>
         expect((screen.getByPlaceholderText("PR URL, #123, or 123") as HTMLInputElement).value).toBe("#123"),
     })
+  })
+
+  it("closes on dux's late answer that it attached the pull request when the person changed nothing after the app stopped waiting", async () => {
+    seed("s1", "#123", [bare])
+    render(<AttachPullRequestDialog />)
+    await walkLateMade({ confirm: "Attach", send: attachPullRequest, closed: closeAttachPullRequest })
+  })
+
+  it("stays as the person left it on dux's late answer that it attached the pull request when they typed another reference", async () => {
+    seed("s1", "#123", [bare])
+    const { rerender } = render(<AttachPullRequestDialog />)
+    await walkLateMade({
+      confirm: "Attach",
+      send: attachPullRequest,
+      closed: closeAttachPullRequest,
+      change: () => {
+        seed("s1", "#456", [bare])
+        rerender(<AttachPullRequestDialog />)
+      },
+    })
+    expect((screen.getByPlaceholderText("PR URL, #123, or 123") as HTMLInputElement).value).toBe("#456")
   })
 
   it("sends one attach however often Enter is pressed while dux has not answered", () => {

@@ -418,7 +418,7 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
   const [name, setName] = useState("")
   const [checkoutDefault, setCheckoutDefault] = useState(true)
   const newFolderRef = useRef<HTMLButtonElement | null>(null)
-  const wait = useConfirmWait(open, selected)
+  const wait = useConfirmWait(open, selected, JSON.stringify([name, checkoutDefault]))
 
   const {
     inspection,

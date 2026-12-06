@@ -455,7 +455,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     return sessionLabel(session)
   }
 
-  const wait = useConfirmWait(open, projectId)
+  const wait = useConfirmWait(open, projectId, JSON.stringify([selected, name]))
   const empty = name.trim() === ""
   const invalidNonEmpty = !empty && !isValidAgentName(name)
   const disabled = !selected || empty || invalidNonEmpty

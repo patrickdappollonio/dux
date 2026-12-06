@@ -6939,13 +6939,15 @@ function outwaited(
 
 /** Confirms attaching to an existing branch and retries agent creation with
  * `use_existing_branch: true`; the New agent form under the prompt closes once
- * dux takes the create, unless another form took its place meanwhile. */
+ * dux takes the create, unless the person changed it or another form took its
+ * place meanwhile. */
 export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> {
   const target = state.existingBranchTarget
   if (!target) return { kind: "gone", message: null }
   const form = state.createAgentTarget
+  const sent = createFormHolds()
   const closeForm = (answer: ConfirmAnswer): ConfirmAnswer => {
-    if (answer.kind === "went" && form?.kind === "new" && state.createAgentTarget === form) {
+    if (answer.kind === "went" && form?.kind === "new" && createFormStillHolds(sent)) {
       closeCreateAgent()
     }
     return answer
@@ -7485,6 +7487,7 @@ export function submitNameDialog(name: string): void {
 function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
+  const sent = createFormHolds()
   setState({ createAgentSubmitting: true, createAgentRefusal: null })
   void send().then((answer) => {
     if (state.createAgentTarget !== form) {
@@ -7505,13 +7508,30 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
         return
       case "unanswered":
         setState({ createAgentSubmitting: false })
-        // A late create dux took closes the form, so a second press cannot make it twice.
+        // A late create dux took closes the form still holding what was sent,
+        // so a second press cannot make it twice.
         void answer.later.then((late) => {
-          if (late.kind === "went" && state.createAgentTarget === form) closeCreateAgent()
+          if (late.kind === "went" && createFormStillHolds(sent)) closeCreateAgent()
         })
         return
     }
   })
+}
+
+/** What the New agent form holds, as the person opened, chose and typed it. */
+function createFormHolds(): readonly unknown[] {
+  return [
+    state.createAgentTarget,
+    state.createAgentDraft,
+    state.createAgentRandomize,
+    state.createAgentCopyChanges,
+    state.createAgentPrInput,
+  ]
+}
+
+function createFormStillHolds(held: readonly unknown[]): boolean {
+  const now = createFormHolds()
+  return held.every((value, i) => value === now[i])
 }
 
 /** Optimistically reorders all agents (`orderedIds` must be a complete permutation); rolls back on error. */

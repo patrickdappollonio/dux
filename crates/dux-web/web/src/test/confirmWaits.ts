@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen } from "@testing-library/react"
 import { expect, vi, type Mock } from "vitest"
 
 import { chip } from "@/lib/prose"
@@ -58,6 +58,34 @@ export async function walkConfirmAnswers({
   fireEvent.click(again)
   expect(send).toHaveBeenCalledTimes(2)
   await vi.waitFor(() => expect(closed).toHaveBeenCalled())
+}
+
+/** Presses the confirm and has the app stop waiting for dux, which frees the
+ * dialog; `change` then does what the person does in the freed dialog, and dux
+ * answers late that it made the thing. The dialog closes only when `change`
+ * left it holding what was sent. */
+export async function walkLateMade({
+  confirm,
+  send,
+  closed,
+  change,
+}: {
+  confirm: string
+  send: Mock
+  closed: Mock
+  change?: () => void
+}) {
+  const late = deferred<ConfirmAnswer>()
+  send.mockReturnValueOnce(Promise.resolve({ kind: "unanswered", later: late.promise }))
+  fireEvent.click(await screen.findByRole("button", { name: confirm }))
+  expect(send).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: confirm }).getAttribute("aria-busy")).toBeNull(),
+  )
+  change?.()
+  await act(async () => late.resolve({ kind: "went", made: "dux made it." }))
+  if (change === undefined) await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
+  else expect(closed).not.toHaveBeenCalled()
 }
 
 /** Presses the confirm, sends through the real store function `real`, and has

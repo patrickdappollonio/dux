@@ -12,7 +12,7 @@ import {
 import { ReplyError } from "@/lib/jsonRequest"
 import { chip } from "@/lib/prose"
 import type { ConfirmAnswer, DuxState } from "@/lib/store"
-import { deferred, walkConfirmAnswers } from "@/test/confirmWaits"
+import { deferred, walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
 
 const successes: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
@@ -471,6 +471,33 @@ describe("AddProjectDialog waits for dux", () => {
     rerender(<AddProjectDialog />)
     await act(async () => held.resolve({ kind: "went", made: ["dux added the project ", chip("notes"), "."] }))
     expect(successes).toEqual(["dux added the project notes."])
+  })
+
+  it("closes on dux's late answer that it added the project when the person changed nothing after the app stopped waiting", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    await walkLateMade({ confirm: "Add project", send: addProject, closed: closeAddProject })
+  })
+
+  it("stays as the person left it on dux's late answer that it added the project when they typed another name", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const nameBox = screen.getByRole("textbox", { name: /Project name/ }) as HTMLInputElement
+    await walkLateMade({
+      confirm: "Add project",
+      send: addProject,
+      closed: closeAddProject,
+      change: () => fireEvent.change(nameBox, { target: { value: "jottings" } }),
+    })
+    expect(nameBox.value).toBe("jottings")
   })
 
   it("leaves the checkout box as it was when it is pressed while dux has the add", () => {

@@ -142,6 +142,25 @@ describe("a confirm dialog's wait for dux", () => {
     expect(closed).toBe(false)
   })
 
+  it("keeps a freed dialog as the person left it when they changed what it holds before dux's late answer that the thing was made", async () => {
+    const view = renderHook(({ draft }) => useConfirmWait(true, "s1", draft), {
+      initialProps: { draft: "acme-one" },
+    })
+    const late = deferred<ConfirmAnswer>()
+    let closed: boolean | null = null
+    act(() => {
+      void view.result.current
+        .confirm(() => Promise.resolve({ kind: "unanswered", later: late.promise }))
+        .then((closes) => (closed = closes))
+    })
+    await act(async () => {})
+    view.rerender({ draft: "acme-two" })
+    await act(async () => late.resolve({ kind: "went", made: "dux created it." }))
+    expect(closed).toBe(false)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notifyWarning).not.toHaveBeenCalled()
+  })
+
   // Closing alone would look like the change went.
   it.each([false, true])("closes, and says the target is gone in a notice, when dux no longer knows it (left: %s)", async (left) => {
     const gone: ConfirmAnswer = {

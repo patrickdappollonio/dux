@@ -13,13 +13,16 @@ import type { ConfirmAnswer } from "@/lib/store"
  * dux's answer. An answer that arrives after the person left the dialog is
  * raised as a notice instead, and a target dux no longer knows closes the
  * dialog with a notice that says so. A request the app stopped waiting for
- * frees the dialog and resolves true if dux later says it took it. */
-export function useConfirmWait(open: boolean, target: string | null) {
+ * frees the dialog and resolves true if dux later says it took it while the
+ * dialog still holds what was sent: `draft` spells what the person chose and
+ * typed, and any change to it keeps the dialog as they left it. */
+export function useConfirmWait(open: boolean, target: string | null, draft = "") {
   const [blockers, setBlockers] = useState<AttachedBlocker[] | null>(null)
   const [pending, setPending] = useState(false)
   const [refusal, setRefusal] = useState<Notice | null>(null)
   const [opening, setOpening] = useState({ open, target, generation: 0 })
   const generation = useRef(0)
+  const held = useRef(draft)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
   if (opening.open !== open || opening.target !== target) {
@@ -33,6 +36,10 @@ export function useConfirmWait(open: boolean, target: string | null) {
     generation.current = opening.generation
   }, [opening.generation])
 
+  useEffect(() => {
+    held.current = draft
+  }, [draft])
+
   // Move focus back to Cancel when blockers appear so a repeat keystroke cannot override.
   useEffect(() => {
     if (blockers !== null) cancelRef.current?.focus()
@@ -42,6 +49,7 @@ export function useConfirmWait(open: boolean, target: string | null) {
     send: (accepted: readonly string[] | null) => Promise<ConfirmAnswer>,
   ): Promise<boolean> {
     const sentIn = generation.current
+    const sentDraft = held.current
     setPending(true)
     setRefusal(null)
     const answer = await send(
@@ -68,7 +76,9 @@ export function useConfirmWait(open: boolean, target: string | null) {
         // Freed meanwhile; dux's late answer that it took the request closes
         // the dialog still open on it, so a second press cannot make it twice.
         const late = await answer.later
-        return late.kind === "went" && generation.current === sentIn
+        return (
+          late.kind === "went" && generation.current === sentIn && held.current === sentDraft
+        )
       }
     }
   }

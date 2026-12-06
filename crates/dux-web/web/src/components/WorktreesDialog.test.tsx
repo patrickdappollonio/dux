@@ -6,7 +6,7 @@ import type { ReactNode } from "react"
 import type { DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
-import { walkConfirmAnswers } from "@/test/confirmWaits"
+import { walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
 
 // Override `useDux` so the dialog reads our seeded state, and spy the actions a
 // test presses; the other store exports stay intact.
@@ -478,6 +478,34 @@ describe("WorktreesDialog", () => {
       kept: () => expect(name.value).toBe("typed-name"),
     })
     expect(attachWorktree).toHaveBeenLastCalledWith("p1", "/wt/acme-one", "typed-name")
+  })
+
+  it("closes on dux's late answer that it made the agent when the person changed nothing after the app stopped waiting", async () => {
+    attachWorktree.mockReset()
+    closeAttachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    await walkLateMade({ confirm: "Create agent", send: attachWorktree, closed: closeAttachWorktree })
+  })
+
+  it("stays as the person left it on dux's late answer that it made the agent when they picked another row and typed another name", async () => {
+    attachWorktree.mockReset()
+    closeAttachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    const name = screen.getByPlaceholderText("Display name") as HTMLInputElement
+    await walkLateMade({
+      confirm: "Create agent",
+      send: attachWorktree,
+      closed: closeAttachWorktree,
+      change: () => {
+        fireEvent.click(screen.getByRole("button", { name: /acme-two/ }))
+        fireEvent.change(name, { target: { value: "second-one" } })
+      },
+    })
+    expect(name.value).toBe("second-one")
   })
 
   it("makes every row, the display name and each row's menu unavailable while dux has the adopt, and keeps Cancel", () => {
