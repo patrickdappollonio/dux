@@ -1,9 +1,16 @@
+import { CircleAlert } from "lucide-react"
 import type { ReactNode } from "react"
+
+import { Notice } from "@/components/Notice"
 
 // "alert" interrupts for action results; "silent" omits live regions (pair with
 // aria-describedby on live validation, or when a toast already announced it).
 export type ErrorLineAnnounce = "alert" | "silent"
-export type ErrorLineShape = "sentence" | "log"
+// "sentence" is a red line, for a field's own message; "block" is a danger
+// notice box with an icon, for a request dux refused or failed; "log" keeps a
+// parser's lines in monospace.
+export type ErrorLineShape = "sentence" | "block" | "log"
+// The block keeps the notice's own size.
 export type ErrorLineSize = "sm" | "xs"
 
 export function ErrorLine({
@@ -22,6 +29,20 @@ export function ErrorLine({
   "data-testid"?: string
 }) {
   if (isEmpty(children)) return null
+  if (shape === "block") {
+    return (
+      <Notice
+        {...testing}
+        id={id}
+        shape="box"
+        tone="danger"
+        icon={CircleAlert}
+        announce={announce === "alert" ? "alert" : "static"}
+      >
+        <div className="wrap-break-word">{children}</div>
+      </Notice>
+    )
+  }
   const text = size === "xs" ? "text-xs" : "text-sm"
   return (
     <p

@@ -53,7 +53,6 @@ const ALLOWED: Allowed[] = [
   { file: "components/ErrorLine.tsx", line: "`${text} text-destructive`", reason: "the component's own sentence" },
   { file: "components/Notice.tsx", line: 'icon: "text-destructive"', reason: "the notice's icon colour" },
   { file: "components/Notice.tsx", line: 'heading: "text-destructive"', reason: "the notice's heading colour" },
-  { file: "components/AttachedSection.tsx", line: "{renderProse(lead)}", reason: "inside the section's own alert region, which appears only after a refused press and is announced as a whole" },
   { file: "components/AttachedSection.tsx", line: "attachedDrivingLeadProse()", reason: "the standing list of devices already known to drive, shown before anything is sent: not announced" },
   { file: "components/ConfirmCloseEditorTabDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
   { file: "components/ConfirmDeleteTerminalDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
@@ -73,7 +72,6 @@ const ALLOWED: Allowed[] = [
   { file: "components/WorktreesDialog.tsx", line: 'className="grid gap-2 text-sm text-destructive"', reason: `${STANDING} (the delete-leftover-folder confirm)` },
   { file: "components/WorktreesDialog.tsx", line: 'className="text-sm text-destructive"', reason: BRANCH_WARNING },
   { file: "components/CustomizeWebappDialog.tsx", line: 'below && "text-destructive"', reason: "one word of the strength meter's label, not a sentence" },
-  { file: "components/StartupLogsDialog.tsx", line: 'className="text-destructive"', reason: "a span inside a danger Notice, which already announces it" },
   { file: "components/ChangedFiles.tsx", line: "TriangleAlert", reason: "the icon of a failed-load row with its own Retry, built elsewhere" },
   { file: "components/FlatAgentList.tsx", line: "text-destructive", reason: "a sidebar row's failure word, not a dialog" },
 ]

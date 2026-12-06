@@ -1,5 +1,5 @@
 import { Spinner } from "@/components/Spinner"
-import { Notice } from "@/components/Notice"
+import { ErrorLine } from "@/components/ErrorLine"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { EmptyState } from "@/components/ui/empty"
@@ -33,9 +33,7 @@ function StartupLogsBody({ open, emptyMessage }: { open: boolean; emptyMessage: 
   return startupLogsError ? (
     // Match the spinner box height so loading, error, and empty states do not jump.
     <div className="flex h-64 flex-col justify-center">
-      <Notice shape="box" tone="danger">
-        <span className="text-destructive">{startupLogsError}</span>
-      </Notice>
+      <ErrorLine shape="block">{startupLogsError}</ErrorLine>
     </div>
   ) : !hasLogs && startupLogsLoading ? (
     <div className="flex h-64 items-center justify-center">

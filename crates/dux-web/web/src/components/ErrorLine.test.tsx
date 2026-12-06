@@ -54,12 +54,37 @@ describe("ErrorLine", () => {
     expect(screen.getByTestId("small").className).toContain("text-xs")
   })
 
+  it("draws a block with a hidden icon before its words, announced as the sentence is", () => {
+    const { rerender } = render(<ErrorLine shape="block">It was refused.</ErrorLine>)
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("It was refused.")
+    const icon = alert.querySelector("svg")
+    expect(icon?.getAttribute("aria-hidden")).toBe("true")
+    expect(icon?.compareDocumentPosition(screen.getByText("It was refused.")) ?? 0).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+    rerender(
+      <ErrorLine shape="block" announce="silent" id="refusal">
+        It was refused.
+      </ErrorLine>,
+    )
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(document.getElementById("refusal")?.textContent).toBe("It was refused.")
+  })
+
   it("renders nothing, and so announces nothing, without words", () => {
     for (const empty of [null, undefined, false, "", [], [null, false, ""]]) {
       for (const announce of ["alert", "silent"] as const) {
-        const { container, unmount } = render(<ErrorLine announce={announce}>{empty}</ErrorLine>)
-        expect(container.innerHTML).toBe("")
-        unmount()
+        for (const shape of ["sentence", "block"] as const) {
+          const { container, unmount } = render(
+            <ErrorLine announce={announce} shape={shape}>
+              {empty}
+            </ErrorLine>,
+          )
+          expect(container.innerHTML).toBe("")
+          unmount()
+        }
       }
     }
   })
