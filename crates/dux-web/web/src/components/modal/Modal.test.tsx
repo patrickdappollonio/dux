@@ -646,7 +646,7 @@ describe("the footer", () => {
     expect(footer()!.querySelector(".grid-cols-2")).not.toBeNull()
     for (const name of ["Cancel", "Save"]) {
       expect(cell(name).className).not.toContain("col-span-2")
-      expect(button(name).className).toContain("min-h-11")
+      expect(button(name).className).toContain("min-h-10")
     }
   })
 
@@ -876,7 +876,7 @@ describe("the footer", () => {
     )
     expect(footer()!.className).toContain("grid-cols-1")
     expect(footer()!.querySelector('[data-slot="footer-divider"]')).toBeNull()
-    expect(button("Add an agent…").className).toContain("min-h-11")
+    expect(button("Add an agent…").className).toContain("min-h-10")
   })
 
   // A door fills its grid cell, its words at the cell's left edge; a label too

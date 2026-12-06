@@ -526,18 +526,18 @@ describe("NewAgentPickerDialog", () => {
       )
       expect(heights[0]).not.toBe("")
       expect(heights[1]).toBe(heights[0])
-      expect(heights[0]).toContain("pointer-coarse:min-h-11")
+      expect(heights[0]).toContain("pointer-coarse:min-h-10")
     })
 
     // Half a phone's width wraps each label onto two lines beside its icon, so
-    // a phone gives each action a row of its own, at least 44px tall.
+    // a phone gives each action a row of its own, at least 40px tall.
     it("stacks the actions on a phone, each a finger tall", () => {
       vi.stubGlobal("innerWidth", 390)
       seed("new")
       render(<NewAgentPickerDialog />)
       expect(footer().className).toContain("grid-cols-1")
       for (const button of footerButtons()) {
-        expect(button.className).toContain("min-h-11")
+        expect(button.className).toContain("min-h-10")
         // A label too long for the row wraps rather than truncating.
         expect(button.className).toContain("whitespace-normal")
       }

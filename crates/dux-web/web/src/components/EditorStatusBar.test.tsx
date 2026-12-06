@@ -321,7 +321,7 @@ describe("the editor status bar", () => {
     expect(trigger.closest(".max-md\\:hidden")).toBeNull()
     // The bar's one control on a touch screen: it and the bar grow to the
     // family's touch floor under a coarse pointer, at any width.
-    expect(trigger.className).toContain("pointer-coarse:min-h-11")
+    expect(trigger.className).toContain("pointer-coarse:min-h-10")
     fireEvent.click(trigger)
     expect(await screen.findByText("Reopen with encoding")).toBeTruthy()
   })

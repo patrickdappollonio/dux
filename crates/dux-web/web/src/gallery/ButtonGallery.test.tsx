@@ -84,8 +84,8 @@ describe("the button sample page", () => {
     const standaloneButton = within(alone).getByRole("button", { name: "Do something on its own" })
     expect(standaloneButton.getAttribute("href")).toBeNull()
     for (const onItsOwn of [standalone, standaloneButton]) {
-      expect(tokens(onItsOwn)).toContain("max-md:min-h-11")
-      expect(tokens(onItsOwn)).toContain("pointer-coarse:min-h-11")
+      expect(tokens(onItsOwn)).toContain("max-md:min-h-10")
+      expect(tokens(onItsOwn)).toContain("pointer-coarse:min-h-10")
     }
   })
 

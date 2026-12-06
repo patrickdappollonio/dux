@@ -158,7 +158,7 @@ describe("DialogFooter touch height", () => {
   // jsdom cannot evaluate media queries, so the footer's own classes are read
   // back and each one's descendant selector is tried against the rendered
   // buttons, a plain one and a link-styled one.
-  it("lifts every footer button, a link rendered as one included, to 44px at phone width and on a coarse pointer at any width", () => {
+  it("lifts every footer button, a link rendered as one included, to 40px at phone width and on a coarse pointer at any width", () => {
     render(
       <DialogFooter>
         <button type="button">Cancel</button>
@@ -170,14 +170,14 @@ describe("DialogFooter touch height", () => {
     const plain = screen.getByText("Cancel")
     for (const media of ["max-md", "pointer-coarse"]) {
       const rule = Array.from(footer.classList).find(
-        (c) => c.startsWith(`${media}:[&_`) && c.endsWith("]:min-h-11"),
+        (c) => c.startsWith(`${media}:[&_`) && c.endsWith("]:min-h-10"),
       )
       expect(
         rule,
         `${media}: a touch tablet at desktop width gets the desktop layout, so its footer buttons need the coarse-pointer minimum as well as the phone-width one`,
       ).toBeDefined()
       const selector = (rule as string)
-        .slice(`${media}:[&_`.length, -"]:min-h-11".length)
+        .slice(`${media}:[&_`.length, -"]:min-h-10".length)
         .replaceAll("_", " ")
       expect(plain.matches(selector), `${media}: a plain footer button`).toBe(true)
       expect(anchor.matches(selector), `${media}: a Button rendered as a link`).toBe(true)

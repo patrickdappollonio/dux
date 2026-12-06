@@ -7,7 +7,7 @@ import {
 } from "@/hooks/use-agent-active-elsewhere"
 
 /** Where a Start sits, which sets its size and how it reaches a finger.
- * - `card`: the not-running card's own action, 44px under a finger.
+ * - `card`: the not-running card's own action, 40px under a finger.
  * - `band`: the stopped agent's band, 28px with its press area overhanging to
  *   40px; above and below it lies only the band's own padding, clear of the
  *   dock divider. */

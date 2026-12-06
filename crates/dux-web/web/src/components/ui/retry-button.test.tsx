@@ -24,10 +24,10 @@ describe("RetryButton", () => {
   it("keeps the place's own wording, and the touch floor in every size that has none by height", () => {
     render(<RetryButton onRetry={() => {}} label="Couldn't refresh · Retry" size="row" />)
     const row = screen.getByRole("button", { name: "Couldn't refresh · Retry" })
-    expect(row.className).toContain("pointer-coarse:min-h-11")
+    expect(row.className).toContain("pointer-coarse:min-h-10")
     cleanup()
     render(<RetryButton onRetry={() => {}} />)
-    expect(screen.getByRole("button").className).toContain("pointer-coarse:min-h-11")
+    expect(screen.getByRole("button").className).toContain("pointer-coarse:min-h-10")
   })
 
   // One change to the family reaches both: each is drawn exactly as the family

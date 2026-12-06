@@ -276,8 +276,8 @@ export function ModalDoors({
   phone: boolean
   cover: boolean
 }) {
-  // Phones stack doors full-width with no gap: each row is >= 44px tall, so
-  // touching rows stay above the 40px touch floor like menu items.
+  // Phones stack doors full-width with no gap: each row is at least 40px tall,
+  // so touching rows each keep the touch floor, as menu items do.
   const ruled = !phone && doors.length > 1
   const columns: CSSProperties | undefined =
     ruled && doors.length > 2

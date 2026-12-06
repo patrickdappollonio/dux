@@ -26,7 +26,7 @@ describe("touch sizes of the sidebar's own controls", () => {
     expect(
       classesOf(screen.getByRole("button", { name: "Toggle Sidebar" })),
       "the 28px collapse button is under the 40px floor on a touch tablet",
-    ).toEqual(expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11", "max-md:min-w-11", "pointer-coarse:min-w-11"]))
+    ).toEqual(expect.arrayContaining(["max-md:min-h-10", "pointer-coarse:min-h-10", "max-md:min-w-10", "pointer-coarse:min-w-10"]))
   })
 
   it("makes the rail's buttons 40px and centres their icon under a coarse pointer", () => {
@@ -92,7 +92,7 @@ describe("stopped agent band", () => {
       expect(classes, `${name} must not grow its tap area sideways`).not.toContain(
         "after:-inset-[7px]",
       )
-      expect(classes, `${name} keeps its height in the band`).not.toContain("max-md:min-h-11")
+      expect(classes, `${name} keeps its height in the band`).not.toContain("max-md:min-h-10")
     }
     // A standard button beside the filled Start: outlined at rest.
     expect(classesOf(screen.getByRole("button", { name: "Last output" }))).toContain("border-border")
@@ -123,7 +123,7 @@ describe("file disk banner", () => {
       expect(
         classesOf(screen.getByRole("button", { name })),
         `${name} is 28px under a finger`,
-      ).toEqual(expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11"]))
+      ).toEqual(expect.arrayContaining(["max-md:min-h-10", "pointer-coarse:min-h-10"]))
     }
   })
 })

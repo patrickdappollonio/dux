@@ -812,7 +812,7 @@ describe("TaskManagerDialog", () => {
         Array.from(stop.classList),
         "Force stop is 28px under a finger without both halves",
       ).toEqual(
-        expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11"]),
+        expect.arrayContaining(["max-md:min-h-10", "pointer-coarse:min-h-10"]),
       )
     }
   })

@@ -1819,7 +1819,7 @@ describe("FlatAgentList empty state", () => {
     expect(screen.getByText("No agents yet")).toBeTruthy()
     const button = screen.getByRole("button", { name: /^new agent$/i })
     // The touch floor, matching the launcher corner.
-    expect(button.className).toContain("max-md:min-h-11")
+    expect(button.className).toContain("max-md:min-h-10")
     fireEvent.click(button)
     expect(openNewAgentPickerMock).toHaveBeenCalledWith("new")
   })

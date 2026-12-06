@@ -316,7 +316,7 @@ describe("expanding a folded folder", () => {
     expect(screen.queryByRole("button", { name: /Couldn.t refresh/ })).toBeNull()
   })
 
-  // A coarse pointer at desktop width gets the 44px floor on every control the
+  // A coarse pointer at desktop width gets the touch floor on every control the
   // expand adds, like the row's other controls.
   it("gives every expand control the touch floor under a coarse pointer", async () => {
     render(<ChangedFiles />)
@@ -328,7 +328,7 @@ describe("expanding a folded folder", () => {
       await Promise.resolve()
     })
     expect(screen.getByRole("button", { name: "Retry" }).className).toContain(
-      "pointer-coarse:min-h-11",
+      "pointer-coarse:min-h-10",
     )
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
@@ -344,7 +344,7 @@ describe("expanding a folded folder", () => {
     })
     expect(
       screen.getByRole("button", { name: /Couldn.t refresh/ }).className,
-    ).toContain("pointer-coarse:min-h-11")
+    ).toContain("pointer-coarse:min-h-10")
     // Clear space on both sides of it, apart from the folder's name and the ⋯.
     expect(
       screen.getByRole("button", { name: /Couldn.t refresh/ }).closest('[role="gridcell"]')!

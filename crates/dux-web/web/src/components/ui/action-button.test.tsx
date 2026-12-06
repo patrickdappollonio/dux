@@ -255,8 +255,8 @@ describe("ActionButton", () => {
       </ActionButton>,
     )
     const link = tokens(screen.getByRole("link", { name: "Open the docs" }))
-    expect(link).toContain("max-md:min-h-11")
-    expect(link).toContain("pointer-coarse:min-h-11")
+    expect(link).toContain("max-md:min-h-10")
+    expect(link).toContain("pointer-coarse:min-h-10")
   })
 
   // An old screen's leading icon switches on the button's tighter left padding;
@@ -275,7 +275,7 @@ describe("ActionButton", () => {
         Browse…
       </ActionButton>,
     )
-    const next = document.body.innerHTML.replace(/ (?:max-md:min-h-11|pointer-coarse:min-h-11)/g, "")
+    const next = document.body.innerHTML.replace(/ (?:max-md:min-h-10|pointer-coarse:min-h-10)/g, "")
     expect(next).toBe(old)
   })
 
@@ -295,7 +295,7 @@ describe("ActionButton", () => {
   })
 
   // On a phone and under a finger every button, icon-only ones in both
-  // directions, is at least 44px whatever size a screen asks for.
+  // directions, is at least 40px whatever size a screen asks for.
   it("keeps every purpose and size at the touch floor on a phone and under a finger", () => {
     for (const purpose of BUTTON_PURPOSES) {
       for (const size of BUTTON_SIZES) {
@@ -326,11 +326,11 @@ describe("ActionButton", () => {
           cleanup()
           continue
         }
-        for (const floor of ["max-md:min-h-11", "pointer-coarse:min-h-11"]) {
+        for (const floor of ["max-md:min-h-10", "pointer-coarse:min-h-10"]) {
           expect(classes("Words"), `${purpose} ${size}`).toContain(floor)
         }
         if (purpose !== "link") {
-          for (const floor of ["max-md:min-w-11", "pointer-coarse:min-w-11"]) {
+          for (const floor of ["max-md:min-w-10", "pointer-coarse:min-w-10"]) {
             expect(classes("Icon"), `${purpose} ${size}`).toContain(floor)
           }
         }

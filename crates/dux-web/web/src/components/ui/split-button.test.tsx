@@ -213,8 +213,8 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
           expect(tokens.filter((t) => t.startsWith("max-md:") || t.startsWith("pointer-coarse:")), size).toEqual([])
           continue
         }
-        expect(tokens, size).toContain("max-md:min-h-11")
-        expect(tokens, size).toContain("pointer-coarse:min-h-11")
+        expect(tokens, size).toContain("max-md:min-h-10")
+        expect(tokens, size).toContain("pointer-coarse:min-h-10")
       }
       cleanup()
     }

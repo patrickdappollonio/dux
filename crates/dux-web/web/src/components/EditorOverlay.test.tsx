@@ -3123,7 +3123,7 @@ describe("the explorer bar's controls", () => {
 
     for (const name of ["New file", "Explorer actions"]) {
       const button = await screen.findByRole("button", { name })
-      for (const floor of ["pointer-coarse:min-h-11", "pointer-coarse:min-w-11", "max-md:min-h-11", "max-md:min-w-11"]) {
+      for (const floor of ["pointer-coarse:min-h-10", "pointer-coarse:min-w-10", "max-md:min-h-10", "max-md:min-w-10"]) {
         expect(button.className, name).toContain(floor)
       }
     }

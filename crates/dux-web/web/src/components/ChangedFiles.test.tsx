@@ -638,8 +638,8 @@ describe("the Changes pane header in a quiet state", () => {
     } as unknown as DuxState
     render(<ChangedFiles />)
     const classes = screen.getByRole("button", { name: "Refresh" }).className.split(/\s+/)
-    expect(classes).toContain("pointer-coarse:min-h-11")
-    expect(classes).toContain("max-md:min-h-11")
+    expect(classes).toContain("pointer-coarse:min-h-10")
+    expect(classes).toContain("max-md:min-h-10")
   })
 
   it("carries the editor's reason onto its folded menu items", async () => {
@@ -915,11 +915,11 @@ describe("the changes pane's multi-select", () => {
     check("a.ts")
     const selection = selectionButton().className.split(/\s+/)
     expect(selection).toEqual(
-      expect.arrayContaining(["h-9", "max-md:min-h-11", "pointer-coarse:min-h-11"]),
+      expect.arrayContaining(["h-9", "max-md:min-h-10", "pointer-coarse:min-h-10"]),
     )
     const clear = bar().getByRole("button", { name: "Clear selection" }).className.split(/\s+/)
     expect(clear).toEqual(
-      expect.arrayContaining(["size-9", "max-md:min-h-11", "pointer-coarse:min-h-11"]),
+      expect.arrayContaining(["size-9", "max-md:min-h-10", "pointer-coarse:min-h-10"]),
     )
   })
 

@@ -16,7 +16,7 @@ export type ButtonPurpose = "primary" | "standard" | "quiet" | "danger" | "link"
 export const BUTTON_PURPOSES = ["primary", "standard", "quiet", "danger", "link"] as const satisfies readonly ButtonPurpose[]
 
 /** Height on a computer: 24, 28, 32 or 36px, and on a phone and under a finger
- * 44px. `xl` is 40px everywhere: a finger's size already, so it never grows. */
+ * 40px, a finger's size. `xl` is that size everywhere, so it never grows. */
 export type ButtonSize = "xs" | "sm" | "md" | "lg" | "xl"
 export const BUTTON_SIZES = ["xs", "sm", "md", "lg", "xl"] as const satisfies readonly ButtonSize[]
 
@@ -32,21 +32,23 @@ const VARIANT = {
 
 const WORDS_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg", xl: "lg" } as const satisfies Record<ButtonSize, string>
 const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg", xl: "icon-lg" } as const satisfies Record<ButtonSize, string>
+// A finger's size, 40px: the height the app's fields, tabs and rows take on a
+// phone and under a finger. Every class below that reaches it says `10`.
 // The one size the base look lacks, laid over its largest.
 const AT_FLOOR = { words: "h-10", icon: "size-10" }
-
-export const TOUCH_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-11"
-const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
+export const TOUCH_HEIGHT = "max-md:min-h-10 pointer-coarse:min-h-10"
+export const TOUCH_WIDTH = "max-md:min-w-10 pointer-coarse:min-w-10"
+const AT_LEAST_FINGER = "min-h-10"
 
 /** How a button reaches a finger's size on a phone and under a finger.
- * - `grow`: the button itself is 44px tall.
+ * - `grow`: the button itself is 40px tall.
  * - `overhang`: the button keeps its height and its press area reaches 40px
  *   above and below it; the call site names the neighbours on that axis that
  *   leave the room, which must be inert or measurably clear. */
 export type ButtonTouch = "grow" | "overhang"
 
 /** How an icon-only button reaches a finger's size.
- * - `grow`: the square itself is 44px.
+ * - `grow`: the square itself is 40px.
  * - `around`: the square keeps its size and its press area reaches 40px on
  *   every side, for a button in a surface's corner whose neighbours are the
  *   surface's edges and its title's words. */
@@ -108,14 +110,14 @@ const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md", xl: "md" } as const sa
 const ICON_ONLY_SPINNER = { xs: "xs", sm: "md", md: "md", lg: "md", xl: "md" } as const satisfies Record<ButtonSize, RingSize>
 const LINK_SPINNER: RingSize = "md"
 
-const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
+const FILL = cn("h-auto w-full py-2 text-center whitespace-normal", AT_LEAST_FINGER)
 const ROW = "w-full min-w-0 justify-start text-left"
 const WIDTH = {
   fit: "",
   fill: FILL,
   stretch: "w-full",
   row: ROW,
-  rowWrap: cn(ROW, "h-auto min-h-11 py-1 leading-tight whitespace-normal"),
+  rowWrap: cn(ROW, "h-auto py-1 leading-tight whitespace-normal", AT_LEAST_FINGER),
 } as const satisfies Record<ButtonWidth, string>
 
 // A row's words are an item of their own, so a label too long can shrink.
