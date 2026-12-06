@@ -514,6 +514,21 @@ describe("ActionButton", () => {
     }
   })
 
+  it("stretches across its cell at its own height and touch floor, its words centred", () => {
+    render(
+      <>
+        <ActionButton purpose="primary" width="stretch">
+          Wide
+        </ActionButton>
+        <ActionButton purpose="primary">Narrow</ActionButton>
+      </>,
+    )
+    const wide = tokens(screen.getByRole("button", { name: "Wide" }))
+    const narrow = tokens(screen.getByRole("button", { name: "Narrow" }))
+    expect(wide).toContain("w-full")
+    expect(wide.filter((t) => t !== "w-full").sort()).toEqual([...narrow].sort())
+  })
+
   it("reaches a 40px press area around an icon-only square, keeping the square's size", () => {
     for (const size of BUTTON_SIZES.filter((s) => s !== "xl")) {
       render(

@@ -112,6 +112,7 @@ const ROW = "w-full min-w-0 justify-start text-left"
 const WIDTH = {
   fit: "",
   fill: FILL,
+  stretch: "w-full",
   row: ROW,
   rowWrap: cn(ROW, "h-auto min-h-11 py-1 leading-tight whitespace-normal"),
 } as const satisfies Record<ButtonWidth, string>
@@ -192,10 +193,12 @@ type Shared = {
  * - `fit`: as wide as its words.
  * - `fill`: across the cell that holds it, its words centred and wrapping, at
  *   least a finger tall at any width: a phone's stacked buttons.
+ * - `stretch`: across the cell that holds it, its words centred on one line,
+ *   at its size's own height: a card's one action.
  * - `row`: across the cell that holds it, its words at the left edge as a
  *   list's rows are; a label too long ends in an ellipsis.
  * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall. */
-export type ButtonWidth = "fit" | "fill" | "row" | "rowWrap"
+export type ButtonWidth = "fit" | "fill" | "stretch" | "row" | "rowWrap"
 
 /** A list's whole row: the button is as tall as the row, in pixels, and
  * `indentRem` is the padding before its icon, or its words when it has none,

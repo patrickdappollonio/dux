@@ -80,6 +80,7 @@ export function ActionButtonTypeContract() {
       {/* @ts-expect-error a new tab needs an address to open */}
       <ActionButton purpose="primary" newTab>Open the notes</ActionButton>
       <ActionButton purpose="standard" width="fill">Cancel</ActionButton>
+      <ActionButton purpose="primary" width="stretch">Take over</ActionButton>
       <ActionButton purpose="standard" listRow={{ height: 28, indentRem: 1 }}>Open the folder</ActionButton>
       {/* @ts-expect-error a list's row is as wide as the row */}
       <ActionButton purpose="standard" listRow={{ height: 28, indentRem: 1 }} width="fit">Open the folder</ActionButton>

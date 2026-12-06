@@ -5,7 +5,7 @@ import { PanelTopClose, PanelTopOpen } from "lucide-react"
 import { PaneActionCluster } from "@/components/PaneActionCluster"
 import { PaneMenu, type PaneMenuSubject } from "@/components/PaneMenu"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { useFlapHidden } from "@/hooks/use-flap-hidden"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { useTheaterToggleFocusWhen } from "@/hooks/use-theater"
@@ -138,17 +138,17 @@ export function FlapToggle({ still }: {
   const label = folded ? "Show actions" : "Hide actions"
   return (
     <SimpleTooltip content={label} side="bottom">
-      <Button
+      <ActionButton
         ref={ref}
-        variant="ghost"
-        size="icon"
-        className="size-10 shrink-0"
-        aria-label={label}
+        purpose="quiet"
+        size="xl"
+        icon={folded ? PanelTopOpen : PanelTopClose}
+        iconOnly
         inert={!still}
         onClick={() => setFlapHidden(!folded)}
       >
-        {folded ? <PanelTopOpen /> : <PanelTopClose />}
-      </Button>
+        {label}
+      </ActionButton>
     </SimpleTooltip>
   )
 }

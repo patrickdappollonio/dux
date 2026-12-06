@@ -129,6 +129,7 @@ function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size
 const LONG = "Open the folder that holds every worktree"
 const WIDTHS: { width: Exclude<ButtonWidth, "fit"> | "listRow"; words: string }[] = [
   { width: "fill", words: LONG },
+  { width: "stretch", words: "Take over" },
   { width: "row", words: LONG },
   { width: "rowWrap", words: LONG },
   { width: "listRow", words: LONG },
@@ -380,7 +381,8 @@ export function ButtonGallery() {
           widths
         </h2>
         <p className="text-sm text-muted-foreground">
-          Each in a cell narrower than its words. Fill stretches across the cell and wraps its words, centred; a row
+          Each in a cell narrower than its words, but stretch, which is a card's one action. Fill stretches across
+          the cell and wraps its words, centred; stretch spans the cell at the button's own height; a row
           starts its words at the cell's edge and ends a label too long in an ellipsis; a wrapping row wraps it; a
           list's row is exactly as tall as the list's rows and indents its icon as they do.
         </p>

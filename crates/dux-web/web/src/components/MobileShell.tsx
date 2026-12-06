@@ -22,7 +22,7 @@ import type { PaneMenuSubject } from "@/components/PaneMenu"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { TheaterChrome } from "@/components/TheaterChrome"
 import { TheaterPill } from "@/components/TheaterPill"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -86,15 +86,9 @@ function HomeScreen() {
           <span className="truncate font-semibold">{instanceTitle}</span>
           <span className="text-sm text-muted-foreground">agent sessions</span>
         </div>
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-11 shrink-0"
-          aria-label="Menu"
-          onClick={() => setMenuOpen(true)}
-        >
-          <Settings />
-        </Button>
+        <ActionButton purpose="standard" icon={Settings} iconOnly onClick={() => setMenuOpen(true)}>
+          Menu
+        </ActionButton>
       </header>
       <AppMenuSheet open={menuOpen} onOpenChange={setMenuOpen} />
 
@@ -144,15 +138,9 @@ function AgentlessTerminalScreen({
         <header data-toast-clear className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
           {/* Up to the hub, by name: a relative history step walks out of the
             * app whenever this screen is the entry the browser opened on. */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-10 shrink-0"
-            aria-label="Back"
-            onClick={() => navigateUp()}
-          >
-            <ChevronLeft />
-          </Button>
+          <ActionButton purpose="quiet" size="xl" icon={ChevronLeft} iconOnly onClick={() => navigateUp()}>
+            Back
+          </ActionButton>
           <div className="flex min-w-0 flex-1 items-baseline gap-1.5 text-sm">
             <span className="truncate font-semibold">{primary}</span>
             <span className="truncate text-muted-foreground">
@@ -325,15 +313,9 @@ function TerminalHeader({
 }: TerminalHeaderProps) {
   return (
     <header data-toast-clear className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
-      <Button
-        variant="ghost"
-        size="lg"
-        className="h-10 min-w-11 shrink-0"
-        aria-label="Back"
-        onClick={() => navigateUp()}
-      >
-        <ChevronLeft />
-      </Button>
+      <ActionButton purpose="quiet" size="xl" icon={ChevronLeft} iconOnly onClick={() => navigateUp()}>
+        Back
+      </ActionButton>
       <div className="min-w-0 flex-1">
         <MobileHeaderLanes
           session={session}
@@ -542,15 +524,9 @@ function ChangesScreen() {
       <header data-toast-clear className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
         {/* Up from changes is the agent it belongs to, not a history step: a
           * deep link straight to the changes screen pushed nothing. */}
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-11 shrink-0"
-          aria-label="Back"
-          onClick={() => navigateUp()}
-        >
-          <ChevronLeft />
-        </Button>
+        <ActionButton purpose="quiet" icon={ChevronLeft} iconOnly onClick={() => navigateUp()}>
+          Back
+        </ActionButton>
         <span className="text-sm font-medium">Changes</span>
       </header>
       <div className="min-h-0 flex-1">

@@ -181,7 +181,7 @@ describe("the button sample page", () => {
     const { container } = render(<ButtonGallery />)
     const section = container.querySelector("[data-widths]") as HTMLElement
     expect(section).not.toBeNull()
-    for (const width of ["fill", "row", "rowWrap", "listRow"]) {
+    for (const width of ["fill", "stretch", "row", "rowWrap", "listRow"]) {
       const cell = section.querySelector(`[data-width="${width}"]`) as HTMLElement
       expect(cell, width).not.toBeNull()
       expect(tokens(cell).some((t) => /^w-\d+$/.test(t)), `${width} cell has a fixed width`).toBe(true)

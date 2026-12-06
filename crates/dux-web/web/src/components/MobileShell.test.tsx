@@ -1532,7 +1532,7 @@ describe("MobileShell agent header identity", () => {
     const header = back.closest("header")
     expect(header?.className).toContain("h-11")
     // Back keeps the 40px touch floor inside the 44px header.
-    expect(back.className).toMatch(/(?:^|\s)h-10(?:\s|$)/)
+    expect(back.className).toMatch(/(?:^|\s)size-10(?:\s|$)/)
     const name = screen.getByText("main")
     const laneTwo = screen.getByText("Repo").closest("div")
     // 14px + 11px at leading-tight is about 31px, inside the 44px header, and

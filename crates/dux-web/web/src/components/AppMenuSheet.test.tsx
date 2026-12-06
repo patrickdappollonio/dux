@@ -140,7 +140,9 @@ describe("AppMenuSheet", () => {
     fireEvent.click(screen.getByText("Configuration"))
     await settle()
     const back = screen.getByLabelText("Back")
-    expect(back.className).toContain("size-11")
+    // The sheet is the phone layout's, where the family's icon button is 44px square.
+    expect(back.className).toContain("max-md:min-h-11")
+    expect(back.className).toContain("max-md:min-w-11")
     expect(back.className).not.toContain("size-10")
   })
 

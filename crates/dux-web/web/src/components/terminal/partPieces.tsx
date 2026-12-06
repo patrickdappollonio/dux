@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject } from "react"
 import { MonitorSmartphone } from "lucide-react"
 import { AccessoryBar } from "@/components/AccessoryBar"
 import { AGENT_PLACEHOLDER, ComposeBar, TERMINAL_PLACEHOLDER } from "@/components/ComposeBar"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Card,
   CardContent,
@@ -207,16 +207,15 @@ export function TerminalCover(props: TerminalCoverProps) {
                 ? "Connection lost."
                 : "Still waiting for the terminal's screen."}
             </span>
-            <Button
+            <ActionButton
+              purpose="standard"
               size="sm"
-              variant="secondary"
-              className="max-md:min-h-10 pointer-coarse:min-h-10"
               onClick={() =>
                 plainBounce(props.ptyRef.current, props.takeoverIntent)
               }
             >
               Reconnect
-            </Button>
+            </ActionButton>
           </div>
         </div>
       )
@@ -295,10 +294,9 @@ function TakeoverCard({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <Button onClick={takeOver} className="w-full max-md:min-h-11 pointer-coarse:min-h-11">
-            <MonitorSmartphone />
+          <ActionButton purpose="primary" width="stretch" icon={MonitorSmartphone} onClick={takeOver}>
             Take over
-          </Button>
+          </ActionButton>
         </CardContent>
       </Card>
     </div>

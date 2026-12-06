@@ -2,7 +2,7 @@ import * as React from "react"
 import { useEffect, useRef } from "react"
 import { CornerDownLeft } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { composeBoxHeight } from "@/lib/composebar"
 import { composeHardwareKeyForwards } from "@/lib/termkeys"
 
@@ -136,16 +136,17 @@ export function ComposeBar({
           className="w-full resize-none bg-transparent px-3 text-sm leading-5 text-foreground outline-none placeholder:text-muted-foreground"
         />
       </div>
-      <Button
-        variant="secondary"
-        aria-label="Send"
+      <ActionButton
+        purpose="standard"
+        size="xl"
+        icon={CornerDownLeft}
+        iconOnly
         data-debug-box="send-button"
         onPointerDown={onSendPointerDown}
         onClick={onSendClick}
-        className="size-10 shrink-0"
       >
-        <CornerDownLeft />
-      </Button>
+        Send
+      </ActionButton>
     </div>
   )
 }

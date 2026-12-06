@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Sheet,
   SheetContent,
@@ -92,15 +92,9 @@ export function AppMenuSheet({
       <SheetContent side="bottom" className="max-h-[80vh] overflow-y-auto">
         <SheetHeader className="flex-row items-center gap-2 pb-0">
           {submenu ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Back"
-              className="size-11 shrink-0"
-              onClick={() => setDrilled(null)}
-            >
-              <ChevronLeft />
-            </Button>
+            <ActionButton purpose="quiet" icon={ChevronLeft} iconOnly onClick={() => setDrilled(null)}>
+              Back
+            </ActionButton>
           ) : null}
           <SheetTitle>{title}</SheetTitle>
           <SheetDescription className="sr-only">
