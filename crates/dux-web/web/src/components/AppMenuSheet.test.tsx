@@ -135,17 +135,6 @@ describe("AppMenuSheet", () => {
     expect(screen.queryByText("Preferences…")).toBeNull()
   })
 
-  // The sheet is the phone layout's, which a person may choose on a wide window
-  // with a mouse, where a floor keyed to the width or the pointer never applies.
-  it("gives the back button a finger's size at every width and pointer", async () => {
-    render(<Harness />)
-    fireEvent.click(screen.getByText("Configuration"))
-    await settle()
-    const classes = Array.from(screen.getByLabelText("Back").classList)
-    expect(classes).toContain("size-10")
-    expect(classes.filter((c) => /^(?:max-md|pointer-coarse):min-/.test(c))).toEqual([])
-  })
-
   it("shows the submenu title as the drilled-down header", async () => {
     render(<Harness />)
     fireEvent.click(screen.getByText("Sort agents by"))

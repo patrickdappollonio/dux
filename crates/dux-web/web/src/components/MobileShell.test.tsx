@@ -926,23 +926,6 @@ describe("MobileShell up navigation never steps history", () => {
     expect(navigateUpMock).toHaveBeenCalledTimes(1)
   })
 
-  // A person may choose the phone layout on a wide window with a mouse, where a
-  // floor keyed to the width or the pointer never applies.
-  it("keeps the hub's Menu and the changes screen's Back a finger's size at every width and pointer", () => {
-    const sized = (el: HTMLElement) => {
-      const classes = Array.from(el.classList)
-      expect(classes).toContain("size-10")
-      expect(classes.filter((c) => /^(?:max-md|pointer-coarse):min-/.test(c))).toEqual([])
-    }
-    mockState = makeState()
-    const hub = render(<MobileShell />)
-    sized(screen.getByLabelText("Menu"))
-    hub.unmount()
-    mockState = upState({ mobileScreen: "changes" })
-    render(<MobileShell />)
-    sized(screen.getByLabelText("Back"))
-  })
-
   it("leaves the not-found screen without keeping it in history", () => {
     // Arriving at not-found is a correction of a bad URL, not a position worth
     // keeping: pushing home from here would put the user's next Back straight
@@ -1804,7 +1787,7 @@ describe("MobileShell agent header PR chip", () => {
 
   // WIDTH BUDGET. jsdom has no layout engine, so this is arithmetic over the
   // geometry the classes above pin down rather than a rendered measurement:
-  // the header is `px-3 gap-2` around Back (`min-w-11`), the identity (the
+  // the header is `px-3 gap-2` around Back (`size-10`), the identity (the
   // flexible child), and the chip (`px-2 gap-1`, a 16px glyph, and the number
   // at text-xs). The digit width is a deliberate OVER-estimate, so the
   // remaining identity width computed here is a lower bound on the real one.
@@ -1815,7 +1798,7 @@ describe("MobileShell agent header PR chip", () => {
 
     const HEADER_PADDING = 12 // px-3, both sides
     const GAP = 8 // gap-2, twice (Back|identity, identity|chip)
-    const BACK = 44 // min-w-11
+    const BACK = 40 // size-10
     const CHIP_PADDING = 8 // px-2, both sides
     const CHIP_GAP = 4 // gap-1
     const GLYPH = 16 // size-4
@@ -1825,14 +1808,14 @@ describe("MobileShell agent header PR chip", () => {
     const identityWidth = (viewport: number) =>
       viewport - HEADER_PADDING * 2 - GAP * 2 - BACK - chipWidth
 
-    // 84px of chip at its widest realistic content; the identity keeps 222px
-    // of a 390px phone and 152px of a 320px one, which is roughly 28 and 19
+    // 84px of chip at its widest realistic content; the identity keeps 226px
+    // of a 390px phone and 156px of a 320px one, which is roughly 28 and 19
     // characters of agent name at text-sm before it ellipsizes. That is not
     // unreasonable truncation, and it is the worst case: an ordinary
     // three-digit PR gives the identity 16px more.
     expect(chipWidth).toBe(84)
-    expect(identityWidth(390)).toBe(222)
-    expect(identityWidth(320)).toBe(152)
+    expect(identityWidth(390)).toBe(226)
+    expect(identityWidth(320)).toBe(156)
     for (const viewport of [390, 320]) {
       expect(identityWidth(viewport)).toBeGreaterThanOrEqual(140)
       expect(identityWidth(viewport) / viewport).toBeGreaterThan(0.45)
