@@ -1,8 +1,9 @@
-// Compile-time type contract for ActionButton and SplitButton, verified by
-// `tsc -b` (unimported so excluded from the bundle).
+// Compile-time type contract for ActionButton, SplitButton and IconButtonGroup,
+// verified by `tsc -b` (unimported so excluded from the bundle).
 import { BookOpen, Plus, X } from "lucide-react"
 
 import { ActionButton } from "./action-button"
+import { IconButtonGroup } from "./icon-button-group"
 import { SplitButton } from "./split-button"
 
 export function ActionButtonTypeContract() {
@@ -102,6 +103,15 @@ export function ActionButtonTypeContract() {
       <SplitButton purpose="primary" onClick={() => {}} menu={null}>Go</SplitButton>
       {/* @ts-expect-error nor a class */}
       <SplitButton purpose="primary" onClick={() => {}} menuLabel="More" menu={null} className="w-full">Go</SplitButton>
+      <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} overContent />
+      {/* @ts-expect-error an icon group holds at least one action */}
+      <IconButtonGroup actions={[]} />
+      {/* @ts-expect-error each action says its words */}
+      <IconButtonGroup actions={[{ icon: X, onClick: () => {} }]} />
+      {/* @ts-expect-error nor a class */}
+      <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} className="rounded-full" />
+      {/* @ts-expect-error nor a style */}
+      <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} style={{ borderRadius: 999 }} />
     </>
   )
 }

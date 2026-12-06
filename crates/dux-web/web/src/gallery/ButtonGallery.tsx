@@ -1,4 +1,4 @@
-import { BookOpen, Bot, FolderOpen, Plus, Trash2, type LucideIcon } from "lucide-react"
+import { BookOpen, Bot, ChevronDown, FolderOpen, Maximize2, Minimize2, Plus, Trash2, type LucideIcon } from "lucide-react"
 import { Fragment } from "react"
 
 import {
@@ -16,6 +16,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { IconButtonGroup, type IconButtonGroupProps } from "@/components/ui/icon-button-group"
 import { SplitButton, type SplitButtonPurpose } from "@/components/ui/split-button"
 import { STATES, type State } from "@/gallery/states"
 
@@ -43,6 +44,19 @@ const SAMPLE: Record<ButtonPurpose, { words: string; icon?: LucideIcon; forWhat:
 /** Where the open state applies: buttons whose look marks the menu they opened. */
 const OPENS: readonly ButtonPurpose[] = ["standard", "quiet"]
 const SPLITS: readonly SplitButtonPurpose[] = ["primary", "standard"]
+
+const ICON_GROUP_PAIR: IconButtonGroupProps["actions"] = [
+  { label: "Hide terminals", icon: ChevronDown, onClick: () => {} },
+  { label: "Maximize terminal", icon: Maximize2, onClick: () => {} },
+]
+const ICON_GROUP_ONE: IconButtonGroupProps["actions"] = [
+  { label: "Restore the split", icon: Minimize2, onClick: () => {} },
+]
+
+function withLastDisabled(actions: IconButtonGroupProps["actions"]): IconButtonGroupProps["actions"] {
+  const [first, ...rest] = actions.map((action, i) => ({ ...action, disabled: i === actions.length - 1 }))
+  return [first, ...rest]
+}
 
 function Menu() {
   return (
@@ -128,7 +142,7 @@ function StateHeads({ first }: { first: string }) {
   )
 }
 
-/** Every purpose at every size in every state, and the split button, drawn by
+/** Every purpose at every size in every state, the split button and the icon group, drawn by
  * the real components. Served only by `buttons.html` in the preview container,
  * never by the app. */
 export function ButtonGallery() {
@@ -250,6 +264,46 @@ export function ButtonGallery() {
           </div>
         </section>
       ))}
+      <section data-icon-group aria-labelledby="icon-group" className="mt-8">
+        <h2 id="icon-group" className="text-base font-semibold">
+          icon group
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Icon actions side by side in one outlined shape, a divider between each, each half its own button with its
+          own tooltip; one action is one squared icon button. The states show the first half; disabled disables the
+          last. It neither loads nor opens a menu.
+        </p>
+        <div className="mt-2 w-full overflow-x-auto">
+          <table className="min-w-max border-separate border-spacing-y-2">
+            <StateHeads first="size" />
+            <tbody>
+              {BUTTON_SIZES.map((size) => (
+                <Fragment key={size}>
+                  {[ICON_GROUP_PAIR, ICON_GROUP_ONE].map((actions) => (
+                    <tr key={actions.length} data-size={size}>
+                      <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
+                        {actions.length === 1 ? `${size}, one action` : size}
+                      </th>
+                      {STATES.map((state) => (
+                        <td key={state} data-state={state} className="pr-4">
+                          {state === "loading" || state === "open" ? (
+                            <span className="text-xs text-muted-foreground">does not apply</span>
+                          ) : (
+                            <IconButtonGroup
+                              size={size}
+                              actions={state === "disabled" ? withLastDisabled(actions) : actions}
+                            />
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
       <div data-gallery-tail aria-hidden="true" className="h-96" />
     </main>
   )
