@@ -1562,7 +1562,8 @@ async fn attach_pull_request(
 
 /// Run one synchronous pull-request change: `200` with its status, or with
 /// `?operation=1` the `202` and the record it finished inside the call; a
-/// change dux did not make is answered by why.
+/// change dux did not make is answered by why, and one it holds without having
+/// saved it names `change`, the route's last path segment, in `x-dux-done`.
 async fn change_pull_requests(
     state: &AppState,
     headers: &HeaderMap,
@@ -1570,6 +1571,7 @@ async fn change_pull_requests(
     id: &str,
     command: WireCommand,
     kind: OperationKind,
+    change: &'static str,
 ) -> Response {
     if !id_within_bound(id) {
         return unknown_session();
@@ -1580,9 +1582,13 @@ async fn change_pull_requests(
     } else {
         state.engine.apply_wire_recorded(command, scope, kind).await
     };
-    recorded_answer(state, dispatched, operation, |outcome| {
-        Json(outcome.status).into_response()
-    })
+    crate::rest_common::recorded_answer_applying(
+        state,
+        dispatched,
+        operation,
+        Some(change),
+        |outcome| Json(outcome.status).into_response(),
+    )
 }
 
 /// Body of the routes that change one pull request: which one.
@@ -1608,6 +1614,7 @@ async fn detach_pull_request(
         &id,
         command,
         OperationKind::PrDetach,
+        "detach",
     )
     .await
 }
@@ -1632,6 +1639,7 @@ async fn hide_pull_request(
         &id,
         command,
         OperationKind::PrHide,
+        "hide",
     )
     .await
 }
@@ -1656,6 +1664,7 @@ async fn show_pull_request(
         &id,
         command,
         OperationKind::PrShow,
+        "show",
     )
     .await
 }
@@ -1686,6 +1695,7 @@ async fn set_pull_request_sort(
         &id,
         command,
         OperationKind::PrSort,
+        "sort",
     )
     .await
 }
@@ -1718,6 +1728,7 @@ async fn move_pull_request(
         &id,
         command,
         OperationKind::PrMove,
+        "move",
     )
     .await
 }
@@ -1747,6 +1758,7 @@ async fn reorder_pull_requests(
         &id,
         command,
         OperationKind::PrMove,
+        "order",
     )
     .await
 }
@@ -4086,9 +4098,10 @@ mod tests {
         assert_eq!(numbers(&session(app.clone()).await["prs"]), vec![12, 11]);
     }
 
-    /// A pull-request change dux could not save is its own failure, answered
-    /// 500 with its sentence, and a drop onto a list that changed under it is
-    /// refused; neither is a 200 with the error inside.
+    /// A pull-request change that took effect in memory and could not be
+    /// saved is answered half-saved with dux's sentence and the change it
+    /// applied, and the agent shows the change afterwards; a drop onto a list
+    /// that changed under it is refused; neither is a 200 with the error inside.
     #[tokio::test]
     async fn a_pull_request_change_dux_did_not_make_is_not_answered_as_done() {
         let seeded = |engine: &mut dux_core::engine::Engine| {
@@ -4128,15 +4141,30 @@ mod tests {
             )
             .await;
             assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{query}");
-            assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "half-saved",
+                "{query}"
+            );
+            assert_eq!(
+                resp.headers()[dux_core::client::stated::DONE_HEADER],
+                "hide",
+                "{query}"
+            );
             let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "half-saved", "{query}: {body}");
             assert!(
-                body["message"]
-                    .as_str()
-                    .is_some_and(|message| message.starts_with("Could not save the change")),
+                body["message"].as_str().is_some_and(|message| {
+                    message.starts_with("Could not save the change")
+                        && message.ends_with("It holds until dux restarts.")
+                }),
                 "{query}: {body}"
             );
+            let resp = send_json(&app, "GET", "/api/v1/sessions/s1", None).await;
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let session: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(session["prs_hidden"][0]["number"], 12, "{query}: {session}");
         }
 
         let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| seeded(engine));

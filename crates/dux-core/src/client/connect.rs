@@ -429,7 +429,16 @@ impl Client {
     /// The error a reply whose reason header names `answered.reason` means.
     fn answered_refusal(&self, reply: &Response, answered: &super::stated::Answered) -> CliError {
         use crate::answer::Reason;
-        let sentence = || reply_sentence(reply) + &answered.others_sentence();
+        // A half-saved change that names no field is itself what `done` names,
+        // applied and not saved, which the dux's sentence already says.
+        let held_unsaved = answered.reason == Reason::HalfSaved && answered.field.is_none();
+        let sentence = || {
+            if held_unsaved {
+                reply_sentence(reply)
+            } else {
+                reply_sentence(reply) + &answered.others_sentence()
+            }
+        };
         let exit = match answered.reason {
             Reason::AuthRequired => {
                 return match &self.remote {
@@ -1200,6 +1209,8 @@ mod tests {
             (remote, 429, vec![(REASON, "rate-limited"), ("retry-after", "4")], envelope("rate_limited", "Wait 4 seconds."), Exit::Refused, "Wait 4 seconds.".into()),
             (remote, 500, vec![(REASON, "failed")], envelope("failed", "Disk full."), Exit::Failed, "Disk full.".into()),
             (remote, 500, vec![(REASON, "half-saved")], envelope("half-saved", "Half."), Exit::Failed, "Half.".into()),
+            (remote, 500, vec![(REASON, "half-saved"), (DONE_HEADER, "hide")], envelope("half-saved", "Held until dux restarts."), Exit::Failed, "Held until dux restarts.".into()),
+            (remote, 500, vec![(REASON, "half-saved"), (FIELD_HEADER, "provider"), (DONE_HEADER, "title")], envelope("half-saved", "Half."), Exit::Failed, "Half. Already saved before that: the name.".into()),
             (remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider")], envelope("not-sent", "Gone."), Exit::NotRunning, not_sent.into()),
             (
                 remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider"), (DONE_HEADER, "title")], envelope("not-sent", "Gone."), Exit::Failed,

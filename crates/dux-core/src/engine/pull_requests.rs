@@ -376,7 +376,13 @@ impl Engine {
         match self.commit_pr_change(session_id, &change.agent, change.rows, change.prefs) {
             Ok(()) => done,
             Err(failure) => {
-                self.declined = Some(crate::wire::NotMade::Failed);
+                // With the integration on, memory holds the change the store
+                // could not take.
+                self.declined = Some(if self.github_integration_enabled {
+                    crate::wire::NotMade::HalfSaved
+                } else {
+                    crate::wire::NotMade::Failed
+                });
                 StatusUpdate::error(failure)
             }
         }

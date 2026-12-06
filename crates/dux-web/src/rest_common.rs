@@ -313,12 +313,28 @@ pub(crate) fn recorded_answer(
     operation: &OperationQuery,
     done: impl FnOnce(WireCommandOutcome) -> Response,
 ) -> Response {
+    recorded_answer_applying(state, result, operation, None, done)
+}
+
+/// [`recorded_answer`] for a change that, answered half-saved, names
+/// `applied` in `x-dux-done` as the part of the request that took effect.
+pub(crate) fn recorded_answer_applying(
+    state: &crate::server::AppState,
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
+    applied: Option<&str>,
+    done: impl FnOnce(WireCommandOutcome) -> Response,
+) -> Response {
     match result {
         Ok(outcome) if outcome.not_made.is_some() => {
             if let Some(record) = &outcome.operation_id {
                 state.engine.operations().discard(record);
             }
-            error_outcome(outcome)
+            let mut error = not_made(outcome);
+            if error.reason == dux_core::answer::Reason::HalfSaved {
+                error.done.extend(applied.map(str::to_string));
+            }
+            refusal(error)
         }
         Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
         Ok(outcome) => {

@@ -1411,8 +1411,9 @@ pub enum NotMade {
     },
     /// Tried, and it failed part of the way.
     Failed,
-    /// Made in the session database, and `config.toml` could not be updated
-    /// after it, so the next start can undo it.
+    /// Made where dux keeps it now and not wholly saved: in the session
+    /// database with `config.toml` not updated after it, or in memory with the
+    /// session database not updated, so the next start can undo it.
     HalfSaved,
 }
 
