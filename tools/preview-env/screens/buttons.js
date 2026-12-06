@@ -41,12 +41,14 @@ const FORCED = {
 }
 
 // The focus column belongs to the arrow half of a split button; every other
-// state belongs to its main half.
+// state belongs to the control that stands for it, a link anchor or a button.
 const TARGETS = {
-  hover: 'td[data-state="hover"] button:first-of-type',
-  focus:
-    '[data-purpose] td[data-state="focus"] button:first-of-type, [data-split] td[data-state="focus"] button[aria-haspopup="menu"]',
-  pressed: 'td[data-state="pressed"] button:first-of-type',
+  hover: [{ cells: 'td[data-state="hover"]', within: '[data-slot="button"]:first-of-type' }],
+  focus: [
+    { cells: '[data-purpose] td[data-state="focus"]', within: '[data-slot="button"]:first-of-type' },
+    { cells: '[data-split] td[data-state="focus"]', within: 'button[aria-haspopup="menu"]' },
+  ],
+  pressed: [{ cells: 'td[data-state="pressed"]', within: '[data-slot="button"]:first-of-type' }],
 }
 
 const PAD = 8
@@ -62,23 +64,43 @@ async function open(browser, { width, height, mobile }) {
   return { page, cdp }
 }
 
-// Forced states hold for as long as the protocol session lives.
-async function forceStates(cdp) {
+// Forced states hold for as long as the protocol session lives. Every cell that
+// should show a state must hold a control for that state, or the picture lies.
+async function forceStates(page, cdp) {
   await cdp.send("DOM.enable")
   await cdp.send("CSS.enable")
   const { root } = await cdp.send("DOM.getDocument", { depth: -1 })
-  for (const [state, selector] of Object.entries(TARGETS)) {
-    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector })
-    if (nodeIds.length === 0) throw new Error(`the page has no ${state} column`)
-    for (const nodeId of nodeIds) {
-      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: FORCED[state] })
+  for (const [state, groups] of Object.entries(TARGETS)) {
+    let forced = 0
+    for (const { cells, within } of groups) {
+      const { nodeIds: cellIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: cells })
+      const labels = await page.evaluate(
+        (selector) =>
+          [...document.querySelectorAll(selector)].map((cell) => {
+            const purpose = cell.closest("[data-purpose]")?.getAttribute("data-purpose")
+            const split = cell.closest("[data-split]")?.getAttribute("data-split")
+            const size = cell.closest("tr")?.getAttribute("data-size")
+            return `${purpose ?? `split ${split}`} ${size} ${cell.getAttribute("data-state")}`
+          }),
+        cells,
+      )
+      if (labels.length !== cellIds.length) throw new Error(`could not name every ${state} cell`)
+      for (let i = 0; i < cellIds.length; i++) {
+        const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: cellIds[i], selector: within })
+        if (nodeIds.length === 0) throw new Error(`the ${state} cell ${labels[i]} has no control to force`)
+        for (const nodeId of nodeIds) {
+          await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: FORCED[state] })
+          forced++
+        }
+      }
     }
+    if (forced === 0) throw new Error(`the page has no ${state} column`)
   }
 }
 
 async function wholePage(browser, name, viewport) {
   const { page, cdp } = await open(browser, viewport)
-  await forceStates(cdp)
+  await forceStates(page, cdp)
   await sleep(300)
   const size = await page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
