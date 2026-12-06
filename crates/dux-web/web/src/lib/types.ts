@@ -501,12 +501,6 @@ export interface EventsClientMessage {
   unsubscribe?: string[]
 }
 
-/** `202 Accepted` body for an in-flight create; `op_id` correlates `status`/`status_cleared`
- * keys (`null` when unkeyed; from-PR creates name the PR-lookup op, not the later create op). */
-export interface AcceptedOperation {
-  op_id: string | null
-}
-
 /** `GET /api/v1/operations/{id}` snapshot; `state` is `"running"`/`"unknown"` or
  * terminal (`"succeeded"`/`"failed"`/`"partial"`), and `created` lists created ids. */
 export interface OperationView {

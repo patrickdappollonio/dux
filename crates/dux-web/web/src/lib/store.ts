@@ -24,13 +24,20 @@ import {
 import { cloneDirName, GITHUB_COM_ONLY } from "./cloneDirName"
 import { git } from "./git"
 import {
+  type CreateProjectBody,
   projectsApi,
   ProjectsApiError,
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
 import { AttachedReplyError, ReplyError } from "./jsonRequest"
-import { type FailureKind, REASON_KINDS, type Subject } from "./reply"
+import {
+  type Accepted,
+  type FailureKind,
+  REASON_KINDS,
+  type Subject,
+  followRecord,
+} from "./reply"
 import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
@@ -255,7 +262,6 @@ import {
   type EditorViewState,
 } from "./routeQuery"
 import type {
-  AcceptedOperation,
   BranchChoiceView,
   BranchWarningView,
   InspectKind,
@@ -5312,18 +5318,23 @@ export function setAttachPullRequestDraft(raw: string): void {
   setState({ attachPullRequestDraft: raw })
 }
 
-/** Asks dux to attach `pr` to the agent; the lookup runs on and its end rides
- * the status stream. */
+/** Asks dux to attach `pr` to the agent, giving it the app's wait for a new
+ * agent; the lookup runs on and its end rides the status stream. */
 export function attachPullRequest(sessionId: string, pr: string): Promise<ConfirmAnswer> {
   const agent = agentNamed(sessionId)
   const attaching = prose`the pull request ${chip(pr)} to ${lowerFirst(agent)}`
-  return outwaited(
-    confirmedChange(sessionsApi.attachPullRequest(sessionId, pr), "attach the pull request", {
-      session: agent,
-    }),
-    (seconds) =>
-      prose`The server has not answered the request to attach ${attaching} after ${seconds} seconds. It may already be attached, so look at the agent's pull requests before attaching it again.`,
-    prose`dux is attaching ${attaching}.`,
+  const wait = newAgentRequestTimeoutMs()
+  return sessionsApi.attachPullRequest(sessionId, pr, wait).then(
+    (): ConfirmAnswer => ({ kind: "went" }),
+    (e: unknown): ConfirmAnswer => {
+      if (e instanceof ReplyError && e.reason === "timeout") {
+        notifyWarning(
+          prose`The server has not answered the request to attach ${attaching} after ${String(Math.round(wait / 1000))} seconds. It may already be attached, so look at the agent's pull requests before attaching it again.`,
+        )
+        return { kind: "unanswered", later: new Promise<ConfirmAnswer>(() => {}) }
+      }
+      return refusedChange(e, "attach the pull request", { session: agent })
+    },
   )
 }
 
@@ -5519,6 +5530,14 @@ function tellingFailedRecord(e: unknown): void {
   if (toldHere.size >= 20) toldHere.clear()
   toldHere.add(e.operation)
   dismissNotification(e.operation)
+}
+
+/** Tells, under the key of the record `id`, that the change it follows failed,
+ * in place of dux's status for it, which is then not shown. */
+function tellFailedRecord(id: string, said: Notice): void {
+  if (toldHere.size >= 20) toldHere.clear()
+  toldHere.add(id)
+  notifyError(said, { id })
 }
 
 /** Shows dux's sentence for a change it took but has no record of, which
@@ -5814,7 +5833,7 @@ export function createStandaloneAgent(
 ): Promise<ConfirmAnswer> {
   armCreateFocus({ kind: "standalone" })
   return createdChange(
-    sessionsApi.create({ kind: "standalone", folder, name, provider }),
+    (wait) => sessionsApi.create({ kind: "standalone", folder, name, provider }, wait),
     agentMaking(name),
     "create the standalone agent",
     {},
@@ -5828,7 +5847,7 @@ export function createStandaloneAgentInNewFolder(
 ): Promise<ConfirmAnswer> {
   armCreateFocus({ kind: "standalone" })
   return createdChange(
-    sessionsApi.create({ kind: "standalone_new_folder", name, provider }),
+    (wait) => sessionsApi.create({ kind: "standalone_new_folder", name, provider }, wait),
     agentMaking(name),
     "create the standalone agent",
     {},
@@ -6243,7 +6262,7 @@ function postCloneProject(
   projectsApi
     .create(body)
     .then((accepted) => {
-      const opId = (accepted as AcceptedOperation | undefined)?.op_id ?? null
+      const opId = accepted.kind === "unrecorded" ? null : accepted.operation
       const pending = state.pendingCreateFocus
       const scope = cloneFocusFor(request)
       if (pending && scope) {
@@ -6346,11 +6365,15 @@ export function inspectProjectPath(path: string): void {
 
 export function addProject(path: string, name: string): Promise<ConfirmAnswer> {
   return createdChange(
-    projectsApi.create({ path, name }),
-    { thing: projectToAdd(path, name), verb: "add", done: "added", doing: "adding" },
+    (wait) => projectsApi.create({ path, name }, wait),
+    projectMaking(path, name),
     "add the project",
     {},
   )
+}
+
+function projectMaking(path: string, name: string): Making {
+  return { thing: projectToAdd(path, name), verb: "add", done: "added", doing: "adding" }
 }
 
 function projectToAdd(path: string, name: string): Prose {
@@ -6362,6 +6385,7 @@ function projectToAdd(path: string, name: string): Prose {
 /** Raises what an add that closed its dialog at once came to; a refusal that
  * says nothing is told in a full sentence rather than as its status. */
 function toastAddProjectError(e: unknown): void {
+  tellingFailedRecord(e)
   if (e instanceof ReplyError && e.reason === null && e.said === null && !e.unsure && !neverSent(e)) {
     notifyError(confirmSentence(e, "add the project"))
     return
@@ -6369,25 +6393,27 @@ function toastAddProjectError(e: unknown): void {
   notifyError(errorNotice(e, "Could not add the project."))
 }
 
+/** Sends an add whose dialog closed at once, and follows the add dux took to
+ * its end. */
+function addProjectWith(body: CreateProjectBody): void {
+  projectsApi
+    .create(body)
+    .then((taken) => followCreate(taken, projectMaking(body.path, body.name ?? "")), toastAddProjectError)
+}
+
 /** Checks out the repository's default branch server-side and registers the project. */
 export function addProjectCheckoutDefault(path: string, name: string): void {
-  projectsApi
-    .create({ path, name, checkout_default: true })
-    .catch(toastAddProjectError)
+  addProjectWith({ path, name, checkout_default: true })
 }
 
 /** Creates an empty initial commit in an unborn repository and registers the project. */
 export function addProjectCreateInitialCommit(path: string, name: string): void {
-  projectsApi
-    .create({ path, name, create_initial_commit: true })
-    .catch(toastAddProjectError)
+  addProjectWith({ path, name, create_initial_commit: true })
 }
 
 /** Runs `git init`, seeds `.gitignore`, creates an initial commit, and registers a plain folder. */
 export function initProject(path: string, name: string): void {
-  projectsApi
-    .create({ path, name, init_repo: true })
-    .catch(toastAddProjectError)
+  addProjectWith({ path, name, init_repo: true })
 }
 
 export function openRemoveProject(projectId: string): void {
@@ -6685,12 +6711,11 @@ export function attachWorktree(
 ): Promise<ConfirmAnswer> {
   armCreateFocus({ kind: "project", projectId })
   return createdChange(
-    sessionsApi.create({
-      kind: "from_worktree",
-      project_id: projectId,
-      worktree_path: worktreePath,
-      name,
-    }),
+    (wait) =>
+      sessionsApi.create(
+        { kind: "from_worktree", project_id: projectId, worktree_path: worktreePath, name },
+        wait,
+      ),
     agentMaking(name),
     "create the agent",
     { project: projectNamed(projectId) },
@@ -6836,17 +6861,23 @@ export function createAgent(
 ): Promise<ConfirmAnswer> {
   const project = projectNamed(projectId)
   const making = agentMaking(name)
-  const answer = sessionsApi
-    .create({
-      kind: "new",
-      project_id: projectId,
-      name,
-      copy_uncommitted_changes: copyUncommittedChanges,
-      use_existing_branch: useExistingBranch,
-    })
+  const wait = newAgentRequestTimeoutMs()
+  return sessionsApi
+    .create(
+      {
+        kind: "new",
+        project_id: projectId,
+        name,
+        copy_uncommitted_changes: copyUncommittedChanges,
+        use_existing_branch: useExistingBranch,
+      },
+      wait,
+    )
     .then(
-      (body): ConfirmAnswer => tookIt(body, making),
+      (taken): ConfirmAnswer => took(taken, making),
       (e: unknown): ConfirmAnswer => {
+        const unanswered = gaveUp(e, wait, making)
+        if (unanswered !== null) return unanswered
         const conflict = existingBranchConflict(e)
         if (conflict) {
           setState({
@@ -6862,7 +6893,6 @@ export function createAgent(
         return createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
       },
     )
-  return outwaited(answer, makingUnanswered(making))
 }
 
 function agentToCreate(name: string): Prose {
@@ -6880,6 +6910,7 @@ function createAnswer(
   what: string,
   targets: GoneTargets,
 ): ConfirmAnswer {
+  tellingFailedRecord(e)
   const gone = goneTarget(e, targets)
   if (gone !== null) return { kind: "gone", message: goneSentence(gone) }
   if (mayHaveBeenMade(e)) {
@@ -6936,32 +6967,48 @@ function agentMaking(name: string): Making {
   return { thing: agentToCreate(name), verb: "create", done: "created", doing: "creating" }
 }
 
-/** Sends a create and answers the dialog that asked for it; a create dux took
- * says what dux did ("dux created the agent `x`", or "dux is creating" it when
- * the create runs on), for a person who left the dialog first. */
+/** Sends a create, giving it the app's wait for a new agent, and answers the
+ * dialog that asked for it; a create dux took says what dux did ("dux created
+ * the agent `x`", or "dux is creating" it while its record runs), for a person
+ * who left the dialog first. */
 function createdChange(
-  request: Promise<unknown>,
+  send: (wait: number) => Promise<Accepted>,
   making: Making,
   what: string,
   targets: GoneTargets,
+  ours?: () => boolean,
 ): Promise<ConfirmAnswer> {
-  const answer = request.then(
-    (body): ConfirmAnswer => tookIt(body, making),
-    (e: unknown) => createAnswer(e, making.thing, making.done, what, targets),
+  const wait = newAgentRequestTimeoutMs()
+  return send(wait).then(
+    (taken): ConfirmAnswer => took(taken, making, ours),
+    (e: unknown) =>
+      gaveUp(e, wait, making) ?? createAnswer(e, making.thing, making.done, what, targets),
   )
-  return outwaited(answer, makingUnanswered(making))
 }
 
-/** A create dux took, saying what dux did: a 201 holds what dux made; a 202
- * holds the operation that makes it. */
-function tookIt(body: unknown, { thing, done, doing }: Making): ConfirmAnswer {
-  return {
-    kind: "went",
-    made:
-      typeof body === "object" && body !== null && "id" in body
-        ? prose`dux ${done} ${thing}.`
-        : prose`dux is ${doing} ${thing}.`,
-  }
+/** What a create dux took says, and its record followed to its end. */
+function took(taken: Accepted, making: Making, ours?: () => boolean): ConfirmAnswer {
+  const answer = tookIt(taken, making)
+  void followCreate(taken, making, ours)
+  return answer
+}
+
+/** A create dux took, saying what dux did: made it, or is making it while its
+ * record runs or dux has no record of it; a record already over without
+ * wholly making it is dux's status to tell. */
+function tookIt(taken: Accepted, { thing, done, doing }: Making): ConfirmAnswer {
+  if (taken.kind === "made") return { kind: "went", made: prose`dux ${done} ${thing}.` }
+  if (taken.kind === "ended") return { kind: "went" }
+  return { kind: "went", made: prose`dux is ${doing} ${thing}.` }
+}
+
+/** The answer for a create the app gave up on at its wait of `wait` ms, once
+ * the notice that says so is raised; null for any other failure. No answer of
+ * it can come later, since the request was given up. */
+function gaveUp(e: unknown, wait: number, making: Making): ConfirmAnswer | null {
+  if (!(e instanceof ReplyError) || e.reason !== "timeout") return null
+  notifyWarning(makingUnanswered(making)(String(Math.round(wait / 1000))))
+  return { kind: "unanswered", later: new Promise<ConfirmAnswer>(() => {}) }
 }
 
 /** The notice for a create the app stopped waiting for after `seconds`. */
@@ -6970,47 +7017,38 @@ function makingUnanswered(making: Making): (seconds: string) => Prose {
     prose`The server has not answered the request to ${making.verb} ${making.thing} after ${seconds} seconds. It may still appear in the list, so look there before ${making.doing} it again.`
 }
 
-let createWaits = 0
+// The pause before following a record again whose long poll ended while it ran.
+const CREATE_RECORD_PAUSE_MS = 2_000
 
-/** `answer`, unless the app's wait for a new agent passes first: then the
- * dialog is freed (`unanswered`), the notice `unanswered` words is raised,
- * and the late answer takes that notice's place, as `went` when dux took a
- * request whose answer names nothing it made. A wait of 0 waits for ever. */
-function outwaited(
-  answer: Promise<ConfirmAnswer>,
-  unanswered: (seconds: string) => Prose,
-  went?: Prose,
-): Promise<ConfirmAnswer> {
-  const wait = newAgentRequestTimeoutMs()
-  if (wait <= 0) return answer
-  const id = `create-wait:#${String(++createWaits)}`
-  return new Promise((resolve, reject) => {
-    let late = false
-    const deadline = setTimeout(() => {
-      late = true
-      notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
-      // A fault after the wait is reported below, so whoever awaits the late
-      // answer gets none rather than the fault a second time.
-      resolve({ kind: "unanswered", later: answer.catch(() => new Promise<ConfirmAnswer>(() => {})) })
-    }, wait)
-    void answer.then(
-      (answered) => {
-        clearTimeout(deadline)
-        if (!late) resolve(answered)
-        else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
-          notifySuccess(went, { id })
-        } else raiseCreateAnswer(answered, id)
-      },
-      // A fault in the app is no answer from dux: it goes on to the dialog at
-      // once, or after the wait to the page's report of an unhandled rejection,
-      // whether or not anyone still awaits the late answer.
-      (fault: unknown) => {
-        clearTimeout(deadline)
-        if (!late) reject(fault)
-        else throw fault
-      },
-    )
-  })
+/** Follows the record of a create dux took to its end. A record that ends
+ * failed is told here, in dux's sentence, under the record's own key, so dux's
+ * status for it is not shown as well; `ours`, asked then, says whether the
+ * failure is still this create's to tell. A record that ends otherwise, or
+ * cannot be followed, is dux's status to tell. */
+async function followCreate(
+  taken: Accepted,
+  making: Making,
+  ours: () => boolean = () => true,
+): Promise<void> {
+  if (taken.kind !== "running" || taken.operation === null) return
+  const id = taken.operation
+  try {
+    for (;;) {
+      const outcome = await followRecord(id)
+      if (outcome.kind === "running") {
+        await pause(CREATE_RECORD_PAUSE_MS)
+        continue
+      }
+      if (outcome.kind === "failed" && outcome.record !== null && ours()) {
+        const said = outcome.message.trim() === "" ? prose`dux could not ${making.verb} ${making.thing}.` : outcome.prose
+        tellFailedRecord(outcome.record.id, said)
+      }
+      return
+    }
+  } catch (e) {
+    // The sign-in gate stopped the follow; dux's status tells the end.
+    if (!isAuthInterruption(e)) throw e
+  }
 }
 
 /** Confirms attaching to an existing branch and retries agent creation with
@@ -7028,17 +7066,16 @@ export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> 
     }
     return answer
   }
-  const answer = await createAgent(target.projectId, target.name, target.copyChanges, true)
-  if (answer.kind === "unanswered") return { kind: "unanswered", later: answer.later.then(closeForm) }
-  return closeForm(answer)
+  return closeForm(await createAgent(target.projectId, target.name, target.copyChanges, true))
 }
 
-// Identity token for the active followed create; cleared on answer or request-timeout expiry.
+// Identity token for the active followed create; cleared on answer.
 let newAgentCreate: object | null = null
 let unnamedNewAgentCreates = 0
 
-// Keeps the New agent form busy until the initial server answer arrives (or times out),
-// so existing-branch prompts open over the preserved form.
+// Keeps the New agent form busy until the server's answer arrives, or the app
+// gives the create up at its wait, so existing-branch prompts open over the
+// preserved form.
 function submitNewAgent(projectId: string, name: string, copyChanges: boolean): void {
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
@@ -7046,7 +7083,6 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
   const create = {}
   newAgentCreate = create
   const answered = () => {
-    clearTimeout(deadline)
     if (newAgentCreate !== create) return false
     newAgentCreate = null
     return true
@@ -7057,29 +7093,33 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
       ? `new-agent-create:${projectId}:#${String(++unnamedNewAgentCreates)}`
       : `new-agent-create:${projectId}:${name}`
   const wait = newAgentRequestTimeoutMs()
-  const deadline = setTimeout(() => {
-    if (newAgentCreate !== create) return
-    newAgentCreate = null
-    if (stillOpen()) setState({ createAgentSubmitting: false })
-    const agent = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
-    notifyWarning(
-      prose`The server has not answered the request to create ${agent} after ${String(Math.round(wait / 1000))} seconds. The agent may still appear in the list, so look there before creating it again.`,
-      { id: toastId },
-    )
-  }, wait)
   sessionsApi
-    .createFollowed({
-      kind: "new",
-      project_id: projectId,
-      name,
-      copy_uncommitted_changes: copyChanges,
-    })
+    .createFollowed(
+      {
+        kind: "new",
+        project_id: projectId,
+        name,
+        copy_uncommitted_changes: copyChanges,
+      },
+      wait,
+    )
     .then(
-      () => {
+      (taken) => {
+        void followCreate(taken, agentMaking(name))
         if (answered() && stillOpen()) closeCreateAgent()
       },
       (e) => {
+        tellingFailedRecord(e)
         const current = answered()
+        if (e instanceof ReplyError && e.reason === "timeout") {
+          if (current && stillOpen()) setState({ createAgentSubmitting: false })
+          const agent = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
+          notifyWarning(
+            prose`The server has not answered the request to create ${agent} after ${String(Math.round(wait / 1000))} seconds. The agent may still appear in the list, so look there before creating it again.`,
+            { id: toastId },
+          )
+          return
+        }
         const conflict = existingBranchConflict(e)
         if (!current) {
           toastForgottenCreateAnswer(name, e, conflict, toastId)
@@ -7174,15 +7214,13 @@ function plainSentence(said: string | Prose | null): string | null {
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`
 }
 
-/** Raises what a create came to as a notice, under `id` when it replaces one. */
-function raiseCreateAnswer(answer: ConfirmAnswer, id?: string): void {
-  const raise = (tone: typeof notifyError, message: Notice) =>
-    id === undefined ? tone(message) : tone(message, { id })
-  if (answer.kind === "went" && answer.made !== undefined) raise(notifySuccess, answer.made)
-  if (answer.kind === "gone" && answer.message !== null) raise(notifyWarning, answer.message)
-  if (answer.kind === "attached") raise(notifyWarning, answer.message)
-  if (answer.kind === "refused" && answer.notice === "warning") raise(notifyWarning, answer.message)
-  if (answer.kind === "refused" && answer.notice === "error") raise(notifyError, answer.message)
+/** Raises what a create came to as a notice. */
+function raiseCreateAnswer(answer: ConfirmAnswer): void {
+  if (answer.kind === "went" && answer.made !== undefined) notifySuccess(answer.made)
+  if (answer.kind === "gone" && answer.message !== null) notifyWarning(answer.message)
+  if (answer.kind === "attached") notifyWarning(answer.message)
+  if (answer.kind === "refused" && answer.notice === "warning") notifyWarning(answer.message)
+  if (answer.kind === "refused" && answer.notice === "error") notifyError(answer.message)
 }
 
 export function closeExistingBranch(): void {
@@ -7252,7 +7290,7 @@ export function dismissNewAgentPicker(): void {
 
 export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswer> {
   return createdChange(
-    sessionsApi.create({ kind: "fork", session_id: sessionId, name }),
+    (wait) => sessionsApi.create({ kind: "fork", session_id: sessionId, name }, wait),
     agentMaking(name),
     "fork the agent",
     { session: agentNamed(sessionId) },
@@ -7291,7 +7329,7 @@ export function createAgentFromPr(
         : { review_copy: true, review_copy_warned: reviewCopyWarned }),
     })
     .then((created) => {
-      if (!("op_id" in created)) settle()
+      if (created.kind !== "running") settle()
     })
     .catch((e: unknown) => {
       settle()
@@ -7569,7 +7607,6 @@ export function submitNameDialog(name: string): void {
 function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
-  const sent = createFormHolds()
   setState({ createAgentSubmitting: true, createAgentRefusal: null })
   // A fault in the app is no answer from dux: the form is freed and the fault
   // goes on to whoever reports it.
@@ -7602,11 +7639,6 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
         return
       case "unanswered":
         setState({ createAgentSubmitting: false })
-        // A late create dux took closes the form still holding what was sent,
-        // so a second press cannot make it twice.
-        void answer.later.then((late) => {
-          if (late.kind === "went" && createFormStillHolds(sent)) closeCreateAgent()
-        })
         return
     }
   }, free)
@@ -9177,8 +9209,9 @@ export function killSessionPty(
  * refusal for a person who left the dialog before the answer came, or null
  * when the answer opened a prompt of its own. A create's `made` says what dux
  * did, raised as a notice for a person who left the dialog first; `unanswered`
- * is a request the app stopped waiting for, whose notice is already raised,
- * and `later` is dux's answer when it comes, which raises its own notice. */
+ * is a request the app gave up on at its wait, whose notice is already raised,
+ * and `later` is dux's answer when it comes, which raises its own notice: a
+ * request the app gave up on gets none, so its `later` never settles. */
 export type ConfirmAnswer =
   | { kind: "went"; made?: Notice }
   | { kind: "unanswered"; later: Promise<ConfirmAnswer> }
@@ -9200,19 +9233,23 @@ function confirmedChange(
 ): Promise<ConfirmAnswer> {
   return request.then(
     (): ConfirmAnswer => ({ kind: "went" }),
-    (e: unknown): ConfirmAnswer => {
-      if (e instanceof AttachedError) {
-        return { kind: "attached", blockers: e.blockers, message: confirmSentence(e, what) }
-      }
-      const gone = goneTarget(e, targets)
-      if (gone !== null) return { kind: "gone", message: goneSentence(gone) }
-      return {
-        kind: "refused",
-        message: confirmSentence(e, what),
-        notice: mayHaveBeenMade(e) ? "warning" : "error",
-      }
-    },
+    (e: unknown): ConfirmAnswer => refusedChange(e, what, targets),
   )
+}
+
+/** What a change dux did not take came to, for the dialog that asked for it. */
+function refusedChange(e: unknown, what: string, targets: GoneTargets): ConfirmAnswer {
+  tellingFailedRecord(e)
+  if (e instanceof AttachedError) {
+    return { kind: "attached", blockers: e.blockers, message: confirmSentence(e, what) }
+  }
+  const gone = goneTarget(e, targets)
+  if (gone !== null) return { kind: "gone", message: goneSentence(gone) }
+  return {
+    kind: "refused",
+    message: confirmSentence(e, what),
+    notice: mayHaveBeenMade(e) ? "warning" : "error",
+  }
 }
 
 /** The target dux answered it no longer knows, or null. */

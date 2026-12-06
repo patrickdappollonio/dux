@@ -6,8 +6,8 @@
 // A reply that names its reason in `x-dux-reason` is read by that reason, whose
 // kind `crates/dux-core/tests/fixtures/answer_reasons.json` fixes. A reply
 // without one is read from the forms routes still answer in: the
-// `x-dux-failure` header, the JSON codes, a 202 with `{op_id}` or a sentence,
-// and the bare status.
+// `x-dux-failure` header, the JSON codes, a 202 with a sentence, and the bare
+// status.
 
 import { REASON_HEADER, apiFetch, isAuthInterruption } from "./apiFetch"
 import { stampConnectionId } from "./connection"
@@ -325,12 +325,10 @@ function successOutcome(reply: Reply, body: unknown): Outcome {
 function byStatus(common: Common, body: unknown): Outcome {
   if (common.reply.status !== 202) return { ...common, kind: "done", reason: null }
   if (isOperationRecord(body)) return byRecord(common, body)
-  const opId = isRecord(body) && typeof body.op_id === "string" ? body.op_id : null
   return {
     ...common,
     kind: "running",
     reason: null,
-    operation: common.operation ?? opId,
     withoutRecord: header(common.reply, ACCEPTED_HEADER) === ACCEPTED_WITHOUT_RECORD,
   }
 }
@@ -644,6 +642,37 @@ export function plainError(outcome: Outcome<unknown>): Error {
   return unansweredOutcome(outcome)
     ? new Error(outcome.message, { cause: outcome.kind === "no-answer" ? outcome.cause : undefined })
     : new Error(outcome.message)
+}
+
+/** What a create or an add dux took says when dux answers it: `made` when the
+ * answer is the thing itself or a record that already ended well; `running`
+ * while its record runs; `ended` when its record already ended without wholly
+ * making it, which dux's status tells; `unrecorded` when dux took it without a
+ * record, which `said` tells. `operation` is the record's id when dux named one. */
+export type Accepted =
+  | { kind: "made" | "running" | "ended"; operation: string | null }
+  | { kind: "unrecorded"; said: string }
+
+/** Reads a create's or an add's reply: `Accepted` for one dux took and whose
+ * record has not failed; any other reply throws what `toError` builds from it. */
+export function acceptedOr(
+  outcome: Outcome<unknown>,
+  toError: (failed: Outcome<unknown>) => Error,
+): Accepted {
+  if (!outcome.taken) throw toError(outcome)
+  const { operation } = outcome
+  switch (outcome.kind) {
+    case "done":
+      return { kind: "made", operation }
+    case "running":
+      return outcome.withoutRecord
+        ? { kind: "unrecorded", said: statedMessage(outcome) ?? outcome.message }
+        : { kind: "running", operation }
+    case "partly-done":
+      return { kind: "ended", operation }
+    default:
+      throw toError(outcome)
+  }
 }
 
 /** True when no reply came back at all. */

@@ -1,17 +1,16 @@
 import { forceConnectedQuery } from "./attached"
+import { RecordFailedError } from "./configApi"
 import { type AnswerRead, ReplyError, answerRead, createJsonRequest } from "./jsonRequest"
 import type { Prose } from "./prose"
-import { send, unansweredOutcome } from "./reply"
+import { type Accepted, NO_TIMEOUT, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
-  AcceptedOperation,
   BranchChoiceView,
   BranchWarningView,
   DeleteLeftoverFolderReply,
   InspectKind,
   LeftoverFolderWire,
   OperationView,
-  ProjectView,
   ProjectWorktreeEntryView,
   StartupLogContent,
   StartupLogsList,
@@ -59,30 +58,53 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
   return { kind: "still-writing" }
 }
 
+/** The error a reply is read as when dux did not take it, or took it under a
+ * record that has already failed. */
+function changeError(outcome: Outcome<unknown>): Error {
+  if (outcome.kind === "failed" && outcome.record !== null) {
+    return new RecordFailedError(outcome, outcome.record.id)
+  }
+  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
+  return new ProjectsApiError(outcome.message, status, answerRead(outcome))
+}
+
+/** The body of `POST /api/v1/projects`. */
+export interface CreateProjectBody {
+  path: string
+  name?: string
+  checkout_default?: boolean
+  // Creates an empty initial commit for unborn repos (server no-ops if commits exist).
+  create_initial_commit?: boolean
+  // Runs `git init`, seeds `.gitignore`, and makes an initial commit; outranks `create_initial_commit`.
+  init_repo?: boolean
+  // Clones into `path` and starts an agent (outranked by `pull_request`).
+  clone_url?: string
+  agent_name?: string
+  random_name?: boolean
+  // Clones the PR's repo and creates an agent from it; outranks every other flag (ignores `clone_url`).
+  pull_request?: { host: string; owner_repo: string; number: number }
+  // Adds an existing checkout instead of cloning; valid only with `pull_request`.
+  add_existing?: boolean
+  // Confirms the review-copy dialog with its shown reason and branch; valid only with `pull_request`.
+  review_copy?: boolean
+  review_copy_reason?: string
+  review_copy_branch?: string
+}
+
+async function createProject(body: CreateProjectBody, timeoutMs = NO_TIMEOUT): Promise<Accepted> {
+  const outcome = await send("POST", "/api/v1/projects", {
+    change: true,
+    json: body,
+    connection: true,
+    timeoutMs,
+  })
+  return acceptedOr(outcome, changeError)
+}
+
 export const projectsApi = {
-  // Returns 201 `ProjectView` when immediate, or 202 `AcceptedOperation` to track over events.
-  create: (body: {
-    path: string
-    name?: string
-    checkout_default?: boolean
-    // Creates an empty initial commit for unborn repos (server no-ops if commits exist).
-    create_initial_commit?: boolean
-    // Runs `git init`, seeds `.gitignore`, and makes an initial commit; outranks `create_initial_commit`.
-    init_repo?: boolean
-    // Clones into `path` and starts an agent; returns 202 with an operation id (outranked by `pull_request`).
-    clone_url?: string
-    agent_name?: string
-    random_name?: boolean
-    // Clones the PR's repo and creates an agent from it; outranks every other flag (ignores `clone_url`).
-    pull_request?: { host: string; owner_repo: string; number: number }
-    // Adds an existing checkout instead of cloning; valid only with `pull_request`.
-    add_existing?: boolean
-    // Confirms the review-copy dialog with its shown reason and branch; valid only with `pull_request`.
-    review_copy?: boolean
-    review_copy_reason?: string
-    review_copy_branch?: string
-  }) =>
-    request<ProjectView | AcceptedOperation>("POST", "/api/v1/projects", body),
+  // 201 with the project when the add ended at once, else 202 with its record;
+  // `timeoutMs` gives the request up when dux has not answered.
+  create: createProject,
   // Long-polls until the operation settles or `waitSeconds` elapses (server caps at 25s).
   operation: (opId: string, waitSeconds: number) =>
     request<OperationView>(

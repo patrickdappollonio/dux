@@ -45,19 +45,32 @@ vi.mock("@/lib/notify", async (importOriginal) => {
       errorIds.push(args[1]?.id)
       actual.notifyError(...args)
     },
+    notifyStatus: (...args: Parameters<typeof actual.notifyStatus>) => {
+      statuses.push(actual.noticeText(args[1]))
+      actual.notifyStatus(...args)
+    },
   }
 })
+// dux's own statuses that reached the page's notices.
+const statuses: string[] = []
 
 // Each create is held until the test answers it, or fails it as a fetch that
-// never reached the server.
+// never reached the server; one the app gives up on is cancelled, as the
+// browser's fetch is.
 const held: Array<(response: Response) => void> = []
 const unreached: Array<() => void> = []
+// What a follow of a create's record reads; unset, it is never answered.
+let followed: (() => Response) | null = null
 const fetchMock = vi.fn((url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/sessions") && init?.method === "POST") {
     return new Promise<Response>((resolve, reject) => {
       held.push(resolve)
       unreached.push(() => reject(new TypeError("Failed to fetch")))
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
     })
+  }
+  if (String(url).includes("/api/v1/operations/")) {
+    return followed === null ? new Promise<Response>(() => {}) : Promise.resolve(followed())
   }
   return Promise.reject(new Error("offline test"))
 })
@@ -92,11 +105,25 @@ const refused = () =>
     status: 400,
     headers: { "content-type": "text/plain" },
   })
-const gateway = () => new Response("<html>Bad Gateway</html>", { status: 502 })
+// The record of a create dux took.
+const record = (state: string, extra: Record<string, unknown> = {}) => ({
+  id: "op-1",
+  kind: "agent.create",
+  state,
+  message: "",
+  created: [],
+  removed: [],
+  parts: [],
+  ...extra,
+})
 const started = () =>
-  new Response(JSON.stringify({ id: "op-1" }), {
+  new Response(JSON.stringify(record("running")), {
     status: 202,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      location: "/api/v1/operations/op-1",
+      "x-dux-operation": "op-1",
+    },
   })
 
 async function openForm() {
@@ -109,11 +136,12 @@ async function openForm() {
 // The create's deadline is passed on a fake clock rather than sat out.
 const DEADLINE_SECONDS = 45
 const DEADLINE_MS = DEADLINE_SECONDS * 1000
-const passDeadline = () => act(() => vi.advanceTimersByTime(DEADLINE_MS))
+const passDeadline = () => act(async () => vi.advanceTimersByTimeAsync(DEADLINE_MS))
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   publishConnectionTiming({ new_agent_request_timeout_seconds: DEADLINE_SECONDS })
+  followed = null
   held.length = 0
   unreached.length = 0
   warnings.length = 0
@@ -133,7 +161,7 @@ afterEach(async () => {
   })
   // A create left unanswered says so at its deadline, which must not land in
   // the next test.
-  passDeadline()
+  await passDeadline()
   vi.useRealTimers()
 })
 
@@ -161,11 +189,11 @@ describe("the New agent form with its create unanswered", () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(createButton().getAttribute("aria-busy")).toBe("true"))
-    act(() => vi.advanceTimersByTime(DEADLINE_MS - 1000))
+    await act(async () => vi.advanceTimersByTimeAsync(DEADLINE_MS - 1000))
     expect(createButton().getAttribute("aria-busy")).toBe("true")
     expect(warnings).toHaveLength(0)
-    act(() => vi.advanceTimersByTime(1000))
-    expect(createButton().getAttribute("aria-busy")).toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    await waitFor(() => expect(createButton().getAttribute("aria-busy")).toBeNull())
     expect(nameField().value).toBe("feature-old")
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toMatch(/has not answered/)
@@ -177,10 +205,10 @@ describe("the New agent form with its create unanswered", () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
+    await passDeadline()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(2))
-    passDeadline()
+    await passDeadline()
     expect(warnings).toHaveLength(2)
     expect(warningIds[0]).toBeDefined()
     expect(warningIds[1]).toBe(warningIds[0])
@@ -190,11 +218,11 @@ describe("the New agent form with its create unanswered", () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
+    await passDeadline()
     fireEvent.change(nameField(), { target: { value: "feature-new" } })
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(2))
-    passDeadline()
+    await passDeadline()
     expect(warnings).toHaveLength(2)
     expect(warningIds[1]).not.toBe(warningIds[0])
   })
@@ -204,58 +232,12 @@ describe("the New agent form with its create unanswered", () => {
     fireEvent.change(nameField(), { target: { value: "" } })
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
+    await passDeadline()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(2))
-    passDeadline()
+    await passDeadline()
     expect(warnings).toHaveLength(2)
     expect(warningIds[1]).not.toBe(warningIds[0])
-  })
-
-  it.each([
-    [
-      "a gateway error",
-      (i: number) => act(() => held[i](gateway())),
-      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 502). The agent may still appear in the list, so look there before creating it again.",
-    ],
-    [
-      "a fetch that never reached the server",
-      (i: number) => act(() => unreached[i]()),
-      "It is not known whether the agent feature-old was created. The server could not be reached. The agent may still appear in the list, so look there before creating it again.",
-    ],
-  ] as const)(
-    "says the outcome is not known on %s after the wait, in place of its warning",
-    async (_answer, answer, said) => {
-      await openForm()
-      fireEvent.click(createButton())
-      await waitFor(() => expect(posts()).toBe(1))
-      passDeadline()
-      answer(0)
-      await waitFor(() => expect(warnings).toHaveLength(2))
-      expect(errors).toHaveLength(0)
-      expect(warnings[1]).toBe(said)
-      expect(warningIds[1]).toBe(warningIds[0])
-    },
-  )
-
-  it("names the server's own reason for an error that comes after the wait", async () => {
-    await openForm()
-    fireEvent.click(createButton())
-    await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
-    act(() =>
-      held[0](
-        new Response("the change was made, but its operation record did not come back with the reply", {
-          status: 500,
-          headers: { "content-type": "text/plain" },
-        }),
-      ),
-    )
-    await waitFor(() => expect(warnings).toHaveLength(2))
-    expect(warnings[1]).toBe(
-      "The server answered the request to create the agent feature-old with an error (HTTP 500): The change was made, but its operation record did not come back with the reply. Look in the list before creating it again.",
-    )
-    expect(errors).toHaveLength(0)
   })
 
   // Before the wait has passed, the form closes and the answer is raised as a notice.
@@ -296,104 +278,56 @@ describe("the New agent form with its create unanswered", () => {
     expect(store.getSnapshot().createAgentTarget).toBeNull()
   })
 
-  // The words before the form waited: dux's answer leaves it unknown whether the agent was made.
-  it.each([
-    [
-      "a 500 failed whose record did not come back",
-      () =>
-        duxAnswer(500, { "x-dux-reason": "failed" }, [
-          "the change was made, but its operation record did not come back with the reply",
-        ]),
-      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 500). The agent may still appear in the list, so look there before creating it again.",
-    ],
-    [
-      "a 500 failed whose sentence names a path",
-      () => duxAnswer(500, { "x-dux-reason": "failed" }, ["The disk under ", chip("~/code"), " is full."]),
-      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 500). The agent may still appear in the list, so look there before creating it again.",
-    ],
-    [
-      "a 503 at-capacity",
-      () => duxAnswer(503, { "x-dux-reason": "at-capacity" }, ["dux is busy with other requests; try again in a moment."]),
-      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 503). The agent may still appear in the list, so look there before creating it again.",
-    ],
-    [
-      "a 503 no-answer",
-      () => duxAnswer(503, { "x-dux-reason": "no-answer" }, ["The engine did not answer in time."]),
-      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 503). The agent may still appear in the list, so look there before creating it again.",
-    ],
-    [
-      "a plain 500 that starts with dux's name",
-      () => new Response("dux could not start it", { status: 500, headers: { "content-type": "text/plain" } }),
-      "The server answered the request to create the agent feature-old with an error (HTTP 500): Dux could not start it. Look in the list before creating it again.",
-    ],
-  ] as const)("says it is not known whether the agent was created on %s after the wait, as before the form waited", async (_answer, answer, said) => {
-    await openForm()
-    fireEvent.click(createButton())
-    await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
-    act(() => held[0](answer()))
-    await waitFor(() => expect(warnings).toHaveLength(2))
-    expect(warnings[1]).toBe(said)
-    expect(warningIds[1]).toBe(warningIds[0])
-    expect(errors).toEqual([])
-  })
-
-  // An answer is shown by the form's request, never left to the status stream.
-  it.each([
-    [409, "in-the-way"],
-    [409, "create-in-flight"],
-    [422, "refused"],
-  ] as const)("replaces its warning with dux's sentence on a %i %s that comes after the wait", async (status, reason) => {
-    await openForm()
-    fireEvent.click(createButton())
-    await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
-    act(() => held[0](duxAnswer(status, { "x-dux-reason": reason }, ["The project is busy."])))
-    await waitFor(() => expect(errors).toHaveLength(1))
-    expect(errors[0]).toBe("The agent feature-old was not created. The project is busy.")
-    expect(errorIds[0]).toBe(warningIds[0])
-    expect(dismissed).toEqual([])
-  })
-
-  it("replaces its warning with a refusal that comes after the wait", async () => {
-    await openForm()
-    fireEvent.click(createButton())
-    await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
-    act(() => held[0](refused()))
-    await waitFor(() => expect(errors).toHaveLength(1))
-    expect(errors[0]).toMatch(/feature-old was not created/)
-    expect(errorIds[0]).toBe(warningIds[0])
-  })
-
+  // The app gave the create up at its wait, so no answer of it can come after.
   it.each([
     ["a refusal over an existing branch", conflict],
     ["the create starting", started],
-  ] as const)("opens nothing and closes nothing on %s after the wait", async (_answer, answer) => {
+  ] as const)("opens nothing, closes nothing and says nothing more on %s after the wait", async (_answer, answer) => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
+    await passDeadline()
     expect(warnings).toHaveLength(1)
     act(() => held[0](answer()))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(question()).toBeNull()
     expect(form()).not.toBeNull()
     expect(nameField().value).toBe("feature-old")
+    expect(warnings).toHaveLength(1)
+    expect(errors).toEqual([])
   })
 
-  it("says a refusal over an existing branch that comes after the wait", async () => {
+  // The form closed when dux took the create; dux's own status for the same
+  // record does not say it again.
+  it("closes once dux took the create, and tells once in dux's words that it then failed", async () => {
+    followed = () =>
+      new Response(
+        JSON.stringify(
+          record("failed", {
+            message: "The disk under ~/code is full.",
+            segments: ["The disk under ", chip("~/code"), " is full."],
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
-    passDeadline()
-    expect(warnings).toHaveLength(1)
-    act(() => held[0](conflict()))
-    await waitFor(() => expect(errors).toHaveLength(1))
-    expect(errors[0]).toMatch(/feature-old was not created/)
-    expect(errors[0]).toMatch(/already exists/)
-    expect(errors[0]).toMatch(/offer to attach/)
-    expect(question()).toBeNull()
+    act(() => held[0](started()))
+    await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+    await waitFor(() => expect(errors).toEqual(["The disk under ~/code is full."]))
+    expect(errorIds).toEqual(["op-1"])
+    act(() =>
+      store.eventsSocket.onEvent({
+        event: "status",
+        key: "op-1",
+        tone: "error",
+        message: "The disk under ~/code is full.",
+      }),
+    )
+    expect(statuses).toEqual([])
+    expect(errors).toHaveLength(1)
+    expect(warnings).toEqual([])
   })
 
   it.each([
@@ -438,43 +372,18 @@ describe("the attach to existing branch prompt with its create unanswered", () =
 
   it("is freed once the app's wait has passed, saying dux has not answered and to look in the list", async () => {
     await attach()
-    passDeadline()
+    await passDeadline()
     await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
     expect(warnings).toEqual([
       "The server has not answered the request to create the agent feature-old after 45 seconds. It may still appear in the list, so look there before creating it again.",
     ])
   })
 
-  it("closes with the form under it once dux's late answer is that it took the create, and says so once", async () => {
-    await attach()
-    passDeadline()
-    await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
-    act(() => held[1](new Response(JSON.stringify({ op_id: "op-2" }), { status: 202 })))
-    await waitFor(() => expect(question()).toBeNull())
-    expect(store.getSnapshot().createAgentTarget).toBeNull()
-    expect(successes).toEqual(["dux is creating the agent feature-old."])
-  })
-
-  it("leaves the form under it as the person left it, and says once that dux took the create, when they cancelled the prompt and typed another name after the app's wait", async () => {
-    await attach()
-    passDeadline()
-    await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
-    fireEvent.click(within(question()!).getByRole("button", { name: "Cancel" }))
-    await waitFor(() => expect(store.getSnapshot().existingBranchTarget).toBeNull())
-    fireEvent.change(nameField(), { target: { value: "feature-new" } })
-    act(() => held[1](new Response(JSON.stringify({ op_id: "op-2" }), { status: 202 })))
-    await waitFor(() => expect(successes).toEqual(["dux is creating the agent feature-old."]))
-    await act(async () => {})
-    expect(store.getSnapshot().createAgentTarget).not.toBeNull()
-    expect(nameField().value).toBe("feature-new")
-    expect(successes).toEqual(["dux is creating the agent feature-old."])
-  })
-
   it("says once that dux is creating the agent when the person left the prompt before dux took the create", async () => {
     await attach()
     fireEvent.click(within(question()!).getByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(store.getSnapshot().existingBranchTarget).toBeNull())
-    act(() => held[1](new Response(JSON.stringify({ op_id: "op-2" }), { status: 202 })))
+    act(() => held[1](started()))
     await waitFor(() => expect(successes).toEqual(["dux is creating the agent feature-old."]))
     await act(async () => {})
     expect(successes).toEqual(["dux is creating the agent feature-old."])

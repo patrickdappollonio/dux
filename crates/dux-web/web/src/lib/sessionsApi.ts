@@ -1,18 +1,19 @@
 // Scoped REST client for agent-session mutations; sends the connection id
 // so server operation status routes back to this client.
 
-import { forceConnectedQuery } from "./attached"
-import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
+import { attachedBlockers, forceConnectedQuery } from "./attached"
+import { RecordFailedError } from "./configApi"
+import {
+  type AnswerRead,
+  AttachedReplyError,
+  ReplyError,
+  answerRead,
+  createJsonRequest,
+} from "./jsonRequest"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
-import type {
-  AcceptedOperation,
-  PrBranchesView,
-  PrKeyView,
-  SessionView,
-  StartupLogContent,
-  StartupLogsList,
-} from "./types"
+import { type Accepted, NO_TIMEOUT, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
+import type { PrBranchesView, PrKeyView, StartupLogContent, StartupLogsList } from "./types"
 
 // Failed sessions REST call: `body` holds any parsed JSON payload (e.g. the
 // existing-branch 409).
@@ -122,6 +123,32 @@ const request = createJsonRequest(
   (message, status, responseText, read) =>
     new SessionsApiError(message, status, parseJsonOrNull(responseText), read),
 )
+
+/** The error a change's reply is read as when dux did not take it, or took it
+ * under a record that has already failed. */
+function changeError(outcome: Outcome<unknown>): Error {
+  if (outcome.kind === "failed" && outcome.record !== null) {
+    return new RecordFailedError(outcome, outcome.record.id)
+  }
+  const read = answerRead(outcome)
+  if (outcome.reason === "attached") {
+    const blockers = attachedBlockers(outcome.reply.status, outcome.body)
+    if (blockers !== null) return new AttachedReplyError(blockers, read.said)
+  }
+  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
+  return new SessionsApiError(outcome.message, status, parseJsonOrNull(outcome.reply.text), read)
+}
+
+/** Sends a change dux answers at once with what it made or the record that
+ * follows it; `timeoutMs` gives the request up when dux has not answered. */
+async function sendTaken(
+  path: string,
+  body: unknown,
+  timeoutMs: number,
+): Promise<Accepted> {
+  const outcome = await send("POST", path, { change: true, json: body, connection: true, timeoutMs })
+  return acceptedOr(outcome, changeError)
+}
 
 // Server resolution of a typed PR reference; `repository` omits the host
 // when unnamed rather than defaulting to github.com.
@@ -255,13 +282,12 @@ export const sessionsApi = {
   // Live tabs for an agent (bypasses workspace snapshot lag); 404 if gone.
   liveTabs: (id: string) =>
     request<{ tabs: { id: string }[] }>("GET", sessionUrl(id), undefined, { read: true }),
-  // Returns 201 with `SessionView`, or 202 with `AcceptedOperation` to
-  // correlate the outcome on the events socket.
-  create: (body: CreateSessionBody) =>
-    request<SessionView | AcceptedOperation>("POST", "/api/v1/sessions", body),
-  // Dispatches create asynchronously (202); outcome arrives on the events socket.
-  createFollowed: (body: CreateSessionBody) =>
-    request<AcceptedOperation>("POST", "/api/v1/sessions?operation=1", body),
+  // 201 with the agent when the create ended at once, else 202 with its record.
+  create: (body: CreateSessionBody, timeoutMs = NO_TIMEOUT) =>
+    sendTaken("/api/v1/sessions", body, timeoutMs),
+  // Always 202 with the create's record.
+  createFollowed: (body: CreateSessionBody, timeoutMs = NO_TIMEOUT) =>
+    sendTaken("/api/v1/sessions?operation=1", body, timeoutMs),
   // Read-only PR reference lookup; validation refusals return 400.
   resolvePullRequest: (reference: string) =>
     request<ResolvedPullRequestReference>(
@@ -375,13 +401,9 @@ export const sessionsApi = {
         forceConnectedQuery(accepted, true),
       { restart_tabs: restartTabs },
     ),
-  // Attaches a PR reference (202 with status op id; 400 on sync refusal).
-  attachPullRequest: (id: string, pr: string) =>
-    request<{ op_id: string }>(
-      "POST",
-      `${sessionUrl(id)}/pull-requests`,
-      { pr },
-    ),
+  // Attaches a PR reference: 202 with the record of its lookup, or a refusal.
+  attachPullRequest: (id: string, pr: string, timeoutMs = NO_TIMEOUT) =>
+    sendTaken(`${sessionUrl(id)}/pull-requests`, { pr }, timeoutMs),
   // Detach one pull request the user attached. Synchronous; the info status
   // rides the stream.
   detachPullRequest: (id: string, pr: PrKeyView) =>

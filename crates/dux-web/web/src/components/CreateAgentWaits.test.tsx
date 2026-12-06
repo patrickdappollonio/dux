@@ -38,12 +38,19 @@ const held: Array<(response: Response) => void> = []
 // Fails the create as a fetch that never reached the server.
 const unreached: Array<() => void> = []
 const lookups: Array<(response: Response) => void> = []
+// Each follow of a create's record, held until the test answers it.
+const follows: Array<(response: Response) => void> = []
 const fetchMock = vi.fn((url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/sessions") && init?.method === "POST") {
     return new Promise<Response>((resolve, reject) => {
       held.push(resolve)
       unreached.push(() => reject(new TypeError("Failed to fetch")))
+      // A request the app gives up on is cancelled, as the browser's fetch is.
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
     })
+  }
+  if (String(url).includes("/api/v1/operations/")) {
+    return new Promise<Response>((resolve) => follows.push(resolve))
   }
   if (String(url).includes("/api/v1/pull-requests/resolve")) {
     return new Promise<Response>((resolve) => lookups.push(resolve))
@@ -60,7 +67,24 @@ const { publishConnectionTiming } = await import("@/lib/connectionTiming")
 const form = () => screen.queryByRole("dialog", { name: /^(Fork|New agent)/, hidden: true })
 const nameField = () => screen.getByRole("textbox", { name: /Branch name/ }) as HTMLInputElement
 const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")
-const taken = () => new Response(JSON.stringify({ op_id: "op-1" }), { status: 202 })
+// The record of a create dux took.
+const record = (state: string, extra: Record<string, unknown> = {}) => ({
+  id: "op-1",
+  kind: "agent.create",
+  state,
+  message: "",
+  created: [],
+  removed: [],
+  parts: [],
+  ...extra,
+})
+const json = (body: unknown, status: number, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  })
+const taken = () =>
+  json(record("running"), 202, { location: "/api/v1/operations/op-1", "x-dux-operation": "op-1" })
 const REFUSAL = ["The branch ", chip("feat"), " is checked out elsewhere."]
 
 async function openFork() {
@@ -86,6 +110,7 @@ beforeEach(() => {
   held.length = 0
   unreached.length = 0
   lookups.length = 0
+  follows.length = 0
   warnings.length = 0
   errors.length = 0
   successes.length = 0
@@ -274,6 +299,11 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
   it.each([
     ["made it", () => new Response(JSON.stringify({ id: "s9" }), { status: 201 }), "dux created the agent feat."],
     ["took it to run on", taken, "dux is creating the agent feat."],
+    [
+      "made it under a record that already ended well",
+      () => json(record("succeeded", { created: ["s9"] }), 202, { "x-dux-operation": "op-1" }),
+      "dux created the agent feat.",
+    ],
   ] as const)("confirms in a notice that dux %s for a person who left the form", async (_, answer, said) => {
     const button = await open()
     fireEvent.click(button())
@@ -291,52 +321,17 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
       fireEvent.click(button())
       await waitFor(() => expect(button().getAttribute("aria-busy")).toBe("true"))
       await act(async () => vi.advanceTimersByTimeAsync(45_000))
-      expect(button().getAttribute("aria-busy")).toBeNull()
+      await waitFor(() => expect(button().getAttribute("aria-busy")).toBeNull())
       expect(nameField().value).toBe("feat")
       expect(within(form()!).queryByRole("alert")).toBeNull()
       expect(warnings).toEqual([
         "The server has not answered the request to create the agent feat after 45 seconds. It may still appear in the list, so look there before creating it again.",
       ])
-    } finally {
-      publishConnectionTiming(undefined)
-      vi.useRealTimers()
-    }
-  })
-
-  it("closes once dux's answer after the app's wait is that it took the create, and says so once", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
-      const button = await open()
-      fireEvent.click(button())
-      await waitFor(() => expect(posts()).toHaveLength(1))
-      await act(async () => vi.advanceTimersByTimeAsync(45_000))
-      expect(form()).not.toBeNull()
+      // The app gave the create up, so a late answer neither closes the form nor says more.
       act(() => held[0](taken()))
-      await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
-      expect(successes).toEqual(["dux is creating the agent feat."])
-    } finally {
-      publishConnectionTiming(undefined)
-      vi.useRealTimers()
-    }
-  })
-
-  it("stays as the person left it, and says once that dux took the create, when they typed another name after the app's wait", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
-      const button = await open()
-      fireEvent.click(button())
-      await waitFor(() => expect(posts()).toHaveLength(1))
-      await act(async () => vi.advanceTimersByTimeAsync(45_000))
-      await waitFor(() => expect(button().getAttribute("aria-busy")).toBeNull())
-      fireEvent.change(nameField(), { target: { value: "feat-two" } })
-      act(() => held[0](taken()))
-      await waitFor(() => expect(successes).toEqual(["dux is creating the agent feat."]))
       await new Promise((resolve) => setTimeout(resolve, 10))
       expect(form()).not.toBeNull()
-      expect(nameField().value).toBe("feat-two")
-      expect(successes).toEqual(["dux is creating the agent feat."])
+      expect(successes).toEqual([])
     } finally {
       publishConnectionTiming(undefined)
       vi.useRealTimers()

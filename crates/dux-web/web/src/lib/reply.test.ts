@@ -216,9 +216,9 @@ describe("the older answers", () => {
     expect(outcome).toMatchObject({ kind: "running", operation: "op-3", taken: true })
   })
 
-  it("reads a 202 with an op_id as running under that id, keeping the body", async () => {
+  it("reads a 202 whose body is no record as running under no operation, keeping the body", async () => {
     const outcome = await readReply(json(202, { op_id: "op-9" }), change)
-    expect(outcome).toMatchObject({ kind: "running", operation: "op-9", body: { op_id: "op-9" } })
+    expect(outcome).toMatchObject({ kind: "running", operation: null, body: { op_id: "op-9" } })
   })
 
   it("reads a 202 with a sentence as running with that sentence", async () => {
