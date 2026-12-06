@@ -8,8 +8,9 @@ use serde::Deserialize;
 
 use super::connect::Client;
 use super::output::{self, Listing, Row, Shape};
-use super::transport::Request;
+use super::transport::{ReplyHead, Request, Response};
 use super::{CliError, Exit};
+use crate::answer::{Reason, Subject};
 use crate::attachments::{ConnectionView, Surface, TargetKind};
 use crate::background_serve::TUI_DEVICE_LABEL;
 use crate::config::DuxPaths;
@@ -116,8 +117,55 @@ pub(crate) fn log_tail(
     client: &Client,
     lines: usize,
 ) -> Result<(Vec<String>, Option<String>), CliError> {
-    let read: LogRead = client.get_json(&format!("{LOG_ROUTE}?lines={lines}"))?;
+    read_tail(client, lines).map_err(LogRefused::into_error)
+}
+
+fn read_tail(client: &Client, lines: usize) -> Result<(Vec<String>, Option<String>), LogRefused> {
+    let reply = client.send(Request::get(format!("{LOG_ROUTE}?lines={lines}")))?;
+    if reply.status != 200 {
+        return Err(refused(client, &reply));
+    }
+    let read: LogRead = client.parse(&reply)?;
     Ok((read.lines, read.note))
+}
+
+/// A log read the dux did not answer with its log.
+enum LogRefused {
+    /// It said it writes no server log.
+    NoLog(CliError),
+    /// Any other refusal or failure.
+    Other(CliError),
+}
+
+impl From<CliError> for LogRefused {
+    fn from(error: CliError) -> Self {
+        LogRefused::Other(error)
+    }
+}
+
+impl LogRefused {
+    fn into_error(self) -> CliError {
+        match self {
+            LogRefused::NoLog(error) | LogRefused::Other(error) => error,
+        }
+    }
+}
+
+/// `reply`'s refusal, told apart by whether it names the server log as what is
+/// not there; an answer without a reason is told by its sentence.
+fn refused(client: &Client, reply: &Response) -> LogRefused {
+    let error = client.refusal(reply);
+    let no_log = match super::stated::Answered::read(reply) {
+        Some(answered) => {
+            answered.reason == Reason::Unknown && answered.subject == Some(Subject::ServerLog)
+        }
+        None => error.message == NO_SERVER_LOG,
+    };
+    if no_log {
+        LogRefused::NoLog(error)
+    } else {
+        LogRefused::Other(error)
+    }
 }
 
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -130,16 +178,29 @@ pub(crate) fn log_follow(
     lines: usize,
     on_line: &mut dyn FnMut(&str) -> ControlFlow<()>,
 ) -> Result<(), CliError> {
-    let mut status = 200;
+    follow(client, lines, on_line).map_err(LogRefused::into_error)
+}
+
+fn follow(
+    client: &Client,
+    lines: usize,
+    on_line: &mut dyn FnMut(&str) -> ControlFlow<()>,
+) -> Result<(), LogRefused> {
+    let mut answer = ReplyHead {
+        status: 200,
+        headers: Vec::new(),
+    };
     let mut refusal = Vec::new();
     let mut oversized = None;
     let mut line: Vec<u8> = Vec::new();
     let mut stopped = false;
     client.stream(
         Request::get(format!("{LOG_ROUTE}?follow=true&lines={lines}")),
-        &mut |code, piece| {
-            status = code;
-            if code != 200 {
+        &mut |head, piece| {
+            if answer.status != head.status {
+                answer = head.clone();
+            }
+            if head.status != 200 {
                 refusal.extend_from_slice(piece);
                 if refusal.len() > ERROR_BODY_LIMIT {
                     oversized = Some("an error longer than 64 KiB");
@@ -170,17 +231,15 @@ pub(crate) fn log_follow(
         return Err(CliError::new(
             Exit::Failed,
             format!(
-                "{} sent {what}, so the client stopped reading it (HTTP status {status})",
-                client.target()
+                "{} sent {what}, so the client stopped reading it (HTTP status {})",
+                client.target(),
+                answer.status
             ),
-        ));
+        )
+        .into());
     }
-    if status != 200 {
-        return Err(client.refusal(&super::transport::Response {
-            status,
-            body: refusal,
-            ..super::transport::Response::default()
-        }));
+    if answer.status != 200 {
+        return Err(refused(client, &answer.with_body(refusal)));
     }
     // The stream ended part-way through a line: it is still a line.
     if !stopped && !line.is_empty() {
@@ -197,11 +256,8 @@ pub(crate) fn log_follow(
              again",
             client.target()
         ),
-    ))
-}
-
-fn writes_no_log(error: &CliError) -> bool {
-    error.message == NO_SERVER_LOG
+    )
+    .into())
 }
 
 /// [`log_tail`], reading the file at `paths` instead when the dux answered
@@ -215,9 +271,9 @@ pub fn tail_or_file(
     paths: Option<&DuxPaths>,
     lines: usize,
 ) -> Result<(Vec<String>, Option<String>), CliError> {
-    match (log_tail(client, lines), paths) {
-        (Err(error), Some(paths)) if writes_no_log(&error) => file_tail(&log_file(paths)?, lines),
-        (answer, _) => answer,
+    match (read_tail(client, lines), paths) {
+        (Err(LogRefused::NoLog(_)), Some(paths)) => file_tail(&log_file(paths)?, lines),
+        (answer, _) => answer.map_err(LogRefused::into_error),
     }
 }
 
@@ -233,11 +289,9 @@ pub fn follow_or_file(
     lines: usize,
     on_line: &mut dyn FnMut(&str) -> ControlFlow<()>,
 ) -> Result<(), CliError> {
-    match (log_follow(client, lines, on_line), paths) {
-        (Err(error), Some(paths)) if writes_no_log(&error) => {
-            file_follow(&log_file(paths)?, lines, on_line)
-        }
-        (answer, _) => answer,
+    match (follow(client, lines, on_line), paths) {
+        (Err(LogRefused::NoLog(_)), Some(paths)) => file_follow(&log_file(paths)?, lines, on_line),
+        (answer, _) => answer.map_err(LogRefused::into_error),
     }
 }
 
@@ -612,6 +666,46 @@ mod tests {
         assert_eq!(shown.message, NO_SERVER_LOG);
         let shown = follow_or_file(&client, None, 5, &mut |_| ControlFlow::Break(())).unwrap_err();
         assert_eq!(shown.message, NO_SERVER_LOG);
+
+        // A dux that names the server log as what is not there is read by that
+        // name, whatever its sentence says; another missing thing is shown.
+        let other = private_dir();
+        let (_named, _named_lock, named) = local_dux(other.path(), |path| {
+            let subject = if path.contains("lines=5") {
+                "server-log"
+            } else {
+                "route"
+            };
+            if path.starts_with("/api/v1/server/log") {
+                Reply::with_headers(
+                    404,
+                    &[
+                        (crate::answer::REASON_HEADER, "unknown".to_string()),
+                        (crate::answer::SUBJECT_HEADER, subject.to_string()),
+                    ],
+                    "Nothing is logged here.",
+                )
+            } else {
+                Reply::json(404, "{}")
+            }
+        });
+        assert_eq!(
+            tail_or_file(&named, Some(&paths), 5).unwrap(),
+            (vec!["from file".to_string()], None)
+        );
+        let mut seen = Vec::new();
+        follow_or_file(&named, Some(&paths), 5, &mut |line| {
+            seen.push(line.to_string());
+            ControlFlow::Break(())
+        })
+        .unwrap();
+        assert_eq!(seen, ["from file"]);
+        let shown = tail_or_file(&named, Some(&paths), 6).unwrap_err();
+        assert_eq!(shown.message, "Nothing is logged here.");
+        let shown =
+            follow_or_file(&named, Some(&paths), 6, &mut |_| ControlFlow::Break(())).unwrap_err();
+        assert_eq!(shown.message, "Nothing is logged here.");
+
         std::fs::write(
             &paths.config_path,
             "[server]\nlog_path = \"logs/web.log\"\n",

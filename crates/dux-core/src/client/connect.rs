@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 
 use super::remotes::{Remote, Remotes};
 use super::transport::{
-    HttpTransport, Method, Request, Response, Transport, TransportError, UnixTransport,
+    HttpTransport, Method, ReplyHead, Request, Response, Transport, TransportError, UnixTransport,
 };
 use super::{API_VERSION, CliError, Exit};
 use crate::lockfile::LockFileContents;
@@ -312,7 +312,8 @@ impl Client {
     }
 
     /// [`Transport::stream`] with this client's sign-in: `request`'s reply
-    /// handed to `on_body` as it arrives. A cut stream is [`Exit::NotRunning`].
+    /// handed to `on_body` as it arrives, with its status and headers. A cut
+    /// stream is [`Exit::NotRunning`].
     ///
     /// # Errors
     ///
@@ -320,7 +321,7 @@ impl Client {
     pub fn stream(
         &self,
         mut request: Request,
-        on_body: &mut dyn FnMut(u16, &[u8]) -> std::ops::ControlFlow<()>,
+        on_body: &mut dyn FnMut(&ReplyHead, &[u8]) -> std::ops::ControlFlow<()>,
     ) -> Result<(), CliError> {
         request.bearer.clone_from(&self.token);
         self.transport
