@@ -1465,7 +1465,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         hint={providersHint}
         className="flex w-full rounded-lg"
       >
-        <ActionButton purpose="standard" icon={Bot} disabled={unsavedCount > 0} onClick={openProviders}>
+        <ActionButton purpose="standard" icon={Bot} width="row" disabled={unsavedCount > 0} onClick={openProviders}>
           Edit agent providers…
         </ActionButton>
       </ExplainedWhenDisabled>
@@ -1474,7 +1474,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         hint={configHint}
         className="flex w-full rounded-lg"
       >
-        <ActionButton purpose="standard" icon={FileCode} disabled={unsavedCount > 0} onClick={openConfig}>
+        <ActionButton purpose="standard" icon={FileCode} width="row" disabled={unsavedCount > 0} onClick={openConfig}>
           Open config.toml…
         </ActionButton>
       </ExplainedWhenDisabled>

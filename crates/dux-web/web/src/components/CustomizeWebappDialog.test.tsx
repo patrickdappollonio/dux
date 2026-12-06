@@ -1419,8 +1419,11 @@ describe("CustomizeWebappDialog closing", () => {
       editProviders.compareDocumentPosition(openConfig) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
     for (const action of [editProviders, openConfig]) {
-    // A standard button: outlined at rest.
-    expect(action.className.split(" ")).toContain("border-border")
+      // A standard button, outlined at rest, across the rail with its words at
+      // the left as the rail's rows are.
+      expect(action.className.split(" ")).toEqual(
+        expect.arrayContaining(["border-border", "w-full", "justify-start", "text-left"]),
+      )
     }
     expect(editProviders.disabled).toBe(false)
 
