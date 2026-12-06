@@ -20,6 +20,8 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
       {/* @ts-expect-error a new tab needs an address to open */}
       <ActionButton purpose="link" linkIn="text" newTab>Open the docs</ActionButton>
+      {/* @ts-expect-error without an address the link is a button, so an anchor-only attribute is ignored */}
+      <ActionButton purpose="link" linkIn="text" download>Open the notes</ActionButton>
       {/* @ts-expect-error a link says whether it sits in text or alone */}
       <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
       {/* @ts-expect-error the placement is one of the named kinds */}

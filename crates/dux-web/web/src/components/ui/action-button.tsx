@@ -81,13 +81,31 @@ type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined; newTab
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace }
 type OtherWords = WordsBase & { purpose: Exclude<ButtonPurpose, "link" | "quiet">; quietIn?: undefined }
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
-type Link = {
+type LinkBase = {
   purpose: "link"
   iconOnly?: false
   icon?: ButtonIcon
   quietIn?: undefined
   linkIn: LinkPlacement
-} & ({ href: string; newTab?: boolean } | { href?: undefined; newTab?: undefined })
+}
+type LinkWithAddress = AnchorPassed & Shared & LinkBase & { href: string; newTab?: boolean; disabled?: boolean }
+// Without an address the link is a button, so an anchor-only attribute would be ignored.
+type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
+  href?: undefined
+  newTab?: undefined
+  download?: undefined
+  hrefLang?: undefined
+  ping?: undefined
+  referrerPolicy?: undefined
+  rel?: undefined
+  target?: undefined
+  type?: undefined
+  charSet?: undefined
+  coords?: undefined
+  name?: undefined
+  shape?: undefined
+  disabled?: boolean
+}
 // An icon-only button says its words to a screen reader only.
 type IconOnly = {
   iconOnly: true
@@ -100,7 +118,7 @@ type IconOnly = {
 }
 
 type ButtonProps = Passed & Shared & (QuietWords | OtherWords | IconOnly)
-type LinkProps = AnchorPassed & Shared & Link & { disabled?: boolean }
+type LinkProps = LinkWithAddress | LinkWithoutAddress
 
 export type ActionButtonProps = ButtonProps | LinkProps
 
