@@ -103,6 +103,15 @@ describe("a sentence built from prose and names", () => {
     ).toBe('on branch dev, from "main".')
   })
 
+  it("lets a name wrap after each slash, and only there, when asked to", () => {
+    const sentence = ["The folder ", chip("/home/u/projects/repo"), " is not empty."]
+    const { container } = render(<p>{renderProse(sentence, { breakAfterSlash: true })}</p>)
+    expect(container.querySelector("code")?.innerHTML).toBe("/<wbr>home/<wbr>u/<wbr>projects/<wbr>repo")
+    expect(container.textContent).toBe("The folder /home/u/projects/repo is not empty.")
+    const plain = render(<p>{renderProse(sentence)}</p>)
+    expect(plain.container.querySelector("code")?.innerHTML).toBe("/home/u/projects/repo")
+  })
+
   it("renders an empty name as an empty chip rather than dropping it", () => {
     const { container } = render(<p>{renderProse(["a ", chip(""), " b"])}</p>)
     expect(container.querySelectorAll("code")).toHaveLength(1)
