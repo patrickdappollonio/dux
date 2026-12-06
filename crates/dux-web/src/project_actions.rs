@@ -1940,7 +1940,9 @@ mod tests {
     }
 
     /// A folder whose name holds git's own words for "no repository" and that
-    /// git cannot enter is still read as a folder git could not look at.
+    /// git cannot enter, though dux can list it, is a folder git could not
+    /// look at: git's verdict is its first line, and the name is only repeated
+    /// after it.
     #[tokio::test]
     async fn an_add_of_a_folder_named_like_gits_refusal_is_read_by_what_happened() {
         use std::os::unix::fs::PermissionsExt;
@@ -1949,21 +1951,56 @@ mod tests {
         let named = root.path().join("not a git repository");
         let folder = named.join("x");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o444)).unwrap();
         let answer = add_answer(&folder).await;
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if running_as_root() {
+            return;
+        }
         let (status, reason, body) = answer;
         assert_eq!(
             (status, reason.as_str()),
             (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed"),
             "{body}"
         );
+        let message = body["message"].as_str().unwrap_or_default();
         assert!(
-            body["message"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("dux could not look at the folder"),
+            message.starts_with("dux could not look at the folder")
+                && message.contains("cannot change to")
+                && message.contains("Permission denied"),
             "{body}"
+        );
+    }
+
+    /// Whether the tests run as root, for which a folder's mode refuses nothing.
+    fn running_as_root() -> bool {
+        std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .is_ok_and(|out| out.stdout.starts_with(b"0\n"))
+    }
+
+    /// A repository in a folder dux can enter but not list is added: git
+    /// reads it, so dux has nothing it could not look at.
+    #[tokio::test]
+    async fn an_add_of_a_repository_in_a_folder_that_cannot_be_listed_goes_ahead() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        std::fs::set_permissions(repo.path(), std::fs::Permissions::from_mode(0o100)).unwrap();
+        let answer = add_answer(repo.path()).await;
+        std::fs::set_permissions(repo.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        if running_as_root() {
+            return;
+        }
+        let (status, _reason, body) = answer;
+        assert!(
+            matches!(
+                status,
+                axum::http::StatusCode::CREATED | axum::http::StatusCode::ACCEPTED
+            ),
+            "{status} {body}"
         );
     }
 

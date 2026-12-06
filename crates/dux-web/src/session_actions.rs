@@ -2936,6 +2936,37 @@ mod tests {
             && first["id"].as_str().is_some_and(|id| !id.is_empty())
             && second["id"] == first["id"];
         assert!(still_taken || replayed, "{second_status} {second}");
+        if first_status == StatusCode::ACCEPTED {
+            let id = first["id"].as_str().unwrap();
+            for _ in 0..10 {
+                let record = app
+                    .clone()
+                    .oneshot(
+                        Request::get(format!("/api/v1/operations/{id}?wait_seconds=2"))
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let record = to_bytes(record.into_body(), usize::MAX).await.unwrap();
+                let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+                if record["state"] != "running" {
+                    break;
+                }
+            }
+        }
+        let listed = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/sessions")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let listed = to_bytes(listed.into_body(), usize::MAX).await.unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&listed).unwrap();
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
     }
 
     /// An adopt whose check could not list the project's worktrees, because

@@ -242,7 +242,6 @@ fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBu
         }
         Ok(_) => {}
     }
-    std::fs::read_dir(&folder).map_err(|error| could_not_look(&error.into()))?;
     git::probe_git_repo(&folder).map_err(|error| could_not_look(&error))?;
     crate::project_browser::validate_add_path(path, registered).map_err(|e| anyhow::anyhow!(e))
 }
