@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type Ref } from "react"
+import { useId, useLayoutEffect, useRef, useState, type Ref } from "react"
 import {
   AlertTriangle,
   Ban,
@@ -6,6 +6,7 @@ import {
 } from "lucide-react"
 import { Notice } from "@/components/Notice"
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { ErrorLine } from "@/components/ErrorLine"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { ReplyError } from "@/lib/jsonRequest"
 import type { Notice as NoticeText } from "@/lib/notify"
@@ -59,6 +60,7 @@ function NewFolderControl({
   const [name, setName] = useState("")
   const [creating, setCreating] = useState(false)
   const [refusal, setRefusal] = useState<NoticeText | null>(null)
+  const refusalId = useId()
 
   function reset() {
     setEditing(false)
@@ -92,52 +94,63 @@ function NewFolderControl({
     )
   }
   return (
-    <div className="flex min-w-0 items-center gap-1 max-md:w-full">
-      <div className="w-40 min-w-0 flex-1">
-        <FormGroup
-          layout="stacked"
-          control="single"
-          spokenName="New folder name"
-          error={refusal === null ? null : typeof refusal === "string" ? refusal : renderProse(refusal)}
-          errorAnnounce="alert"
+    <>
+      <div className="flex min-w-0 items-center gap-1 max-md:w-full">
+        <div className="w-40 min-w-0 flex-1">
+          <FormGroup
+            layout="stacked"
+            control="single"
+            spokenName="New folder name"
+            describedBy={refusal === null ? undefined : refusalId}
+            invalid={refusal !== null}
+          >
+            {(field) => (
+              <Input
+                {...field}
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault()
+                    create()
+                  } else if (e.key === "Escape") {
+                    e.preventDefault()
+                    // base-ui's dialog dismiss listens on document and ignores defaultPrevented,
+                    // so stopPropagation prevents Escape from closing the dialog too.
+                    e.stopPropagation()
+                    reset()
+                  }
+                }}
+                placeholder="Folder name"
+                className="h-8 w-full min-w-0 max-md:h-10 pointer-coarse:h-10"
+              />
+            )}
+          </FormGroup>
+        </div>
+        <ActionButton
+          purpose="standard"
+          size="sm"
+          disabled={!name.trim()}
+          loading={creating}
+          onClick={create}
         >
-          {(field) => (
-            <Input
-              {...field}
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault()
-                  create()
-                } else if (e.key === "Escape") {
-                  e.preventDefault()
-                  // base-ui's dialog dismiss listens on document and ignores defaultPrevented,
-                  // so stopPropagation prevents Escape from closing the dialog too.
-                  e.stopPropagation()
-                  reset()
-                }
-              }}
-              placeholder="Folder name"
-              className="h-8 w-full min-w-0 max-md:h-10 pointer-coarse:h-10"
-            />
-          )}
-        </FormGroup>
+          Create
+        </ActionButton>
+        <ActionButton purpose="quiet" quietIn="controlStrip" size="sm" onClick={reset}>
+          Cancel
+        </ActionButton>
       </div>
-      <ActionButton
-        purpose="standard"
-        size="sm"
-        disabled={!name.trim()}
-        loading={creating}
-        onClick={create}
-      >
-        Create
-      </ActionButton>
-      <ActionButton purpose="quiet" quietIn="controlStrip" size="sm" onClick={reset}>
-        Cancel
-      </ActionButton>
-    </div>
+      {refusal !== null && (
+        // A full-width item of the toolbar's wrapping row, so it takes a line of
+        // its own under the field.
+        <div className="basis-full">
+          <ErrorLine shape="block" id={refusalId}>
+            {typeof refusal === "string" ? refusal : renderProse(refusal)}
+          </ErrorLine>
+        </div>
+      )}
+    </>
   )
 }
 
