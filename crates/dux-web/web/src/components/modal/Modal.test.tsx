@@ -1653,6 +1653,35 @@ describe("a busy modal", () => {
     await waitFor(() => expect(document.activeElement).toBe(popup))
   })
 
+  it.each([
+    ["fine", "text", "name"],
+    ["coarse", "text", "popup"],
+    ["coarse", "checkbox", "name"],
+  ] as const)(
+    "puts focus back, under a %s pointer, on the %s field that had it when the modal is freed, or on the modal",
+    async (kind, type, back) => {
+      pointer(kind)
+      const form = (busy: boolean) => (
+        <Modal kind="form" open busy={busy} onClose={() => {}} title="Sample" historyEntry={false} submit={save}>
+          <input aria-label="name" type={type} disabled={busy} />
+        </Modal>
+      )
+      const view = render(form(false))
+      const field = screen.getByLabelText("name")
+      await waitFor(() => expect(popup().contains(document.activeElement)).toBe(true))
+      act(() => field.focus())
+      expect(document.activeElement).toBe(field)
+      const unheard = (event: Event) => event.stopImmediatePropagation()
+      for (const t of ["blur", "focusout"]) window.addEventListener(t, unheard, true)
+      field.blur()
+      for (const t of ["blur", "focusout"]) window.removeEventListener(t, unheard, true)
+      view.rerender(form(true))
+      expect(document.activeElement).toBe(document.body)
+      view.rerender(form(false))
+      await waitFor(() => expect(document.activeElement).toBe(back === "name" ? field : popup()))
+    },
+  )
+
   // Its save frees it only to show why the save did not go.
   it("holds a Back that came while a form offering Close while saving was busy, and does not answer it once free", async () => {
     const onClose = vi.fn()

@@ -104,6 +104,9 @@ export function Modal(props: ModalProps) {
 
   // A field a busy modal disables drops its focus to the page; once the modal
   // is free and still open, focus goes back to that field, or to the modal.
+  // Under a finger it never goes into a text field, which would raise the
+  // keyboard.
+  const coarse = useIsCoarsePointer()
   const popup = useRef<HTMLDivElement | null>(null)
   const busyBefore = useRef(busy)
   useEffect(() => {
@@ -114,11 +117,15 @@ export function Modal(props: ModalProps) {
     if (now !== null && now !== document.body) return
     const field = editing.current
     const back =
-      field !== null && field.isConnected && popup.current?.contains(field) && !field.matches(":disabled")
+      field !== null &&
+      field.isConnected &&
+      popup.current?.contains(field) &&
+      !field.matches(":disabled") &&
+      !(coarse && isTextEntry(field))
         ? field
         : popup.current
     back?.focus({ preventScroll: true })
-  }, [busy, open])
+  }, [busy, open, coarse])
 
   const presentation = modalPresentation(kind, phone)
   const frame = kind === "confirm" ? null : props
