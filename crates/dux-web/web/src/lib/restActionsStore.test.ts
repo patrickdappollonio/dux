@@ -302,6 +302,25 @@ describe("store write actions route to REST", () => {
     expect(actionCalls[0].method).toBe("DELETE")
   })
 
+  // dux's status tells how a removal it took ends, so the app says nothing.
+  it.each([
+    ["deleteSession", (m: Store) => m.deleteSession("s1", true), "session.delete"],
+    ["removeProject", (m: Store) => m.removeProject("p1"), "project.remove"],
+    ["deleteProject", (m: Store) => m.deleteProject("p1"), "project.remove"],
+  ] as const)("%s reads dux's 202 with a record as taken, as a 204, whatever the record says", async (_, act, kind) => {
+    const mod = await loadStore()
+    for (const state of ["running", "failed", "succeeded"]) {
+      actionAnswer = () =>
+        acceptedWith(record(state, { kind, message: state === "failed" ? "The worktree is busy." : "" }))
+      expect(await act(mod)).toBeNull()
+    }
+    actionAnswer = () => new Response(null, { status: 204 })
+    expect(await act(mod)).toBeNull()
+    expect(alerts).toEqual([])
+    expect(raised).toEqual([])
+    expect(operationCalls).toEqual([])
+  })
+
   it("toggleSessionAutoReopen PATCHes auto_reopen", async () => {
     const mod = await loadStore()
     mod.toggleSessionAutoReopen("s1", false)
