@@ -10,9 +10,9 @@
 // The row is found from the button's place in the markup:
 //
 // - wrappers that hold nothing but the button are climbed through;
-// - in a host element laid out as a row (`flex` or `inline-flex`, not
-//   `flex-col`), the row is its children, and the button is alone when none of
-//   the others is a control;
+// - in a table row, or a host element laid out as a row (`flex` or
+//   `inline-flex`, not `flex-col`), the row is its children, and the button is
+//   alone when none of the others is a control;
 // - anywhere else (a column, a grid, a fragment, another component's children)
 //   each child is a row of its own, so the button is alone.
 //
@@ -180,6 +180,7 @@ function isQuietPlace(node: Jsx): boolean {
 
 function isRowLayout(node: Jsx): boolean {
   const open = opening(node)
+  if (tagName(node) === "tr") return true
   if (open === null || !/^[a-z]/.test(tagName(node))) return false
   const classes = strings(open, "className").split(/\s+/)
   return (classes.includes("flex") || classes.includes("inline-flex")) && !classes.includes("flex-col")
@@ -287,6 +288,8 @@ describe("a quiet button with words is never alone on its row (guard)", () => {
       `<div className="flex items-center gap-2"><Button variant="outline">Create</Button><Button variant="ghost">Cancel</Button></div>`,
       // beside a field on one row
       `<div className="flex gap-1"><div><Input /></div><Button variant="ghost">New folder</Button></div>`,
+      // in a table row beside other buttons
+      `<tr><td><Button variant="outline">Browse…</Button></td><td><Button variant="ghost">Edit…</Button></td></tr>`,
       // in a toolbar, a list, a tab strip
       `<div role="toolbar"><Button variant="ghost">Bold</Button><p>x</p></div>`,
       `<ul><li><Button variant="ghost">Project</Button></li><li>x</li></ul>`,
