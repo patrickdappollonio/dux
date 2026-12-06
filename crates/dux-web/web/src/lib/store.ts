@@ -1088,14 +1088,16 @@ registerPageRevisit(refreshChangesOnRevisit)
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
-  if (event.key && toldHere.has(event.key)) return
+  // A question this page asked dux to raise opens its dialog even when the
+  // failure it ends was already told here, and takes that notice away.
   if (event.tone === "error") {
     // Skip replayed refusals already prompted to the user.
     if (event.key && askedKeys.has(event.key)) return
     if (askReviewCopy(event)) return
-    // The final still reaches the toast; the dialog opens beside it.
-    askReviewCopyForPrClone(event)
   }
+  if (event.key && toldHere.has(event.key)) return
+  // The final still reaches the toast; the dialog opens beside it.
+  if (event.tone === "error") askReviewCopyForPrClone(event)
   forgetFinishedPrClone(event)
   showStatusToast(
     event.key,
@@ -7297,44 +7299,46 @@ export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswe
   )
 }
 
-/** Creates an agent from a PR reference; registers an `ask_id` so async
- * review-copy prompts reopen the dialog. The form does not wait for it: dux
- * answers it only once the pull request is looked up, and its own failure
- * arrives on the status stream. */
+/** Creates an agent from a PR reference and answers the dialog that asked for
+ * it, as the other creates do; registers an `ask_id` so dux's question about a
+ * review copy, which ends the create's record as failed, reopens the dialog in
+ * place of telling that failure. */
 export function createAgentFromPr(
   projectId: string,
   pr: string,
   name: string,
   reviewCopyWarned: string | null = null,
-): void {
+): Promise<ConfirmAnswer> {
   const now = Date.now()
   for (const [id, old] of pendingPrSubmissions) {
     if (now - old.at > PENDING_PR_SUBMISSION_MS) pendingPrSubmissions.delete(id)
   }
   const askId = randomAskId()
   pendingPrSubmissions.set(askId, { projectId, pr, name, at: now })
-  // Only synchronous completion/failure settles immediately; 202 (`op_id`) resolves via `/ws/events`.
-  const settle = () => {
-    pendingPrSubmissions.delete(askId)
-  }
-  sessionsApi
-    .create({
-      kind: "from_pr",
-      project_id: projectId,
-      pr,
-      name,
-      ask_id: askId,
-      ...(reviewCopyWarned === null
-        ? {}
-        : { review_copy: true, review_copy_warned: reviewCopyWarned }),
-    })
-    .then((created) => {
-      if (created.kind !== "running") settle()
-    })
-    .catch((e: unknown) => {
-      settle()
-      notifyError(errorNotice(e, "Could not create the agent from the PR."))
-    })
+  return createdChange(
+    (wait) =>
+      sessionsApi.create(
+        {
+          kind: "from_pr",
+          project_id: projectId,
+          pr,
+          name,
+          ask_id: askId,
+          ...(reviewCopyWarned === null
+            ? {}
+            : { review_copy: true, review_copy_warned: reviewCopyWarned }),
+        },
+        wait,
+      ),
+    agentMaking(name),
+    "create the agent",
+    { project: projectNamed(projectId) },
+    () => pendingPrSubmissions.has(askId),
+  ).then((answer) => {
+    // A create dux did not take asks nothing.
+    if (answer.kind !== "went") pendingPrSubmissions.delete(askId)
+    return answer
+  })
 }
 
 const pendingPrSubmissions = new Map<
@@ -7515,8 +7519,7 @@ function submitPrReferenceFirst(reference: string, name: string): void {
       if (resolved.projects.length === 1) {
         const projectId = resolved.projects[0].id
         armCreateFocus({ kind: "project", projectId })
-        createAgentFromPr(projectId, reference, name)
-        closeCreateAgent()
+        waitForFormCreate(() => createAgentFromPr(projectId, reference, name))
         return
       }
       if (resolved.projects.length === 0) {
@@ -7590,13 +7593,9 @@ export function submitNameDialog(name: string): void {
     const ask = state.createAgentReviewCopy
     if (ask && !ask.agreed) return
     armCreateFocus({ kind: "project", projectId: target.projectId })
-    createAgentFromPr(
-      target.projectId,
-      state.createAgentPrInput.trim(),
-      name,
-      ask ? ask.warned : null,
-    )
-    closeCreateAgent()
+    const projectId = target.projectId
+    const reference = state.createAgentPrInput.trim()
+    waitForFormCreate(() => createAgentFromPr(projectId, reference, name, ask ? ask.warned : null))
   }
 }
 

@@ -696,8 +696,8 @@ describe("a create that asks for a review copy", () => {
     mod.setCreateAgentPrInput("#42")
     mod.setCreateAgentDraft("my-review")
     mod.submitNameDialog("my-review")
-    // The form closes once the create is sent.
-    expect(mod.getSnapshot().createAgentTarget).toBeNull()
+    // The form closes once dux took the create.
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentTarget).toBeNull())
 
     const [first] = createBodies()
     mod.eventsSocket.onEvent(refusal(first.ask_id))
@@ -772,6 +772,7 @@ describe("a create that asks for a review copy", () => {
     mod.setCreateAgentPrInput("#42")
     mod.setCreateAgentDraft("my-review")
     mod.submitNameDialog("my-review")
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentTarget).toBeNull())
 
     // The command line's create, or the terminal UI's, reaches every page.
     mod.eventsSocket.onEvent({ ...refusal("elsewhere", "op-9"), scope: "all" })
