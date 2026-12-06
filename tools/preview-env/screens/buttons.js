@@ -6,8 +6,8 @@
 //   CHROME=<path-to-chrome> node buttons.js <page url> <output directory>
 //
 // It needs puppeteer-core in tools/preview-env and a server serving the page;
-// buttons.sh does both. A run starts from an empty output folder and checks every
-// picture, blank or menu-less, before writing it.
+// buttons.sh does both. It clears only its own output folder, ../shots/buttons,
+// and checks every picture, blank or menu-less, before writing it.
 const fs = require("fs")
 const path = require("path")
 const puppeteer = require("puppeteer-core")
@@ -17,8 +17,14 @@ if (!url || !outDir) {
   console.error("usage: CHROME=<path-to-chrome> node buttons.js <page url> <output directory>")
   process.exit(2)
 }
-fs.rmSync(outDir, { recursive: true, force: true })
-fs.mkdirSync(outDir, { recursive: true })
+const ownOut = path.resolve(__dirname, "..", "shots", "buttons")
+const requestedOut = path.resolve(outDir)
+if (requestedOut !== ownOut) {
+  console.error(`refusing to clear ${requestedOut}: this script only clears its own output folder ${ownOut}`)
+  process.exit(2)
+}
+fs.rmSync(requestedOut, { recursive: true, force: true })
+fs.mkdirSync(requestedOut, { recursive: true })
 
 // As shot.js: the scale is a browser flag, never puppeteer's deviceScaleFactor.
 // The pointer flags are lib.js's FINE_POINTER: Tailwind's hover: asks the browser
