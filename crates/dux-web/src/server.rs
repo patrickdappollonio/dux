@@ -4058,6 +4058,12 @@ mod tests {
         let accepted: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(accepted["kind"], "config.write", "{accepted}");
         assert_eq!(accepted["state"], "running", "{accepted}");
+        let said = accepted["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("startup command") && said.ends_with("Not attempted: the environment."),
+            "the record's sentence says what is still being written and what was not \
+             attempted: {accepted}"
+        );
         let operation = reply
             .header(dux_core::client::stated::OPERATION_HEADER)
             .expect("the record to wait on")

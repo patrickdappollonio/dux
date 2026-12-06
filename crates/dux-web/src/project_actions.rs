@@ -622,7 +622,8 @@ fn save_failure(
 /// The answer of a project setting's save that did not wholly succeed, for
 /// `field`, with the fields saved before it and the ones never tried. A save
 /// whose config.toml write still runs is accepted with the record that ends
-/// with the write, found in `operations`, as a configuration route answers it.
+/// with the write, found in `operations`, as a configuration route answers it;
+/// that record, still running, says `message` in its own `message`.
 fn save_answer(
     operations: &dux_core::operations::Operations,
     (reason, message, operation): (Option<Reason>, String, Option<String>),
@@ -637,7 +638,13 @@ fn save_answer(
             .not_tried(not_tried)
             .into_response();
     }
-    let record = operation.and_then(|key| operations.peek(&key, std::time::Instant::now()));
+    let record = operation
+        .and_then(|key| operations.peek(&key, std::time::Instant::now()))
+        .map(|record| dux_core::operations::OperationView {
+            message,
+            segments: None,
+            ..record
+        });
     let mut response = operation_accepted(record.as_ref());
     let stated = [
         (dux_core::client::stated::FIELD_HEADER, Some(field)),
