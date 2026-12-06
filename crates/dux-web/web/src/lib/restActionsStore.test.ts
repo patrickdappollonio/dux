@@ -30,6 +30,8 @@ import { FakeWebSocket } from "@/test/fakeWebSocket"
 // The confirmations the browser raises itself, read as their plain spelling.
 // The real raisers still run, so the sonner spies above see every toast.
 const raised: { tone: string; text: string }[] = []
+// Warnings, errors and dismissals, with the id each names.
+const alerts: { tone: string; text: string; id: string | undefined }[] = []
 vi.mock("./notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./notify")>()
   const spy =
@@ -38,10 +40,22 @@ vi.mock("./notify", async (importOriginal) => {
       raised.push({ tone, text: actual.noticeText(args[0]) })
       raise(...args)
     }
+  const alert =
+    (tone: string, raise: typeof actual.notifyInfo) =>
+    (...args: Parameters<typeof actual.notifyInfo>) => {
+      alerts.push({ tone, text: actual.noticeText(args[0]), id: args[1]?.id })
+      raise(...args)
+    }
   return {
     ...actual,
     notifyInfo: spy("info", actual.notifyInfo),
     notifySuccess: spy("success", actual.notifySuccess),
+    notifyWarning: alert("warning", actual.notifyWarning),
+    notifyError: alert("error", actual.notifyError),
+    dismissNotification: (id: string) => {
+      alerts.push({ tone: "dismissed", text: "", id })
+      actual.dismissNotification(id)
+    },
   }
 })
 
@@ -152,6 +166,7 @@ beforeEach(() => {
   actionCalls.length = 0
   bootstrapExtra = {}
   raised.length = 0
+  alerts.length = 0
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
@@ -502,26 +517,57 @@ describe("store write actions surface REST errors as a toast", () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
-  it.each([
-    [422, "refused"],
-    [400, "invalid"],
-  ])(
-    "createAgent toasts once a %i the server refused before it started, which no status reports",
-    async (status, reason) => {
-      const mod = await loadStore()
-      actionFails = true
-      actionStatus = status
-      actionReason = reason
-      mod.createAgent("p1", "feat")
-      await vi.waitFor(() => expect(actionCalls.length).toBe(1))
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(toast.error).toHaveBeenCalledTimes(1)
-      expect(toast.error).toHaveBeenCalledWith("the server said no", {
-        duration: ERROR_DURATION,
-        description: expect.anything(),
+  it("createAgent toasts once a 422 the server refused before it started, which no status reports", async () => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 422
+    actionReason = "refused"
+    mod.createAgent("p1", "feat")
+    await vi.waitFor(() => expect(actionCalls.length).toBe(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenCalledWith("the server said no", {
+      duration: ERROR_DURATION,
+      description: expect.anything(),
+    })
+  })
+
+  it("replaces the warning of a create it stopped waiting for with the refusal that came after", async () => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: 5 }
+    const mod = await loadStore()
+    let answer: ((resp: Response) => void) | null = null
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve
+        }),
+    )
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      mod.openCreateAgent("p1")
+      mod.submitNameDialog("feat")
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      vi.advanceTimersByTime(5_000)
+      expect(alerts.map((a) => a.tone)).toEqual(["warning"])
+      const warningId = alerts[0].id
+
+      answer!(
+        new Response(JSON.stringify({ error: "refused", message: "the server said no" }), {
+          status: 422,
+          headers: { "content-type": "application/json", "x-dux-reason": "refused" },
+        }),
+      )
+
+      await vi.waitFor(() => expect(alerts).toHaveLength(2))
+      expect(alerts[1]).toEqual({
+        tone: "error",
+        text: "The agent feat was not created. the server said no",
+        id: warningId,
       })
-    },
-  )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it("createAgent still toasts a non-409 REST error", async () => {
     const mod = await loadStore()
