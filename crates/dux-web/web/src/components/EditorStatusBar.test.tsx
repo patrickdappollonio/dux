@@ -343,7 +343,10 @@ describe("the editor status bar", () => {
         .closest(".max-md\\:hidden"),
     ).toBeNull()
     const bar = container.firstElementChild as HTMLElement
-    expect(bar.className).toMatch(/(^| )pointer-coarse:h-10( |$)/)
+    // A finger-tall control and the bar's top border, at phone width and
+    // under a finger.
+    expect(bar.className).toMatch(/(^| )max-md:h-10\.25( |$)/)
+    expect(bar.className).toMatch(/(^| )pointer-coarse:h-10\.25( |$)/)
     // A phone can type into a read-only file too, so it must be told why
     // Save stays disabled.
     expect(phoneHidden("read-only")).toBe(false)
