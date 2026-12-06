@@ -532,7 +532,7 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull()
     expect(screen.getByLabelText("Command").getAttribute("aria-invalid")).toBeNull()
 
-    await click(screen.getByRole("button", { name: "Actions for this provider" }))
+    await click(screen.getByRole("button", { name: /^Actions for untitled provider / }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const confirmDelete = await screen.findByRole("dialog", { name: "Delete this provider?" })
     await click(within(confirmDelete).getByRole("button", { name: "Delete" }))
@@ -686,7 +686,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await settle()
 
     // claude is selected when the dialog opens.
-    await click(within(row("scratch")).getByRole("button", { name: "Actions for scratch" }))
+    await click(screen.getByRole("button", { name: "Actions for scratch" }))
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent)
     expect(items).toEqual(["Duplicate", "Delete…"])
     expect(row("scratch").getAttribute("aria-selected")).toBe("false")
@@ -701,6 +701,21 @@ describe("ProvidersDialog built-in and custom actions", () => {
     expect(listedNames()).not.toContain("scratch")
     expect(row("claude").getAttribute("aria-selected")).toBe("true")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+  })
+
+  it("names each row's menu for its own provider, even when several are untitled", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+
+    const labels = screen
+      .getAllByRole("button", { name: /^Actions for untitled provider / })
+      .map((button) => button.getAttribute("aria-label"))
+    expect(labels).toHaveLength(2)
+    expect(new Set(labels).size).toBe(2)
   })
 
   it("offers a visible Delete… button for the selected provider that confirms and deletes it", async () => {
@@ -734,7 +749,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
 
     const nameGroup = screen.getByLabelText("Name").closest("[data-form-layout]")
     expect(nameGroup?.querySelector("button")).toBeNull()
-    expect(within(row("claude")).getByRole("button", { name: "Actions for claude" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Actions for claude" })).toBeTruthy()
   })
 
   it("restores focus to the actions trigger after ConfirmResetProvider (Cancel and Confirm) and cancelling ConfirmDeleteProvider", async () => {
@@ -928,7 +943,7 @@ describe("ProvidersDialog built-in and custom actions", () => {
 
     await click(row("temp"))
     await change(screen.getByLabelText("Name"), "")
-    await click(screen.getByRole("button", { name: "Actions for this provider" }))
+    await click(screen.getByRole("button", { name: /^Actions for untitled provider / }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const untitledConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
     expect(untitledConfirm.textContent).toContain("This untitled provider is currently in use:")
@@ -1114,6 +1129,28 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(phonePaste.className).not.toContain("w-56")
   })
 
+  it("keeps Delete… off the list step and in the edit step", async () => {
+    phone = true
+    render(<ProvidersDialog />)
+    await settle()
+
+    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
+
+    await click(row("aider"))
+    await settle()
+    expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Delete…" })).toBeTruthy()
+
+    await click(screen.getByRole("button", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
+    expect(listedNames()).not.toContain("aider")
+  })
+
   it("supports New, Show the provider, Reset, and Delete flows on phone", async () => {
     phone = true
     render(<ProvidersDialog />)
@@ -1142,7 +1179,7 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(listedNames()).not.toContain("phone-tool")
 
     // Resetting a changed built-in (codex) from its row menu restores its shipped values.
-    await click(within(row("codex")).getByRole("button", { name: "Actions for codex" }))
+    await click(screen.getByRole("button", { name: "Actions for codex" }))
     await click(await screen.findByRole("menuitem", { name: "Put back the shipped values…" }))
     const resetConfirm = await screen.findByRole("dialog", { name: "Put back the shipped values?" })
     await click(within(resetConfirm).getByRole("button", { name: "Put back shipped values" }))

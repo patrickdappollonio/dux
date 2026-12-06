@@ -344,7 +344,10 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           return { key: added.key, filter: filter === "built-in" ? "all" : undefined }
         }}
         itemMenu={(item) => ({
-          label: `Actions for ${item.name.trim() || "this provider"}`,
+          label:
+            item.name.trim() === ""
+              ? `Actions for untitled provider ${items.findIndex((candidate) => candidate.key === item.key) + 1}`
+              : `Actions for ${item.name.trim()}`,
           sheetTitle: item.name.trim() || "Untitled provider",
           groups: [
             [

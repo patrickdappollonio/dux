@@ -29,16 +29,19 @@ const STACKED_BUTTON = "h-auto min-h-11 w-full py-2 text-center whitespace-norma
 
 function ActionButton({
   action,
+  buttonRef,
   stacked,
   modalBusy,
   cellClassName,
 }: {
   action: ModalAction
+  buttonRef?: Ref<HTMLButtonElement>
   stacked: boolean
   modalBusy: boolean
   cellClassName?: string
 }) {
   const reason = action.disabledReason ?? null
+  const disabled = reason !== null || action.disabled === true
   const busy = action.busy === true
   const Icon = action.icon
   const content = (
@@ -56,11 +59,11 @@ function ActionButton({
   )
   return (
     <ExplainedWhenDisabled
-      disabled={reason !== null}
+      disabled={disabled}
       hint={reason}
       className={cn("rounded-lg", cellClassName)}
     >
-      {action.href !== undefined && reason === null && !modalBusy ? (
+      {action.href !== undefined && !disabled && !modalBusy ? (
         <a
           data-slot="button"
           href={action.href}
@@ -73,11 +76,12 @@ function ActionButton({
         </a>
       ) : (
         <Button
+          ref={buttonRef}
           variant={VARIANT[action.tone]}
           // Only a reason takes the button out of the tab order: its wrapper
           // takes the focus then. A busy one keeps the focus it has.
-          disabled={reason !== null || busy || modalBusy}
-          focusableWhenDisabled={reason === null}
+          disabled={disabled || busy || modalBusy}
+          focusableWhenDisabled={reason === null && action.disabled !== true}
           aria-busy={busy ? true : undefined}
           className={className}
           onClick={(event: MouseEvent) => {
@@ -133,6 +137,8 @@ export function ModalFooter({
   safeRef,
   safeEnds,
   leading,
+  leadingOwnRow = false,
+  leadingRef,
   actions,
   note,
   busy,
@@ -145,6 +151,9 @@ export function ModalFooter({
   safeEnds: boolean
   /** Actions that start the row, apart from the rest: a report's destructive ones. */
   leading: readonly ModalAction[]
+  /** A stacked footer puts the starting actions on a row of their own. */
+  leadingOwnRow?: boolean
+  leadingRef?: Ref<HTMLButtonElement>
   /** In reading order; the last is the main one unless the safe button is. */
   actions: readonly ModalAction[]
   note?: ReactNode
@@ -161,7 +170,7 @@ export function ModalFooter({
       : first
         ? cn("order-first", !hasNote && "mr-auto")
         : undefined
-  const safeFirst = stacked ? count === 2 : !safeEnds
+  const safeFirst = stacked ? count === 2 || leadingOwnRow : !safeEnds
   const safeButton =
     safe === null ? null : (
       <SafeFooterButton
@@ -193,9 +202,10 @@ export function ModalFooter({
           <ActionButton
             key={`leading-${index}`}
             action={action}
+            buttonRef={index === 0 ? leadingRef : undefined}
             stacked={stacked}
             modalBusy={busy}
-            cellClassName={cell(count === 1, index === 0)}
+            cellClassName={cell(count === 1 || leadingOwnRow, index === 0)}
           />
         ))}
         {safeFirst ? safeButton : null}

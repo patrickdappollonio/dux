@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react"
-import type { CSSProperties, ReactNode, Ref, RefObject } from "react"
+import type { CSSProperties, KeyboardEvent, ReactNode, Ref, RefObject } from "react"
 import {
   DndContext,
   MouseSensor,
@@ -30,11 +30,10 @@ import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ErrorLine } from "@/components/ErrorLine"
 import { listDetailDragId, useSessionState } from "@/components/listDetailState"
 import { MatchHighlight } from "@/components/MatchHighlight"
-import { Modal, type ModalCloseReason } from "@/components/modal"
+import { Modal, type ModalAction, type ModalCloseReason } from "@/components/modal"
 import { isTextEntry } from "@/components/modal/focus"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
-import { ActionButton } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -352,7 +351,7 @@ export function ListDetailDialog<
   const deleteButtonRef = useRef<HTMLButtonElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const emptyNewRef = useRef<HTMLButtonElement | null>(null)
-  const rowEls = useRef(new Map<K, HTMLLIElement>())
+  const rowEls = useRef(new Map<K, HTMLElement>())
   // The row a press just selected, which is already where the pointer is.
   const pressed = useRef<K | null>(null)
   // The row still to be brought into view, for when it is not drawn yet.
@@ -482,7 +481,9 @@ export function ListDetailDialog<
   }
 
   function menuFocusTarget(): HTMLElement | null {
-    if (actionTriggerRef.current?.isConnected) return actionTriggerRef.current
+    const trigger = actionTriggerRef.current
+    actionTriggerRef.current = null
+    if (trigger?.isConnected) return trigger
     if (deleteButtonRef.current?.isConnected) return deleteButtonRef.current
     if (detailFocusRef.current?.isConnected) return detailFocusRef.current
     return listFocusTarget()
@@ -776,41 +777,30 @@ export function ListDetailDialog<
   const quiet = items.length === 0 && changes === 0
 
   const deleteItem =
-    deleteAction !== undefined && selected !== null && deleteAction.canDelete(selected)
+    deleteAction !== undefined &&
+    activeKey !== null &&
+    selected !== null &&
+    deleteAction.canDelete(selected)
       ? selected
       : null
-  const deleteButton =
-    deleteAction !== undefined && deleteItem !== null ? (
-      <ActionButton
-        ref={deleteButtonRef}
-        purpose="danger"
-        icon={Trash2}
-        disabled={locked}
-        onClick={() => {
-          actionTriggerRef.current = deleteButtonRef.current
-          deleteAction.onSelect(deleteItem)
-        }}
-      >
-        {deleteAction.label}
-      </ActionButton>
-    ) : null
+  const deleteFooterActions: readonly ModalAction[] | undefined =
+    deleteAction !== undefined && deleteItem !== null
+      ? [
+          {
+            label: deleteAction.label,
+            tone: "destructive",
+            icon: Trash2,
+            disabled: locked,
+            onSelect: () => {
+              actionTriggerRef.current = deleteButtonRef.current
+              deleteAction.onSelect(deleteItem)
+            },
+          },
+        ]
+      : undefined
   const desktopFooterNote = (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      {deleteButton}
-      <span aria-live="polite">{changes > 0 ? unsavedChangesLabel(changes) : null}</span>
-    </div>
+    <span aria-live="polite">{changes > 0 ? unsavedChangesLabel(changes) : null}</span>
   )
-  const phoneFooterNote =
-    deleteButton === null
-      ? (notices ?? undefined)
-      : notices === null
-        ? deleteButton
-        : (
-            <div className="flex min-w-0 flex-col gap-2">
-              {deleteButton}
-              {notices}
-            </div>
-          )
 
   const common = {
     kind: "form",
@@ -884,7 +874,9 @@ export function ListDetailDialog<
             <div className="flex flex-col gap-2">{listHead}</div>
           )
         }
-        footerNote={phoneFooterNote}
+        footerLeading={deleteFooterActions}
+        footerLeadingRef={deleteButtonRef}
+        footerNote={notices ?? undefined}
       >
         {editing ? (
           editor
@@ -903,6 +895,8 @@ export function ListDetailDialog<
       title={title}
       description={description}
       step="ready"
+      footerLeading={deleteFooterActions}
+      footerLeadingRef={deleteButtonRef}
       footerNote={desktopFooterNote}
     >
       {showEmptyPage ? (
@@ -942,7 +936,7 @@ function useWholeRowsHeight(
     if (el === null || typeof ResizeObserver === "undefined") return
     const measure = () => {
       const row = el.querySelector<HTMLElement>('[role="option"]')
-      const list = row?.parentElement
+      const list = row?.closest<HTMLElement>('[role="listbox"]')
       if (!row || !list) {
         setHeight(undefined)
         return
@@ -971,10 +965,10 @@ interface EntryListProps<T, K extends string | number> {
   disabled: boolean
   listLabel: string
   emptyText: string
-  rowEls: RefObject<Map<K, HTMLLIElement>>
+  rowEls: RefObject<Map<K, HTMLElement>>
   itemMenu?: (item: T) => ListDetailMenu | null
   onActionTrigger: (el: HTMLElement | null) => void
-  onRowDrawn: (key: K, el: HTMLLIElement) => void
+  onRowDrawn: (key: K, el: HTMLElement) => void
   onHighlight: (key: K) => void
   onActivate: (key: K) => void
   onReorder?: (activeKey: K, overKey: K) => void
@@ -1138,7 +1132,7 @@ function SortableEntryRow({
   disabled: boolean
   menu: ListDetailMenu | null
   onActionTrigger: (el: HTMLElement | null) => void
-  rowRef: (el: HTMLLIElement | null) => void
+  rowRef: (el: HTMLElement | null) => void
   onActivate: () => void
 }) {
   // The sortable's own attributes are left off: they would make the option a
@@ -1156,10 +1150,8 @@ function SortableEntryRow({
     <EntryRowView
       {...rest}
       disabled={disabled}
-      rowRef={(el) => {
-        setNodeRef(el)
-        rowRef(el)
-      }}
+      rowNodeRef={setNodeRef}
+      rowRef={rowRef}
       style={style}
       dragListeners={listeners}
       dragging={isDragging}
@@ -1176,6 +1168,7 @@ function EntryRowView({
   disabled = false,
   menu,
   onActionTrigger,
+  rowNodeRef,
   rowRef,
   onActivate,
   style,
@@ -1190,7 +1183,8 @@ function EntryRowView({
   disabled?: boolean
   menu: ListDetailMenu | null
   onActionTrigger: (el: HTMLElement | null) => void
-  rowRef: (el: HTMLLIElement | null) => void
+  rowNodeRef?: (el: HTMLLIElement | null) => void
+  rowRef: (el: HTMLElement | null) => void
   onActivate: () => void
   style?: CSSProperties
   dragListeners?: Record<string, unknown>
@@ -1199,97 +1193,108 @@ function EntryRowView({
   const needles = needle === "" ? [] : [needle]
   const showEmptySubtitle = row.subtitle.trim() === "" && row.emptySubtitle !== undefined
   const menuGroups = menu === null ? [] : menu.groups.filter((group) => group.length > 0)
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
+
+  function openMenuFromKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget) return
+    if (disabled || menuGroups.length === 0) return
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return
+    event.preventDefault()
+    menuTriggerRef.current?.click()
+  }
 
   return (
     <li
-      ref={rowRef}
+      ref={rowNodeRef}
       style={style}
-      {...(disabled ? undefined : dragListeners)}
-      role="option"
-      aria-selected={selected}
-      aria-disabled={disabled || undefined}
-      tabIndex={tabbable && !disabled ? 0 : -1}
-      onClick={disabled ? undefined : onActivate}
-      onKeyDown={(event) => {
-        if (
-          event.target === event.currentTarget &&
-          !disabled &&
-          phone &&
-          (event.key === "Enter" || event.key === " ")
-        ) {
-          event.preventDefault()
-          onActivate()
-        }
-      }}
+      role="presentation"
       className={cn(
-        "flex cursor-default touch-manipulation items-center gap-2 rounded-md border border-transparent px-2 py-1.5 hover:bg-muted/60",
-        phone ? "min-h-14" : "min-h-12",
-        FOCUS_RING,
+        "flex items-center gap-1 rounded-md pr-1 hover:bg-muted/60",
         selected && "bg-muted hover:bg-muted",
         disabled && "pointer-events-none opacity-60",
         dragging && "relative z-10 bg-muted opacity-80 shadow-lg",
       )}
     >
-      {row.icon !== undefined &&
-      row.icon !== null &&
-      typeof row.icon !== "boolean" &&
-      row.icon !== "" ? (
-        <span
-          aria-hidden
-          className="flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
-        >
-          {row.icon}
-        </span>
-      ) : null}
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {row.modified ? (
-            <>
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
-              <span className="sr-only">Unsaved changes:</span>
-            </>
-          ) : null}
-          {row.title.trim() === "" ? (
-            <span className="truncate font-medium text-muted-foreground italic">
-              {row.emptyTitle}
+      <div
+        ref={rowRef}
+        {...(disabled ? undefined : dragListeners)}
+        role="option"
+        aria-selected={selected}
+        aria-disabled={disabled || undefined}
+        tabIndex={tabbable && !disabled ? 0 : -1}
+        onClick={disabled ? undefined : onActivate}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          openMenuFromKeyboard(event)
+          if (!disabled && phone && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault()
+            onActivate()
+          }
+        }}
+        className={cn(
+          "flex min-w-0 flex-1 cursor-default touch-manipulation items-center gap-2 rounded-md border border-transparent px-2 py-1.5",
+          phone ? "min-h-14" : "min-h-12",
+          FOCUS_RING,
+        )}
+      >
+        {row.icon !== undefined &&
+        row.icon !== null &&
+        typeof row.icon !== "boolean" &&
+        row.icon !== "" ? (
+          <span
+            aria-hidden
+            className="flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+          >
+            {row.icon}
+          </span>
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {row.modified ? (
+              <>
+                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+                <span className="sr-only">Unsaved changes:</span>
+              </>
+            ) : null}
+            {row.title.trim() === "" ? (
+              <span className="truncate font-medium text-muted-foreground italic">
+                {row.emptyTitle}
+              </span>
+            ) : (
+              <span className={cn("truncate font-medium", WHOLE_MARKS)}>
+                <MatchHighlight text={row.title} ranges={matchCharRanges(row.title, needles)} />
+              </span>
+            )}
+          </div>
+          {showEmptySubtitle ? (
+            <span className="truncate text-xs text-muted-foreground italic">
+              {row.emptySubtitle}
             </span>
           ) : (
-            <span className={cn("truncate font-medium", WHOLE_MARKS)}>
-              <MatchHighlight text={row.title} ranges={matchCharRanges(row.title, needles)} />
+            <span className={cn("truncate font-mono text-xs text-muted-foreground", WHOLE_MARKS)}>
+              <MatchHighlight text={row.subtitle} ranges={matchCharRanges(row.subtitle, needles)} />
             </span>
           )}
         </div>
-        {showEmptySubtitle ? (
-          <span className="truncate text-xs text-muted-foreground italic">
-            {row.emptySubtitle}
-          </span>
-        ) : (
-          <span className={cn("truncate font-mono text-xs text-muted-foreground", WHOLE_MARKS)}>
-            <MatchHighlight text={row.subtitle} ranges={matchCharRanges(row.subtitle, needles)} />
-          </span>
-        )}
+        {row.meta ? (
+          <span className="shrink-0 text-xs text-muted-foreground">{row.meta}</span>
+        ) : null}
+        {phone ? (
+          <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        ) : null}
       </div>
-      {row.meta ? (
-        <span className="shrink-0 text-xs text-muted-foreground">{row.meta}</span>
-      ) : null}
       {menu !== null && menuGroups.length > 0 ? (
-        <span
-          className="flex shrink-0"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") event.stopPropagation()
-          }}
-        >
+        <div className="flex shrink-0">
           <EntryActionsMenu
             menu={menu}
             groups={menuGroups}
             phone={phone}
             disabled={disabled}
+            triggerRef={menuTriggerRef}
             onActionTrigger={onActionTrigger}
           />
-        </span>
+        </div>
       ) : null}
-      {phone ? <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : null}
     </li>
   )
 }
@@ -1317,24 +1322,26 @@ function EntryActionsMenu({
   groups,
   phone,
   disabled = false,
+  triggerRef,
   onActionTrigger,
 }: {
   menu: ListDetailMenu
   groups: readonly (readonly ListDetailMenuItem[])[]
   phone: boolean
   disabled?: boolean
+  triggerRef: RefObject<HTMLButtonElement | null>
   onActionTrigger: (el: HTMLElement | null) => void
 }) {
   // An item that opens a confirm closes this menu at the same time; handing
   // focus back to the trigger then would take it from the confirm's Cancel.
   const confirming = useRef(false)
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
   return (
     <DropdownMenu>
       <EllipsisMenuTrigger
         ref={triggerRef}
         placement="row"
         disabled={disabled}
+        tabIndex={-1}
         aria-label={menu.label}
       />
       <DropdownMenuContent

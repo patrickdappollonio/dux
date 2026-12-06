@@ -16,6 +16,9 @@ import type { ProviderMark } from "@/lib/providerMark"
 
 const dragEndHandlers: ((event: DragEndEvent) => void)[] = []
 const useSortableCalls = vi.fn()
+const dragPointerDown = vi.fn()
+const dragMouseDown = vi.fn()
+const dragTouchStart = vi.fn()
 vi.mock("@dnd-kit/core", () => ({
   DndContext: ({
     children,
@@ -40,7 +43,11 @@ vi.mock("@dnd-kit/sortable", () => ({
     useSortableCalls(args)
     return {
       attributes: {},
-      listeners: {},
+      listeners: {
+        onPointerDown: dragPointerDown,
+        onMouseDown: dragMouseDown,
+        onTouchStart: dragTouchStart,
+      },
       setNodeRef: () => {},
       transform: null,
       transition: undefined,
@@ -422,6 +429,9 @@ beforeEach(() => {
   phone = false
   dragEndHandlers.length = 0
   useSortableCalls.mockReset()
+  dragPointerDown.mockReset()
+  dragMouseDown.mockReset()
+  dragTouchStart.mockReset()
 })
 
 afterEach(() => {
@@ -523,11 +533,31 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     render(<ToolHarness />)
     await settle()
 
-    expect(screen.getByLabelText("Name").closest("[data-form-layout]")?.querySelector("button")).toBeNull()
-    await click(within(row("aider")).getByRole("button", { name: "Actions for aider" }))
+    const detailPane = document.querySelector('[data-slot="list-detail-pane"]')
+    expect(detailPane?.querySelector("button")).toBeNull()
+    const trigger = screen.getByRole("button", { name: "Actions for aider" })
+    expect(row("aider").contains(trigger)).toBe(false)
+    expect(trigger.closest("li")?.contains(row("aider"))).toBe(true)
+
+    await click(trigger)
     expect(row("aider").getAttribute("aria-selected")).toBe("false")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
     expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy()
+  })
+
+  it("keeps the list one Tab stop and opens the focused row's menu from the keyboard", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const triggers = screen.getAllByRole("button", { name: /^Actions for / })
+    expect(triggers).toHaveLength(SEED_TOOLS.length)
+    for (const trigger of triggers) expect(trigger.tabIndex).toBe(-1)
+    expect(screen.getAllByRole("option").filter((option) => option.tabIndex === 0)).toHaveLength(1)
+
+    await act(async () => {
+      fireEvent.keyDown(row("claude"), { key: "F10", shiftKey: true })
+    })
+    expect(await screen.findByRole("menuitem", { name: "Duplicate" })).toBeTruthy()
   })
 
   it("creates a new entry on New, clears search, selects it and focuses its primary field", async () => {
@@ -718,6 +748,37 @@ describe("ListDetailDialog drag-to-reorder opt-in", () => {
     render(<ToolHarness reorderable={false} />)
     expect(dragEndHandlers).toHaveLength(0)
     expect(useSortableCalls).not.toHaveBeenCalled()
+  })
+
+  it("never starts a drag from a row's menu button or an item in its open menu", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const trigger = screen.getByRole("button", { name: "Actions for aider" })
+    await act(async () => {
+      fireEvent.pointerDown(trigger)
+      fireEvent.mouseDown(trigger)
+      fireEvent.touchStart(trigger)
+    })
+    expect(dragPointerDown).not.toHaveBeenCalled()
+    expect(dragMouseDown).not.toHaveBeenCalled()
+    expect(dragTouchStart).not.toHaveBeenCalled()
+
+    await click(trigger)
+    const item = await screen.findByRole("menuitem", { name: "Delete…" })
+    await act(async () => {
+      fireEvent.pointerDown(item)
+      fireEvent.mouseDown(item)
+      fireEvent.touchStart(item)
+    })
+    expect(dragPointerDown).not.toHaveBeenCalled()
+    expect(dragMouseDown).not.toHaveBeenCalled()
+    expect(dragTouchStart).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.mouseDown(row("aider"))
+    })
+    expect(dragMouseDown).toHaveBeenCalledTimes(1)
   })
 
   it("wires drag-to-reorder when the caller opts in with onReorder", async () => {
@@ -1369,6 +1430,27 @@ describe("ListDetailDialog regressions and edge cases", () => {
     rerender(<ToolHarness session="s1" extraNotice={null} />)
     await settle()
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+  })
+
+  it("does not keep a row trigger as the focus target after a menu-opened confirm closes", async () => {
+    const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
+    render(<ToolHarness controllerRef={controller} />)
+    await settle()
+
+    await click(row("aider"))
+    const trigger = screen.getByRole("button", { name: "Actions for aider" })
+    trigger.focus()
+    await click(trigger)
+    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    await click(cancel)
+    await settle()
+    expect(document.activeElement).toBe(trigger)
+
+    expect(controller.current?.menuFocusTarget()).toBe(trigger)
+    expect(controller.current?.menuFocusTarget()).not.toBe(trigger)
   })
 
   it("resets the desktop detail pane scroll position when switching entries or reloading", async () => {

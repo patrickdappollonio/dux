@@ -198,10 +198,11 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         }}
         onReorder={(active, over) => setItems(moveItem(items, active, over))}
         itemMenu={(item) => {
-          const name = item.name.trim() === "" ? "this macro" : item.name
+          const name = item.name.trim()
+          const position = items.findIndex((candidate) => candidate.key === item.key) + 1
           return {
-            label: `Actions for ${name}`,
-            sheetTitle: item.name.trim() === "" ? "Untitled macro" : item.name,
+            label: name === "" ? `Actions for untitled macro ${position}` : `Actions for ${name}`,
+            sheetTitle: name === "" ? "Untitled macro" : name,
             groups: [
               [
                 {

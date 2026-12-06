@@ -36,6 +36,8 @@ interface ActionBase {
   /** Non-null disables the action and is what its hint says; prose draws a
    * name in it as the chip. */
   disabledReason?: string | Prose | null
+  /** Takes no press without giving a reason, for a state the dialog already explains. */
+  disabled?: boolean
 }
 
 /** One footer button, as data: the modal draws it, sizes it and places it. */
@@ -172,6 +174,10 @@ export interface FormModalProps extends ModalBase, ModalFrame {
   kind: "form"
   submit: ModalAction
   cancelLabel?: string
+  /** Actions that start the footer's row, apart from Cancel and Save. */
+  footerLeading?: readonly ModalAction[]
+  /** The first leading action's element, for a caller that puts focus back on it. */
+  footerLeadingRef?: Ref<HTMLButtonElement>
   footerNote?: ReactNode
   unsavedEdits?: ModalUnsavedEdits | null
   safeRef?: Ref<HTMLButtonElement>
