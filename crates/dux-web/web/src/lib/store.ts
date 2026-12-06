@@ -5540,6 +5540,18 @@ function tellUnrecorded(taken: Taken): void {
   if (taken.kind === "unrecorded") notifyInfo(taken.said)
 }
 
+/** As `tellUnrecorded`, for a create, an add, a clone or an attach, under
+ * `id` when it replaces a notice; the app's own sentence stands in for an
+ * empty one of dux's. */
+function tellUnrecordedSaid(said: string, id?: string): void {
+  const words =
+    said.trim() === ""
+      ? "dux took the request but keeps no record of it, so it cannot say how it ends. Look in the list to see what it did."
+      : said
+  if (id === undefined) notifyInfo(words)
+  else notifyInfo(words, { id })
+}
+
 /** Reloads config.toml. dux tells how a reload it took ends in its own
  * status, from the record it answers with while the reload is still waiting;
  * a refusal is a notice here. */
@@ -6166,12 +6178,19 @@ function checkCloneFolder(form: CloneProjectForm, pr: CloneProjectPr) {
 }
 
 function errorText(e: unknown, fallback: string): string {
-  return e instanceof Error ? e.message : fallback
+  return e instanceof Error && e.message.trim() !== "" ? e.message : fallback
+}
+
+/** dux's sentence, or null when dux gave none or an empty one. */
+function spoken(said: string | Prose | null): string | Prose | null {
+  if (said === null) return null
+  return (typeof said === "string" ? said : proseText(said)).trim() === "" ? null : said
 }
 
 /** As `errorText`, with the names dux sent as chips. */
 function errorNotice(e: unknown, fallback: string): Notice {
-  if ((e instanceof ReplyError || e instanceof AttachedReplyError) && e.said !== null) return e.said
+  const said = e instanceof ReplyError || e instanceof AttachedReplyError ? spoken(e.said) : null
+  if (said !== null) return said
   return errorText(e, fallback)
 }
 
@@ -6257,7 +6276,7 @@ function postCloneProject(
     .create(body)
     .then((accepted) => {
       // dux's sentence for a clone it keeps no record of is all that tells it.
-      if (accepted.kind === "unrecorded") notifyInfo(accepted.said)
+      if (accepted.kind === "unrecorded") tellUnrecordedSaid(accepted.said)
       const opId = accepted.kind === "unrecorded" ? null : accepted.operation
       const pending = state.pendingCreateFocus
       const scope = cloneFocusFor(request)
@@ -6383,7 +6402,7 @@ function projectToAdd(path: string, name: string): Prose {
  * says nothing is told in a full sentence rather than as its status. */
 function toastAddProjectError(e: unknown): void {
   tellingFailedRecord(e)
-  if (e instanceof ReplyError && e.reason === null && e.said === null && !e.unsure && !neverSent(e)) {
+  if (e instanceof ReplyError && e.reason === null && spoken(e.said) === null && !e.unsure && !neverSent(e)) {
     notifyError(confirmSentence(e, "add the project"))
     return
   }
@@ -6394,7 +6413,7 @@ function toastAddProjectError(e: unknown): void {
  * status to tell. */
 function addProjectWith(body: CreateProjectBody): void {
   projectsApi.create(body).then((taken) => {
-    if (taken.kind === "unrecorded") notifyInfo(taken.said)
+    if (taken.kind === "unrecorded") tellUnrecordedSaid(taken.said)
   }, toastAddProjectError)
 }
 
@@ -7040,8 +7059,7 @@ function outwaited(
     late: () => late,
     unrecorded: (said) => {
       told = true
-      if (late) notifyInfo(said, { id })
-      else notifyInfo(said)
+      tellUnrecordedSaid(said, late ? id : undefined)
     },
   })
   if (wait <= 0) return answering
@@ -7112,8 +7130,7 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
   const waited: Waited = {
     late: () => late,
     unrecorded: (said) => {
-      if (late) notifyInfo(said, { id: toastId })
-      else notifyInfo(said)
+      tellUnrecordedSaid(said, late ? toastId : undefined)
     },
   }
   const answered = () => {
@@ -9359,9 +9376,10 @@ function mayHaveBeenMade(e: unknown): boolean {
 /** dux's sentence for a change it did not make, or a full sentence of the
  * app's own that says what was not done and what to do next. */
 function confirmSentence(e: unknown, what: string): Notice {
-  if (e instanceof AttachedReplyError && e.said !== null) return e.said
+  const said = e instanceof ReplyError || e instanceof AttachedReplyError ? spoken(e.said) : null
+  if (e instanceof AttachedReplyError && said !== null) return said
   if (e instanceof AttachedError) return e.message
-  if (e instanceof ReplyError && e.said !== null) return e.said
+  if (e instanceof ReplyError && said !== null) return said
   if (neverSent(e)) return e.message
   if (!mayHaveBeenMade(e)) return `dux did not ${what} and did not say why. Try again.`
   return `dux did not answer, so it is not known whether it could ${what}. Look before trying again.`

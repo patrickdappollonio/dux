@@ -863,6 +863,49 @@ describe("a create dux took names what it made, for a person who left the dialog
     expect(alerts).toEqual([])
   })
 
+  // A sentence of dux's that is empty is no sentence: the app's own stands in.
+  it.each(creates)("%s says in the app's own words a refusal whose record failed with no sentence", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed"))
+    const answer = await act(mod)
+    expect(answer.kind).toBe("refused")
+    expect(answer.kind === "refused" && answer.message).toMatch(/^dux did not .+ and did not say why\. Try again\.$/)
+  })
+
+  it("says in the app's own words a New agent create whose record failed with no sentence", async () => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed"))
+    mod.openCreateAgent("p1")
+    mod.submitNameDialog("feat")
+    await vi.waitFor(() => expect(alerts.filter((a) => a.tone === "error")).toHaveLength(1))
+    expect(alerts.filter((a) => a.tone === "error")[0].text).toBe("Could not create the agent.")
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s says in the app's own words an add whose record failed with no sentence", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { kind: "project.add" }))
+    act(mod)
+    await vi.waitFor(() => expect(alerts.filter((a) => a.tone === "error")).toHaveLength(1))
+    expect(alerts.filter((a) => a.tone === "error")[0].text).toBe(
+      "dux did not add the project and did not say why. Try again.",
+    )
+  })
+
+  it.each([
+    ["forkAgent", (m: Store) => m.forkAgent("s1", "otter")],
+    ["attachPullRequest", (m: Store) => m.attachPullRequest("s1", "#7")],
+  ] as const)("%s says in the app's own words that dux took it without a record, when dux's sentence is empty", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => json({ message: "" }, 202, { "x-dux-accepted": "without-record" })
+    await act(mod)
+    expect(raised).toHaveLength(1)
+    expect(raised[0].tone).toBe("info")
+    expect(raised[0].text).toBe("dux took the request but keeps no record of it, so it cannot say how it ends. Look in the list to see what it did.")
+  })
+
   // A record that ended partly done made only part of it: dux's status says which.
   it.each(creates)("%s never says dux made it when the record it answers with ended partly done", async (_, act) => {
     const mod = await loadStore()

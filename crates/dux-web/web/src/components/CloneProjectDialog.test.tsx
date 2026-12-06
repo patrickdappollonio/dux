@@ -393,6 +393,20 @@ describe("CloneProjectDialog", () => {
     expect(errors).toEqual([])
   })
 
+  it("says in the app's own words a clone whose record failed with no sentence", async () => {
+    projectReplies = [
+      reply(
+        202,
+        JSON.stringify({ id: "op-1", kind: "project.add", state: "failed", message: "", created: [], removed: [], parts: [] }),
+      ),
+    ]
+    await open()
+    type(address(), "https://github.com/owner/repo.git")
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("Could not start the clone.")
+  })
+
   // A long path wraps between its parts rather than inside one.
   it("keeps the names dux sent as chips in the refusal, with a path free to wrap after each slash", async () => {
     projectReplies = [
