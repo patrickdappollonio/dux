@@ -4,6 +4,7 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { withDeadline } from "./deadline"
+import { type Outcome, readReplyAs } from "./reply"
 
 export interface ServerIdentity {
   /** Binary display version ("vX.Y.Z" or "development"). */
@@ -19,23 +20,26 @@ export interface ServerIdentity {
 export async function fetchServerIdentity(): Promise<ServerIdentity | null> {
   try {
     // Deadline covers headers and JSON body so a stalled read resolves as unknown.
-    return await withDeadline(reconnectAttemptTimeoutMs(), async (signal) => {
-      const resp = await apiFetch("/api/v1/build", {
-        credentials: "same-origin",
-        cache: "no-store",
-        signal,
-      })
-      if (!resp.ok) return null
-      const body: unknown = await resp.json()
-      if (typeof body !== "object" || body === null) return null
-      const { version, process, instance } = body as Partial<ServerIdentity>
-      if (typeof version !== "string" || typeof process !== "string") return null
-      return { version, process, instance: typeof instance === "string" ? instance : null }
-    })
+    return await withDeadline(reconnectAttemptTimeoutMs(), (signal) =>
+      readReplyAs(
+        apiFetch("/api/v1/build", { credentials: "same-origin", cache: "no-store", signal }),
+        { change: false },
+        identityOf,
+      ),
+    )
   } catch (e) {
     rethrowAuthInterruption(e)
     return null
   }
+}
+
+function identityOf(outcome: Outcome<unknown>): ServerIdentity | null {
+  const { body } = outcome
+  if (!outcome.taken || outcome.reply.bodyError !== null) return null
+  if (typeof body !== "object" || body === null) return null
+  const { version, process, instance } = body as Partial<ServerIdentity>
+  if (typeof version !== "string" || typeof process !== "string") return null
+  return { version, process, instance: typeof instance === "string" ? instance : null }
 }
 
 /** True when both identities are known and either `version` or `process` differs. */
