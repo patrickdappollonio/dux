@@ -573,6 +573,14 @@ describe("AddProjectDialog waits for dux", () => {
     const said = await vi.waitFor(() => screen.getByRole("alert"))
     expect(said.textContent).toBe("A folder named drafts is already there.")
     expect(said.querySelector("code")?.textContent).toBe("drafts")
+    const icon = said.querySelector("svg")
+    expect(icon?.getAttribute("class")).toContain("lucide-circle-alert")
+    expect(icon?.getAttribute("aria-hidden")).toBe("true")
+    expect(input.getAttribute("aria-invalid")).toBe("true")
+    const describedBy = (input.getAttribute("aria-describedby") ?? "").split(/\s+/)
+    expect(describedBy.map((id) => document.getElementById(id)?.textContent)).toContain(
+      "A folder named drafts is already there.",
+    )
     expect(input.value).toBe("drafts")
     expect(create.getAttribute("aria-busy")).toBeNull()
   })

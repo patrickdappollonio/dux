@@ -129,6 +129,10 @@ describe("StaleSaveNotice", () => {
       />,
     )
     expect(screen.getByRole("alert").textContent).toContain("It changed.")
+    // The same icon as every other danger box in the app.
+    const icon = screen.getByRole("alert").querySelector("svg")
+    expect(icon?.getAttribute("class")).toContain("lucide-circle-alert")
+    expect(icon?.getAttribute("aria-hidden")).toBe("true")
     const keepButton = screen.getByRole("button", { name: "Keep editing" })
     expect(document.activeElement).toBe(keepButton)
     fireEvent.click(keepButton)

@@ -589,7 +589,7 @@ describe("DeleteSessionDialog", () => {
   })
 
   // While git is asked the box says so quietly; a look that failed says so as
-  // a warning rather than reading as a clean worktree, whether the files alone
+  // an error rather than reading as a clean worktree, whether the files alone
   // or the whole check failed.
   it("says it is still looking, and says so when git could not look", async () => {
     let answer: (o: import("@/lib/sessionsApi").BranchOffer) => void = () => {}
@@ -608,18 +608,28 @@ describe("DeleteSessionDialog", () => {
         }),
       ),
     )
-    const failed = paragraph(/^dux could not look for uncommitted files/)
-    expect(failed.textContent).toBe(
+    // A failed look is dux's failure: the error block with its icon, silent
+    // because it stands in the dialog rather than answering a press.
+    const failedBlock = (text: string) => {
+      const block = screen
+        .getAllByText((_, el) => el?.textContent === text && el.querySelector("svg") !== null)
+        .at(-1)!
+      const icon = block.querySelector("svg")!
+      expect(icon.getAttribute("class")).toContain("lucide-circle-alert")
+      expect(icon.getAttribute("aria-hidden")).toBe("true")
+      expect(block.closest("[role='alert'],[role='status']")).toBeNull()
+      expect(chipsIn(block)).toEqual(["quacky-mallard"])
+    }
+    failedBlock(
       "dux could not look for uncommitted files in quacky-mallard (fatal: not a git repository); check it before deleting it.",
     )
-    expect(failed.className).toContain("text-destructive")
     unmount()
 
     branchUnpushed.mockRejectedValue(new Error("git could not be run"))
     render(<DeleteSessionDialog />)
     tickWorktree()
     await waitFor(() =>
-      expect(paragraph(/^dux could not look for uncommitted files/).textContent).toBe(
+      failedBlock(
         "dux could not look for uncommitted files in quacky-mallard (git could not be run); check it before deleting it.",
       ),
     )

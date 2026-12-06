@@ -158,9 +158,7 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
           <ListLine muted>Loading config.toml…</ListLine>
         ) : loadFailed ? (
           // Rendering an empty editor on load failure would let Save overwrite config.toml.
-          <ListLine>
-            <ErrorLine>{errorWords(error)}</ErrorLine>
-          </ListLine>
+          <ErrorLine shape="block">{errorWords(error)}</ErrorLine>
         ) : (
           <ConfigEditorForm
             text={text}

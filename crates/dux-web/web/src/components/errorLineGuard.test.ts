@@ -67,7 +67,7 @@ const ALLOWED: Allowed[] = [
   { file: "components/DeleteEntryDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
   { file: "components/MoveEntryDialog.tsx", line: "{dirtyRefusal}", reason: "the dirty-file refusal, there when the dialog opens on a dirty file: standing, as DeleteEntryDialog's save line" },
   { file: "components/DeleteSessionDialog.tsx", line: 'return <p className="text-sm text-destructive">', reason: BRANCH_WARNING },
-  { file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "what a delete would lose once git has answered, a standing warning; the note it is given does not tell a failed check apart, so dux's failed look for uncommitted files is drawn here too" },
+  { file: "components/WorktreeFilesNote.tsx", line: '"text-destructive"', reason: "what a delete would lose once git has answered, a standing warning; a failed look for uncommitted files is drawn as the error block instead" },
   { file: "components/WorktreesDialog.tsx", line: 'className="grid gap-2 text-sm text-destructive"', reason: `${STANDING} (the delete-worktree confirm)` },
   { file: "components/WorktreesDialog.tsx", line: 'className="grid gap-2 text-sm text-destructive"', reason: `${STANDING} (the delete-leftover-folder confirm)` },
   { file: "components/WorktreesDialog.tsx", line: 'className="text-sm text-destructive"', reason: BRANCH_WARNING },

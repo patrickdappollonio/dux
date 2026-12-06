@@ -5528,10 +5528,10 @@ function tellUnrecorded(taken: Taken): void {
 }
 
 /** Reloads config.toml. dux tells how a reload it took ends in its own
- * status; a refusal, or a record that already failed, is a notice here. */
+ * status, from the record it answers with while the reload is still waiting;
+ * a refusal is a notice here. */
 export function reloadConfig(): void {
   configApi.reload().then(tellUnrecorded, (e: unknown) => {
-    tellingFailedRecord(e)
     notifyError(errorNotice(e, "Could not reload the config."))
   })
 }

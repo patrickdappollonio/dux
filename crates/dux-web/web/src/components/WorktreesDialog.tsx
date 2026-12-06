@@ -549,7 +549,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                       <button
                         type="button"
                         onClick={() => handleSelect(entry)}
-                        className="flex min-h-11 min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 text-left max-md:flex-wrap md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0"
+                        className="flex min-h-11 min-w-0 flex-1 items-center gap-x-2.5 px-3 py-2 text-left max-md:flex-wrap disabled:cursor-not-allowed md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0"
                       >
                         <WorktreeRowBody entry={entry} />
                       </button>

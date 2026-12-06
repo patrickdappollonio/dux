@@ -211,7 +211,11 @@ describe("ConfigEditorDialog", () => {
   it("shows the load error with a Retry instead of an editable editor", () => {
     seed({ configEditorOpen: true, configEditorError: "boom", configEditorContent: "" })
     render(<ConfigEditorDialog />)
-    expect(screen.getByText("boom")).toBeTruthy()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("boom")
+    const icon = alert.querySelector("svg")
+    expect(icon?.getAttribute("class")).toContain("lucide-circle-alert")
+    expect(icon?.getAttribute("aria-hidden")).toBe("true")
     expect(screen.getByText("Retry")).toBeTruthy()
     expect(screen.queryByTestId("code-editor")).toBeNull()
   })

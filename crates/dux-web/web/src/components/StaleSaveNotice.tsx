@@ -1,4 +1,4 @@
-import { TriangleAlert } from "lucide-react"
+import { CircleAlert } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { Notice } from "@/components/Notice"
@@ -22,7 +22,7 @@ export function StaleSaveNotice({
       data-stale-save=""
       shape="box"
       tone="danger"
-      icon={TriangleAlert}
+      icon={CircleAlert}
       actions={[
         {
           label: "Keep editing",

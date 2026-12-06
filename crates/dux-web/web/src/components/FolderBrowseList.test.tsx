@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen, within } from "@testing-library/react"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 
+import { pointerRuleSelector } from "@/test/pointerRule"
 import { FolderBrowseList } from "./FolderBrowseList"
 
 afterEach(cleanup)
@@ -61,14 +60,6 @@ describe("FolderBrowseList", () => {
     for (const row of on) expect(row.matches(claims)).toBe(true)
   })
 })
-
-/** The selector of the app-wide rule in index.css that gives the pointer. */
-function pointerRuleSelector(): string {
-  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
-  const rule = /^(:is\(button[^{]*)\{\s*cursor:\s*pointer;\s*\}/m.exec(css)
-  expect(rule, "index.css gives buttons the pointer").not.toBeNull()
-  return rule![1].trim()
-}
 
 const listProps = {
   path: "/home/u/code",
