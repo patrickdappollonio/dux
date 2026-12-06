@@ -577,6 +577,29 @@ describe("StandaloneAgentDialog while dux has the create", () => {
     for (const row of shortcutRows()) expect(row.matches(":disabled")).toBe(true)
     await leaveAndTake(rerender, held)
   })
+
+  it("leaves the pet-name box and the name as they were when the box is pressed", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    createStandaloneAgentInNewFolder.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    fireEvent.click(createButton())
+    const box = screen.getByRole("checkbox", { name: "Use randomized pet name" })
+    fireEvent.click(box)
+    expect(box.getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("brave-otter")
+  })
+
+  it("draws the folder step's Back as unavailable", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    const back = screen.getByRole("button", { name: /New standalone agent/ })
+    expect(back.getAttribute("aria-disabled")).not.toBe("true")
+    createStandaloneAgent.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    fireEvent.click(createButton())
+    expect(back.getAttribute("aria-disabled")).toBe("true")
+  })
 })
 
 describe("StandaloneAgentDialog existing-folder step", () => {

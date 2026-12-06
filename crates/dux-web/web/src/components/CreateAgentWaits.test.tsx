@@ -176,6 +176,19 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     expect(errors).toEqual([])
   })
 
+  it("leaves the name and the pet-name box as they were while dux has the create, and keeps Cancel", async () => {
+    const button = await open()
+    const box = screen.getByRole("checkbox", { name: "Use randomized pet name" })
+    const ticked = box.getAttribute("aria-checked")
+    fireEvent.click(button())
+    await waitFor(() => expect(button().getAttribute("aria-busy")).toBe("true"))
+    fireEvent.click(box)
+    expect(box.getAttribute("aria-checked")).toBe(ticked)
+    expect(nameField().matches(":disabled")).toBe(true)
+    expect(nameField().value).toBe("feat")
+    expect(within(form()!).getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
   it.each([
     ["in the way", 409, "in-the-way"],
     ["driven", 423, "driven"],

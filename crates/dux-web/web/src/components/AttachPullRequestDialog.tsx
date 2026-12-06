@@ -78,6 +78,7 @@ export function AttachPullRequestDialog() {
               }
             }}
             placeholder="PR URL, #123, or 123"
+            disabled={pending}
           />
         )}
       </FormGroup>

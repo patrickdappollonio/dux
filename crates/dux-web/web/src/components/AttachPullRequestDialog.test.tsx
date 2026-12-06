@@ -152,6 +152,17 @@ describe("AttachPullRequestDialog", () => {
     expect(attachPullRequest).toHaveBeenCalledTimes(1)
   })
 
+  it("makes the reference field unavailable while dux has the attach", async () => {
+    attachPullRequest.mockReturnValueOnce(new Promise(() => {}))
+    seed("s1", "#123", [bare])
+    render(<AttachPullRequestDialog />)
+    const field = screen.getByPlaceholderText("PR URL, #123, or 123")
+    expect(field.matches(":disabled")).toBe(false)
+    fireEvent.click(screen.getByText("Attach"))
+    await vi.waitFor(() => expect(field.matches(":disabled")).toBe(true))
+    expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
   it("does not submit an empty draft (button disabled, Enter inert)", () => {
     seed("s1", "   ", [bare])
     render(<AttachPullRequestDialog />)

@@ -213,7 +213,7 @@ function useNewFolderStep(
             />
           )}
         </FormGroup>
-        <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} />
+        <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} disabled={wait.pending} />
         <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
         <ConfirmRefusal refusal={wait.refusal} />
         {/* It leads to another step of the dialog, alone under the form. */}
@@ -422,6 +422,7 @@ function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () 
               onSelect: () => {
                 if (!wait.pending) setStep("name")
               },
+              disabled: wait.pending,
             }
           : undefined
       }

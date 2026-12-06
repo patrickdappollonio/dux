@@ -185,6 +185,8 @@ interface InspectionMessagesProps {
   branch: BranchWarningCopy | null
   checkoutDefault: boolean
   setCheckoutDefault: (checked: boolean) => void
+  /** The checkout box's own; a fieldset does not reach it. */
+  held: boolean
 }
 
 function InspectionMessages({
@@ -194,6 +196,7 @@ function InspectionMessages({
   branch,
   checkoutDefault,
   setCheckoutDefault,
+  held,
 }: InspectionMessagesProps) {
   return (
     <>
@@ -234,6 +237,7 @@ function InspectionMessages({
                 id="add-project-checkout-default"
                 checked={checkoutDefault}
                 onCheckedChange={setCheckoutDefault}
+                disabled={held}
               >
                 Check out <InlineCode>{branch.defaultBranch}</InlineCode> before
                 adding
@@ -514,6 +518,7 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
             branch={branch}
             checkoutDefault={checkoutDefault}
             setCheckoutDefault={setCheckoutDefault}
+            held={wait.pending}
           />
         ) : null}
       </fieldset>

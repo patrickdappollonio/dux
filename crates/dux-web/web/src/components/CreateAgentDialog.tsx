@@ -54,6 +54,10 @@ export function CreateAgentDialog() {
     createAgentReviewCopy !== null && !createAgentReviewCopy.agreed,
   )
 
+  // While dux has a fork, nothing changes what it was asked for; the way out
+  // stays. A fieldset does not reach the checkboxes, so they are told too.
+  const held = createAgentSubmitting && dialog.kind === "fork"
+
   function handleSubmit() {
     if (form.submitDisabled) return
     submitNameDialog(createAgentDraft.trim())
@@ -83,24 +87,27 @@ export function CreateAgentDialog() {
         disabledReason: form.submitRefusal,
       }}
     >
-      <PrReferenceFields
-        dialog={dialog}
-        value={createAgentPrInput}
-        error={createAgentPrError}
-        onSubmit={handleSubmit}
-      />
-      <BranchNameField
-        dialog={dialog}
-        value={createAgentDraft}
-        invalid={form.invalidName}
-        generating={createAgentNamePending}
-        onSubmit={handleSubmit}
-      />
-      <AgentOptions
-        showCopyChanges={dialog.showCopyChanges}
-        randomize={createAgentRandomize}
-        copyChanges={createAgentCopyChanges}
-      />
+      <fieldset disabled={held} className="contents">
+        <PrReferenceFields
+          dialog={dialog}
+          value={createAgentPrInput}
+          error={createAgentPrError}
+          onSubmit={handleSubmit}
+        />
+        <BranchNameField
+          dialog={dialog}
+          value={createAgentDraft}
+          invalid={form.invalidName}
+          generating={createAgentNamePending}
+          onSubmit={handleSubmit}
+        />
+        <AgentOptions
+          showCopyChanges={dialog.showCopyChanges}
+          randomize={createAgentRandomize}
+          copyChanges={createAgentCopyChanges}
+          held={held}
+        />
+      </fieldset>
       {createAgentReviewCopy && (
         <ReviewCopyQuestion
           warning={createAgentReviewCopy.warning}
@@ -221,24 +228,28 @@ interface AgentOptionsProps {
   showCopyChanges: boolean
   randomize: boolean
   copyChanges: boolean
+  held: boolean
 }
 
 function AgentOptions({
   showCopyChanges,
   randomize,
   copyChanges,
+  held,
 }: AgentOptionsProps) {
   return (
     <>
       <RandomizeNameCheckbox
         checked={randomize}
         onToggle={toggleCreateAgentRandomize}
+        disabled={held}
       />
       {showCopyChanges && (
         <CheckboxRow
           id="copy-uncommitted-changes"
           checked={copyChanges}
           onCheckedChange={toggleCreateAgentCopyChanges}
+          disabled={held}
         >
           Copy uncommitted changes from the project checkout
         </CheckboxRow>

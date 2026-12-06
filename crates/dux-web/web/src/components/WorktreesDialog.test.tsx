@@ -480,6 +480,39 @@ describe("WorktreesDialog", () => {
     expect(attachWorktree).toHaveBeenLastCalledWith("p1", "/wt/acme-one", "typed-name")
   })
 
+  it("makes every row, the display name and each row's menu unavailable while dux has the adopt, and keeps Cancel", () => {
+    attachWorktree.mockReset()
+    attachWorktree.mockReturnValueOnce(new Promise(() => {}))
+    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })], {
+      attachWorktreeLeftovers: [
+        {
+          path: "/wt/acme/stuck",
+          branches: ["feat"],
+          undeletable: [],
+          branch_provenance: "created",
+          left_by: "agent",
+          offers_delete: true,
+          in_use: null,
+          folder_present: true,
+        },
+      ],
+    } as Partial<DuxState>)
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
+    expect(attachWorktree).toHaveBeenCalledTimes(1)
+    // A browser sends no press to a control that is unavailable.
+    const controls = [
+      screen.getByRole("button", { name: /acme-two/ }),
+      screen.getByRole("button", { name: /acme-one/ }),
+      screen.getByPlaceholderText("Display name"),
+      ...screen.getAllByRole("button", { name: "Worktree actions" }),
+      screen.getByRole("button", { name: "Left-over folder actions" }),
+    ]
+    for (const control of controls) expect(control.matches(":disabled")).toBe(true)
+    expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
   it("names the display-name box for a screen reader and reads what it takes with it", () => {
     seed([entry({ worktree_path: "/wt/acme-one" })])
     render(<WorktreesDialog />)

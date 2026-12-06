@@ -508,6 +508,9 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
         disabledReason: refusal,
       }}
     >
+      {/* While dux has the adopt, nothing changes what it was asked for; the
+        * way out stays. */}
+      <fieldset disabled={wait.pending} className="contents">
       <ScrollArea className="h-64 shrink-0 rounded-md border max-md:h-auto max-md:min-h-40 max-md:flex-1">
         <ScrollList scroll="enclosing">
           {attachWorktreeLoading ? (
@@ -666,6 +669,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
           </FormGroup>
         </div>
       ) : null}
+      </fieldset>
       <ConfirmRefusal refusal={wait.refusal} />
 
     </Modal>
