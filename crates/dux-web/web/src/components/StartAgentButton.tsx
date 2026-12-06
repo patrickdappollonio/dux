@@ -21,9 +21,10 @@ const PLACE = {
 
 /** Start button for a stopped agent or tab; disables with a `"hint"` or `"full"`
  * reason while another device drives the row, and loads until the promise
- * `onStart` returns settles. */
+ * `onStart` returns settles, for as long as it shows the tab `tabId`. */
 export function StartAgentButton({
   sessionId,
+  tabId,
   onStart,
   reason = "full",
   place,
@@ -31,6 +32,8 @@ export function StartAgentButton({
   children,
 }: {
   sessionId: string
+  /** The tab a press starts. */
+  tabId: string
   onStart: () => Promise<unknown> | void
   reason?: "full" | "hint"
   place: StartPlace
@@ -41,7 +44,7 @@ export function StartAgentButton({
 }) {
   const block = useAgentChangeBlockById(sessionId)
   const device = useRowDriverLabel({ sessionId })
-  const { pending, press } = usePendingPress()
+  const { pending, press } = usePendingPress(`${sessionId}/${tabId}`)
   const why =
     block === null
       ? null

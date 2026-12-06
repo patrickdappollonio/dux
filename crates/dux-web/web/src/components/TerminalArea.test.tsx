@@ -359,7 +359,7 @@ describe("TerminalArea terminal not-found route", () => {
     expect(screen.getByText(/Take over to add a tab or a terminal/)).toBeTruthy()
   })
 
-  it("opens a new terminal at the project's root, or a new standalone one", async () => {
+  it("opens a new terminal at the project's root, or a new standalone one", () => {
     const spine = dormantSpine()!
     spine.projects = [{ id: "p1", name: "Repo" }] as never
     mockState = makeState({
@@ -369,8 +369,6 @@ describe("TerminalArea terminal not-found route", () => {
     const { rerender } = render(<TerminalArea />)
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }))
     expect(createProjectTerminalMock).toHaveBeenCalledWith("p1")
-    // The first create's answer lands before the second press.
-    await act(async () => {})
 
     mockState = makeState({
       spine,

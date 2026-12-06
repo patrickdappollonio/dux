@@ -104,7 +104,7 @@ function DockControls({
   layout?: ComputerLayout
   onLayoutAction?: (action: LayoutAction) => void
 }) {
-  const { pending, press } = usePendingPress()
+  const { pending, press } = usePendingPress(sessionId)
   return (
     <>
       <ExplainedWhenDisabled

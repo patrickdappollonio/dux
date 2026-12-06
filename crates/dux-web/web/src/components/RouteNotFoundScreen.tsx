@@ -51,7 +51,7 @@ function TerminalNotFound({
   const device = useRowDriverLabel(agent === undefined ? null : { sessionId: agent.id })
   const blocked = block !== null
   const reasonId = useId()
-  const { pending, press } = usePendingPress()
+  const { pending, press } = usePendingPress(`${terminalId} ${ownerPressKey(owner)}`)
   return (
     <EmptyState
       size="page"
@@ -103,6 +103,14 @@ function ownerExists(
     session: ({ sessionId }) => spine?.sessions.some((s) => s.id === sessionId) === true,
     project: ({ projectId }) => spine?.projects.some((p) => p.id === projectId) === true,
     standalone: () => true,
+  })
+}
+
+function ownerPressKey(owner: TerminalOwnerRef): string {
+  return matchOwner(owner, {
+    session: ({ sessionId }) => `session:${sessionId}`,
+    project: ({ projectId }) => `project:${projectId}`,
+    standalone: () => "standalone",
   })
 }
 

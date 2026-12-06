@@ -631,7 +631,7 @@ function HiddenSection({ sessionId, hidden }: { sessionId: string; hidden: PrVie
 }
 
 function ShowAgainButton({ sessionId, pr }: { sessionId: string; pr: PrKeyView }) {
-  const { pending, press } = usePendingPress()
+  const { pending, press } = usePendingPress(`${sessionId} ${keyId(pr)}`)
   return (
     <ActionButton
       purpose="standard"

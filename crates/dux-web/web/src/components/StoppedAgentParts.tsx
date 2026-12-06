@@ -56,6 +56,7 @@ export function StoppedAgentBand({
       {withStart && slotTab ? (
         <StartAgentButton
           sessionId={sessionId}
+          tabId={slotTab.id}
           reason="hint"
           place="band"
           label="Start the agent"
@@ -86,6 +87,7 @@ export function StoppedAgentShortCard({
       details="Start picks up its last conversation."
       start={{
         sessionId,
+        tabId: tab.id,
         onStart: () => startStoppedAgent(sessionId, tab.id),
         label: "Start",
       }}
