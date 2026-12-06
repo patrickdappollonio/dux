@@ -2816,6 +2816,7 @@ impl Engine {
     /// both poll loops. Each surface calls it rather than relying on the other's path.
     pub fn retune_after_config_swap(&mut self) {
         self.reconcile_missing_providers();
+        self.settle_projects_coming_back();
         // The adopted config is what the file holds now, so it is the base the
         // writer's three-way saves patch against.
         self.config_writer.set_base(self.config.clone());

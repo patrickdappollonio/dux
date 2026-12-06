@@ -498,6 +498,17 @@ pub(super) fn put_back_failed_sentence(
     )
 }
 
+/// What a test runs in place of a provider save's commit, which then fails.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) struct CommitFault(Box<dyn FnOnce() + Send>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::fmt::Debug for CommitFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CommitFault")
+    }
+}
+
 /// A provider save whose `config.toml` write outlasted the wait, adopted when it lands.
 #[derive(Debug)]
 pub struct LateProviderSave {
@@ -904,9 +915,7 @@ impl Engine {
                 error,
                 restore_error,
             } => {
-                // A started reload says nothing until it ends, so nothing is lost here.
-                let mut started = Vec::new();
-                let reload = self.reload_once_late_writes_end(&mut started);
+                let reload = self.reload_once_late_writes_end();
                 let message = put_back_failed_sentence(&error, &restore_error, &reload);
                 let record = crate::operations::mint_operation_id();
                 self.open_operation(&record, crate::operations::OperationKind::ConfigWrite);
@@ -959,11 +968,25 @@ impl Engine {
     /// then commits, putting the previous settings back if the commit fails. A write
     /// still running when the wait ends leaves the database as it was.
     fn persist_provider_save(
-        &self,
+        &mut self,
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
     ) -> anyhow::Result<ProviderSaveWritten> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(CommitFault(fault)) = self.late_config_saves.provider_commit_fault.take() {
+            return self.persist_provider_save_with(plan, updated_at, |_| {
+                fault();
+                Err(rusqlite::Error::InvalidQuery)
+            });
+        }
         self.persist_provider_save_with(plan, updated_at, rusqlite::Transaction::commit)
+    }
+
+    /// Make the next provider save's commit of stored provider references fail,
+    /// running `before_put_back` first, to test what follows such a failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_provider_commit(&mut self, before_put_back: impl FnOnce() + Send + 'static) {
+        self.late_config_saves.provider_commit_fault = Some(CommitFault(Box::new(before_put_back)));
     }
 
     fn persist_provider_save_with<'s>(
