@@ -300,6 +300,11 @@ function ToolHarness({
             ],
           ],
         })}
+        deleteAction={{
+          label: "Delete…",
+          canDelete: (item) => item.origin === "custom",
+          onSelect: (item) => setDeleteId(item.id),
+        }}
         renderDetail={(item, { primaryFocusRef, problemId }) => (
           <div className="flex flex-col gap-3">
             <FormGroup
@@ -385,7 +390,7 @@ function ToolHarness({
           },
         }}
         finalFocus={() => {
-          if (!deleted.current) return true
+          if (!deleted.current) return controller.current?.menuFocusTarget() ?? true
           deleted.current = false
           return controller.current?.listFocusTarget() ?? true
         }}
@@ -1267,6 +1272,16 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(onReload).not.toHaveBeenCalled()
   })
 
+  it("keeps the bottom bar's Delete… unavailable and out of the Tab order while saving", async () => {
+    render(<ToolHarness changes={1} saving initialSelectedKey="aider" />)
+    await settle()
+
+    const footer = document.querySelector<HTMLElement>('[data-slot="modal-footer"]')!
+    const deleteButton = within(footer).getByRole("button", { name: "Delete…" })
+    expect(deleteButton).toHaveProperty("disabled", true)
+    expect(deleteButton.parentElement?.hasAttribute("tabindex")).toBe(false)
+  })
+
   it("renders extraNotice and preserves focus on an autofocused action inside it", async () => {
     const onKeep = vi.fn()
     render(
@@ -1432,25 +1447,26 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
 
-  it("does not keep a row trigger as the focus target after a menu-opened confirm closes", async () => {
+  it("returns focus to the row's menu button each time a confirmation it opened closes", async () => {
     const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
     render(<ToolHarness controllerRef={controller} />)
     await settle()
 
-    await click(row("aider"))
     const trigger = screen.getByRole("button", { name: "Actions for aider" })
-    trigger.focus()
-    await click(trigger)
-    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
-    const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
-    const cancel = within(confirm).getByRole("button", { name: "Cancel" })
-    await waitFor(() => expect(document.activeElement).toBe(cancel))
-    await click(cancel)
-    await settle()
-    expect(document.activeElement).toBe(trigger)
-
-    expect(controller.current?.menuFocusTarget()).toBe(trigger)
-    expect(controller.current?.menuFocusTarget()).not.toBe(trigger)
+    for (let round = 0; round < 2; round += 1) {
+      trigger.focus()
+      await click(trigger)
+      await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+      const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
+      const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+      await waitFor(() => expect(document.activeElement).toBe(cancel))
+      // Base UI may ask for the target while the confirmation is still open.
+      expect(controller.current?.menuFocusTarget()).toBe(trigger)
+      await click(cancel)
+      await settle()
+      expect(document.activeElement).toBe(trigger)
+    }
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
   })
 
   it("resets the desktop detail pane scroll position when switching entries or reloading", async () => {

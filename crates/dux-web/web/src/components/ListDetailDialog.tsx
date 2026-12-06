@@ -482,7 +482,6 @@ export function ListDetailDialog<
 
   function menuFocusTarget(): HTMLElement | null {
     const trigger = actionTriggerRef.current
-    actionTriggerRef.current = null
     if (trigger?.isConnected) return trigger
     if (deleteButtonRef.current?.isConnected) return deleteButtonRef.current
     if (detailFocusRef.current?.isConnected) return detailFocusRef.current
