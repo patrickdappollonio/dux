@@ -86,7 +86,7 @@ function HomeScreen() {
           <span className="truncate font-semibold">{instanceTitle}</span>
           <span className="text-sm text-muted-foreground">agent sessions</span>
         </div>
-        <ActionButton purpose="standard" icon={Settings} iconOnly onClick={() => setMenuOpen(true)}>
+        <ActionButton purpose="standard" size="xl" icon={Settings} iconOnly onClick={() => setMenuOpen(true)}>
           Menu
         </ActionButton>
       </header>
@@ -524,7 +524,7 @@ function ChangesScreen() {
       <header data-toast-clear className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
         {/* Up from changes is the agent it belongs to, not a history step: a
           * deep link straight to the changes screen pushed nothing. */}
-        <ActionButton purpose="quiet" icon={ChevronLeft} iconOnly onClick={() => navigateUp()}>
+        <ActionButton purpose="quiet" size="xl" icon={ChevronLeft} iconOnly onClick={() => navigateUp()}>
           Back
         </ActionButton>
         <span className="text-sm font-medium">Changes</span>

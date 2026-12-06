@@ -926,6 +926,23 @@ describe("MobileShell up navigation never steps history", () => {
     expect(navigateUpMock).toHaveBeenCalledTimes(1)
   })
 
+  // A person may choose the phone layout on a wide window with a mouse, where a
+  // floor keyed to the width or the pointer never applies.
+  it("keeps the hub's Menu and the changes screen's Back a finger's size at every width and pointer", () => {
+    const sized = (el: HTMLElement) => {
+      const classes = Array.from(el.classList)
+      expect(classes).toContain("size-10")
+      expect(classes.filter((c) => /^(?:max-md|pointer-coarse):min-/.test(c))).toEqual([])
+    }
+    mockState = makeState()
+    const hub = render(<MobileShell />)
+    sized(screen.getByLabelText("Menu"))
+    hub.unmount()
+    mockState = upState({ mobileScreen: "changes" })
+    render(<MobileShell />)
+    sized(screen.getByLabelText("Back"))
+  })
+
   it("leaves the not-found screen without keeping it in history", () => {
     // Arriving at not-found is a correction of a bad URL, not a position worth
     // keeping: pushing home from here would put the user's next Back straight

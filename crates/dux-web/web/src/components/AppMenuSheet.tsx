@@ -92,7 +92,7 @@ export function AppMenuSheet({
       <SheetContent side="bottom" className="max-h-[80vh] overflow-y-auto">
         <SheetHeader className="flex-row items-center gap-2 pb-0">
           {submenu ? (
-            <ActionButton purpose="quiet" icon={ChevronLeft} iconOnly onClick={() => setDrilled(null)}>
+            <ActionButton purpose="quiet" size="xl" icon={ChevronLeft} iconOnly onClick={() => setDrilled(null)}>
               Back
             </ActionButton>
           ) : null}

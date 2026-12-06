@@ -135,15 +135,15 @@ describe("AppMenuSheet", () => {
     expect(screen.queryByText("Preferences…")).toBeNull()
   })
 
-  it("gives the back button the 44px primary hub-control size, not the 40px dense floor", async () => {
+  // The sheet is the phone layout's, which a person may choose on a wide window
+  // with a mouse, where a floor keyed to the width or the pointer never applies.
+  it("gives the back button a finger's size at every width and pointer", async () => {
     render(<Harness />)
     fireEvent.click(screen.getByText("Configuration"))
     await settle()
-    const back = screen.getByLabelText("Back")
-    // The sheet is the phone layout's, where the family's icon button is 44px square.
-    expect(back.className).toContain("max-md:min-h-11")
-    expect(back.className).toContain("max-md:min-w-11")
-    expect(back.className).not.toContain("size-10")
+    const classes = Array.from(screen.getByLabelText("Back").classList)
+    expect(classes).toContain("size-10")
+    expect(classes.filter((c) => /^(?:max-md|pointer-coarse):min-/.test(c))).toEqual([])
   })
 
   it("shows the submenu title as the drilled-down header", async () => {
