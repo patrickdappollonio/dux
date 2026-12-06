@@ -129,6 +129,81 @@ describe("loadWorkspace in-flight guard", () => {
   })
 })
 
+// Each workspace fetch is held until the selection is made, so the selection
+// comes first however many steps reading the reply takes.
+describe("a selection made before the workspace arrives", () => {
+  function agent(id: string): Spine["sessions"][number] {
+    return {
+      id,
+      slot_tab_id: `${id}-slot`,
+      tabs: [{ id: `${id}-slot` }],
+    } as unknown as Spine["sessions"][number]
+  }
+
+  function terminal(id: string): Spine["terminals"][number] {
+    return { id, owner: { kind: "standalone" } } as unknown as Spine["terminals"][number]
+  }
+
+  async function landWorkspace(mod: typeof import("./store"), spine: Spine): Promise<void> {
+    spineResolvers[0](spine)
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().spine).not.toBeNull()
+    })
+  }
+
+  it("keeps an agent the workspace has", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectSession("s1")
+
+    await landWorkspace(mod, makeSpine({ sessions: [agent("s1")], terminals: [] }))
+
+    expect(mod.getSnapshot().selectedSessionId).toBe("s1")
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+  })
+
+  it("shows not found for an agent the workspace lacks", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectSession("gone")
+
+    await landWorkspace(mod, makeSpine({ sessions: [agent("s1")], terminals: [] }))
+
+    expect(mod.getSnapshot().routeNotFound).toEqual({ kind: "agent", sessionId: "gone" })
+    expect(mod.getSnapshot().selectedSessionId).toBeNull()
+  })
+
+  it("keeps a terminal the workspace has", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectTerminal("t1", { kind: "standalone" })
+
+    await landWorkspace(mod, makeSpine({ terminals: [terminal("t1")] }))
+
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "terminal",
+      terminalId: "t1",
+      owner: { kind: "standalone" },
+    })
+    expect(mod.getSnapshot().routeNotFound).toBeNull()
+  })
+
+  it("shows not found for a terminal the workspace lacks", async () => {
+    const mod = await import("./store")
+    await waitForResolvers(1)
+    mod.selectTerminal("gone", { kind: "standalone" })
+
+    await landWorkspace(mod, makeSpine({ terminals: [terminal("t1")] }))
+
+    expect(mod.getSnapshot().routeNotFound).toEqual({
+      kind: "terminal",
+      terminalId: "gone",
+      owner: { kind: "standalone" },
+    })
+    expect(mod.getSnapshot().selectedTarget).toBeNull()
+  })
+})
+
 describe("the run clock reading", () => {
   // A slow boot fetch that lands after a newer push is dropped as stale, and
   // the older clock reading it carried must go with it, or every verdict's age

@@ -1693,6 +1693,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   }
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
+  const firstWorkspace = state.spine === null
   setState({
     ...pinMove,
     spine,
@@ -1723,6 +1724,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   focusNewlyCreatedSession(spine)
   // Run editor vanish handling before prunes so dirty standalone tabs can hold open and explain why.
   if (!endOpenEditorIfRootGone(spine)) {
+    if (firstWorkspace) settleSelectionBeforeWorkspace(spine)
     pruneSelectionIfGone(spine, previousSessions, previousTerminals, previousTerminalOrder)
     pruneEditorStateIfGone(spine)
   }
@@ -1937,6 +1939,20 @@ function isSlotTabOf(sessionId: string, tabId: string): boolean {
 }
 
 // Redirects the selection when the focused agent, tab, or terminal disappears from the spine.
+// A selection made before any workspace arrived never had a row to vanish from: one the first
+// workspace lacks is not found, as a link to it would be.
+function settleSelectionBeforeWorkspace(spine: Spine): void {
+  const target = state.selectedTarget
+  if (!target) return
+  if (target.kind === "agent") {
+    if (!spine.sessions.some((s) => s.id === target.sessionId)) setRouteNotFound(target.sessionId)
+    return
+  }
+  if (ownerHasTerminal(spine.terminals, target.owner, target.terminalId)) return
+  if (createdTerminalsNotYetListed.has(target.terminalId)) return
+  setTerminalNotFound(target.terminalId, target.owner)
+}
+
 function pruneSelectionIfGone(
   spine: Spine,
   previous: SessionView[],
