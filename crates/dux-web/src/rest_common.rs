@@ -579,38 +579,23 @@ where
             Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                 Err(crate::answer::Answer::new(
                     Reason::TooLarge,
-                    "The request body is larger than this route takes, so nothing was changed.",
+                    "The request body is larger than this route takes. Make it smaller and send it again.",
                 ))
             }
-            Err(rejection) => Err(unreadable_request(
-                &rejection.body_text(),
-                RequestPart::Body,
-            )),
+            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
         }
     }
 }
 
-/// The part of a request that could not be read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RequestPart {
-    Body,
-    Query,
-}
-
 /// 400 `invalid` for a request body or query axum could not read, saying why.
-/// A body belongs to a change, so its sentence says nothing was changed; a
-/// query also serves plain reads, so its sentence does not.
-fn unreadable_request(why: &str, part: RequestPart) -> crate::answer::Answer {
+/// It says nothing of whether anything changed: both serve reads as well as
+/// changes.
+fn unreadable_request(why: &str) -> crate::answer::Answer {
     let why = why.trim_end_matches('.');
-    let message = if part == RequestPart::Body {
-        format!(
-            "dux could not read the request, so nothing was changed: {why}. Fix the request and \
-             send it again."
-        )
-    } else {
-        format!("dux could not read the request: {why}. Fix the request and send it again.")
-    };
-    crate::answer::Answer::new(dux_core::answer::Reason::Invalid, message)
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::Invalid,
+        format!("dux could not read the request: {why}. Fix the request and send it again."),
+    )
 }
 
 /// A request's query; one that cannot be read is answered 400 `invalid`.
@@ -630,10 +615,7 @@ where
     ) -> Result<Self, Self::Rejection> {
         match axum::extract::Query::<T>::from_request_parts(parts, state).await {
             Ok(axum::extract::Query(value)) => Ok(Self(value)),
-            Err(rejection) => Err(unreadable_request(
-                &rejection.body_text(),
-                RequestPart::Query,
-            )),
+            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
         }
     }
 }
@@ -962,19 +944,25 @@ mod tests {
             );
             let body: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(body["error"], "invalid", "{sent}");
+            let message = body["message"].as_str().unwrap();
             assert!(
-                body["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("nothing was changed"),
+                message.starts_with("dux could not read the request: ")
+                    && message.ends_with(". Fix the request and send it again.")
+                    && !message.contains("changed"),
                 "{sent}: {body}"
             );
         }
-        let (status, reason, _) =
+        let (status, reason, body) =
             send(post(json, format!(r#"{{"name":"{}"}}"#, "x".repeat(100)))).await;
         assert_eq!(
             (status, reason.as_deref()),
             (StatusCode::PAYLOAD_TOO_LARGE, Some("too-large"))
+        );
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            body["message"],
+            "The request body is larger than this route takes. Make it smaller and send it \
+             again."
         );
 
         let get = |uri: &str| axum::http::Request::get(uri).body(Body::empty()).unwrap();
@@ -987,7 +975,7 @@ mod tests {
                 (StatusCode::BAD_REQUEST, Some("invalid")),
                 "{uri}"
             );
-            assert!(!body.contains("nothing was changed"), "{uri}: {body}");
+            assert!(!body.contains("changed"), "{uri}: {body}");
         }
     }
 

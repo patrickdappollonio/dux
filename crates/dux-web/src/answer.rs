@@ -212,36 +212,68 @@ impl IntoResponse for Answer {
 
 /// 404: what the request names is not there. The sentence reads for a thing
 /// that can be removed, for one that never was there, and for what a change
-/// was based on that is gone.
+/// was based on that is gone. It points at what exists now only where that can
+/// help: an address, the release notes and a log are not something to look for.
 pub fn unknown(subject: Subject) -> Answer {
-    let what = match subject {
-        Subject::Session => "That agent is not there; it may have been removed.",
-        Subject::Project => "That project is not there; it may have been removed.",
-        Subject::Tab => "That tab is not there; it may have been closed.",
-        Subject::Terminal => "That terminal is not there; it may have been closed.",
-        Subject::TerminalRow => "That terminal row is not there; it may have been closed.",
-        Subject::Operation => "That operation record is not there; it may have been cleared.",
-        Subject::Macro => "That macro is not there; it may have been removed.",
-        Subject::EnvVar => "That environment variable is not there; it may have been removed.",
-        Subject::PullRequest => "That pull request is not there; it may have been closed.",
-        Subject::Worktree => "That worktree is not there; it may have been removed.",
-        Subject::Folder => "That folder is not there; it may have been removed.",
-        Subject::File => "That file is not there; it may have been removed.",
-        Subject::StartupLog => "That startup command has no log to show.",
-        Subject::ReleaseNotes => "This version of dux has no release notes to show.",
-        Subject::ServerLog => "The server has no log to show.",
-        Subject::Route => "That address is not one dux answers.",
-        Subject::List => "The list that change was based on is no longer there.",
-        Subject::Set => "The set of settings that change was based on is no longer there.",
-        Subject::ConfigFile => "The config file that change was based on is no longer there.",
-        Subject::Password => "The password that change was based on is no longer there.",
-        Subject::Paths => "The paths that change was based on are no longer there.",
+    let (what, check) = match subject {
+        Subject::Session => ("That agent is not there; it may have been removed.", true),
+        Subject::Project => ("That project is not there; it may have been removed.", true),
+        Subject::Tab => ("That tab is not there; it may have been closed.", true),
+        Subject::Terminal => ("That terminal is not there; it may have been closed.", true),
+        Subject::TerminalRow => (
+            "That terminal row is not there; it may have been closed.",
+            true,
+        ),
+        Subject::Operation => (
+            "That operation record is not there; it may have been cleared.",
+            true,
+        ),
+        Subject::Macro => ("That macro is not there; it may have been removed.", true),
+        Subject::EnvVar => (
+            "That environment variable is not there; it may have been removed.",
+            true,
+        ),
+        Subject::PullRequest => (
+            "That pull request is not there; it may have been closed.",
+            true,
+        ),
+        Subject::Worktree => (
+            "That worktree is not there; it may have been removed.",
+            true,
+        ),
+        Subject::Folder => ("That folder is not there; it may have been removed.", true),
+        Subject::File => ("That file is not there; it may have been removed.", true),
+        Subject::StartupLog => ("That startup command has no log to show.", false),
+        Subject::ReleaseNotes => ("This version of dux has no release notes to show.", false),
+        Subject::ServerLog => ("The server has no log to show.", false),
+        Subject::Route => ("That address is not one dux answers.", false),
+        Subject::List => (
+            "The list that change was based on is no longer there.",
+            true,
+        ),
+        Subject::Set => (
+            "The set of settings that change was based on is no longer there.",
+            true,
+        ),
+        Subject::ConfigFile => (
+            "The config file that change was based on is no longer there.",
+            true,
+        ),
+        Subject::Password => (
+            "The password that change was based on is no longer there.",
+            true,
+        ),
+        Subject::Paths => (
+            "The paths that change was based on are no longer there.",
+            true,
+        ),
     };
-    Answer::new(
-        Reason::Unknown,
-        format!("{what} Check what exists now and try again."),
-    )
-    .subject(subject)
+    let message = if check {
+        format!("{what} Check what exists now.")
+    } else {
+        what.to_string()
+    };
+    Answer::new(Reason::Unknown, message).subject(subject)
 }
 
 /// 503: the request never reached the engine, so nothing changed.
@@ -297,10 +329,10 @@ pub fn from_io(error: &std::io::Error, subject: Subject, doing: &str) -> Answer 
             Reason::Invalid,
             sentence("Fix the name or the value and send it again."),
         ),
-        _ => Answer::new(
-            Reason::Failed,
-            sentence("Check the permissions and the free space there, then try again."),
-        ),
+        _ => {
+            dux_core::logger::error(&format!("could not {doing}: {error} ({:?})", error.kind()));
+            Answer::new(Reason::Failed, sentence("dux.log has the details."))
+        }
     }
 }
 
@@ -468,22 +500,21 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(header(&headers, REASON_HEADER), Some("not-sent"));
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap()
-                .ends_with(dux_core::answer::NOT_SENT_ADVICE),
-            "{body}"
+        assert_eq!(
+            body["message"],
+            "dux could not hand the request to its engine, so nothing was changed. Restart dux, \
+             then try again."
         );
 
         let panicked = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
-        let (status, headers, body) = read(task_failed("the file read", &panicked)).await;
+        let (status, headers, body) = read(task_failed("read the file", &panicked)).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(header(&headers, REASON_HEADER), Some("failed"));
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(
-            body["message"].as_str().unwrap().contains("the file read"),
-            "{body}"
+        assert_eq!(
+            body["message"],
+            "dux could not read the file because its background work stopped unexpectedly. Try \
+             again; if it keeps happening, dux.log has the details."
         );
 
         for (kind, status, reason, subject) in [
@@ -535,9 +566,21 @@ mod tests {
         };
         assert!(sentence(Subject::Paths).contains(" are "), "plural subject");
         assert!(sentence(Subject::ReleaseNotes).contains("no release notes"));
-        assert!(
-            !sentence(Subject::Route).contains("removed"),
-            "a route is never removed"
+        assert_eq!(
+            sentence(Subject::Route),
+            "That address is not one dux answers."
+        );
+        assert_eq!(
+            sentence(Subject::ReleaseNotes),
+            "This version of dux has no release notes to show."
+        );
+        assert_eq!(
+            sentence(Subject::ServerLog),
+            "The server has no log to show."
+        );
+        assert_eq!(
+            sentence(Subject::Tab),
+            "That tab is not there; it may have been closed. Check what exists now."
         );
     }
 
@@ -561,28 +604,62 @@ mod tests {
             (
                 std::io::Error::from_raw_os_error(13),
                 500,
-                "dux could not write the file: permission denied.",
+                "dux could not write the file: permission denied. dux.log has the details.",
             ),
             (
                 std::io::Error::from_raw_os_error(2),
                 404,
-                "dux could not write the file: no such file or directory.",
+                "dux could not write the file: no such file or directory. Check that it is still \
+                 there and try again.",
             ),
             (
                 std::io::Error::new(ErrorKind::InvalidInput, "I/O mix-up"),
                 400,
-                "dux could not write the file: I/O mix-up.",
+                "dux could not write the file: I/O mix-up. Fix the name or the value and send it \
+                 again.",
             ),
         ];
-        for (error, status, start) in failures {
+        for (error, status, sentence) in failures {
             let (got, _, body) = read(from_io(&error, Subject::File, "write the file")).await;
             assert_eq!(got.as_u16(), status, "{error}");
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let message = body["message"].as_str().unwrap();
-            assert!(message.starts_with(start), "{message}");
-            assert!(!message.contains("os error"), "{message}");
-            assert!(message.ends_with("again."), "{message}");
+            assert_eq!(message, sentence);
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_operation_of_an_unrecognised_kind_does_not_guess_at_the_cause() {
+        for error in [
+            std::io::Error::from_raw_os_error(24),
+            std::io::Error::new(ErrorKind::TimedOut, "timed out"),
+            std::io::Error::new(ErrorKind::UnexpectedEof, "unexpected end of file"),
+        ] {
+            let (status, _, body) = read(from_io(&error, Subject::File, "read the file")).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("dux could not read the file: ")
+                    && message.ends_with(". dux.log has the details."),
+                "{message}"
+            );
+            assert!(
+                !message.contains("permission") && !message.contains("free space"),
+                "{message}"
+            );
+        }
+        let (_, _, body) = read(from_io(
+            &std::io::Error::new(ErrorKind::TimedOut, "timed out"),
+            Subject::File,
+            "read the file",
+        ))
+        .await;
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["message"],
+            "dux could not read the file: timed out. dux.log has the details."
+        );
     }
 
     #[test]
