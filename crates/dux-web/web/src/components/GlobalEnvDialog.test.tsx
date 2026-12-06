@@ -179,8 +179,10 @@ describe("GlobalEnvDialog", () => {
   it("puts the caret back in the text when dux refuses a save the text had focus for", async () => {
     const { rerender } = render(<GlobalEnvDialog />)
     const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    // The dialog's own first focus lands later; it would otherwise pass for
+    // the focus this test wants put back.
+    await waitFor(() => expect(document.activeElement).toBe(text))
     fireEvent.change(text, { target: { value: "FOO=2" } })
-    text.focus()
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     // A browser moves the focus of a control that turns disabled to the page
     // and tells no one; jsdom keeps it there. Dropped before the save disables it.
