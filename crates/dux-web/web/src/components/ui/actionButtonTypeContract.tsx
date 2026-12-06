@@ -1,6 +1,6 @@
 // Compile-time type contract for ActionButton and SplitButton, verified by
 // `tsc -b` (unimported so excluded from the bundle).
-import { Plus, X } from "lucide-react"
+import { BookOpen, Plus, X } from "lucide-react"
 
 import { ActionButton } from "./action-button"
 import { SplitButton } from "./split-button"
@@ -11,16 +11,31 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="standard" icon={Plus}>Add</ActionButton>
       <ActionButton purpose="quiet" quietIn="toolbar" icon={X}>Close</ActionButton>
       <ActionButton purpose="quiet" icon={X} iconOnly>Close</ActionButton>
-      <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
-      <ActionButton purpose="link" href="https://example.com/docs" newTab>Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs">Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="text">Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" icon={BookOpen}>Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" newTab>Open the docs</ActionButton>
       {/* @ts-expect-error a new tab is a named choice, never a raw target */}
-      <ActionButton purpose="link" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
-      {/* @ts-expect-error a quiet button with words names where it sits */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
+      {/* @ts-expect-error a new tab needs an address to open */}
+      <ActionButton purpose="link" linkIn="text" newTab>Open the docs</ActionButton>
+      {/* @ts-expect-error a link says whether it sits in text or alone */}
+      <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
+      {/* @ts-expect-error the placement is one of the named kinds */}
+      <ActionButton purpose="link" linkIn="row" href="https://example.com/docs">Open the docs</ActionButton>
+      {/* @ts-expect-error a button's own prop never reaches an anchor */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" focusableWhenDisabled>Open the docs</ActionButton>
+      {/* @ts-expect-error nor the primitive's native-button choice */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" nativeButton>Open the docs</ActionButton>
+      {/* @ts-expect-error only a quiet button with words names where it sits */}
       <ActionButton purpose="quiet" icon={X}>Close</ActionButton>
       {/* @ts-expect-error the place is one of the named kinds, not a class */}
       <ActionButton purpose="quiet" quietIn="row" icon={X}>Close</ActionButton>
       {/* @ts-expect-error only a quiet button with words names a place */}
       <ActionButton purpose="standard" quietIn="toolbar" icon={X}>Add</ActionButton>
+      {/* @ts-expect-error only the link purpose names a link placement */}
+      <ActionButton purpose="standard" linkIn="text" icon={X}>Add</ActionButton>
       {/* @ts-expect-error only the link purpose takes an address */}
       <ActionButton purpose="standard" href="https://example.com">Add</ActionButton>
       {/* @ts-expect-error the purpose decides the look, never a class */}
@@ -34,7 +49,7 @@ export function ActionButtonTypeContract() {
       {/* @ts-expect-error an icon-only button needs its icon */}
       <ActionButton purpose="quiet" iconOnly>Close</ActionButton>
       {/* @ts-expect-error a link is words */}
-      <ActionButton purpose="link" icon={X} iconOnly>Close</ActionButton>
+      <ActionButton purpose="link" linkIn="text" icon={X} iconOnly>Close</ActionButton>
       {/* @ts-expect-error a split button is primary or standard */}
       <SplitButton purpose="quiet" onClick={() => {}} menuLabel="More" menu={null}>Go</SplitButton>
       {/* @ts-expect-error its arrow says what it opens */}

@@ -6,7 +6,8 @@
 //   CHROME=<path-to-chrome> node buttons.js <page url> <output directory>
 //
 // It needs puppeteer-core in tools/preview-env and a server serving the page;
-// buttons.sh does both. A blank or menu-less picture stops the run before it is written.
+// buttons.sh does both. A run starts from an empty output folder and checks every
+// picture, blank or menu-less, before writing it.
 const fs = require("fs")
 const path = require("path")
 const puppeteer = require("puppeteer-core")
@@ -16,6 +17,7 @@ if (!url || !outDir) {
   console.error("usage: CHROME=<path-to-chrome> node buttons.js <page url> <output directory>")
   process.exit(2)
 }
+fs.rmSync(outDir, { recursive: true, force: true })
 fs.mkdirSync(outDir, { recursive: true })
 
 // As shot.js: the scale is a browser flag, never puppeteer's deviceScaleFactor.
@@ -78,8 +80,16 @@ async function wholePage(browser, name, viewport) {
   const { page, cdp } = await open(browser, viewport)
   await forceStates(cdp)
   await sleep(300)
+  const size = await page.evaluate(() => ({
+    width: document.documentElement.scrollWidth,
+    height: document.documentElement.scrollHeight,
+  }))
   const file = path.join(outDir, `${name}.png`)
-  await page.screenshot({ path: file, fullPage: true })
+  const buffer = await page.screenshot({ fullPage: true })
+  const clip = { x: 0, y: 0, width: size.width, height: size.height }
+  const seen = await inspect(page, buffer, clip, { left: 0, top: 0, right: size.width, bottom: size.height })
+  if (seen.nonBackground < 500) throw new Error(`the picture ${file} is blank`)
+  fs.writeFileSync(file, buffer)
   console.log("wrote", file)
   await page.close()
 }
@@ -107,7 +117,13 @@ function framed(page, cell) {
       const bottom = Math.min(pageHeight, Math.max(subject.bottom, openMenu.bottom) + pad)
       const holdsMenu =
         openMenu.left >= left && openMenu.right <= right && openMenu.top >= top && openMenu.bottom <= bottom
-      return { clip: { x: left, y: top, width: right - left, height: bottom - top }, menu: openMenu, holdsMenu }
+      const opensBelow = openMenu.top >= subject.bottom
+      return {
+        clip: { x: left, y: top, width: right - left, height: bottom - top },
+        menu: openMenu,
+        holdsMenu,
+        opensBelow,
+      }
     },
     { id: cell, pad: PAD },
   )
@@ -168,6 +184,7 @@ async function openMenus(browser) {
     const frame = await framed(page, cell)
     if (frame === null) throw new Error(`the open cell ${cell} lost its button or menu`)
     if (!frame.holdsMenu) throw new Error(`the open cell ${cell} would be framed without its menu`)
+    if (!frame.opensBelow) throw new Error(`the menu for ${cell} opened upward`)
     const file = path.join(outDir, `open-${cell}.png`)
     fs.rmSync(file, { force: true })
     const buffer = await page.screenshot({ clip: frame.clip })

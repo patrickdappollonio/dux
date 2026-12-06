@@ -1,12 +1,14 @@
-import { Bot, FolderOpen, Plus, Trash2, type LucideIcon } from "lucide-react"
+import { BookOpen, Bot, FolderOpen, Plus, Trash2, type LucideIcon } from "lucide-react"
 import { Fragment } from "react"
 
 import {
   ActionButton,
   BUTTON_PURPOSES,
   BUTTON_SIZES,
+  QUIET_PLACES,
   type ButtonPurpose,
   type ButtonSize,
+  type QuietPlace,
 } from "@/components/ui/action-button"
 import {
   DropdownMenu,
@@ -17,16 +19,25 @@ import {
 import { SplitButton, type SplitButtonPurpose } from "@/components/ui/split-button"
 import { STATES, type State } from "@/gallery/states"
 
+const PLACE_WORDS: Record<QuietPlace, string> = {
+  toolbar: "toolbar",
+  menu: "menu",
+  tabStrip: "tab strip",
+  list: "list",
+  controlStrip: "control strip",
+}
+const QUIET_WHERE = `${QUIET_PLACES.slice(0, -1).map((place) => PLACE_WORDS[place]).join(", ")} or ${PLACE_WORDS[QUIET_PLACES[QUIET_PLACES.length - 1]]}`
+
 const SAMPLE: Record<ButtonPurpose, { words: string; icon?: LucideIcon; forWhat: string }> = {
   primary: { words: "Create agent", icon: Plus, forWhat: "The main action of a surface, filled." },
   standard: { words: "Browse…", icon: FolderOpen, forWhat: "Any other real action, outlined." },
   quiet: {
     words: "Edit providers…",
     icon: Bot,
-    forWhat: "No border or fill at rest: icon-only controls, and items in a toolbar, menu, tab strip or list.",
+    forWhat: `No border or fill at rest: icon-only controls, and items in a ${QUIET_WHERE}.`,
   },
   danger: { words: "Delete agent…", icon: Trash2, forWhat: "A destructive action." },
-  link: { words: "Open the docs", forWhat: "Words that go somewhere, underlined at rest." },
+  link: { words: "Open the docs", icon: BookOpen, forWhat: "Words that go somewhere, underlined at rest." },
 }
 
 /** Where the open state applies: buttons whose look marks the menu they opened. */
@@ -52,7 +63,14 @@ function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size
   const { words, icon } = SAMPLE[purpose]
   const button =
     purpose === "link" ? (
-      <ActionButton purpose="link" size={size} icon={icon} disabled={state === "disabled"}>
+      <ActionButton
+        purpose="link"
+        linkIn="standalone"
+        size={size}
+        icon={icon}
+        href="https://example.com/docs"
+        disabled={state === "disabled"}
+      >
         {words}
       </ActionButton>
     ) : iconOnly ? (
@@ -112,11 +130,24 @@ export function ButtonGallery() {
           </h2>
           <p className="text-sm text-muted-foreground">{SAMPLE[purpose].forWhat}</p>
           {purpose === "link" ? (
-            <p data-link-line className="mt-2 text-sm">
-              In a sentence, with an address and without one: read{" "}
-              <ActionButton purpose="link" href="https://example.com/docs">the docs</ActionButton>{" "}
-              or <ActionButton purpose="link">the notes</ActionButton> now.
-            </p>
+            <>
+              <p data-link-line className="mt-2 text-sm">
+                In a sentence, with an address, without one and with an icon: read{" "}
+                <ActionButton purpose="link" linkIn="text" href="https://example.com/docs">the docs</ActionButton>{" "}
+                or <ActionButton purpose="link" linkIn="text">the notes</ActionButton>{" "}
+                and{" "}
+                <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" icon={BookOpen}>
+                  the guide
+                </ActionButton>{" "}
+                now.
+              </p>
+              <p data-link-standalone className="mt-2 text-sm">
+                On its own row:{" "}
+                <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">
+                  Open the docs on its own
+                </ActionButton>
+              </p>
+            </>
           ) : null}
           <div className="mt-2 w-full overflow-x-auto">
             <table className="min-w-max border-separate border-spacing-y-2">
@@ -195,6 +226,7 @@ export function ButtonGallery() {
           </div>
         </section>
       ))}
+      <div data-gallery-tail aria-hidden="true" className="h-96" />
     </main>
   )
 }

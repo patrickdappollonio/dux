@@ -13,6 +13,11 @@ import { sourceFilesUnder } from "@/test/sourceFiles"
 afterEach(() => cleanup())
 
 const webDir = `${resolve(dirname(fileURLToPath(import.meta.url)), "../..")}/`
+const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
+const forbiddenSize = (token: string) => {
+  const base = token.slice(token.lastIndexOf(":") + 1)
+  return /^(?:min-h-|h-(?!auto$)|p[xlrtbse]?-|m[xlrtbse]?-)/.test(base)
+}
 
 describe("the button sample page", () => {
   it("draws every purpose at every size in every state that applies", () => {
@@ -25,10 +30,21 @@ describe("the button sample page", () => {
         for (const row of rows) {
           for (const state of STATES) {
             const cell = row.querySelector(`[data-state="${state}"]`) as HTMLElement
-            const buttons = within(cell).queryAllByRole("button")
+            const buttons =
+              purpose === "link" ? within(cell).queryAllByRole("link") : within(cell).queryAllByRole("button")
             const applies = state !== "open" || purpose === "standard" || purpose === "quiet"
             expect(buttons, `${purpose} ${size} ${state}`).toHaveLength(applies ? 1 : 0)
-            if (applies) expect(buttons[0].hasAttribute("disabled"), `${purpose} ${size} ${state}`).toBe(state === "disabled")
+            if (applies) {
+              if (purpose === "link") {
+                expect(buttons[0].getAttribute("aria-disabled"), `${purpose} ${size} ${state}`).toBe(
+                  state === "disabled" ? "true" : null,
+                )
+              } else {
+                expect((buttons[0] as HTMLButtonElement).disabled, `${purpose} ${size} ${state}`).toBe(
+                  state === "disabled",
+                )
+              }
+            }
             if (state === "open" && applies) expect(buttons[0].getAttribute("aria-haspopup")).toBe("menu")
           }
         }
@@ -36,15 +52,41 @@ describe("the button sample page", () => {
     }
   })
 
-  it("draws a link with an address and one without inside a line of text", () => {
+  it("draws both link kinds, with an address and without one, and an in-text link with an icon", () => {
     const { container } = render(<ButtonGallery />)
     const line = container.querySelector("[data-link-line]") as HTMLElement
     expect(line.tagName).toBe("P")
     const link = within(line).getByRole("link", { name: "the docs" })
     const button = within(line).getByRole("button", { name: "the notes" })
+    const withIcon = within(line).getByRole("link", { name: "the guide" })
     expect(link.getAttribute("href")).toBe("https://example.com/docs")
     expect(button.getAttribute("href")).toBeNull()
-    expect(link.className.split(/\s+/), "the address adds no fixed height").not.toContain("h-8")
+    expect(withIcon.querySelector("svg")).not.toBeNull()
+    for (const inText of [link, button, withIcon]) {
+      expect(tokens(inText).filter(forbiddenSize), "in-text link takes no size").toEqual([])
+    }
+    const alone = container.querySelector("[data-link-standalone]") as HTMLElement
+    const standalone = within(alone).getByRole("link", { name: "Open the docs on its own" })
+    expect(tokens(standalone)).toContain("max-md:min-h-11")
+    expect(tokens(standalone)).toContain("pointer-coarse:min-h-11")
+  })
+
+  it("draws a disabled link with an address and says it is unavailable", () => {
+    const { container } = render(<ButtonGallery />)
+    const link = container.querySelector('[data-purpose="link"] [data-state="disabled"] a') as HTMLAnchorElement
+    expect(link).not.toBeNull()
+    expect(link.getAttribute("aria-disabled")).toBe("true")
+    expect(link.getAttribute("href")).toBeNull()
+  })
+
+  it("leaves room below its last row so the last menu opens downward", () => {
+    const { container } = render(<ButtonGallery />)
+    const tail = container.querySelector("[data-gallery-tail]") as HTMLElement
+    expect(tail).not.toBeNull()
+    const main = tail.parentElement as HTMLElement
+    const sections = [...main.querySelectorAll(":scope > section")]
+    expect(sections.at(-1)?.nextElementSibling).toBe(tail)
+    expect(tokens(tail).some((t) => /^(?:h|min-h)-/.test(t))).toBe(true)
   })
 
   it("says that the split button's disabled state covers both halves", () => {

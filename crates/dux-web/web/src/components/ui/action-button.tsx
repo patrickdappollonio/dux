@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
  * - `primary`: the main action of a surface, filled; at most one per cluster.
  * - `standard`: any other real action, outlined.
  * - `quiet`: no border or fill at rest; icon-only controls, and items inside a
- *   toolbar, menu, tab strip or list.
+ *   toolbar, menu, tab strip, list or control strip.
  * - `danger`: a destructive action.
  * - `link`: words that go somewhere, underlined at rest. */
 export type ButtonPurpose = "primary" | "standard" | "quiet" | "danger" | "link"
@@ -32,71 +32,173 @@ const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg" } as
 
 export const TOUCH_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-11"
 const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
-// The words sit on the line they belong to, so the link takes no height, border or padding of its own.
-const LINK = "h-auto border-0 px-0 leading-[inherit] underline hover:decoration-2"
 
-/** The look of `purpose` at `size`, touch floor included, for the family's own pieces. */
-export function purposeLook(purpose: ButtonPurpose, size: ButtonSize, iconOnly: boolean) {
+/** The look of a button purpose at `size`, touch floor included, for the family's own pieces. */
+export function purposeLook(purpose: Exclude<ButtonPurpose, "link">, size: ButtonSize, iconOnly: boolean) {
   return {
     variant: VARIANT[purpose],
     size: iconOnly ? ICON_SIZE[size] : WORDS_SIZE[size],
-    className: cn(TOUCH_HEIGHT, iconOnly && TOUCH_WIDTH, purpose === "link" && LINK),
+    className: cn(TOUCH_HEIGHT, iconOnly && TOUCH_WIDTH),
   }
 }
 
-type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
+/** Whether a link runs inside a line of text or stands alone on its own row. */
+export type LinkPlacement = "text" | "standalone"
+export const LINK_PLACEMENTS = ["text", "standalone"] as const satisfies readonly LinkPlacement[]
 
-/** Where a quiet button with words sits, which is what makes it read as an action. */
+const LINK =
+  "border-0 bg-clip-padding text-primary underline underline-offset-4 leading-[inherit] transition-colors select-none hover:decoration-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+const LINK_TEXT = cn(
+  LINK,
+  "inline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+)
+
+function linkLook(linkIn: LinkPlacement, size: ButtonSize) {
+  if (linkIn === "text") {
+    return { variant: "link" as const, className: LINK_TEXT }
+  }
+  return {
+    variant: "link" as const,
+    className: cn(
+      buttonVariants({ variant: "link", size: WORDS_SIZE[size] }),
+      LINK,
+      TOUCH_HEIGHT,
+      "inline-flex items-center justify-center gap-1 rounded-md",
+    ),
+  }
+}
+
+/** Where a quiet button with words sits, which is what makes it read as an action. The
+ * place already groups controls, so the words need no border to be seen as one. */
 export type QuietPlace = "toolbar" | "menu" | "tabStrip" | "list" | "controlStrip"
 export const QUIET_PLACES = ["toolbar", "menu", "tabStrip", "list", "controlStrip"] as const satisfies readonly QuietPlace[]
 
-type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined; newTab?: undefined }
+type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
+type AnchorPassed = Omit<ComponentProps<"a">, "className" | "style" | "children" | "href" | "target" | "rel">
+
+type Shared = { size?: ButtonSize; children: string }
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined; newTab?: undefined; linkIn?: undefined }
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace }
 type OtherWords = WordsBase & { purpose: Exclude<ButtonPurpose, "link" | "quiet">; quietIn?: undefined }
-// A link is words, and an address makes it a real link.
-type Link = { iconOnly?: false; icon?: ButtonIcon; purpose: "link"; href?: string; newTab?: boolean; quietIn?: undefined }
+// A link says where it sits; an address makes it a real link, and only an address can take a new tab.
+type Link = {
+  purpose: "link"
+  iconOnly?: false
+  icon?: ButtonIcon
+  quietIn?: undefined
+  linkIn: LinkPlacement
+} & ({ href: string; newTab?: boolean } | { href?: undefined; newTab?: undefined })
 // An icon-only button says its words to a screen reader only.
-type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined; newTab?: undefined; quietIn?: undefined }
-type Words = QuietWords | OtherWords
-
-export type ActionButtonProps = Passed & (Words | Link | IconOnly) & {
-  size?: ButtonSize
-  /** What the button says: shown, or with `iconOnly` its accessible name. */
-  children: string
+type IconOnly = {
+  iconOnly: true
+  icon: ButtonIcon
+  purpose: Exclude<ButtonPurpose, "link">
+  href?: undefined
+  newTab?: undefined
+  quietIn?: undefined
+  linkIn?: undefined
 }
 
+type ButtonProps = Passed & Shared & (QuietWords | OtherWords | IconOnly)
+type LinkProps = AnchorPassed & Shared & Link & { disabled?: boolean }
+
+export type ActionButtonProps = ButtonProps | LinkProps
+
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
-export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, children, href, newTab = false, disabled = false, ...props }: ActionButtonProps) {
+export function ActionButton(props: ActionButtonProps) {
+  if (props.purpose === "link") return <LinkAction {...props} />
+  const { purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, children, ...rest } = props
   const look = purposeLook(purpose, size, iconOnly)
   const icon = Icon ? <Icon data-icon="inline-start" /> : null
-  if (purpose === "link" && href !== undefined) {
-    const anchor = props as ComponentProps<"a">
-    return (
-      <a
-        {...anchor}
-        data-slot="button"
-        href={href}
-        target={newTab ? "_blank" : undefined}
-        rel={newTab ? "noopener noreferrer" : undefined}
-        aria-disabled={disabled || undefined}
-        onClick={(event) => {
-          if (disabled) {
-            event.preventDefault()
-            return
-          }
-          anchor.onClick?.(event)
-        }}
-        className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className)}
-      >
-        {icon}
-        {children}
-      </a>
-    )
-  }
   return (
-    <Button {...props} {...look} disabled={disabled} aria-label={iconOnly ? children : props["aria-label"]}>
+    <Button {...rest} {...look} aria-label={iconOnly ? children : rest["aria-label"]}>
       {icon}
       {iconOnly ? null : children}
     </Button>
+  )
+}
+
+function LinkAction({
+  purpose: _purpose,
+  size,
+  icon: Icon,
+  iconOnly: _iconOnly,
+  quietIn: _quietIn,
+  linkIn,
+  href,
+  newTab = false,
+  disabled = false,
+  children,
+  onClick,
+  onAuxClick,
+  onKeyDown,
+  ...anchor
+}: LinkProps) {
+  const look = linkLook(linkIn, size ?? "md")
+  const icon = Icon ? (
+    <Icon
+      data-icon="inline-start"
+      className={linkIn === "text" ? "inline size-[1em] align-[-0.125em]" : undefined}
+    />
+  ) : null
+  const content = (
+    <>
+      {icon}
+      {children}
+    </>
+  )
+  const className = cn(look.className, disabled && "opacity-50 cursor-not-allowed")
+  const block = (event: { preventDefault(): void; stopPropagation(): void }) => {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  if (href === undefined) {
+    return (
+      <button
+        {...(anchor as unknown as ComponentProps<"button">)}
+        type="button"
+        data-slot="button"
+        className={className}
+        disabled={disabled}
+        aria-disabled={disabled || undefined}
+        onClick={onClick as ComponentProps<"button">["onClick"]}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <a
+      {...anchor}
+      data-slot="button"
+      {...(disabled ? { role: "link", tabIndex: -1 } : { href })}
+      target={newTab && !disabled ? "_blank" : undefined}
+      rel={newTab && !disabled ? "noopener noreferrer" : undefined}
+      aria-disabled={disabled || undefined}
+      className={className}
+      onClick={(event) => {
+        if (disabled) {
+          block(event)
+          return
+        }
+        onClick?.(event)
+      }}
+      onAuxClick={(event) => {
+        if (disabled) {
+          block(event)
+          return
+        }
+        onAuxClick?.(event)
+      }}
+      onKeyDown={(event) => {
+        if (disabled && (event.key === "Enter" || event.key === " ")) {
+          block(event)
+          return
+        }
+        onKeyDown?.(event)
+      }}
+    >
+      {content}
+    </a>
   )
 }
