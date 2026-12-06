@@ -1356,7 +1356,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionStatus = 409
     actionReason = "existing-branch"
     actionData = { existing_branch: { name: "feat", location: "local" } }
-    mod.createAgent("p1", "feat")
+    mod.submitNameDialog("feat")
     await vi.waitFor(() => expect(mod.getSnapshot().existingBranchTarget).not.toBeNull())
 
     actionStatus = 422
@@ -1385,7 +1385,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionStatus = 409
     actionReason = "existing-branch"
     actionData = { existing_branch: { name: "feat", location: "local" } }
-    mod.createAgent("p1", "feat")
+    mod.submitNameDialog("feat")
     await vi.waitFor(() => expect(mod.getSnapshot().existingBranchTarget).not.toBeNull())
     actionData = {}
   }

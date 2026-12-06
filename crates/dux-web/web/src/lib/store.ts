@@ -6881,43 +6881,26 @@ export function toggleCreateAgentRandomize(): void {
   }
 }
 
-/** Creates a new agent in `projectId` (blank name auto-generates); prompts if the branch already exists. */
+/** Creates a new agent in `projectId` (blank name auto-generates). */
 export function createAgent(
   projectId: string,
   name: string,
   copyUncommittedChanges?: boolean,
   useExistingBranch?: boolean,
 ): Promise<ConfirmAnswer> {
-  const project = projectNamed(projectId)
-  const making = agentMaking(name)
-  const answer = (waited: Waited) =>
-    sessionsApi
-      .create({
+  return createdChange(
+    () =>
+      sessionsApi.create({
         kind: "new",
         project_id: projectId,
         name,
         copy_uncommitted_changes: copyUncommittedChanges,
         use_existing_branch: useExistingBranch,
-      })
-      .then(
-        (taken): ConfirmAnswer => tookIt(taken, making, waited),
-        (e: unknown): ConfirmAnswer => {
-          const conflict = existingBranchConflict(e)
-          if (conflict) {
-            setState({
-              existingBranchTarget: {
-                projectId,
-                name,
-                copyChanges: copyUncommittedChanges,
-                location: conflict.location,
-              },
-            })
-            return { kind: "refused", message: confirmSentence(e, "create the agent"), notice: null }
-          }
-          return createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
-        },
-      )
-  return outwaited(answer, makingUnanswered(making))
+      }),
+    agentMaking(name),
+    "create the agent",
+    { project: projectNamed(projectId) },
+  )
 }
 
 function agentToCreate(name: string): Prose {
