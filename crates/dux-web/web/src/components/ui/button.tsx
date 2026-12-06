@@ -60,6 +60,9 @@ function Button({
       data-slot="button"
       className={cn(buttonVariants({ variant, size, toggle, className }))}
       {...props}
+      // A trigger or a close that renders it renames its slot; this mark stays,
+      // so the app-wide cursor rule keeps leaving it to its own classes.
+      data-own-cursor=""
     />
   )
 }

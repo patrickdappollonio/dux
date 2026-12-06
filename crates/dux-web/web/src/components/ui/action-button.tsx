@@ -120,6 +120,9 @@ const WIDTH = {
   rowWrap: cn(ROW, "h-auto py-1 leading-tight whitespace-normal", AT_LEAST_FINGER),
 } as const satisfies Record<ButtonWidth, string>
 
+// With its words folded away on a phone, the icon sits in a finger's square.
+const FOLDED_ON_PHONE = "max-md:min-w-10 max-md:px-0"
+
 // A row's words are an item of their own, so a label too long can shrink.
 function words(children: string, width: ButtonWidth): ReactNode {
   if (width === "row") return <span className="min-w-0 truncate">{children}</span>
@@ -182,7 +185,12 @@ function linkLook(linkIn: LinkPlacement, size: ButtonSize) {
 export type QuietPlace = "toolbar" | "menu" | "tabStrip" | "list" | "controlStrip"
 export const QUIET_PLACES = ["toolbar", "menu", "tabStrip", "list", "controlStrip"] as const satisfies readonly QuietPlace[]
 
-type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
+// A raw `aria-pressed` still type-checks, as every hyphenated JSX attribute
+// does; the button sets its own from `pressed` after the caller's props.
+type Passed = Omit<
+  ComponentProps<typeof Button>,
+  "className" | "style" | "children" | "render" | "variant" | "size" | "toggle" | "aria-pressed"
+>
 type AnchorPassed = Omit<ComponentProps<"a">, "className" | "style" | "children" | "href" | "target" | "rel">
 
 type Shared = {
@@ -213,6 +221,13 @@ export type ListRow = { height: number; indentRem: number }
 type Sizing =
   | { width?: ButtonWidth; touch?: ButtonTouch; listRow?: undefined }
   | { listRow: ListRow; width?: undefined; touch?: undefined }
+/** A toggle that stays pressed while it is on: `true` or `false` makes the
+ * button a toggle that says which it is and is filled while on; left out, the
+ * button has no pressed state. */
+type Toggle = { pressed?: boolean }
+// On a phone the words fold away to the icon, which is then a square; a screen
+// reader still hears the words.
+type Folding = { iconOnlyOnPhone: true; icon: ButtonIcon } | { iconOnlyOnPhone?: false }
 type WordsBase = {
   iconOnly?: false
   icon?: ButtonIcon
@@ -221,7 +236,9 @@ type WordsBase = {
    * a spinner in the chevron's place while an action from that menu runs, the
    * button still pressable so the menu stays reachable. */
   opensMenu?: boolean | "working"
-} & Sizing
+} & Toggle &
+  Sizing &
+  Folding
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
 type OtherWords = WordsBase & {
   purpose: Exclude<ButtonPurpose, "link" | "quiet">
@@ -247,6 +264,8 @@ type AddressWords = AnchorPassed & {
   newTab?: boolean
   loading?: undefined
   disabled?: boolean
+  pressed?: undefined
+  iconOnlyOnPhone?: undefined
 }
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
@@ -254,6 +273,8 @@ type LinkBase = {
   iconOnly?: false
   icon?: ButtonIcon
   quietIn?: undefined
+  pressed?: undefined
+  iconOnlyOnPhone?: undefined
 }
 // In a sentence a link is a plain anchor: no size of its own, and always its address.
 type LinkInText = AnchorPassed &
@@ -297,7 +318,8 @@ type IconOnly = {
   newTab?: undefined
   quietIn?: undefined
   linkIn?: undefined
-}
+  iconOnlyOnPhone?: undefined
+} & Toggle
 
 type ButtonProps = (Passed & Shared & (QuietWords | OtherWords | IconOnly)) | AddressWords
 type LinkProps = LinkInText | LinkWithAddress | LinkWithoutAddress
@@ -319,6 +341,8 @@ export function ActionButton(props: ActionButtonProps) {
     touch = "grow",
     listRow,
     opensMenu = false,
+    pressed,
+    iconOnlyOnPhone = false,
     href: _href,
     newTab: _newTab,
     children,
@@ -327,13 +351,20 @@ export function ActionButton(props: ActionButtonProps) {
   const look = purposeLook(purpose, size, iconOnly, listRow ? "listRow" : touch)
   const lead = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
-  const className = cn(look.className, WIDTH[listRow ? "row" : width], keepsFocus && KEEPS_FOCUS)
+  const className = cn(
+    look.className,
+    WIDTH[listRow ? "row" : width],
+    keepsFocus && KEEPS_FOCUS,
+    iconOnlyOnPhone && FOLDED_ON_PHONE,
+  )
   return (
     <Button
       {...rest}
       style={listRow ? { height: listRow.height, paddingLeft: `${listRow.indentRem}rem` } : undefined}
       variant={look.variant}
       size={look.size}
+      toggle={pressed !== undefined}
+      aria-pressed={pressed}
       className={className}
       disabled={rest.disabled === true || loading === true}
       focusableWhenDisabled={rest.focusableWhenDisabled ?? (loading ? true : undefined)}
@@ -341,7 +372,11 @@ export function ActionButton(props: ActionButtonProps) {
       aria-label={iconOnly ? children : rest["aria-label"]}
     >
       {lead}
-      {iconOnly ? null : words(children, listRow ? "row" : width)}
+      {iconOnly ? null : iconOnlyOnPhone ? (
+        <span className="max-md:sr-only">{children}</span>
+      ) : (
+        words(children, listRow ? "row" : width)
+      )}
       {opensMenu === "working" ? (
         <span data-icon="inline-end" className="contents">
           <Spinner kind="ring" size={SPINNER[size]} />

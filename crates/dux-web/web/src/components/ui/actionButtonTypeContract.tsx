@@ -97,6 +97,17 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="standard" icon={X} iconOnly href="https://example.com">Add</ActionButton>
       {/* @ts-expect-error an icon-only button keeps its square */}
       <ActionButton purpose="standard" icon={X} iconOnly width="fill">Add</ActionButton>
+      <ActionButton purpose="standard" size="sm" pressed>100%</ActionButton>
+      <ActionButton purpose="quiet" icon={X} iconOnly pressed={false}>Pin</ActionButton>
+      <ActionButton purpose="standard" size="sm" icon={Plus} iconOnlyOnPhone pressed={false}>Fit</ActionButton>
+      {/* @ts-expect-error a link never stays pressed */}
+      <ActionButton purpose="link" linkIn="standalone" pressed>Open the notes</ActionButton>
+      {/* @ts-expect-error nor does a button that goes to an address */}
+      <ActionButton purpose="standard" href="https://example.com" pressed>Open</ActionButton>
+      {/* @ts-expect-error words that fold away on a phone leave their icon behind */}
+      <ActionButton purpose="standard" iconOnlyOnPhone>Fit</ActionButton>
+      {/* @ts-expect-error an icon-only button has no words to fold */}
+      <ActionButton purpose="standard" icon={X} iconOnly iconOnlyOnPhone>Fit</ActionButton>
       {/* @ts-expect-error the purpose decides the look, never a class */}
       <ActionButton purpose="standard" className="border-0">Add</ActionButton>
       {/* @ts-expect-error nor a style */}

@@ -54,8 +54,9 @@
 html, body, #root { height: 100%; }
 body { overflow: hidden; user-select: none; }
 /* Unlayered, so it outranks every utility: the button family's own buttons
-   (data-slot="button") are left out, as they set their cursor themselves. */
-:is(button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], .cursor-pointer):not([data-slot="button"]) { cursor: pointer; }
+   (data-slot="button", or data-own-cursor once a trigger or a close renames
+   the slot) are left out, as they set their cursor themselves. */
+:is(button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], .cursor-pointer):not([data-slot="button"], [data-own-cursor]) { cursor: pointer; }
 input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 
 @custom-variant dark (&:is(.dark *));

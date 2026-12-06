@@ -211,7 +211,7 @@ describe("the button sample page", () => {
   it("keeps each table in its own scroller so a phone page stays phone-wide", () => {
     const { container } = render(<ButtonGallery />)
     const tables = container.querySelectorAll("table")
-    expect(tables).toHaveLength(9)
+    expect(tables).toHaveLength(10)
     for (const table of tables) {
       expect(table.parentElement?.className.split(/\s+/)).toContain("overflow-x-auto")
     }

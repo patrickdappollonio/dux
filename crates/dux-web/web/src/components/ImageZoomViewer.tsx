@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { MoveHorizontal, Shrink, ZoomIn, ZoomOut } from "lucide-react"
 
 import { SimpleTooltip } from "@/components/SimpleTooltip"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { ButtonGroup, ButtonGroupText } from "@/components/ui/button-group"
 import {
   anchoredScroll,
@@ -33,9 +33,6 @@ const DOUBLE_TAP_MS = 300
 const DOUBLE_TAP_SLOP = 30
 // Max touch travel (CSS px) that still counts as a tap rather than a pan.
 const TAP_MOVE_SLOP = 10
-
-const ZOOM_CONTROL =
-  "h-7 min-w-7 px-2 text-xs max-md:h-10 max-md:min-w-10 pointer-coarse:h-10 pointer-coarse:min-w-10"
 
 type Gesture =
   | { kind: "pan"; last: Point }
@@ -399,51 +396,51 @@ export function ImageZoomViewer({
         className="absolute right-5 bottom-5 z-10 rounded-lg bg-background shadow-md"
       >
         <SimpleTooltip content="Fit the whole picture">
-          <Button
-            variant="outline"
-            className={ZOOM_CONTROL}
-            toggle
-            aria-pressed={mode === "fit"}
+          <ActionButton
+            purpose="standard"
+            size="sm"
+            icon={Shrink}
+            iconOnlyOnPhone
+            pressed={mode === "fit"}
             onClick={() => chooseMode("fit")}
           >
-            <Shrink />
-            <span className="max-md:sr-only">Fit</span>
-          </Button>
+            Fit
+          </ActionButton>
         </SimpleTooltip>
         <SimpleTooltip content="Fit the width and scroll down">
-          <Button
-            variant="outline"
-            className={ZOOM_CONTROL}
-            toggle
-            aria-pressed={mode === "width"}
+          <ActionButton
+            purpose="standard"
+            size="sm"
+            icon={MoveHorizontal}
+            iconOnlyOnPhone
+            pressed={mode === "width"}
             onClick={() => chooseMode("width")}
           >
-            <MoveHorizontal />
-            <span className="max-md:sr-only">Fit width</span>
-          </Button>
+            Fit width
+          </ActionButton>
         </SimpleTooltip>
         <SimpleTooltip content="Actual pixels">
-          <Button
-            variant="outline"
-            className={ZOOM_CONTROL}
-            toggle
-            aria-pressed={actualSize}
+          <ActionButton
+            purpose="standard"
+            size="sm"
+            pressed={actualSize}
             aria-label="Actual size, 100%"
             onClick={() => zoomTo(1)}
           >
             100%
-          </Button>
+          </ActionButton>
         </SimpleTooltip>
         <SimpleTooltip content="Zoom out">
-          <Button
-            variant="outline"
-            className={ZOOM_CONTROL}
-            aria-label="Zoom out"
+          <ActionButton
+            purpose="standard"
+            size="sm"
+            icon={ZoomOut}
+            iconOnly
             disabled={scale <= MIN_ZOOM + 1e-6}
             onClick={() => zoomTo(stepZoom(scale, -1))}
           >
-            <ZoomOut />
-          </Button>
+            Zoom out
+          </ActionButton>
         </SimpleTooltip>
         <ButtonGroupText
           data-testid="image-zoom-level"
@@ -452,15 +449,16 @@ export function ImageZoomViewer({
           {zoomPercent(scale)}
         </ButtonGroupText>
         <SimpleTooltip content="Zoom in">
-          <Button
-            variant="outline"
-            className={ZOOM_CONTROL}
-            aria-label="Zoom in"
+          <ActionButton
+            purpose="standard"
+            size="sm"
+            icon={ZoomIn}
+            iconOnly
             disabled={scale >= MAX_ZOOM - 1e-6}
             onClick={() => zoomTo(stepZoom(scale, 1))}
           >
-            <ZoomIn />
-          </Button>
+            Zoom in
+          </ActionButton>
         </SimpleTooltip>
       </ButtonGroup>
     </div>

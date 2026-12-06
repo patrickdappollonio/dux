@@ -40,9 +40,7 @@ const DRAWS_WITH_BASE: Record<string, string> = {
   "components/TheaterPill.tsx": "the floating button set: the theater pill's grip",
   "components/MacroPopover.tsx": "the floating button set: the macro button inside the flap and the pill",
   "components/AccessoryBar.tsx":
-    "the terminal key row's key caps: keys of a keyboard, drawn filled as caps with a latched modifier filled in the primary colour, not actions",
-  "components/ImageZoomViewer.tsx":
-    "the picture's zoom bar: pressed-state fit toggles whose words fold to icons on a phone, steppers and a live readout joined in one group; the family has no pressed toggle or words that fold, so it keeps its own look",
+    "the one exception besides the floating button set: the terminal key row's key caps, keys of a keyboard rather than actions, drawn filled as caps with a latched modifier filled in the primary colour",
 }
 
 /** Each native `<button>` that may stand, by file and a text its opening tag holds. */

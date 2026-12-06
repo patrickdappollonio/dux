@@ -12,6 +12,8 @@ import {
   type ButtonPurpose,
 } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { takesSpaceInText } from "@/components/ui/linkTextSpaceGuard"
 
 afterEach(() => cleanup())
@@ -56,8 +58,38 @@ describe("ActionButton", () => {
       expect(off.filter((t) => t.endsWith("!")), name).toEqual([])
     }
     const css = readFileSync(resolve(__dirname, "../../index.css"), "utf8")
-    const appWide = css.split("\n").find((line) => /\{\s*cursor:\s*pointer;\s*\}/.test(line))
-    expect(appWide).toContain(':not([data-slot="button"])')
+    const appWide = css.split("\n").find((line) => /\{\s*cursor:\s*pointer;\s*\}/.test(line)) ?? ""
+    const left = /:not\((.*)\)\s*\{/.exec(appWide)?.[1] ?? ":not(*)"
+    for (const name of ["ready", "disabled", "loading"]) {
+      expect(screen.getByRole("button", { name }).matches(left), `${purpose} ${name} is left out of ${appWide}`).toBe(true)
+    }
+  })
+
+  // A menu trigger or a dialog's close renders the family's button with its own
+  // name for it, so what the app-wide rule leaves out must survive the rename.
+  it("stays out of the app-wide cursor rule when a menu trigger or a dialog's close renders it", () => {
+    const css = readFileSync(resolve(__dirname, "../../index.css"), "utf8")
+    const appWide = css.split("\n").find((line) => /\{\s*cursor:\s*pointer;\s*\}/.test(line)) ?? ""
+    const left = /:not\((.*)\)\s*\{/.exec(appWide)?.[1]
+    expect(left, appWide).toBeDefined()
+    render(
+      <>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<ActionButton purpose="standard" opensMenu>Sort</ActionButton>} />
+        </DropdownMenu>
+        <Dialog open>
+          <DialogContent>
+            <DialogTitle>Title</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </>,
+    )
+    // The open dialog hides the rest of the page from a screen reader.
+    const trigger = document.querySelector('[data-slot="dropdown-menu-trigger"]')!
+    const close = document.querySelector('[data-slot="dialog-close"]')!
+    expect(trigger.textContent).toBe("Sort")
+    expect(trigger.matches(left!), "the menu trigger").toBe(true)
+    expect(close.matches(left!), "the dialog's close").toBe(true)
   })
 
   it.each(BUTTON_PURPOSES)("names a %s button by its words and runs its action", (purpose) => {
@@ -551,6 +583,42 @@ describe("ActionButton", () => {
     expect(button.querySelector(".lucide-chevron-down")).toBeNull()
     fireEvent.click(button)
     expect(press).toHaveBeenCalledTimes(1)
+  })
+
+  it("says whether a toggle is on and fills it while it is, and leaves a plain button no pressed state", () => {
+    render(
+      <>
+        <ActionButton purpose="standard" pressed>
+          On
+        </ActionButton>
+        <ActionButton purpose="standard" pressed={false}>
+          Off
+        </ActionButton>
+        <ActionButton purpose="standard">Plain</ActionButton>
+      </>,
+    )
+    const on = screen.getByRole("button", { name: "On" })
+    const off = screen.getByRole("button", { name: "Off" })
+    const plain = screen.getByRole("button", { name: "Plain" })
+    expect(on.getAttribute("aria-pressed")).toBe("true")
+    expect(off.getAttribute("aria-pressed")).toBe("false")
+    expect(plain.hasAttribute("aria-pressed")).toBe(false)
+    // The fill is keyed to aria-pressed, so a toggle that is off keeps the
+    // outlined look of its purpose.
+    expect(tokens(on)).toContain("aria-pressed:bg-primary")
+    expect(tokens(off)).toContain("aria-pressed:bg-primary")
+    expect(tokens(plain)).not.toContain("aria-pressed:bg-primary")
+  })
+
+  it("folds its words away on a phone, leaving its icon square and its words its name", () => {
+    render(
+      <ActionButton purpose="standard" size="sm" icon={FolderOpen} iconOnlyOnPhone>
+        Fit width
+      </ActionButton>,
+    )
+    const button = screen.getByRole("button", { name: "Fit width" })
+    expect(screen.getByText("Fit width").className).toContain("max-md:sr-only")
+    expect(tokens(button)).toEqual(expect.arrayContaining(["max-md:min-w-10", "max-md:px-0"]))
   })
 
   it("stretches across its cell at its own height and touch floor, its words centred", () => {

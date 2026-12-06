@@ -455,6 +455,68 @@ export function ButtonGallery() {
           </div>
         </div>
       </section>
+      <section data-toggles aria-labelledby="toggles" className="mt-8">
+        <h2 id="toggles" className="text-base font-semibold">
+          toggles and folding words
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          A toggle stays pressed while it is on, filled, and says so to a screen reader; off, it keeps its purpose's
+          look. Words that fold leave only the icon on a phone, the words still its name.
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-6">
+          {[true, false].map((on) => (
+            <div key={String(on)} data-toggle={on ? "on" : "off"} className="flex items-center gap-2">
+              <ActionButton purpose="standard" size="sm" pressed={on}>
+                100%
+              </ActionButton>
+              <ActionButton purpose="standard" size="sm" icon={Maximize2} iconOnlyOnPhone pressed={on}>
+                Fit
+              </ActionButton>
+              <ActionButton purpose="quiet" icon={Minimize2} iconOnly pressed={on}>
+                Restore the split
+              </ActionButton>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section data-wrapped aria-labelledby="wrapped" className="mt-8">
+        <h2 id="wrapped" className="text-base font-semibold">
+          through a menu trigger
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Rendered by a menu's trigger, which gives it a name of its own, a button keeps its own pointer: a hand only
+          when it can be pressed.
+        </p>
+        <div className="mt-2 w-full overflow-x-auto">
+          <table className="min-w-max border-separate border-spacing-y-2">
+            <tbody>
+              <tr>
+                {(["rest", "disabled", "loading"] as const).map((state) => (
+                  <td key={state} data-state={state} className="pr-4">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        disabled={state === "disabled"}
+                        render={
+                          <ActionButton
+                            purpose="standard"
+                            icon={FolderOpen}
+                            opensMenu
+                            disabled={state === "disabled"}
+                            loading={state === "loading"}
+                          >
+                            {state === "rest" ? "Sort" : state === "disabled" ? "Sort, disabled" : "Sort, loading"}
+                          </ActionButton>
+                        }
+                      />
+                      <Menu />
+                    </DropdownMenu>
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
       <div data-gallery-tail aria-hidden="true" className="h-96" />
     </main>
   )

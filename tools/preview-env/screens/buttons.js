@@ -122,9 +122,12 @@ async function wholePage(browser, name, viewport) {
     // What a pointer resting on each control's middle would show, a hand only
     // on one that can be pressed: a disabled or loading control passes the
     // pointer through, so the cursor is read off whatever the point lands on.
+    // Every control counts, a menu trigger's included, whatever it names its slot.
+    const wrapped = await page.$$eval("[data-wrapped] td[data-state] button", (els) => els.length)
+    if (wrapped !== 3) throw new Error(`the page should hold three buttons rendered by a menu trigger; it holds ${wrapped}`)
     const wrong = await page.evaluate(() => {
       const out = []
-      for (const control of document.querySelectorAll('td[data-state] [data-slot="button"]')) {
+      for (const control of document.querySelectorAll("td[data-state] :is(button, a)")) {
         const state = control.closest("td").getAttribute("data-state")
         if (!["rest", "disabled", "loading"].includes(state)) continue
         control.scrollIntoView({ block: "center", inline: "center" })
@@ -134,7 +137,7 @@ async function wholePage(browser, name, viewport) {
         const hand = cursor === "pointer"
         const unavailable = control.matches(':disabled, [aria-disabled="true"]')
         if (hand === unavailable) {
-          const where = control.closest("[data-purpose], [data-split], [data-icon-group], [data-no-icon-loading]")
+          const where = control.closest("[data-purpose], [data-split], [data-icon-group], [data-no-icon-loading], [data-wrapped]")
           const row = control.closest("tr")
           out.push(`${where?.getAttribute("data-purpose") ?? where?.getAttribute("data-split") ?? where?.id ?? "?"} ${row?.getAttribute("data-size") ?? row?.getAttribute("data-purpose-row") ?? ""} ${state}: ${cursor}`)
         }
