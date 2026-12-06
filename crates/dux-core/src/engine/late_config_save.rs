@@ -337,14 +337,21 @@ impl Engine {
     /// The sentence the terminal UI shows for `refusal`: an earlier write is
     /// named by what it saves, never by a record id it cannot look up.
     pub fn terminal_refusal(&self, refusal: &InTheWay) -> String {
-        if refusal.kind == OperationKind::ConfigWrite
-            && let Some(save) = self.late_config_saves.saves.get(&refusal.id)
-        {
+        if refusal.kind == OperationKind::ConfigWrite {
+            if let Some(save) = self.late_config_saves.saves.get(&refusal.id) {
+                return crate::status_text![
+                    "Another change is still running here: dux is still writing ",
+                    &save.subject,
+                    " to config.toml, so dux did not make this one. Try again once the status \
+                     line says that write has ended."
+                ]
+                .message()
+                .to_string();
+            }
             return crate::status_text![
-                "Another change is still running here: dux is still writing ",
-                &save.subject,
-                " to config.toml, so dux did not make this one. Try again once the status line \
-                 says that write has ended."
+                "Another change is still running here: an earlier change to the same thing is \
+                 still being written to config.toml, so dux did not make this one. Try again once \
+                 the status line says that write has ended."
             ]
             .message()
             .to_string();
