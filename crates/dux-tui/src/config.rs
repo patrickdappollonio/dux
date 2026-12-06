@@ -1616,16 +1616,23 @@ fn config_schema() -> Vec<ConfigEntry> {
                  # dux knows no such change. Outcomes live in memory only, so a restart\n\
                  # forgets them all. Default 1800 (30 minutes).\n\
                  # An agent create or project add sent with an Idempotency-Key is remembered\n\
-                 # under that key, and its outcome kept, for 10 minutes from when dux took\n\
-                 # it, whatever this says. The same request sent again within them:\n\
+                 # under that key for 10 minutes from when dux took it. Its outcome is kept\n\
+                 # until the later of those 10 minutes and this long after it ends: with\n\
+                 # the default, 30 minutes after it ends; with 60, 10 minutes from when dux\n\
+                 # took it, or 60 seconds after it ends if that comes later. The same\n\
+                 # request sent again while the key is remembered:\n\
                  # - while dux is still taking the first, is told so and does nothing;\n\
+                 # - when the first lost its answer or was cancelled after dux took it, is\n\
+                 #   told that its outcome is not known under this key and does nothing,\n\
+                 #   so look before sending it again;\n\
                  # - when the first was answered with the agent or project it made,\n\
                  #   answers that agent or project, or makes a new one once it is gone;\n\
                  # - when the first was answered with its outcome to follow, answers that\n\
-                 #   outcome while the change runs, once it ended in whole or part failed or\n\
-                 #   made nothing, and whenever the repeat asks to follow it, even after\n\
-                 #   what it made was removed; otherwise it answers what the change made,\n\
-                 #   or makes a new one once that is gone.\n\
+                 #   outcome while the change runs (also once it reads unknown), once it\n\
+                 #   ended in whole or part failed or made nothing, and whenever the repeat\n\
+                 #   asks to follow it, even after what it made was removed; otherwise it\n\
+                 #   answers what the change made, or makes a new one once that is gone,\n\
+                 #   and should the outcome itself be gone, the repeat is a new attempt.\n\
                  # A first request dux refused or that failed at once leaves no key, so the\n\
                  # same request sent again is a new attempt, as it is after the 10 minutes.\n\
                  # Keys live in memory too.\n\

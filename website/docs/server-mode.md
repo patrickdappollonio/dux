@@ -705,16 +705,23 @@ open tab picks them up on its own within a moment, so you do not have to refresh
 - **`operation_retention_seconds`**: so the program that asked for it can still look it up.
   Outcomes are kept in memory only, so restarting dux forgets them. A config reload applies
   it to the changes started after it. An agent create or project add sent with an
-  `Idempotency-Key` is remembered under that key, and its outcome kept, for 10 minutes from
-  when dux took it, whatever this says. The same request sent again within them:
+  `Idempotency-Key` is remembered under that key for 10 minutes from when dux took it. Its
+  outcome is kept until the later of those 10 minutes and this setting after it ends: with
+  the default, 30 minutes after it ends; set to 60, 10 minutes from when dux took it, or 60
+  seconds after it ends if that comes later. The same request sent again while the key is
+  remembered:
   - while dux is still taking the first, is answered `409` (something in the way) with a
     sentence saying so, and does nothing;
+  - when the first lost its answer or was cancelled after dux took it, is answered `409`
+    with a sentence saying its outcome is not known under this key, and does nothing: look
+    at your agents and projects before sending it again;
   - when the first was answered with the agent or project it made, answers that agent or
     project, or makes a new one once it is gone;
   - when the first was answered with its outcome to follow, answers that outcome while the
-    change runs, once it ended in whole or part failed or made nothing, and whenever the
-    repeat asks to follow it (`?operation=1`), even after what it made was removed; otherwise
-    it answers what the change made, or makes a new one once that is gone.
+    change runs (also once it reads `unknown`), once it ended in whole or part failed or
+    made nothing, and whenever the repeat asks to follow it (`?operation=1`), even after
+    what it made was removed; otherwise it answers what the change made, or makes a new one
+    once that is gone. Should the outcome itself be gone, the repeat is a new attempt.
 
   A first request dux refused, or that failed at once, leaves no key, so the same request
   sent again is a new attempt, as it is after the 10 minutes. Keys live in memory too, so

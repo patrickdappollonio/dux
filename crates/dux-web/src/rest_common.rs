@@ -27,9 +27,12 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// length-bounding convention used across the read routes).
 pub const MAX_ID_LEN: usize = 128;
 
-/// How long a create's or add's `Idempotency-Key` is remembered, pointing at
-/// what it made or at the record it was answered with, and how long the
-/// engine keeps the record of every keyed create or add it took, so a retry
+/// How long a create's or add's `Idempotency-Key` is remembered: held while
+/// a request under it is taken, then pointing at what it made, at the record
+/// it was answered with, or at an outcome not known (an answer lost after the
+/// engine took it). The engine keeps the record of every keyed create or add
+/// it took for at least this long from then, and longer when
+/// `operation_retention_seconds` after its end comes later, so a retry
 /// answers the first request; short enough that a reused key does not collide.
 pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(600);
 
