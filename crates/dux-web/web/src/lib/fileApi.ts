@@ -1,12 +1,11 @@
 // HTTP client for editor file operations. Server validates containment, symlinks,
 // and size caps; any path inside the root is editable (tracked or ignored).
 
-import { apiFetch } from "./apiFetch"
 import { rootApiBase, type EditorRoot } from "@/lib/editorRoot"
 import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
-import { refusalDetail } from "./refusalDetail"
+import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
 // edited. Mirrors the Rust `Unwritable`.
@@ -155,79 +154,67 @@ export class FileConflictError extends FileApiError {
   }
 }
 
-async function postFile<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const resp = await apiFetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  if (!resp.ok) {
-    // Parse structured 422/409 error bodies; unparseable bodies fall through to FileApiError.
-    if (resp.status === 422) {
-      const body = await resp
-        .clone()
-        .json()
-        .catch(() => null)
-      if (
-        body !== null &&
-        typeof body === "object" &&
-        (body as { error?: unknown }).error === "unmappable"
-      ) {
-        const b = body as {
-          message?: string
-          character?: string
-          line?: number
-          column?: number
-          encoding?: string
-        }
-        throw new FileUnmappableError({
-          message: b.message ?? "the text cannot be written in this encoding",
-          character: b.character ?? "",
-          line: b.line ?? 0,
-          column: b.column ?? 0,
-          encoding: b.encoding ?? "",
-        })
-      }
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+// The structured refusals carry what the editor shows; one whose body cannot
+// be read falls through to FileApiError.
+function fileError(outcome: Outcome<unknown>): Error {
+  const { body } = outcome
+  if (outcome.reason === "unmappable" && isObject(body)) {
+    const b = body as {
+      message?: string
+      character?: string
+      line?: number
+      column?: number
+      encoding?: string
     }
-    if (resp.status === 409) {
-      const body = await resp
-        .clone()
-        .json()
-        .catch(() => null)
-      if (body !== null && typeof body === "object" && "deleted" in body) {
-        const b = body as { modified?: string | null; size?: number | null; deleted?: boolean }
-        throw new FileConflictError({
-          modified: b.modified ?? null,
-          size: b.size ?? null,
-          deleted: b.deleted === true,
-        })
-      }
-    }
-    throw new FileApiError(
-      resp.status,
-      await refusalDetail(resp),
-    )
+    return new FileUnmappableError({
+      message: b.message ?? "the text cannot be written in this encoding",
+      character: b.character ?? "",
+      line: b.line ?? 0,
+      column: b.column ?? 0,
+      encoding: b.encoding ?? "",
+    })
   }
-  return (await resp.json()) as T
+  if (outcome.reason === "changed" && outcome.subject === "file" && isObject(body)) {
+    const stamp = isObject(body.conflict) ? body.conflict : body
+    if ("deleted" in stamp) {
+      const b = stamp as { modified?: string | null; size?: number | null; deleted?: boolean }
+      return new FileConflictError({
+        modified: b.modified ?? null,
+        size: b.size ?? null,
+        deleted: b.deleted === true,
+      })
+    }
+  }
+  return new FileApiError(outcome.reply.status, outcome.message)
+}
+
+// A request the network lost rejects with the network's own error.
+async function postFileOutcome<T>(
+  path: string,
+  body: Record<string, unknown>,
+): Promise<Outcome<T>> {
+  const outcome = await send<T>("POST", path, { json: body })
+  if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
+    throw outcome.cause
+  }
+  return outcome
+}
+
+async function postFile<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  return jsonBodyOr(await postFileOutcome<T>(path, body), fileError)
 }
 
 async function postFileNoContent(
   path: string,
   body: Record<string, unknown>,
 ): Promise<void> {
-  const resp = await apiFetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  if (!resp.ok) {
-    throw new FileApiError(
-      resp.status,
-      await refusalDetail(resp),
-    )
-  }
+  bodyOr(await postFileOutcome(path, body), (outcome) =>
+    new FileApiError(outcome.reply.status, outcome.message),
+  )
 }
 
 const fileUrl = (root: EditorRoot, action: string) =>
@@ -238,11 +225,7 @@ export const fileApi = {
   // false while another device drives the root's row, or when it cannot be asked.
   writable: async (root: EditorRoot): Promise<boolean> => {
     try {
-      const resp = await apiFetch(fileUrl(root, "writable"), {
-        method: "POST",
-        credentials: "same-origin",
-      })
-      return resp.ok
+      return (await send("POST", fileUrl(root, "writable"))).taken
     } catch {
       return false
     }
