@@ -141,14 +141,19 @@ export function ButtonGallery() {
                 </ActionButton>{" "}
                 now.
               </p>
-              <p data-link-standalone className="mt-2 text-sm">
-                On its own row:{" "}
-                <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">
-                  Open the docs on its own
-                </ActionButton>{" "}
-                and a link that does something:{" "}
-                <ActionButton purpose="link" linkIn="standalone">Do something on its own</ActionButton>.
+              <p className="mt-2 text-sm">
+                On a row of its own, outside any sentence, with an address and as one that does something:
               </p>
+              <div data-link-standalone className="mt-1 flex flex-col items-start gap-1">
+                <div>
+                  <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">
+                    Open the docs on its own
+                  </ActionButton>
+                </div>
+                <div>
+                  <ActionButton purpose="link" linkIn="standalone">Do something on its own</ActionButton>
+                </div>
+              </div>
             </>
           ) : null}
           <div className="mt-2 w-full overflow-x-auto">

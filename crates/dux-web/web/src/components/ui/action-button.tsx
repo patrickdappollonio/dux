@@ -87,7 +87,10 @@ type LinkBase = {
   icon?: ButtonIcon
   quietIn?: undefined
 }
-type LinkWithAddress = AnchorPassed & Shared & LinkBase & { linkIn: LinkPlacement; href: string; newTab?: boolean; disabled?: boolean }
+// In a sentence a link is a plain anchor: no size of its own, and always its address.
+type LinkInText = AnchorPassed &
+  LinkBase & { children: string; linkIn: "text"; href: string; newTab?: boolean; size?: undefined; disabled?: undefined }
+type LinkWithAddress = AnchorPassed & Shared & LinkBase & { linkIn: "standalone"; href: string; newTab?: boolean; disabled?: boolean }
 // Without an address a link only stands alone, as a button, so anchor-only attributes would be ignored.
 type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
   linkIn: "standalone"
@@ -113,7 +116,7 @@ type IconOnly = {
 }
 
 type ButtonProps = Passed & Shared & (QuietWords | OtherWords | IconOnly)
-type LinkProps = LinkWithAddress | LinkWithoutAddress
+type LinkProps = LinkInText | LinkWithAddress | LinkWithoutAddress
 
 export type ActionButtonProps = ButtonProps | LinkProps
 

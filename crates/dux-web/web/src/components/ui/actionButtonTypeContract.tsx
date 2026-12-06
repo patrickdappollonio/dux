@@ -17,6 +17,11 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="link" linkIn="text">Open the notes</ActionButton>
       <ActionButton purpose="link" linkIn="standalone" icon={BookOpen}>Open the notes</ActionButton>
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" newTab>Open the docs</ActionButton>
+      {/* @ts-expect-error a link in text is a plain anchor, never button-sized */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" size="lg">Open the docs</ActionButton>
+      {/* @ts-expect-error a link in text always goes to its address */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" disabled>Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" size="lg" disabled>Open the docs</ActionButton>
       {/* @ts-expect-error a new tab is a named choice, never a raw target */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
       {/* @ts-expect-error a new tab needs an address to open */}

@@ -61,6 +61,15 @@ describe("the button sample page", () => {
       expect(tokens(inText).filter(takesSpaceInText), "in-text link takes no size").toEqual([])
     }
     const alone = container.querySelector("[data-link-standalone]") as HTMLElement
+    // On its own row: no sentence around it, where its touch height would push
+    // the sentence's lines apart on a phone.
+    expect(alone.closest("p")).toBeNull()
+    const rows = [...alone.children]
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.children, "one link to a row").toHaveLength(1)
+      expect(row.textContent, "nothing but the link on its row").toBe(row.firstElementChild?.textContent)
+    }
     const standalone = within(alone).getByRole("link", { name: "Open the docs on its own" })
     const standaloneButton = within(alone).getByRole("button", { name: "Do something on its own" })
     expect(standaloneButton.getAttribute("href")).toBeNull()
