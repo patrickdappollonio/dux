@@ -6,6 +6,7 @@ use super::connect::reply_sentence;
 use super::remotes::Remote;
 use super::transport::{HttpTransport, Method, Request, Response, Transport, TransportError};
 use super::{CliError, Exit};
+use crate::answer::Reason;
 
 /// The label a remote records for this sign-in.
 const LABEL: &str = "dux CLI";
@@ -120,7 +121,7 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
         },
     )?;
     if reply.status != 200 {
-        return Err(CliError::new(Exit::Failed, reply_sentence(&reply)));
+        return Err(sign_in_refused(name, &reply));
     }
     let token = serde_json::from_slice::<Issued>(&reply.body)
         .map(|issued| issued.token)
@@ -153,6 +154,35 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
         token,
         old_sign_in_kept,
     })
+}
+
+/// The error a sign-in answered with anything but a token means: too many
+/// attempts is a refusal that says to wait, read by its reason, else by its
+/// status when it states none; anything else fails with the remote's sentence.
+fn sign_in_refused(name: &str, reply: &Response) -> CliError {
+    let answered = super::stated::Answered::read(reply);
+    let rate_limited = match &answered {
+        Some(answered) => answered.reason == Reason::RateLimited,
+        None => reply.status == 429,
+    };
+    if !rate_limited {
+        return CliError::new(Exit::Failed, reply_sentence(reply));
+    }
+    let said = serde_json::from_slice::<serde_json::Value>(&reply.body)
+        .ok()
+        .and_then(|json| json.get("message")?.as_str().map(str::to_string));
+    let message = said.unwrap_or_else(|| {
+        let wait = match reply
+            .header("retry-after")
+            .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+        {
+            Some(1) => "1 second".to_string(),
+            Some(seconds) => format!("{seconds} seconds"),
+            None => "a moment".to_string(),
+        };
+        format!("{name} has had too many sign-in attempts; wait {wait}, then try again.")
+    });
+    CliError::new(Exit::Refused, message)
 }
 
 /// A saved sign-in may go only to the dux that issued it; the remote is asked
@@ -333,6 +363,56 @@ mod tests {
             fake.seen()[before..]
                 .iter()
                 .all(|seen| seen.path != "/api/v1/auth/cli-logout")
+        );
+    }
+
+    #[test]
+    fn too_many_sign_in_attempts_is_a_refusal_that_says_to_wait() {
+        let (_fake, addr) = FakeDux::tcp(|seen| match seen.body.as_str() {
+            body if body.contains("today") => Reply::with_headers(
+                429,
+                &[("retry-after", "7".to_string())],
+                r#"{"error":"rate_limited","retry_after_seconds":7,"message":"Too many sign-in attempts from this address right now. Try again in 7 seconds."}"#,
+            ),
+            body if body.contains("stated") => Reply::with_headers(
+                429,
+                &[
+                    (crate::answer::REASON_HEADER, "rate-limited".to_string()),
+                    ("retry-after", "1".to_string()),
+                ],
+                "",
+            ),
+            _ => Reply::with_headers(429, &[], ""),
+        });
+        let remote = Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: None,
+            instance: None,
+        };
+        let today = login("work", &remote, "today").unwrap_err();
+        assert_eq!(
+            (today.exit, today.message.as_str()),
+            (
+                Exit::Refused,
+                "Too many sign-in attempts from this address right now. Try again in 7 seconds."
+            )
+        );
+        let stated = login("work", &remote, "stated").unwrap_err();
+        assert_eq!(
+            (stated.exit, stated.message.as_str()),
+            (
+                Exit::Refused,
+                "work has had too many sign-in attempts; wait 1 second, then try again."
+            )
+        );
+        let bare = login("work", &remote, "bare").unwrap_err();
+        assert_eq!(
+            (bare.exit, bare.message.as_str()),
+            (
+                Exit::Refused,
+                "work has had too many sign-in attempts; wait a moment, then try again."
+            )
         );
     }
 

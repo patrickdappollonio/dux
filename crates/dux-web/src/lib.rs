@@ -16,6 +16,7 @@
 //! This crate depends on `dux-core`, never `dux-tui`. The `dep-isolation` CI job
 //! runs `cargo tree -p dux-web` and fails if any TUI-only crate appears.
 
+pub mod answer;
 pub mod auth;
 pub mod background;
 pub mod bootstrap;

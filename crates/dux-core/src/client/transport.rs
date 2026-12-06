@@ -109,11 +109,40 @@ pub struct Response {
 impl Response {
     /// The value of the first header called `name`, which is lower case.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(field, _)| field == name)
-            .map(|(_, value)| value.as_str())
+        first_header(&self.headers, name)
     }
+}
+
+/// A streamed reply's status and headers, handed over before its body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplyHead {
+    /// The HTTP status code.
+    pub status: u16,
+    /// Each header as it arrived, its name in lower case.
+    pub headers: Vec<(String, String)>,
+}
+
+impl ReplyHead {
+    /// The value of the first header called `name`, which is lower case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        first_header(&self.headers, name)
+    }
+
+    /// The whole reply, once its `body` has been read.
+    pub fn with_body(self, body: Vec<u8>) -> Response {
+        Response {
+            status: self.status,
+            headers: self.headers,
+            body,
+        }
+    }
+}
+
+fn first_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(field, _)| field == name)
+        .map(|(_, value)| value.as_str())
 }
 
 /// Why a request got no reply.
@@ -157,10 +186,11 @@ pub trait Transport {
     fn send(&self, request: &Request) -> Result<Response, TransportError>;
 
     /// Send `request` and hand its reply's body to `on_body` as it arrives, with
-    /// the reply's status, until the reply ends or `on_body` breaks.
+    /// the reply's status and headers, until the reply ends or `on_body` breaks.
     ///
-    /// `on_body` first gets an empty piece as soon as the status is known. Once
-    /// connected nothing has a deadline: a quiet stream is not a dead one.
+    /// `on_body` first gets an empty piece as soon as the status and headers
+    /// are known. Once connected nothing has a deadline: a quiet stream is not
+    /// a dead one.
     ///
     /// # Errors
     ///
@@ -169,7 +199,7 @@ pub trait Transport {
     fn stream(
         &self,
         request: &Request,
-        on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
+        on_body: &mut dyn FnMut(&ReplyHead, &[u8]) -> ControlFlow<()>,
     ) -> Result<(), TransportError>;
 }
 
@@ -363,7 +393,7 @@ impl Transport for UnixTransport {
     fn stream(
         &self,
         request: &Request,
-        on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
+        on_body: &mut dyn FnMut(&ReplyHead, &[u8]) -> ControlFlow<()>,
     ) -> Result<(), TransportError> {
         let stream = connect_unix(&self.path, CONNECT_TIMEOUT).map_err(|error| {
             TransportError::Unreachable(format!("{}: {error}", self.path.display()))
@@ -390,12 +420,15 @@ fn after_send(error: TransportError) -> TransportError {
 
 fn read_streamed(
     mut reader: impl BufRead,
-    on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
+    on_body: &mut dyn FnMut(&ReplyHead, &[u8]) -> ControlFlow<()>,
 ) -> Result<(), TransportError> {
     let Head {
-        status, framing, ..
+        status,
+        framing,
+        headers,
     } = read_head(&mut reader)?;
-    let mut piece = |bytes: &[u8]| on_body(status, bytes);
+    let head = ReplyHead { status, headers };
+    let mut piece = |bytes: &[u8]| on_body(&head, bytes);
     if piece(&[]).is_break() {
         return Ok(());
     }
@@ -758,25 +791,14 @@ impl HttpTransport {
         host: Option<&str>,
     ) -> Result<Response, TransportError> {
         let mut response = self.open(request, base, host, Some(time_allowed(request)))?;
-        let status = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
-            })
-            .collect();
+        let head = reply_head(&response);
         let body = response
             .body_mut()
             .with_config()
             .limit(BODY_LIMIT)
             .read_to_vec()
             .map_err(|error| TransportError::DroppedAfterSend(error.to_string()))?;
-        Ok(Response {
-            status,
-            headers,
-            body,
-        })
+        Ok(head.with_body(body))
     }
 
     /// One attempt at `request`, its body handed to `on_body` as it arrives.
@@ -785,11 +807,11 @@ impl HttpTransport {
         request: &Request,
         base: &str,
         host: Option<&str>,
-        on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
+        on_body: &mut dyn FnMut(&ReplyHead, &[u8]) -> ControlFlow<()>,
     ) -> Result<(), TransportError> {
         let mut response = self.open(request, base, host, None)?;
-        let status = response.status().as_u16();
-        if on_body(status, &[]).is_break() {
+        let head = reply_head(&response);
+        if on_body(&head, &[]).is_break() {
             return Ok(());
         }
         let mut reader = response.body_mut().as_reader();
@@ -798,7 +820,7 @@ impl HttpTransport {
             let read = reader
                 .read(&mut buffer)
                 .map_err(|error| TransportError::DroppedAfterSend(error.to_string()))?;
-            if read == 0 || on_body(status, &buffer[..read]).is_break() {
+            if read == 0 || on_body(&head, &buffer[..read]).is_break() {
                 return Ok(());
             }
         }
@@ -831,6 +853,20 @@ impl HttpTransport {
             }
         }
         Err(last)
+    }
+}
+
+/// `response`'s status and the headers whose values are text.
+fn reply_head(response: &ureq::http::Response<ureq::Body>) -> ReplyHead {
+    ReplyHead {
+        status: response.status().as_u16(),
+        headers: response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect(),
     }
 }
 
@@ -975,7 +1011,7 @@ impl Transport for HttpTransport {
     fn stream(
         &self,
         request: &Request,
-        on_body: &mut dyn FnMut(u16, &[u8]) -> ControlFlow<()>,
+        on_body: &mut dyn FnMut(&ReplyHead, &[u8]) -> ControlFlow<()>,
     ) -> Result<(), TransportError> {
         self.through_destinations(|base, host| self.attempt_stream(request, base, host, on_body))
     }
@@ -1038,7 +1074,8 @@ mod tests {
                 Duration::from_millis(700),
             ),
             "/no-body" => Reply::Raw(
-                "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".to_string(),
+                "HTTP/1.1 401 Unauthorized\r\nx-dux-reason: auth-required\r\ncontent-length: 0\r\n\r\n"
+                    .to_string(),
             ),
             "/cut-short" => Reply::Raw(
                 "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n".to_string(),
@@ -1081,8 +1118,8 @@ mod tests {
         // A body is handed over as it arrives and ends with the reply, whatever
         // its framing, with the status it came with.
         let mut got = Vec::new();
-        let ended = transport.stream(&Request::get("/chunked"), &mut |status, piece| {
-            got.push((status, piece.to_vec()));
+        let ended = transport.stream(&Request::get("/chunked"), &mut |head, piece| {
+            got.push((head.status, piece.to_vec()));
             std::ops::ControlFlow::Continue(())
         });
         assert_eq!(ended, Ok(()));
@@ -1090,8 +1127,8 @@ mod tests {
         let joined: Vec<u8> = got.into_iter().flat_map(|(_, piece)| piece).collect();
         assert_eq!(joined, b"hello, world");
         let mut refused = Vec::new();
-        let ended = transport.stream(&Request::get("/other"), &mut |status, piece| {
-            refused.push((status, piece.to_vec()));
+        let ended = transport.stream(&Request::get("/other"), &mut |head, piece| {
+            refused.push((head.status, piece.to_vec()));
             std::ops::ControlFlow::Continue(())
         });
         assert_eq!(ended, Ok(()));
@@ -1100,15 +1137,18 @@ mod tests {
             Some(&(404, b"unknown session".to_vec())),
             "the body, with the status it came with"
         );
-        // The status reaches the caller even when the body has nothing in it:
-        // a reply with no body is told apart from no reply.
-        let mut statuses = Vec::new();
-        let ended = transport.stream(&Request::get("/no-body"), &mut |status, piece| {
+        // The status and headers reach the caller even when the body has
+        // nothing in it: a reply with no body is told apart from no reply.
+        let mut heads = Vec::new();
+        let ended = transport.stream(&Request::get("/no-body"), &mut |head, piece| {
             assert_eq!(piece, b"");
-            statuses.push(status);
+            heads.push((head.status, head.header("x-dux-reason").map(str::to_string)));
             std::ops::ControlFlow::Continue(())
         });
-        assert_eq!((ended, statuses), (Ok(()), vec![401]));
+        assert_eq!(
+            (ended, heads),
+            (Ok(()), vec![(401, Some("auth-required".to_string()))])
+        );
         assert!(
             matches!(
                 transport.stream(&Request::get("/cut-short"), &mut |_, _| {
@@ -1391,6 +1431,8 @@ mod tests {
 
     #[test]
     fn the_http_transport_carries_the_same_request() {
+        const NO_BODY: &str =
+            "HTTP/1.1 401 Unauthorized\r\nX-Dux-Reason: auth-required\r\ncontent-length: 0\r\n\r\n";
         let (fake, addr) = FakeDux::tcp(|seen| match seen.path.as_str() {
             "/endless" => Reply::Slow(
                 std::iter::once(
@@ -1400,9 +1442,7 @@ mod tests {
                 .collect(),
                 Duration::from_millis(700),
             ),
-            "/no-body" => {
-                Reply::Raw("HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".to_string())
-            }
+            "/no-body" => Reply::Raw(NO_BODY.to_string()),
             _ => Reply::json(200, r#"{"ok":true}"#),
         });
         let reply = HttpTransport::new(&format!("http://{addr}/"), PlainHttp::SafeNetworksOnly)
@@ -1432,13 +1472,16 @@ mod tests {
             "the request still names the host it was given"
         );
 
-        let mut statuses = Vec::new();
+        let mut heads = Vec::new();
         let ended = HttpTransport::new(&format!("http://{addr}"), PlainHttp::SafeNetworksOnly)
-            .stream(&Request::get("/no-body"), &mut |status, _| {
-                statuses.push(status);
+            .stream(&Request::get("/no-body"), &mut |head, _| {
+                heads.push((head.status, head.header("x-dux-reason").map(str::to_string)));
                 std::ops::ControlFlow::Continue(())
             });
-        assert_eq!((ended, statuses), (Ok(()), vec![401]));
+        assert_eq!(
+            (ended, heads),
+            (Ok(()), vec![(401, Some("auth-required".to_string()))])
+        );
 
         // Its body is handed over as it arrives too, past the request's own time.
         let started = std::time::Instant::now();
@@ -1449,11 +1492,11 @@ mod tests {
                     timeout: Some(Duration::from_millis(300)),
                     ..Request::get("/endless")
                 },
-                &mut |status, piece| {
+                &mut |head, piece| {
                     if piece.is_empty() {
                         return std::ops::ControlFlow::Continue(());
                     }
-                    first = Some((status, started.elapsed(), piece.to_vec()));
+                    first = Some((head.status, started.elapsed(), piece.to_vec()));
                     std::ops::ControlFlow::Break(())
                 },
             );

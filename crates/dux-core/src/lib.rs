@@ -11,6 +11,7 @@ pub mod agent_folders;
 pub mod agent_job;
 pub mod agent_search;
 pub mod agent_tabs;
+pub mod answer;
 pub mod attached_prose;
 pub mod attachments;
 pub mod attention;

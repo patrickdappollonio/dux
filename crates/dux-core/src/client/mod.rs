@@ -26,7 +26,8 @@ pub enum Exit {
     /// The command line itself is wrong.
     Usage,
     /// Refused: another device is driving or recently dropped, another change is
-    /// in the way, or confirmation was declined or unavailable.
+    /// in the way, confirmation was declined or unavailable, there were too many
+    /// sign-in attempts, or the server is at capacity.
     Refused,
     /// No dux is running, or it does not answer.
     NotRunning,
@@ -54,8 +55,8 @@ impl Exit {
             Exit::Failed => "the change failed, or what was named does not exist",
             Exit::Usage => "the command line is wrong",
             Exit::Refused => {
-                "refused: another device is driving it or lost its connection while driving \
-                 it, another change is in the way, or the change was not confirmed"
+                "refused: dux understood the request and did not do it; the sentence it \
+                 printed says why and what to do next"
             }
             Exit::NotRunning => "dux isn't running, or does not answer",
             Exit::PasswordNeeded => {
@@ -122,4 +123,30 @@ pub fn print_failure(error: &std::io::Error) -> Option<CliError> {
         Exit::Failed,
         format!("could not print the result: {error}"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Exit;
+
+    /// The page's row for exit code 3 says what the code's text says, apart
+    /// from the capital the page starts its sentences with and the full stop.
+    #[test]
+    fn the_pages_row_for_exit_three_says_what_the_codes_text_says() {
+        let page = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../website/docs/command-line.md"),
+        )
+        .unwrap();
+        let row = page
+            .lines()
+            .find_map(|line| line.strip_prefix("| `3` |"))
+            .expect("the exit code table has a row for 3");
+        let said = row
+            .trim()
+            .trim_end_matches('|')
+            .trim()
+            .trim_end_matches('.');
+        assert_eq!(said.to_lowercase(), Exit::Refused.meaning().to_lowercase());
+    }
 }

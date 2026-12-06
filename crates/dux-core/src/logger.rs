@@ -126,7 +126,7 @@ pub fn current_level() -> &'static str {
     LogLevel::from_u8(LEVEL.load(Ordering::Relaxed)).as_str()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CAPTURED: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
@@ -134,8 +134,8 @@ thread_local! {
 
 /// Run `f` and return every line it logged on this thread, as `"LEVEL message"`,
 /// whatever the configured level; thread-local, so parallel tests never mix.
-#[cfg(test)]
-pub(crate) fn capture_for_test<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn capture_for_test<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     CAPTURED.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
     let result = f();
     let lines = CAPTURED.with(|cell| cell.borrow_mut().take().unwrap_or_default());
@@ -143,7 +143,7 @@ pub(crate) fn capture_for_test<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
 }
 
 fn log(level: LogLevel, message: &str) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     CAPTURED.with(|cell| {
         if let Some(lines) = cell.borrow_mut().as_mut() {
             lines.push(format!("{} {message}", level.label()));
