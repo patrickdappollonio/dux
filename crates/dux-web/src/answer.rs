@@ -267,6 +267,7 @@ pub fn record(record: &dux_core::operations::OperationView) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::ErrorKind;
 
     async fn read(answer: impl IntoResponse) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
         let response = answer.into_response();
@@ -390,7 +391,6 @@ mod tests {
             "{body}"
         );
 
-        use std::io::ErrorKind;
         for (kind, status, reason, subject) in [
             (ErrorKind::NotFound, 404, "unknown", Some("file")),
             (ErrorKind::AlreadyExists, 422, "refused", None),

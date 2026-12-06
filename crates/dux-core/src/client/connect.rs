@@ -1129,6 +1129,17 @@ mod tests {
         }
     }
 
+    /// The remote a client names, the reply's status, headers and body, and the
+    /// exit code and sentence its refusal has.
+    type RefusalCase<'a> = (
+        Option<&'a str>,
+        u16,
+        Vec<(&'a str, &'a str)>,
+        String,
+        Exit,
+        String,
+    );
+
     /// The exit code and sentence of every reason, and of every answer without
     /// one that a dux gives today.
     #[test]
@@ -1160,7 +1171,7 @@ mod tests {
         let remote = Some("work");
         let login = "work asks for its password; run \"dux remote login work\"";
         #[rustfmt::skip]
-        let cases: Vec<(Option<&str>, u16, Vec<(&str, &str)>, String, Exit, String)> = vec![
+        let cases: Vec<RefusalCase<'_>> = vec![
             // Reasons.
             (remote, 400, vec![(REASON, "invalid")], envelope("invalid", "Bad sort."), Exit::Failed, "Bad sort.".into()),
             (remote, 401, vec![(REASON, "auth-required")], envelope("auth_required", "Sign in."), Exit::PasswordNeeded, login.into()),

@@ -299,8 +299,8 @@ impl Refused {
         }
     }
 
-    /// A change dux will not make as asked.
-    pub fn refused(message: impl Into<String>) -> Self {
+    /// A change dux will not make as asked, [`Reason::Refused`].
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             reason: Reason::Refused,
             subject: None,
