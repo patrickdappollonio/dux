@@ -4593,9 +4593,12 @@ pub enum RawWriteError {
     /// The file changed since the editor read it, so saving would undo that change;
     /// nothing was written and the browser may reload or keep editing.
     Changed(String),
-    /// Anything else: no token, invalid TOML, a change the editor may not
-    /// make, an IO failure.
+    /// The save carries no token, so it cannot say what it read.
+    NoToken(String),
+    /// A save dux will not make: invalid TOML, or a change the editor may not make.
     Refused(String),
+    /// dux could not write the file; why, as the system said it.
+    NotWritten(String),
     /// The save never reached the engine, so nothing was written.
     NotSent,
     /// The engine took the save and stopped answering, so nobody knows if it
@@ -4606,7 +4609,10 @@ pub enum RawWriteError {
 impl std::fmt::Display for RawWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Changed(message) | Self::Refused(message) => f.write_str(message),
+            Self::Changed(message)
+            | Self::NoToken(message)
+            | Self::Refused(message)
+            | Self::NotWritten(message) => f.write_str(message),
             Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
             Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
         }
@@ -4641,6 +4647,27 @@ const RAW_CONFIG_CHANGED: &str = "config.toml changed on disk since you opened i
      config set`, a blocked address, or another editor), and saving would undo that change, \
      so nothing was saved. Reload the file to see it as it is now (your edits here are \
      discarded), or keep editing and copy what you need first.";
+
+/// Why a raw save's write stopped before it wrote anything, raised from inside
+/// the write so the save tells the cases apart by type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawEditStop {
+    /// The file moved since the editor read it.
+    Changed,
+    /// The edit sets, changes or clears the web password.
+    PasswordEdit,
+}
+
+impl std::fmt::Display for RawEditStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Changed => RAW_CONFIG_CHANGED,
+            Self::PasswordEdit => PASSWORD_EDIT_REFUSAL,
+        })
+    }
+}
+
+impl std::error::Error for RawEditStop {}
 
 fn read_raw_config(engine: &Engine) -> Result<RawConfig, String> {
     match std::fs::read_to_string(&engine.paths.config_path) {
@@ -5309,7 +5336,7 @@ fn write_raw_config_on_engine(
     config_disk_ahead: &mut bool,
 ) -> Result<(), RawWriteError> {
     let Some(token) = token else {
-        return Err(RawWriteError::Refused(
+        return Err(RawWriteError::NoToken(
             "This save carries no proof of what it read, so it could undo a change made since. \
              Reopen the config editor and save again."
                 .to_string(),
@@ -5357,26 +5384,26 @@ fn write_raw_config_checked(
         // The save carries proof of what it read; a file that moved since
         // (a `dux config set`, a ban, another editor) is not overwritten.
         if dux_core::config_write::read_token(current) != token {
-            anyhow::bail!(RAW_CONFIG_CHANGED);
+            return Err(RawEditStop::Changed.into());
         }
         let current_hash = current
             .and_then(|raw| dux_core::config::auth_section_of(raw).ok())
             .map_or(running_hash, |auth| auth.password_hash);
         if new_hash != current_hash {
-            anyhow::bail!(PASSWORD_EDIT_REFUSAL);
+            return Err(RawEditStop::PasswordEdit.into());
         }
         Ok((content.to_string(), ()))
     })
     // The absolute config-dir path never reaches the client: only the underlying error is
     // returned.
     .map_err(|e| {
-        let cause = e.root_cause().to_string();
-        if cause == RAW_CONFIG_CHANGED {
-            RawWriteError::Changed(cause)
-        } else if cause == PASSWORD_EDIT_REFUSAL {
-            refused(cause)
-        } else {
-            refused(format!("Could not write config.toml: {cause}"))
+        match e
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RawEditStop>())
+        {
+            Some(stop @ RawEditStop::Changed) => RawWriteError::Changed(stop.to_string()),
+            Some(stop @ RawEditStop::PasswordEdit) => refused(stop.to_string()),
+            None => RawWriteError::NotWritten(e.root_cause().to_string()),
         }
     })?;
     // Persist-only: the file is on disk but nothing applies until an explicit reload.
@@ -10903,7 +10930,7 @@ mod tests {
         let saved = handle
             .write_raw_config("[ui]\nleft_width_pct = 25\n".to_string(), None)
             .await;
-        assert!(matches!(saved, Err(RawWriteError::Refused(_))), "{saved:?}");
+        assert!(matches!(saved, Err(RawWriteError::NoToken(_))), "{saved:?}");
         assert!(
             std::fs::read_to_string(&paths.config_path)
                 .unwrap()

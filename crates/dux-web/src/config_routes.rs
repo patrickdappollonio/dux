@@ -39,7 +39,8 @@ use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{
-    DuxQuery, OperationQuery, error_outcome, operation_accepted, refusal, scope_from_headers,
+    DuxJson, DuxQuery, OperationQuery, error_outcome, operation_accepted, refusal,
+    scope_from_headers,
 };
 use crate::server::AppState;
 
@@ -817,31 +818,46 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
 }
 
 /// `PUT /api/v1/config/raw`. Write the raw `config.toml` verbatim over the file the editor
-/// read: `409 config_changed` if it changed since, `400` otherwise; persists, then reload applies.
+/// read; persists, then reload applies. A file that changed since is `409 changed`/`config-file`,
+/// no token `400 invalid`, an edit dux will not make `422 refused`, a failed write `500 failed`.
 async fn write_raw_config(
     State(state): State<AppState>,
-    Json(body): Json<WriteRawConfigBody>,
+    DuxJson(body): DuxJson<WriteRawConfigBody>,
 ) -> Response {
+    use crate::answer::Answer;
+    use crate::engine_actor::RawWriteError;
+    use dux_core::answer::{Reason, Subject};
     match state
         .engine
         .write_raw_config(body.content, body.token)
         .await
     {
         Ok(()) => StatusCode::OK.into_response(),
-        Err(crate::engine_actor::RawWriteError::Changed(message)) => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "config_changed", "message": message })),
-        )
+        Err(RawWriteError::Changed(message)) => Answer::new(Reason::Changed, message)
+            .subject(Subject::ConfigFile)
             .into_response(),
-        Err(crate::engine_actor::RawWriteError::NotSent) => {
-            crate::answer::not_sent().into_response()
+        Err(RawWriteError::NoToken(message)) => Answer::new(Reason::Invalid, message)
+            .field("token")
+            .into_response(),
+        Err(RawWriteError::Refused(message)) => {
+            Answer::new(Reason::Refused, message).into_response()
         }
-        Err(crate::engine_actor::RawWriteError::NoAnswer) => {
-            crate::answer::no_answer().into_response()
+        Err(RawWriteError::NotWritten(why)) => {
+            let why = why.trim_end_matches('.');
+            Answer::prose(
+                Reason::Failed,
+                dux_core::prose::Prose::new()
+                    .text("dux could not write ")
+                    .name("config.toml")
+                    .text(format!(
+                        ": {why}. Nothing was saved; check that the file and its folder can be \
+                         written, then save again."
+                    )),
+            )
+            .into_response()
         }
-        Err(crate::engine_actor::RawWriteError::Refused(message)) => {
-            (StatusCode::BAD_REQUEST, message).into_response()
-        }
+        Err(RawWriteError::NotSent) => crate::answer::not_sent().into_response(),
+        Err(RawWriteError::NoAnswer) => crate::answer::no_answer().into_response(),
     }
 }
 
@@ -2211,7 +2227,7 @@ mod tests {
             hash("orbit velvet quarry lantern cobalt")
         );
         let (status, said) = put(app.clone(), added).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
         assert!(said.contains("password"), "{said}");
         let on_disk = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap_or_default();
         assert!(!on_disk.contains("$argon2id$"), "{on_disk}");
@@ -2239,7 +2255,7 @@ mod tests {
             ("[ui]\n".to_string(), "section removed"),
         ] {
             let (status, said) = put(app.clone(), content).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {said}");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {said}");
             assert!(said.contains("current password"), "{what}: {said}");
             let on_disk = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
             assert!(on_disk.contains(&current), "{what}: nothing was written");
@@ -2316,11 +2332,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answer.status(), StatusCode::CONFLICT);
+        assert_eq!(answer.headers()[dux_core::answer::REASON_HEADER], "changed");
+        assert_eq!(
+            answer.headers()[dux_core::answer::SUBJECT_HEADER],
+            "config-file"
+        );
         let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
             .await
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed["error"], "config_changed");
+        assert_eq!(parsed["error"], "changed");
         assert!(
             parsed["message"]
                 .as_str()
@@ -2335,21 +2356,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(answer.headers()[dux_core::answer::REASON_HEADER], "invalid");
+        assert_eq!(
+            answer.headers()[dux_core::client::stated::FIELD_HEADER],
+            "token"
+        );
         assert!(std::fs::read_to_string(&path).unwrap().contains("= 22"));
     }
 
+    /// A raw save dux refuses on its merits is refused; one it could not write
+    /// is its failure; one over the route's size is too large. None writes.
     #[tokio::test]
-    async fn write_raw_config_rejects_invalid_toml_with_400() {
-        let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(json_req(
-                "PUT",
-                "/api/v1/config/raw",
-                r#"{"content":"this is = = not valid toml"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    async fn a_raw_save_answers_why_it_was_not_written() {
+        let (tmp, app) = router_no_auth();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let send = |content: String, token: String| {
+            let app = app.clone();
+            async move {
+                let body = serde_json::json!({ "content": content, "token": token });
+                let resp = app
+                    .oneshot(json_req("PUT", "/api/v1/config/raw", &body.to_string()))
+                    .await
+                    .unwrap();
+                let reason = resp
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(|value| value.to_str().unwrap().to_string());
+                (resp.status(), reason)
+            }
+        };
+        let token = raw_token_from(&app, None).await;
+        assert_eq!(
+            send("this is = = not valid toml".to_string(), token.clone()).await,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused".to_string())
+            )
+        );
+        assert_eq!(
+            send("# ".repeat(200 * 1024), token.clone()).await,
+            (StatusCode::PAYLOAD_TOO_LARGE, Some("too-large".to_string()))
+        );
+        let mode = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        let unwritable = send("[ui]\nleft_width_pct = 25\n".to_string(), token).await;
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        assert_eq!(
+            unwritable,
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("failed".to_string())
+            )
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
     }
 
     // ── Settings PATCH (grouped Settings modal) ──────────────────────────────
