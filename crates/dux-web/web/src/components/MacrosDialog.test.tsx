@@ -611,6 +611,8 @@ describe("MacrosDialog editor", () => {
     await click(screen.getByRole("button", { name: "New" }))
     await typeInto("Search macros", "CARGO")
     expect(screen.getAllByRole("row")).toHaveLength(2)
+    // An untitled macro is numbered by its place among the rows on screen.
+    expect(screen.getByRole("button", { name: "Actions for untitled macro 2" })).toBeTruthy()
     const filter = screen.getByRole("radiogroup", { name: "Show macros for" })
     await click(within(filter).getByRole("radio", { name: /Terminal/ }))
     expect(screen.getAllByRole("row")).toHaveLength(2)

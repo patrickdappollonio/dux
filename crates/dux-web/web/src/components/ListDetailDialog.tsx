@@ -217,7 +217,8 @@ export interface ListDetailDialogProps<
   onAdd?: (ctx: { filter: F | null }) => K | { key: K; filter?: F } | null | void
   /** Opt-in drag-to-reorder. When omitted, no drag context or listeners mount. */
   onReorder?: (activeKey: K, overKey: K) => void
-  itemMenu?: (item: T) => ListDetailMenu | null
+  /** `place` is the entry's 1-based place among the rows on screen. */
+  itemMenu?: (item: T, place: number) => ListDetailMenu | null
   deleteAction?: ListDetailDeleteAction<T>
   renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
   problem?: ListDetailProblem<K> | null
@@ -969,7 +970,7 @@ interface EntryListProps<T, K extends string | number> {
   listLabel: string
   emptyText: string
   rowEls: RefObject<Map<K, HTMLElement>>
-  itemMenu?: (item: T) => ListDetailMenu | null
+  itemMenu?: (item: T, place: number) => ListDetailMenu | null
   onActionTrigger: (el: HTMLElement | null) => void
   onRowDrawn: (key: K, el: HTMLElement) => void
   onHighlight: (key: K) => void
@@ -998,7 +999,7 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
     rowEls.current.get(key)?.focus()
   }
 
-  const menus = items.map((item) => rowMenu(props.itemMenu?.(item) ?? null))
+  const menus = placedMenus(items.map((item, index) => rowMenu(props.itemMenu?.(item, index + 1) ?? null)))
   const tabStop = items.some((item) => itemKey(item) === selectedKey)
     ? selectedKey
     : itemKey(items[0])
@@ -1080,6 +1081,20 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
     </SortableEntryList>
   ) : (
     grid
+  )
+}
+
+// Menu buttons that would share a name, as entries named alike do, are told
+// apart by their row's place on screen.
+function placedMenus(menus: (ListDetailMenu | null)[]): (ListDetailMenu | null)[] {
+  const uses = new Map<string, number>()
+  for (const menu of menus) {
+    if (menu !== null) uses.set(menu.label, (uses.get(menu.label) ?? 0) + 1)
+  }
+  return menus.map((menu, index) =>
+    menu !== null && (uses.get(menu.label) ?? 0) > 1
+      ? { ...menu, label: `${menu.label}, row ${index + 1}` }
+      : menu,
   )
 }
 

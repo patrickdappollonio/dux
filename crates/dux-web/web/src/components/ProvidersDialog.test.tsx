@@ -721,6 +721,23 @@ describe("ProvidersDialog built-in and custom actions", () => {
       .map((button) => button.getAttribute("aria-label"))
     expect(labels).toHaveLength(2)
     expect(new Set(labels).size).toBe(2)
+
+    // The number is the row's place on screen, here under the filter.
+    const filter = screen.getByRole("radiogroup", { name: "Show providers" })
+    await click(within(filter).getByRole("radio", { name: /Yours/ }))
+    const places = screen
+      .getAllByRole("row")
+      .flatMap((r, index) =>
+        within(r).queryByRole("button", { name: /^Actions for untitled provider / })
+          ? [index + 1]
+          : [],
+      )
+    expect(places).toHaveLength(2)
+    for (const place of places) {
+      expect(
+        screen.getByRole("button", { name: `Actions for untitled provider ${place}` }),
+      ).toBeTruthy()
+    }
   })
 
   it("offers a visible Delete… button for the selected provider that confirms and deletes it", async () => {

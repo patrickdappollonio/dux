@@ -343,10 +343,10 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           setItems(added.items)
           return { key: added.key, filter: filter === "built-in" ? "all" : undefined }
         }}
-        itemMenu={(item) => ({
+        itemMenu={(item, place) => ({
           label:
             item.name.trim() === ""
-              ? `Actions for untitled provider ${items.findIndex((candidate) => candidate.key === item.key) + 1}`
+              ? `Actions for untitled provider ${place}`
               : `Actions for ${item.name.trim()}`,
           sheetTitle: item.name.trim() || "Untitled provider",
           groups: [

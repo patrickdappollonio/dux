@@ -573,6 +573,21 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     expect(aider.getAttribute("aria-label") ?? aider.textContent).not.toContain("Actions for")
   })
 
+  it("tells apart the menu buttons of two entries with the same name by their place", async () => {
+    const twin: Tool = { ...SEED_TOOLS[0], id: "claude-2" }
+    render(<ToolHarness initial={[SEED_TOOLS[0], twin, SEED_TOOLS[2]]} />)
+    await settle()
+
+    const names = screen
+      .getAllByRole("button", { name: /^Actions for / })
+      .map((button) => button.getAttribute("aria-label"))
+    expect(names).toEqual([
+      "Actions for claude, row 1",
+      "Actions for claude, row 2",
+      "Actions for aider",
+    ])
+  })
+
   it("reaches a row's menu button with the arrow keys and keeps the list one Tab stop", async () => {
     render(<ToolHarness reorderable />)
     await settle()
