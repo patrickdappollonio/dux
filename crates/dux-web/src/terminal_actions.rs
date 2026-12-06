@@ -496,7 +496,7 @@ async fn dispatch_close(
     };
     match result.and_then(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
+            Ok(Some(guarded.followed().1))
         } else {
             Ok(None)
         }

@@ -1383,8 +1383,9 @@ pub struct WireCommandOutcome {
     /// The key of the busy following that write, whose final ends the change's record.
     #[serde(skip)]
     pub still_writing_key: Option<String>,
-    /// Why an agent create, an agent delete or a project removal whose `status`
-    /// is error-toned did not do what it asked; `None` for every other command.
+    /// Why an agent create, an agent delete, a project add or a project removal
+    /// whose `status` is error-toned did not do what it asked; `None` for every
+    /// other command.
     #[serde(skip)]
     pub not_made: Option<NotMade>,
 }
@@ -2501,11 +2502,14 @@ impl Engine {
                 // Add returns ProjectPersistenceOutcome rather than Status.
                 // Surface Added explicitly and relay rollback errors verbatim.
                 let core = self.wire_to_command(command)?;
+                self.declined = None;
                 let reaction = self.apply(core)?;
+                let not_made = self.declined.take();
                 let status = added_project_status(&reaction);
-                Ok(WireDispatch::handled(
-                    WireCommandOutcome::with_optional_status(status),
-                ))
+                Ok(WireDispatch::handled(WireCommandOutcome {
+                    not_made,
+                    ..WireCommandOutcome::with_optional_status(status)
+                }))
             }
             other => Ok(WireDispatch::Unhandled(other)),
         }
@@ -14009,6 +14013,31 @@ mod tests {
         assert_eq!(project.leading_branch.as_deref(), Some("trunk"));
     }
 
+    /// A plain add whose `config.toml` write fails is rolled back, and the
+    /// outcome says it was not made, so a route answers it as failed rather
+    /// than waiting for a project that will never appear.
+    #[test]
+    fn a_plain_add_rolled_back_is_not_made_as_failed() {
+        let (mut engine, tmp) = test_engine();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        let outcome = engine
+            .apply_wire(WireCommand::AddProject {
+                path: "ignored".to_string(),
+                name: "Demo".to_string(),
+                checked: Some(crate::route_checks::AddProjectChecked {
+                    validated: tmp.path().join("repo"),
+                    branch: Some("main".to_string()),
+                    base: "main".to_string(),
+                }),
+            })
+            .expect("the add is applied and rolled back");
+        let status = outcome.status.expect("the rollback's status");
+        assert_eq!(status.tone, "error");
+        assert!(status.message.contains("was rolled back"), "{status:?}");
+        assert_eq!(outcome.not_made, Some(NotMade::Failed));
+        assert_eq!(engine.projects, []);
+    }
+
     /// A project registered through a symlinked spelling (a hand edit, a
     /// reload) is still the same folder: the engine refuses the add by the
     /// real location remembered when the project was loaded, not by spelling.
@@ -16428,6 +16457,70 @@ mod tests {
             .created_session_for_op(&create)
             .expect("the create made an agent");
         assert_eq!(record.created, vec![created]);
+    }
+
+    /// The record a from-PR create answered with follows the create the
+    /// lookup handed off to, so a create that fails after the hand-off ends
+    /// that record failed, with the create's own sentence.
+    #[test]
+    fn a_from_pr_create_that_fails_after_the_hand_off_ends_its_record_failed() {
+        // The origin has no head for pull request 42, so the create's fetch
+        // fails on the worker, after the lookup handed off to it.
+        let repo = init_repo_with_commit();
+        let origin = init_repo_with_commit();
+        let ok = crate::git::test_support::git_command()
+            .args(["remote", "add", "origin", &origin.path().to_string_lossy()])
+            .current_dir(repo.path())
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git remote add failed");
+        let (mut engine, _tmp) = test_engine();
+        let mut project = sample_project("p1", &repo.path().to_string_lossy());
+        project.path_missing = false;
+        engine.projects.push(project.clone());
+        let reaction = EventReaction::OpenNewAgentPromptForPr {
+            pr: Box::new(crate::worker::ResolvedPullRequest {
+                project,
+                host: "github.com".to_string(),
+                owner_repo: "octocat/Hello-World".to_string(),
+                number: 42,
+                title: "Fix bug".to_string(),
+                state: "OPEN".to_string(),
+                head_ref_name: "feature/pr-42".to_string(),
+                custom_name: Some("my-agent".to_string()),
+                review_copy: crate::worker::ReviewCopyConsent::default(),
+                ask_id: None,
+                project_remote: None,
+            }),
+            status_op_id: Some("op-lookup".to_string()),
+        };
+        let now = std::time::Instant::now();
+        engine.operations.open(
+            "op-lookup",
+            crate::operations::OperationKind::AgentCreate,
+            crate::operations::OperationPolicy {
+                unknown_after: std::time::Duration::from_secs(60),
+                retention: std::time::Duration::from_secs(60),
+            },
+            now,
+        );
+        engine.drive_pr_lookup_followup(&reaction);
+        assert!(
+            !engine.pending_create_ops.is_empty(),
+            "the lookup handed off to a create"
+        );
+        let record = |engine: &Engine| engine.operations.view("op-lookup", now).unwrap();
+        run_until_the_record_ends(&mut engine, &record);
+        let record = record(&engine);
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Failed,
+            "{}",
+            record.message
+        );
+        assert!(!record.message.is_empty(), "the create's own sentence");
+        assert!(record.created.is_empty(), "{:?}", record.created);
     }
 
     /// A pull request whose own branch has gone its own way is not turned into

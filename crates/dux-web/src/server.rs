@@ -99,9 +99,6 @@ pub struct AppState {
     /// Whether this run was started with `--no-tailscale`; the flag outranks the saved
     /// value for as long as this run lasts.
     pub(crate) tailscale_forced_no: crate::serve_legs::NoTailscaleFlag,
-    /// Overrides how long a create handler waits for its resource before answering
-    /// `202 Accepted`; `None` in every real serve, and only tests set a short window.
-    pub(crate) create_await_timeout: Option<std::time::Duration>,
     /// The web login: who each request is, the sessions, the blocklist and the password
     /// checks; every open socket holds a watch on it.
     pub(crate) auth: Arc<crate::auth::AuthState>,
@@ -372,9 +369,6 @@ pub struct RouterParams {
     pub tailscale_mode_control: Option<crate::serve_legs::TailscaleModeControl>,
     /// Whether this run was started with `--no-tailscale`.
     pub tailscale_forced_no: crate::serve_legs::NoTailscaleFlag,
-    /// How long a create handler waits for its resource before answering `202`; `None`
-    /// uses the real windows, and only tests override it.
-    pub create_await_timeout: Option<std::time::Duration>,
     /// Base URL for release-notes fetches: `dux_core::urls::GITHUB_API_BASE` unless a
     /// test overrides it.
     pub release_notes_api_base: String,
@@ -450,7 +444,6 @@ impl RouterParams {
             socket_opening_hook: None,
             tailscale_mode_control: None,
             tailscale_forced_no: crate::serve_legs::NoTailscaleFlag::Absent,
-            create_await_timeout: None,
             release_notes_api_base: dux_core::urls::GITHUB_API_BASE.to_string(),
             ownership_publisher: None,
             connections_gauge: None,
@@ -492,13 +485,6 @@ impl RouterParams {
     #[must_use]
     pub fn with_release_notes_api_base(mut self, base: impl Into<String>) -> Self {
         self.release_notes_api_base = base.into();
-        self
-    }
-
-    /// Shorten the window a create handler waits in before answering `202`; tests only.
-    #[must_use]
-    pub fn with_create_await_timeout(mut self, window: std::time::Duration) -> Self {
-        self.create_await_timeout = Some(window);
         self
     }
 
@@ -928,7 +914,6 @@ pub fn build_app(
         changes,
         resources,
         idempotency: Arc::new(crate::rest_common::IdempotencyCache::new()),
-        create_await_timeout: params.create_await_timeout,
         // Shared with the engine actor loop, which overlays the owner map onto the spine
         // so every client learns which connection drives each agent PTY.
         pty_size_owners: engine_pty_owners,
@@ -3816,7 +3801,7 @@ impl Drop for ClientCountGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dux_core::client::stated::{Failure, Stated};
+    use dux_core::client::stated::Stated;
 
     use crate::pty_owners::WriteClaim;
     use crate::test_support::test_engine_handle;
@@ -4068,25 +4053,30 @@ mod tests {
 
         let message = String::from_utf8_lossy(&reply.body).into_owned();
         assert_eq!(reply.status, 202, "{message}");
-        assert!(
-            message.starts_with(
-                "dux is still writing the startup command for project \"p1\" to config.toml"
-            ) && message.ends_with("Not attempted: the environment."),
-            "{message}"
-        );
-        assert_eq!(
-            Stated::read(&reply),
-            Some(Stated {
-                failure: Failure::StillWriting,
-                field: Some("startup_command".to_string()),
-                done: Vec::new(),
-                not_tried: vec!["env".to_string()],
-            })
-        );
+        // Accepted with the record that ends with the write, as a config
+        // route answers it, and still naming the field it stopped at.
+        let accepted: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(accepted["kind"], "config.write", "{accepted}");
+        assert_eq!(accepted["state"], "running", "{accepted}");
         let operation = reply
             .header(dux_core::client::stated::OPERATION_HEADER)
             .expect("the record to wait on")
             .to_string();
+        assert_eq!(accepted["id"], operation.as_str());
+        assert_eq!(
+            reply.header("location"),
+            Some(format!("/api/v1/operations/{operation}").as_str())
+        );
+        assert_eq!(Stated::read(&reply), None, "no older still-writing header");
+        assert_eq!(
+            reply.header(dux_core::client::stated::FIELD_HEADER),
+            Some("startup_command")
+        );
+        assert_eq!(reply.header(dux_core::client::stated::DONE_HEADER), None);
+        assert_eq!(
+            reply.header(dux_core::client::stated::NOT_TRIED_HEADER),
+            Some("env")
+        );
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let _ = reloads.recv().await;
@@ -4115,7 +4105,7 @@ mod tests {
     }
 
     /// A project removal whose config.toml write is still running is never
-    /// answered as done: it states so and names the record that ends with it.
+    /// answered as done: it is accepted with the record that ends with it.
     #[tokio::test]
     async fn project_removal_still_being_written_is_accepted_not_done() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4130,14 +4120,13 @@ mod tests {
         drop(held);
         let message = String::from_utf8_lossy(&reply.body).into_owned();
         assert_eq!(reply.status, 202, "{message}");
+        assert_eq!(Stated::read(&reply), None, "no older still-writing header");
+        let record: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(record["kind"], "project.remove", "{record}");
+        assert_eq!(record["state"], "running", "{record}");
         assert_eq!(
-            Stated::read(&reply).map(|stated| stated.failure),
-            Some(Failure::StillWriting)
-        );
-        assert!(
-            reply
-                .header(dux_core::client::stated::OPERATION_HEADER)
-                .is_some()
+            reply.header(dux_core::client::stated::OPERATION_HEADER),
+            record["id"].as_str()
         );
     }
 
@@ -5494,7 +5483,7 @@ mod tests {
             .await,
             StatusCode::NOT_FOUND,
         );
-        // Add project with a non-repo path → 400.
+        // Add project with a non-repo path → refused, 422.
         assert_eq!(
             oneshot_status(
                 &app,
@@ -5503,7 +5492,7 @@ mod tests {
                 Some(r#"{"path":"/definitely/not/a/repo"}"#)
             )
             .await,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
         );
     }
 

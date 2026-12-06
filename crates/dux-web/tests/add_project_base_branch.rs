@@ -513,7 +513,17 @@ async fn changing_the_base_to_a_local_branch_switches_the_folder_and_new_worktre
 
     let mut ws = events_socket(&f).await;
     let resp = change_base(&f, &project_id, "develop").await;
-    assert!(resp.status().is_success(), "got {}", resp.status());
+    // The checkout runs on after the answer, so the change is accepted with
+    // the record that follows it.
+    assert_eq!(resp.status().as_u16(), 202);
+    let operation = resp
+        .headers()
+        .get("x-dux-operation")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let record: serde_json::Value = resp.json().await.expect("the record");
+    assert_eq!(record["kind"], "project.set_base", "{record}");
+    assert_eq!(record["id"].as_str(), operation.as_deref());
 
     let done = status_frame(&mut ws, "Checked out").await;
     assert_eq!(

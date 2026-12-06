@@ -409,16 +409,14 @@ pub(crate) enum EngineRequest {
             )>,
         >,
     ),
-    /// Resolve the session id a create op produced, so its handler can poll for
-    /// that exact session. `None` while in flight or after the entry expires.
-    CreatedSessionForOp(String, oneshot::Sender<Option<String>>),
     /// Pin a pull request to a session from a raw typed reference; the reply
-    /// carries the op id, and the outcome rides the status stream.
+    /// carries the record that follows it, `None` when that record cannot be
+    /// found, and the outcome rides the status stream.
     AttachPullRequest(
         String,
         String,
         StatusScope,
-        oneshot::Sender<Result<OperationView, WireError>>,
+        oneshot::Sender<Result<Option<OperationView>, WireError>>,
     ),
     /// The branch list behind the Pull requests views: every branch the
     /// agent's worktree has been on, with its pull requests. Read-only.
@@ -2177,7 +2175,7 @@ impl EngineHandle {
         session_id: String,
         raw: String,
         scope: StatusScope,
-    ) -> Result<OperationView, WireFailure> {
+    ) -> Result<Option<OperationView>, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.ask(
             EngineRequest::AttachPullRequest(session_id, raw, scope, tx),
@@ -2193,17 +2191,6 @@ impl EngineHandle {
     ) -> Result<dux_core::viewmodel::PrBranchesView, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.ask(EngineRequest::PullRequestBranches(session_id, tx), rx)
-            .await
-    }
-
-    /// Resolve the session id produced by create op `op_id`. `None` while the create
-    /// is in flight or the entry has expired.
-    pub(crate) async fn created_session_for_op(
-        &self,
-        op_id: String,
-    ) -> Result<Option<String>, Unanswered> {
-        let (tx, rx) = oneshot::channel();
-        self.question(EngineRequest::CreatedSessionForOp(op_id, tx), rx)
             .await
     }
 
@@ -2619,7 +2606,6 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::Bootstrap(..)
         | EngineRequest::Providers(..)
         | EngineRequest::ResourceTargets(..)
-        | EngineRequest::CreatedSessionForOp(..)
 
         // Lookups: each arm is an `iter().find()` or a `HashMap::get` followed by a
         // clone, so read-only by construction.
@@ -4393,7 +4379,6 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::Spine(..)
         | EngineRequest::SpineJson(..)
         | EngineRequest::Session(..)
-        | EngineRequest::CreatedSessionForOp(..)
         | EngineRequest::PullRequestBranches(..)
         | EngineRequest::NextChangesRev(..)
         | EngineRequest::EditorDefault(..)
@@ -4550,7 +4535,7 @@ fn handle_attach_pull_request(
     session_id: &str,
     raw: &str,
     origin: StatusScope,
-    reply: oneshot::Sender<Result<OperationView, WireError>>,
+    reply: oneshot::Sender<Result<Option<OperationView>, WireError>>,
     status_tx: &mut StatusEmitter,
 ) {
     engine.current_origin = origin;
@@ -4566,10 +4551,7 @@ fn handle_attach_pull_request(
             {
                 let _ = status_tx.send(status);
             }
-            engine
-                .operations
-                .peek(&op_id, Instant::now())
-                .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))
+            Ok(engine.operations.peek(&op_id, Instant::now()))
         }
         Err(error) => Err(WireError::of(&error)),
     };
@@ -4979,9 +4961,6 @@ fn handle_request(
         EngineRequest::SpineJson(_) => unreachable!("SpineJson handled in the loop"),
         EngineRequest::Session(id, reply) => {
             answer(reply, session_with_terminals(engine, input_owners, &id));
-        }
-        EngineRequest::CreatedSessionForOp(op_id, reply) => {
-            answer(reply, engine.created_session_for_op(&op_id));
         }
         EngineRequest::NextChangesRev(session_id, reply) => {
             answer(reply, next_changes_rev(engine, &session_id));
@@ -10404,11 +10383,6 @@ mod tests {
             (
                 "Session",
                 EngineRequest::Session("s1".into(), dead_reply()),
-                false,
-            ),
-            (
-                "CreatedSessionForOp",
-                EngineRequest::CreatedSessionForOp("op1".into(), dead_reply()),
                 false,
             ),
             (

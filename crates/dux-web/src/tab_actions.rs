@@ -253,7 +253,8 @@ async fn delete_tab(
     };
     let result = result.and_then(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(outcome, op)| (outcome, Some(op)))
+            let (outcome, op) = guarded.followed();
+            Ok((outcome, Some(op)))
         } else {
             Ok((guarded.outcome, None))
         }
@@ -331,7 +332,7 @@ async fn stop_tab(
     };
     let result = result.and_then(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
+            Ok(Some(guarded.followed().1))
         } else {
             Ok(None)
         }
@@ -376,7 +377,7 @@ async fn make_tab_first(
     };
     let result = result.and_then(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
+            Ok(Some(guarded.followed().1))
         } else {
             Ok(None)
         }

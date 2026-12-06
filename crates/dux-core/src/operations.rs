@@ -26,6 +26,12 @@ pub enum OperationKind {
     /// Switching a project's folder to another branch and making it the base.
     #[serde(rename = "project.set_base")]
     ProjectSetBase,
+    /// Pulling a project's folder from its remote.
+    #[serde(rename = "project.pull")]
+    ProjectPull,
+    /// Checking a project's folder out on its default branch.
+    #[serde(rename = "project.checkout_default")]
+    ProjectCheckoutDefault,
     /// Creating an agent.
     #[serde(rename = "agent.create")]
     AgentCreate,
@@ -128,6 +134,8 @@ impl OperationKind {
             Self::ProjectAdd => "adding a project",
             Self::ProjectRemove => "removing a project",
             Self::ProjectSetBase => "changing a project's base branch",
+            Self::ProjectPull => "pulling a project",
+            Self::ProjectCheckoutDefault => "checking out a project's default branch",
             Self::AgentCreate => "creating an agent",
             Self::AgentRename => "renaming an agent",
             Self::AgentDelete => "deleting an agent",
@@ -451,6 +459,24 @@ pub struct OperationView {
     pub removed: Vec<String>,
     /// What became of each piece of the change.
     pub parts: Vec<OperationPart>,
+    /// Why the change failed, when dux can say more than the state does: a
+    /// failure for something in the way can succeed when asked again.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_reason"
+    )]
+    pub reason: Option<crate::answer::Reason>,
+}
+
+/// A record's reason as its token, the spelling `x-dux-reason` carries.
+fn serialize_reason<S: serde::Serializer>(
+    reason: &Option<crate::answer::Reason>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match reason {
+        Some(reason) => serializer.serialize_str(reason.token()),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// The key a tab create or start waits on, finished by that tab's launch report.
@@ -505,6 +531,8 @@ struct End {
     state: OperationState,
     message: String,
     segments: Option<Vec<ProseSegment>>,
+    /// See [`OperationView::reason`].
+    reason: Option<crate::answer::Reason>,
     at: Instant,
 }
 
@@ -539,6 +567,7 @@ impl Record {
             state,
             message: message.to_string(),
             segments: segments.map(<[ProseSegment]>::to_vec),
+            reason: None,
             at: now,
         });
         self.awaiting = None;
@@ -938,21 +967,20 @@ impl Operations {
         }
     }
 
-    /// The reload about to read the file could not start: its waiting records
-    /// fail with `message`, and a later reload never completes them.
+    /// The reload about to read the file could not start because something was
+    /// in the way: its waiting records fail with `message` for that reason, and
+    /// a later reload never completes them.
     pub(crate) fn fail_reload(&self, message: &str, now: Instant) {
-        let epoch = self.with(|registry| {
-            let epoch = registry.reload_epoch;
+        self.with(|registry| {
+            let key = reload_key(registry.reload_epoch);
             registry.reload_epoch += 1;
-            epoch
+            for record in registry.awaiting(&key) {
+                record.end_as(OperationState::Failed, message, None, now);
+                if let Some(end) = &mut record.end {
+                    end.reason = Some(crate::answer::Reason::InTheWay);
+                }
+            }
         });
-        self.finish_awaiting_as(
-            &reload_key(epoch),
-            OperationState::Failed,
-            message,
-            None,
-            now,
-        );
     }
 
     /// Every record waiting on `from` now waits on `to`: the work behind
@@ -1070,14 +1098,19 @@ impl Operations {
     pub fn peek(&self, id: &str, now: Instant) -> Option<OperationView> {
         self.with(|registry| {
             let record = registry.records.get(id)?;
-            let (state, message, segments) = match &record.end {
-                Some(end) => (end.state, end.message.clone(), end.segments.clone()),
+            let (state, message, segments, reason) = match &record.end {
+                Some(end) => (
+                    end.state,
+                    end.message.clone(),
+                    end.segments.clone(),
+                    end.reason,
+                ),
                 None if now.saturating_duration_since(record.started)
                     >= record.policy.unknown_after =>
                 {
-                    (OperationState::Unknown, String::new(), None)
+                    (OperationState::Unknown, String::new(), None, None)
                 }
-                None => (OperationState::Running, String::new(), None),
+                None => (OperationState::Running, String::new(), None, None),
             };
             Some(OperationView {
                 id: id.to_string(),
@@ -1088,6 +1121,7 @@ impl Operations {
                 created: record.notes.created.clone(),
                 removed: record.notes.removed.clone(),
                 parts: record.notes.parts.clone(),
+                reason,
             })
         })
     }
@@ -1311,7 +1345,9 @@ impl crate::engine::Engine {
         }
         let before = IdSnapshot::of(self);
         self.operation_in_dispatch = Some(provisional.clone());
+        self.worker_busy_key = None;
         let result = self.apply_wire(command);
+        let worker_busy_key = self.worker_busy_key.take();
         self.operation_in_dispatch = None;
         let mut outcome = match result {
             Ok(outcome) => outcome,
@@ -1332,9 +1368,13 @@ impl crate::engine::Engine {
             self.operations
                 .note(&provisional, &before.changes_to(&IdSnapshot::of(self)));
             let settled = outcome.settled.clone();
+            // A change that answered with no status at all and set a command
+            // worker going is still running under the busy that worker posted.
+            let running = running_key(&outcome)
+                .or_else(|| worker_busy_key.filter(|_| outcome.status.is_none()));
             self.settle_operation(
                 &provisional,
-                running_key(&outcome),
+                running,
                 outcome.status.as_mut(),
                 settled.as_ref(),
                 Settle {
@@ -1601,6 +1641,39 @@ mod tests {
         let ops = open();
         ops.finish_reload(OperationState::Failed, "No.", t0);
         assert_eq!(state_of(&ops, "r", t0), OperationState::Failed);
+    }
+
+    /// A reload that could not start because the config writer was busy ends
+    /// failed for something in the way, not for the file, and says so to a
+    /// client; a reload that failed on the file carries no such reason.
+    #[test]
+    fn a_reload_that_could_not_start_ends_failed_for_something_in_the_way() {
+        let t0 = Instant::now();
+        let ops = Operations::default();
+        ops.open("r", OperationKind::ConfigReload, POLICY, t0);
+        ops.await_reload("r", crate::engine::ReloadSlot::Now);
+        ops.fail_reload("Config writer is busy; please retry.", t0);
+        let failed = ops.view("r", t0).unwrap();
+        assert_eq!(failed.state, OperationState::Failed);
+        assert_eq!(failed.reason, Some(crate::answer::Reason::InTheWay));
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap()["reason"],
+            "in-the-way"
+        );
+
+        let ops = Operations::default();
+        ops.open("r", OperationKind::ConfigReload, POLICY, t0);
+        ops.await_reload("r", crate::engine::ReloadSlot::Now);
+        ops.reload_closed();
+        ops.finish_reload(OperationState::Failed, "bad toml", t0);
+        let failed = ops.view("r", t0).unwrap();
+        assert_eq!(failed.reason, None);
+        assert!(
+            serde_json::to_value(&failed)
+                .unwrap()
+                .get("reason")
+                .is_none()
+        );
     }
 
     #[test]

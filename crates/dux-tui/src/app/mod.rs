@@ -4927,6 +4927,7 @@ impl App {
             declined: None,
             operations: Operations::default(),
             operation_in_dispatch: None,
+            worker_busy_key: None,
             attachments: Attachments::default(),
             dispatch_policy: None,
             deferred_operations: Vec::new(),

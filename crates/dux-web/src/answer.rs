@@ -769,6 +769,7 @@ mod tests {
             created: Vec::new(),
             removed: Vec::new(),
             parts: Vec::new(),
+            reason: None,
         };
         let (status, headers, body) = read(record(&view)).await;
         assert_eq!(status, StatusCode::ACCEPTED);

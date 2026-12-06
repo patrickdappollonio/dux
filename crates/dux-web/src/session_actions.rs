@@ -17,11 +17,11 @@
 //! the same shape as `GET /api/v1/sessions/:id`; the create's `201` does so only
 //! when the view is available and otherwise answers a minimal id-only body.
 //!
-//! A create whose operation fails before the session appears answers `422` with
-//! that failure's own message; `400` is a synchronous guard, `409` the in-flight
-//! guard, and a create still unresolved at the end of its window answers `202`
-//! with an operation id and no `Idempotency-Key`, so a retry under the same key
-//! dispatches a SECOND create.
+//! A create never waits for its worker: it answers `201` when its record ended
+//! succeeded at dispatch and `202` with that record otherwise, which ends naming
+//! the agent it made or saying why it failed. A refusal answers its reason. An
+//! `Idempotency-Key` maps to the record while the create runs, so a retry under
+//! the same key answers that record, and to the agent once one is made at dispatch.
 
 use axum::{
     Json, Router,
@@ -32,16 +32,15 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use dux_core::operations::OperationKind;
+use dux_core::operations::{OperationKind, OperationState};
 use dux_core::wire::WireCommand;
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
-    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
-    delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
-    refusal, require_configured_provider, scope_from_headers, unknown_session,
+    Accepted, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
+    dispatch_guarded_unrecorded, followed_change, id_within_bound, idempotency_key,
+    operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
+    unknown_session,
 };
 use crate::server::AppState;
 
@@ -270,20 +269,21 @@ async fn replay_created_session(
     operation: &OperationQuery,
 ) -> Option<Response> {
     let previous_id = state.idempotency.get(key)?;
-    // A followed create keeps its key under its operation: a retry answers that
-    // record, or, unfollowed, the agent it made once it is there.
+    // A create not made at dispatch keeps its key under its record: a retry
+    // answers that record while it runs or when the client follows it, and,
+    // unfollowed, the agent it made once it succeeded.
     if let Some(record) = state
         .engine
         .operations()
         .view(&previous_id, std::time::Instant::now())
     {
-        if operation.asked() {
+        let made = record
+            .created
+            .first()
+            .filter(|_| !operation.asked() && record.state == OperationState::Succeeded)
+            .cloned();
+        let Some(created) = made else {
             return Some(operation_accepted(&record));
-        }
-        let Some(created) = record.created.first().cloned() else {
-            return Some(accepted(Accepted {
-                op_id: Some(record.id),
-            }));
         };
         let (session, terminals) = match state.engine.session(created).await {
             Ok(found) => found?,
@@ -467,9 +467,8 @@ async fn dispatch_create(
     let outcome = if operation.asked() {
         state
             .engine
-            .apply_wire_operation(command, scope, OperationKind::AgentCreate)
+            .apply_wire_asked(command, scope, OperationKind::AgentCreate)
             .await
-            .map(|(outcome, _)| outcome)
     } else {
         state
             .engine
@@ -529,95 +528,28 @@ async fn create_session(
         return response;
     }
 
-    // The from-PR create resolves differently, below.
-    let from_pr = matches!(body, CreateSessionBody::FromPr { .. });
     let command = match checked_create_command(&state, body).await {
         Ok(command) => command,
         Err(response) => return response.into_response(),
     };
 
-    // Followed as an operation: the record answers at once, and its id is the
-    // create op (or, for a from-PR create, the lookup that hands off to it).
-    if operation.asked() {
-        return match dispatch_create(&state, command, &headers, &operation).await {
-            Ok(outcome) => match &outcome.operation {
-                Some(record) => {
-                    if let Some(key) = key {
-                        state.idempotency.record(key, record.id.clone());
-                    }
-                    operation_accepted(record)
-                }
-                None => refusal(crate::engine_actor::WireError::failed(
-                    crate::engine_actor::MISSING_OPERATION_RECORD,
-                )),
-            },
-            Err(failure) => create_refusal(failure, &operation),
-        };
-    }
-
-    // The from-PR create mints its op later, inside the PR-lookup followup, so it
-    // has no synchronous id and falls back to the longer set-difference await.
-    let default_window = if from_pr {
-        FROM_PR_CREATE_AWAIT_TIMEOUT
-    } else {
-        CREATE_AWAIT_TIMEOUT
-    };
-
-    // Snapshot the existing session ids for the from-PR fallback await. The
-    // synchronous variants use the race-free op-id path instead and ignore this.
-    let pre: std::collections::HashSet<String> = match state.engine.spine().await {
-        Ok(spine) => spine.sessions.into_iter().map(|s| s.id).collect(),
-        Err(unanswered) => return unanswered.into_response(),
-    };
-
+    // The record answers at once, and its id is the create op (or, for a
+    // from-PR create, the lookup that hands off to it and ends with the create).
     let outcome = match dispatch_create(&state, command, &headers, &operation).await {
         Ok(outcome) => outcome,
         Err(failure) => return create_refusal(failure, &operation),
     };
-
-    resolve_created_session(&state, outcome, default_window, &pre, key).await
-}
-
-/// Wait for the dispatched create to produce its session and answer with it.
-/// `new`, `fork` and `from_worktree` resolve through the op→session map; the
-/// from-PR op is minted later, so its set-difference scan waits instead. Either
-/// wait ends on an error final with a 422 and on timeout with a 202 carrying the
-/// operation id; a create that started no work at all fails.
-async fn resolve_created_session(
-    state: &AppState,
-    outcome: dux_core::wire::WireCommandOutcome,
-    default_window: std::time::Duration,
-    pre: &std::collections::HashSet<String>,
-    key: Option<String>,
-) -> Response {
-    if let Some(op_id) = outcome.created_op_id {
-        let window = state.create_await_timeout.unwrap_or(CREATE_AWAIT_TIMEOUT);
-        return match await_session_for_op(&state.engine, op_id.clone(), window).await {
-            AwaitedCreate::Resolved(id) => created_response(state, id, key).await,
-            AwaitedCreate::Failed(message) => create_failed(message),
-            AwaitedCreate::Pending => accepted(Accepted { op_id: Some(op_id) }),
-        };
+    let record = outcome.operation.as_deref();
+    let made = record
+        .filter(|record| !operation.asked() && record.state == OperationState::Succeeded)
+        .and_then(|record| record.created.first());
+    if let Some(id) = made {
+        return created_response(&state, id.clone(), key).await;
     }
-
-    let Some(status) = outcome.status else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the create was accepted but started no work; nothing to wait for",
-        )
-            .into_response();
-    };
-
-    let window = state.create_await_timeout.unwrap_or(default_window);
-    match await_new_session(&state.engine, pre, status.key.as_deref(), window).await {
-        AwaitedCreate::Resolved(id) => created_response(state, id, key).await,
-        AwaitedCreate::Failed(message) => create_failed(message),
-        AwaitedCreate::Pending => accepted(Accepted { op_id: status.key }),
+    if let (Some(key), Some(record)) = (key, record) {
+        state.idempotency.record(key, record.id.clone());
     }
-}
-
-/// The deferred create reply: `202 Accepted` plus the operation id to correlate on.
-fn accepted(body: Accepted) -> Response {
-    (StatusCode::ACCEPTED, Json(body)).into_response()
+    operation_accepted(record)
 }
 
 /// Build the `201` for a resolved session id: record the idempotency key, set
@@ -1048,10 +980,7 @@ async fn delete_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    if operation.asked() {
-        return delete_operation_response(result.and_then(super::rest_common::Guarded::followed));
-    }
-    delete_wire_response(result.map(|guarded| guarded.outcome))
+    delete_answer(result, &operation)
 }
 
 // ── Patch (rename / provider / auto-reopen) ──────────────────────────────────
@@ -1337,7 +1266,7 @@ async fn reconnect_session(
     };
     match result.and_then(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
+            Ok(Some(guarded.followed().1))
         } else {
             Ok(None)
         }
@@ -1441,7 +1370,7 @@ async fn kill_session(
     };
     let result = result.and_then(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
+            Ok(Some(guarded.followed().1))
         } else {
             Ok(None)
         }
@@ -1630,9 +1559,14 @@ async fn attach_pull_request(
         // The handler must not block on the `gh` lookup; the record, or the keyed
         // op id it shares, is how a client learns how it ended.
         Ok(record) if operation.asked() => operation_accepted(&record),
-        Ok(record) => accepted(Accepted {
-            op_id: Some(record.id),
-        }),
+        Ok(Some(record)) => (
+            StatusCode::ACCEPTED,
+            Json(Accepted {
+                op_id: Some(record.id),
+            }),
+        )
+            .into_response(),
+        Ok(None) => operation_accepted(None),
         Err(e) => refusal(e),
     }
 }

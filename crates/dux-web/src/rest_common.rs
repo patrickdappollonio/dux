@@ -1,7 +1,7 @@
 //! Shared helpers for the REST action routes: connection-scoped status, id
-//! length-bounding, awaiting an asynchronously created resource, and the create
-//! idempotency cache. A create answers `201` when the resource surfaces inside the
-//! await window, `422` when its operation fails first, and `202` with [`Accepted`].
+//! length-bounding, the answers a change dux accepted gets, and the create
+//! idempotency cache. A create answers `201` when its record ended succeeded at
+//! dispatch and `202` with that record otherwise; no route waits for it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use dux_core::operations::{OperationState, OperationView};
 use dux_core::statusline::StatusScope;
 use dux_core::wire::WireCommandOutcome;
 
@@ -26,20 +27,13 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// length-bounding convention used across the read routes).
 pub const MAX_ID_LEN: usize = 128;
 
-/// How long a created resource's id stays addressable under its `Idempotency-Key`, so
-/// a retry returns the same resource; short enough that a reused key does not collide.
+/// How long a created resource's id, or the record of a create still running,
+/// stays addressable under its `Idempotency-Key`, so a retry answers the same
+/// one; short enough that a reused key does not collide.
 pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(600);
 
-/// How long a create waits before replying `202` with the operation id; only a
-/// still-running create reaches the end, since a failure answers `422` at once.
-pub const CREATE_AWAIT_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Longer await window for the from-PR create, which does a `gh pr view` network
-/// round trip before the worktree and PTY work start.
-pub const FROM_PR_CREATE_AWAIT_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The `202` body: the keyed status op id, or `null` when the dispatch minted none.
-/// On the from-PR create it names the PR-lookup op, not the create.
+/// The `202` body of a pull-request attach not asked to be followed: the id of
+/// the record that follows it.
 #[derive(serde::Serialize)]
 pub(crate) struct Accepted {
     pub(crate) op_id: Option<String>,
@@ -293,13 +287,19 @@ pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
     refusal(not_made(outcome))
 }
 
-/// Map a delete command's accepted, soft-refused, and hard-error outcomes.
-pub(crate) fn delete_wire_response(
-    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+/// The answer to a delete dispatched under its record: `204` when the record
+/// ended succeeded at dispatch and the client did not ask to follow it, else
+/// `202` with the record; a soft refusal or an engine error by its reason.
+pub(crate) fn delete_answer(
+    result: Result<Guarded, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
 ) -> Response {
     match result {
-        Ok(outcome) if outcome_is_error(&outcome) => error_outcome(outcome),
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(guarded) if outcome_is_error(&guarded.outcome) => error_outcome(guarded.outcome),
+        Ok(guarded) if operation.asked() => operation_accepted(&guarded.record),
+        Ok(guarded) => settled_or_accepted(guarded.record.as_ref(), |_| {
+            StatusCode::NO_CONTENT.into_response()
+        }),
         Err(failure) => refusal(failure),
     }
 }
@@ -318,43 +318,34 @@ impl OperationQuery {
     }
 }
 
-/// `202 Accepted`, a `Location` naming the record, and the record itself: the snapshot
-/// the engine handed back rather than a fresh read, so a record already retired still answers.
-pub(crate) fn operation_accepted(record: &dux_core::operations::OperationView) -> Response {
-    let location = format!("/api/v1/operations/{}", record.id);
-    (
-        StatusCode::ACCEPTED,
-        [(axum::http::header::LOCATION, location)],
-        axum::Json(record),
-    )
-        .into_response()
+/// `202` with the record of a change dux accepted ([`crate::answer::record`]):
+/// the snapshot the engine handed back rather than a fresh read, so a record
+/// already retired still answers. With no record,
+/// [`crate::answer::accepted_without_record`]: the record of a change dux
+/// accepted cannot be found.
+pub(crate) fn operation_accepted<'a>(record: impl Into<Option<&'a OperationView>>) -> Response {
+    match record.into() {
+        Some(record) => crate::answer::record(record),
+        None => crate::answer::accepted_without_record(),
+    }
 }
 
 /// [`operation_accepted`] from the record the engine left in an
 /// [`crate::engine_actor::OperationTicket`]'s slot.
-pub(crate) fn ticket_accepted(
-    record: &std::sync::OnceLock<dux_core::operations::OperationView>,
-) -> Response {
-    match record.get() {
-        Some(record) => operation_accepted(record),
-        None => refusal(crate::engine_actor::WireError::failed(
-            crate::engine_actor::MISSING_OPERATION_RECORD,
-        )),
-    }
+pub(crate) fn ticket_accepted(record: &std::sync::OnceLock<OperationView>) -> Response {
+    operation_accepted(record.get())
 }
 
-/// [`delete_wire_response`] for a delete followed as an operation: the same
-/// refusals, and the record in place of the bare `204`.
-pub(crate) fn delete_operation_response(
-    result: Result<
-        (WireCommandOutcome, dux_core::operations::OperationView),
-        crate::engine_actor::WireFailure,
-    >,
+/// What a change dux took under its record answers when the client did not
+/// ask to follow it: `done` when the record ended succeeded at dispatch, else
+/// `202` with the record, as [`operation_accepted`] answers it.
+pub(crate) fn settled_or_accepted(
+    record: Option<&OperationView>,
+    done: impl FnOnce(&OperationView) -> Response,
 ) -> Response {
-    match result {
-        Ok((outcome, _)) if outcome_is_error(&outcome) => error_outcome(outcome),
-        Ok((_, record)) => operation_accepted(&record),
-        Err(failure) => refusal(failure),
+    match record {
+        Some(record) if record.state == OperationState::Succeeded => done(record),
+        record => operation_accepted(record),
     }
 }
 
@@ -468,10 +459,7 @@ pub(crate) async fn followed_change(
     client: &crate::server::SocketClient,
 ) -> Response {
     match dispatch_guarded(state, command, headers, kind, operation, force, client).await {
-        Ok(Ok(guarded)) => match guarded.followed() {
-            Ok((_, record)) => operation_accepted(&record),
-            Err(missing) => refusal(missing),
-        },
+        Ok(Ok(guarded)) => operation_accepted(&guarded.record),
         Ok(Err(failure)) => refusal(failure),
         Err(refused) => refused.into_response(),
     }
@@ -522,26 +510,16 @@ async fn dispatch_under_guard(
 /// What [`dispatch_guarded`] hands back for a change it dispatched.
 pub(crate) struct Guarded {
     pub(crate) outcome: WireCommandOutcome,
-    /// The change's record, when the client asked to follow it.
-    pub(crate) record: Option<dux_core::operations::OperationView>,
+    /// The change's record when it was dispatched under one and the record can
+    /// be found.
+    pub(crate) record: Option<OperationView>,
 }
 
 impl Guarded {
-    /// The outcome with its record, as a followed change answers; a followed
-    /// change that came back without one is the engine's own failure.
-    pub(crate) fn followed(
-        self,
-    ) -> Result<
-        (WireCommandOutcome, dux_core::operations::OperationView),
-        crate::engine_actor::WireFailure,
-    > {
-        match self.record {
-            Some(record) => Ok((self.outcome, record)),
-            None => Err(crate::engine_actor::WireError::failed(
-                crate::engine_actor::MISSING_OPERATION_RECORD,
-            )
-            .into()),
-        }
+    /// The outcome with its record, as a followed change answers it through
+    /// [`operation_accepted`]: `None` when the record cannot be found.
+    pub(crate) fn followed(self) -> (WireCommandOutcome, Option<OperationView>) {
+        (self.outcome, self.record)
     }
 }
 
@@ -702,57 +680,6 @@ pub fn id_within_bound(id: &str) -> bool {
     id.chars().count() <= MAX_ID_LEN
 }
 
-/// What a create's await settled on; three outcomes because `Option` would merge a
-/// still-running create with one that already failed.
-pub(crate) enum AwaitedCreate {
-    /// The resource surfaced; its id.
-    Resolved(String),
-    /// The dispatched operation finaled with an error before the resource
-    /// appeared, carrying the final's message.
-    Failed(String),
-    /// Neither happened inside the window.
-    Pending,
-}
-
-/// The error final `op_id` has already landed, if any; the status snapshot is a
-/// synchronous borrow, and a `busy` under the key means it is still running.
-fn failed_op_message(engine: &EngineHandle, op_id: Option<&str>) -> Option<String> {
-    let op_id = op_id?;
-    engine
-        .status_snapshot()
-        .into_iter()
-        .find(|status| status.key.as_deref() == Some(op_id) && status.tone == "error")
-        .map(|status| status.message)
-}
-
-/// The `422` reply for a create whose operation failed: the failure's own sentence,
-/// the same one the events socket carries.
-pub(crate) fn create_failed(message: String) -> Response {
-    (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
-}
-
-/// Poll until create op `op_id` resolves to its session id, that op fails, or the
-/// timeout elapses; the engine's `op_id -> session_id` record makes it race-free.
-pub(crate) async fn await_session_for_op(
-    engine: &EngineHandle,
-    op_id: String,
-    timeout: Duration,
-) -> AwaitedCreate {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(Some(id)) = engine.created_session_for_op(op_id.clone()).await {
-            return AwaitedCreate::Resolved(id);
-        }
-        if let Some(message) = failed_op_message(engine, Some(&op_id)) {
-            return AwaitedCreate::Failed(message);
-        }
-        if Instant::now() >= deadline {
-            return AwaitedCreate::Pending;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// `response`, which should be a `202`, stating that the change's
 /// `config.toml` write is still running and naming the record that ends with it.
 pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Response {
@@ -773,56 +700,6 @@ pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Respons
     response
 }
 
-/// Poll until a session id not in `pre` appears, `watch_op` fails, or the timeout
-/// elapses: the fallback for the from-PR create. It can race another concurrent create.
-pub(crate) async fn await_new_session(
-    engine: &EngineHandle,
-    pre: &std::collections::HashSet<String>,
-    watch_op: Option<&str>,
-    timeout: Duration,
-) -> AwaitedCreate {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(spine) = engine.spine().await
-            && let Some(found) = spine.sessions.iter().find(|s| !pre.contains(&s.id))
-        {
-            return AwaitedCreate::Resolved(found.id.clone());
-        }
-        if let Some(message) = failed_op_message(engine, watch_op) {
-            return AwaitedCreate::Failed(message);
-        }
-        if Instant::now() >= deadline {
-            return AwaitedCreate::Pending;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Like [`await_new_session`] but for projects: a direct add resolves synchronously,
-/// and the worker-backed adds are covered by the poll and `watch_op`.
-pub(crate) async fn await_new_project(
-    engine: &EngineHandle,
-    pre: &std::collections::HashSet<String>,
-    watch_op: Option<&str>,
-    timeout: Duration,
-) -> AwaitedCreate {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(spine) = engine.spine().await
-            && let Some(found) = spine.projects.iter().find(|p| !pre.contains(&p.id))
-        {
-            return AwaitedCreate::Resolved(found.id.clone());
-        }
-        if let Some(message) = failed_op_message(engine, watch_op) {
-            return AwaitedCreate::Failed(message);
-        }
-        if Instant::now() >= deadline {
-            return AwaitedCreate::Pending;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// A `u32` count or limit from the config as a `usize`, exactly: every target
 /// dux builds for has a `usize` at least 32 bits wide.
 pub(crate) fn usize_from_u32(n: u32) -> usize {
@@ -835,8 +712,9 @@ pub(crate) fn u64_from_usize(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Records `Idempotency-Key -> created resource id` for a TTL, so a retried create
-/// returns the same resource; expired entries are pruned lazily on read.
+/// Records `Idempotency-Key -> created resource id`, or the id of the record that
+/// follows a create still running, for a TTL, so a retried create answers the
+/// same one; expired entries are pruned lazily on read.
 #[derive(Default)]
 pub(crate) struct IdempotencyCache {
     entries: Mutex<HashMap<String, (String, Instant)>>,
@@ -996,6 +874,59 @@ mod tests {
         assert_eq!(typed.headers()[dux_core::answer::REASON_HEADER], "changed");
     }
 
+    /// A change dux accepted whose record cannot be found is accepted without
+    /// it, as the configuration routes answer it, never as dux's failure; one
+    /// whose record is there is accepted with it, named in `x-dux-operation`.
+    #[test]
+    fn an_accepted_change_answers_its_record_or_says_it_has_none() {
+        use dux_core::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, OPERATION_HEADER,
+        };
+        let followed = |record: Option<dux_core::operations::OperationView>| {
+            let (_, record) = Guarded {
+                outcome: WireCommandOutcome::default(),
+                record,
+            }
+            .followed();
+            operation_accepted(&record)
+        };
+        for missing in [ticket_accepted(&std::sync::OnceLock::new()), followed(None)] {
+            assert_eq!(missing.status(), StatusCode::ACCEPTED);
+            assert_eq!(missing.headers()[ACCEPTED_HEADER], ACCEPTED_WITHOUT_RECORD);
+            assert!(
+                missing
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .is_none()
+            );
+        }
+        let view = dux_core::operations::OperationView {
+            id: "op-3".to_string(),
+            kind: dux_core::operations::OperationKind::AgentDelete,
+            state: dux_core::operations::OperationState::Running,
+            message: String::new(),
+            segments: None,
+            created: Vec::new(),
+            removed: Vec::new(),
+            parts: Vec::new(),
+            reason: None,
+        };
+        let ticket = std::sync::OnceLock::new();
+        ticket.set(view.clone()).unwrap();
+        for found in [
+            ticket_accepted(&ticket),
+            followed(Some(view.clone())),
+            operation_accepted(&view),
+        ] {
+            assert_eq!(found.status(), StatusCode::ACCEPTED);
+            assert_eq!(found.headers()[OPERATION_HEADER], "op-3");
+            assert_eq!(
+                found.headers()[axum::http::header::LOCATION],
+                "/api/v1/operations/op-3"
+            );
+        }
+    }
+
     #[test]
     fn config_counts_and_sizes_convert_without_losing_their_top_values() {
         assert_eq!(usize_from_u32(u32::MAX), 4_294_967_295);
@@ -1042,97 +973,6 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(name, value.parse().unwrap());
         h
-    }
-
-    /// Dispatch a project add whose worker refuses, and hand back the engine and
-    /// the key its error final landed under.
-    ///
-    /// The refusal is `create_initial_commit`'s staged-changes stop, which needs
-    /// no permission games and so behaves the same under root. The wait for the
-    /// final to reach the snapshot is what makes the assertions below about a
-    /// present final rather than an absent one.
-    async fn engine_with_a_failed_add() -> (dux_core::test_scratch::ScratchDir, EngineHandle, String)
-    {
-        let tmp = dux_core::test_scratch::ScratchDir::new();
-        let engine = crate::test_support::test_engine_handle(tmp.path());
-
-        let repo = tmp.path().join("staged-repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let run = |args: &[&str]| {
-            let out = dux_core::test_git::fixture_git()
-                .args(args)
-                .current_dir(&repo)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?} failed");
-        };
-        run(&["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join("staged.txt"), "x").unwrap();
-        run(&["add", "staged.txt"]);
-
-        let outcome = engine
-            .apply_wire_scoped(
-                dux_core::wire::WireCommand::AddProjectCreateInitialCommit {
-                    path: repo.to_string_lossy().into_owned(),
-                    name: String::new(),
-                    checked: None,
-                },
-                StatusScope::All,
-            )
-            .await
-            .expect("the add dispatches; the worker is what refuses");
-        let key = outcome
-            .status
-            .and_then(|s| s.key)
-            .expect("a worker-backed add mints a keyed op");
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while failed_op_message(&engine, Some(&key)).is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the add's error final never landed"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        (tmp, engine, key)
-    }
-
-    #[tokio::test]
-    async fn await_new_project_fails_on_its_own_ops_error_final() {
-        let (_tmp, engine, key) = engine_with_a_failed_add().await;
-        let pre = std::collections::HashSet::new();
-
-        let waited = await_new_project(&engine, &pre, Some(&key), Duration::from_secs(5)).await;
-
-        match waited {
-            AwaitedCreate::Failed(message) => assert!(
-                message.contains("staged changes"),
-                "the failure must carry the worker's own words, got {message:?}"
-            ),
-            _ => panic!("an error final under the watched key must end the wait"),
-        }
-    }
-
-    /// The discriminating half: the same engine, the same error final in the
-    /// snapshot, watched under a key that is not it. Nothing about somebody
-    /// else's failure may end this wait, so the route answers 202.
-    #[tokio::test]
-    async fn await_new_project_ignores_an_error_final_under_another_key() {
-        let (_tmp, engine, key) = engine_with_a_failed_add().await;
-        let pre = std::collections::HashSet::new();
-
-        let waited = await_new_project(
-            &engine,
-            &pre,
-            Some(&format!("{key}-not-this-one")),
-            Duration::from_millis(300),
-        )
-        .await;
-
-        assert!(
-            matches!(waited, AwaitedCreate::Pending),
-            "another operation's failure is not this create's answer"
-        );
     }
 
     #[test]

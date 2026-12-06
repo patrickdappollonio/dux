@@ -777,6 +777,11 @@ pub struct Engine {
     /// now, for facts learned before the change has a key of its own.
     pub operation_in_dispatch: Option<String>,
 
+    /// The key of the busy the most recent command worker posted on the worker
+    /// channel rather than in the command's answer, so a recorded change that
+    /// answered no status waits for that worker's final.
+    pub worker_busy_key: Option<String>,
+
     /// Who is attached to which agent tab and terminal, asked by every change
     /// that would end one. See [`crate::attachments`].
     pub attachments: crate::attachments::Attachments,

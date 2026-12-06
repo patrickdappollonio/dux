@@ -230,6 +230,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         declined: None,
         operations: dux_core::operations::Operations::default(),
         operation_in_dispatch: None,
+        worker_busy_key: None,
         attachments: dux_core::attachments::Attachments::default(),
         dispatch_policy: None,
         deferred_operations: Vec::new(),

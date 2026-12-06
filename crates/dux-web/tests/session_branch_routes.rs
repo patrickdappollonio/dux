@@ -302,7 +302,7 @@ where
 /// The delete's own final status message, and THE SETTLEMENT SIGNAL for every
 /// assertion about branches.
 ///
-/// The route answers 204 while a worker is still removing the worktree and
+/// The route answers 202 with its record while a worker is still removing the worktree and
 /// running the two `git branch -D` calls, so the agent's record is already gone
 /// from the workspace (a 404 on its id) while the branches have not settled: a
 /// list read then can catch the delete exactly between its two branch removals.
@@ -480,7 +480,7 @@ async fn uncommitted_files_counts_without_recording_any_branch() {
     let (mut ws, connection) = events_socket(f.addr).await;
     assert_eq!(
         delete(f.addr, "drifted", "delete_worktree=true", &connection).await,
-        204
+        202
     );
     let outcome = wait_for_delete_status(&mut ws, "drifted").await;
     assert!(
@@ -535,7 +535,7 @@ async fn an_absent_branch_answer_keeps_every_branch_dux_did_not_make() {
     let (mut ws, connection) = events_socket(f.addr).await;
     assert_eq!(
         delete(f.addr, "drifted", "delete_worktree=true", &connection).await,
-        204
+        202
     );
     let status = wait_for_delete_status(&mut ws, "drifted").await;
     assert!(
@@ -565,7 +565,7 @@ async fn an_explicit_false_spares_a_branch_dux_created() {
             &connection
         )
         .await,
-        204
+        202
     );
     let status = wait_for_delete_status(&mut ws, "duxs").await;
     assert!(
@@ -606,7 +606,7 @@ async fn ticked_boxes_delete_exactly_the_pinned_branches_still_where_they_were()
     let (mut ws, connection) = events_socket(f.addr).await;
     assert_eq!(
         delete_with_body(f.addr, "drifted", &body, &connection).await,
-        204
+        202
     );
     let status = wait_for_delete_status(&mut ws, "drifted").await;
     assert!(

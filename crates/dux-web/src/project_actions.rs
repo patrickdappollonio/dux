@@ -1,7 +1,8 @@
 //! REST write verbs for projects: each handler derives a [`StatusScope`] from
-//! `X-Connection-Id` and dispatches the matching [`WireCommand`] through
-//! [`EngineHandle::apply_wire_scoped`]. An add answers `201` when it resolves,
-//! `422` when it fails, and `202` when it is still running.
+//! `X-Connection-Id` and dispatches the matching [`WireCommand`] to the engine.
+//! An add never waits for its work: it answers `201` when its record ended
+//! succeeded at dispatch and `202` with that record otherwise; a refusal or a
+//! rolled-back add answers its reason.
 
 use std::collections::BTreeMap;
 
@@ -16,16 +17,15 @@ use serde::{Deserialize, Serialize};
 
 use dux_core::answer::Reason;
 use dux_core::client::stated::project_no_answer_sentence;
-use dux_core::operations::OperationKind;
+use dux_core::operations::{OperationKind, OperationState};
 use dux_core::wire::WireCommand;
 
 use crate::answer::Answer;
 use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
-    Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
-    await_new_project, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, followed_change, id_within_bound, idempotency_key, operation_accepted,
-    refusal, require_configured_provider, scope_from_headers, unknown_project,
+    DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded, error_outcome,
+    followed_change, id_within_bound, idempotency_key, operation_accepted, refusal,
+    require_configured_provider, scope_from_headers, settled_or_accepted, unknown_project,
 };
 use crate::server::AppState;
 
@@ -178,7 +178,7 @@ fn add_project_command(body: AddProjectBody) -> WireCommand {
 }
 
 /// Run an add's git and filesystem checks on the blocking pool and attach what
-/// they read, so the engine thread runs none; a refusal is the engine's own 400.
+/// they read, so the engine thread runs none; a refusal is answered by its reason.
 async fn check_add_command(
     cmd: WireCommand,
     registered: Vec<String>,
@@ -217,13 +217,8 @@ async fn check_add_command(
     .await;
     match checked {
         Ok(Ok(cmd)) => Ok(cmd),
-        Ok(Err(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())
-            .into_response()
-            .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("add-project check failed: {e}"),
-        )
+        Ok(Err(refused)) => Err(refusal(crate::engine_actor::WireError::of(&refused)).into()),
+        Err(e) => Err(crate::answer::task_failed("check the folder to add", &e)
             .into_response()
             .into()),
     }
@@ -247,116 +242,91 @@ async fn add_project(
     };
 
     // Idempotency replay: a key that already produced a still-present project
-    // returns it without adding another.
+    // returns it without adding another, and one whose add is still under its
+    // record answers that record.
     let key = idempotency_key(&headers);
     if let Some(key) = &key
-        && let Some(prev_id) = state.idempotency.get(key)
-        && let Ok(spine) = state.engine.spine().await
-        && let Some(project) = spine.projects.into_iter().find(|p| p.id == prev_id)
+        && let Some(previous) = state.idempotency.get(key)
+        && let Some(response) = replay_added_project(&state, &previous, &operation).await
     {
-        return (StatusCode::OK, Json(project)).into_response();
+        return response;
     }
 
-    let (pre, registered): (std::collections::HashSet<String>, Vec<String>) =
-        match state.engine.spine().await {
-            Ok(spine) => spine.projects.into_iter().map(|p| (p.id, p.path)).unzip(),
-            Err(unanswered) => return unanswered.into_response(),
-        };
+    let registered: Vec<String> = match state.engine.spine().await {
+        Ok(spine) => spine.projects.into_iter().map(|p| p.path).collect(),
+        Err(unanswered) => return unanswered.into_response(),
+    };
 
     let cmd = match check_add_command(add_project_command(body), registered).await {
         Ok(cmd) => cmd,
         Err(response) => return response.into_response(),
     };
 
-    // A clone can outlast the create wait, so it answers as soon as it starts,
-    // with the operation to follow; a check that refused it is a 400.
-    if matches!(cmd, WireCommand::CloneProject { .. }) {
-        let scope = scope_from_headers(&headers, &state.connections);
-        if operation.asked() {
-            return match state
-                .engine
-                .apply_wire_operation(cmd, scope, OperationKind::ProjectAdd)
-                .await
-            {
-                Ok((_, op)) => operation_accepted(&op),
-                Err(e) => refusal(e),
-            };
-        }
-        return match state
+    // Every add is dispatched under its record and answered at once: a plain
+    // add has finished by then, unless its config.toml write is still running;
+    // a clone and the adds that run git first are still running.
+    let scope = scope_from_headers(&headers, &state.connections);
+    let dispatched = if operation.asked() {
+        state
+            .engine
+            .apply_wire_asked(cmd, scope, OperationKind::ProjectAdd)
+            .await
+    } else {
+        state
             .engine
             .apply_wire_recorded(cmd, scope, OperationKind::ProjectAdd)
             .await
-        {
-            Ok(outcome) => (
-                StatusCode::ACCEPTED,
-                Json(Accepted {
-                    op_id: outcome.operation_id,
-                }),
-            )
-                .into_response(),
-            Err(e) => refusal(e),
-        };
-    }
-
-    // Followed as an operation: the record answers at once. A plain add has
-    // finished by then; the adds that run git first are still running.
-    if operation.asked() {
-        return match state
-            .engine
-            .apply_wire_operation(
-                cmd,
-                scope_from_headers(&headers, &state.connections),
-                OperationKind::ProjectAdd,
-            )
-            .await
-        {
-            Ok((outcome, op)) if outcome.still_writing => crate::rest_common::still_writing(
-                operation_accepted(&op),
-                outcome.still_writing_key.as_deref(),
-            ),
-            Ok((_, op)) => operation_accepted(&op),
-            Err(e) => refusal(e),
-        };
-    }
-
-    let outcome = match state
-        .engine
-        .apply_wire_recorded(
-            cmd,
-            scope_from_headers(&headers, &state.connections),
-            OperationKind::ProjectAdd,
-        )
-        .await
-    {
+    };
+    let outcome = match dispatched {
+        Ok(outcome) if outcome.not_made.is_some() => return error_outcome(outcome),
         Ok(outcome) => outcome,
         Err(e) => return refusal(e),
     };
-    // Not created yet: the add is undone if its config.toml write then fails.
-    if outcome.still_writing {
-        let record = outcome.still_writing_key.clone();
-        return crate::rest_common::still_writing(
-            (
-                StatusCode::ACCEPTED,
-                Json(Accepted {
-                    op_id: record.clone(),
-                }),
-            )
-                .into_response(),
-            record.as_deref(),
-        );
+    let record = outcome.operation.as_deref();
+    let made = record
+        .filter(|record| !operation.asked() && record.state == OperationState::Succeeded)
+        .and_then(|record| record.created.first());
+    if let Some(id) = made {
+        return created_project_response(&state, id.clone(), key).await;
     }
+    if let (Some(key), Some(record)) = (key, record) {
+        state.idempotency.record(key, record.id.clone());
+    }
+    operation_accepted(record)
+}
 
-    // A plain add resolves on the reactor and mints no keyed op, so there is
-    // nothing to watch; the worker-backed adds final under the op watched here.
-    let op_id = outcome.status.and_then(|s| s.key);
-    let window = state.create_await_timeout.unwrap_or(CREATE_AWAIT_TIMEOUT);
-    match await_new_project(&state.engine, &pre, op_id.as_deref(), window).await {
-        AwaitedCreate::Resolved(id) => created_project_response(&state, id, key).await,
-        AwaitedCreate::Failed(message) => create_failed(message),
-        // Still running at the end of the window: hand back the id to correlate on,
-        // or `op_id: null` for a keyless plain add rather than an id nothing resolves.
-        AwaitedCreate::Pending => (StatusCode::ACCEPTED, Json(Accepted { op_id })).into_response(),
+/// The answer to an add sent again under the key that `previous` was recorded
+/// under: the record that key followed, while it runs or when the client
+/// follows it, else the project it made; or the project `previous` names.
+/// `None` when neither is there any more, so the add runs again.
+async fn replay_added_project(
+    state: &AppState,
+    previous: &str,
+    operation: &OperationQuery,
+) -> Option<Response> {
+    let record = state
+        .engine
+        .operations()
+        .view(previous, std::time::Instant::now());
+    if let Some(record) = &record
+        && (operation.asked()
+            || record.state != OperationState::Succeeded
+            || record.created.is_empty())
+    {
+        return Some(operation_accepted(record));
     }
+    let id = record
+        .and_then(|record| record.created.first().cloned())
+        .unwrap_or_else(|| previous.to_string());
+    let spine = match state.engine.spine().await {
+        Ok(spine) => spine,
+        Err(unanswered) => return Some(unanswered.into_response()),
+    };
+    spine
+        .projects
+        .into_iter()
+        .find(|p| p.id == id)
+        .map(|project| (StatusCode::OK, Json(project)).into_response())
 }
 
 /// Build the `201 Created` response for a resolved project: record the idempotency
@@ -425,22 +395,9 @@ async fn remove_project(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    // Not removed yet: config.toml still lists the project if its write then fails.
-    if let Ok(guarded) = &result
-        && guarded.outcome.still_writing
-    {
-        let record = guarded.outcome.still_writing_key.clone();
-        let accepted = if operation.asked() {
-            delete_operation_response(result.and_then(super::rest_common::Guarded::followed))
-        } else {
-            StatusCode::ACCEPTED.into_response()
-        };
-        return crate::rest_common::still_writing(accepted, record.as_deref());
-    }
-    if operation.asked() {
-        return delete_operation_response(result.and_then(super::rest_common::Guarded::followed));
-    }
-    delete_wire_response(result.map(|guarded| guarded.outcome))
+    // A removal whose config.toml write still runs is not done: its record,
+    // which ends with the write, answers it.
+    delete_answer(result, &operation)
 }
 
 // ── Patch (settings) ─────────────────────────────────────────────────────────
@@ -577,7 +534,13 @@ async fn patch_project(
             .save_project_setting(command, scope.clone())
             .await
         {
-            return stopped_at(failure, index, &settings, &fields);
+            return stopped_at(
+                state.engine.operations(),
+                failure,
+                index,
+                &settings,
+                &fields,
+            );
         }
     }
 
@@ -657,8 +620,11 @@ fn save_failure(
 }
 
 /// The answer of a project setting's save that did not wholly succeed, for
-/// `field`, with the fields saved before it and the ones never tried.
+/// `field`, with the fields saved before it and the ones never tried. A save
+/// whose config.toml write still runs is accepted with the record that ends
+/// with the write, found in `operations`, as a configuration route answers it.
 fn save_answer(
+    operations: &dux_core::operations::Operations,
     (reason, message, operation): (Option<Reason>, String, Option<String>),
     field: String,
     done: Vec<String>,
@@ -671,21 +637,24 @@ fn save_answer(
             .not_tried(not_tried)
             .into_response();
     }
-    let mut response = crate::rest_common::with_stated(
-        (StatusCode::ACCEPTED, message).into_response(),
-        &dux_core::client::stated::Stated {
-            failure: dux_core::client::stated::Failure::StillWriting,
-            field: Some(field),
-            done,
-            not_tried,
-        },
-    );
-    if let Some(operation) = operation
-        && let Ok(value) = axum::http::HeaderValue::from_str(&operation)
-    {
-        response
-            .headers_mut()
-            .insert(dux_core::client::stated::OPERATION_HEADER, value);
+    let record = operation.and_then(|key| operations.peek(&key, std::time::Instant::now()));
+    let mut response = operation_accepted(record.as_ref());
+    let stated = [
+        (dux_core::client::stated::FIELD_HEADER, Some(field)),
+        (
+            dux_core::client::stated::DONE_HEADER,
+            (!done.is_empty()).then(|| done.join(",")),
+        ),
+        (
+            dux_core::client::stated::NOT_TRIED_HEADER,
+            (!not_tried.is_empty()).then(|| not_tried.join(",")),
+        ),
+    ];
+    for (name, value) in stated {
+        if let Some(value) = value.and_then(|value| axum::http::HeaderValue::from_str(&value).ok())
+        {
+            response.headers_mut().insert(name, value);
+        }
     }
     response
 }
@@ -693,6 +662,7 @@ fn save_answer(
 /// The answer of a PATCH that stopped at field `index`, as words in `settings`
 /// and as body fields in `fields`.
 fn stopped_at(
+    operations: &dux_core::operations::Operations,
     failure: ProjectSaveFailure,
     index: usize,
     settings: &[&str],
@@ -701,6 +671,7 @@ fn stopped_at(
     let (reason, error, operation) = save_failure(failure, settings[index]);
     let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
     save_answer(
+        operations,
         (reason, message, operation),
         fields[index].clone(),
         fields[..index].to_vec(),
@@ -764,6 +735,7 @@ async fn change_project_env_var(
     match state.engine.save_project_setting(command, scope).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(failure) => save_answer(
+            state.engine.operations(),
             save_failure(failure, "environment"),
             "env".to_string(),
             Vec::new(),
@@ -833,50 +805,78 @@ async fn reorder_projects(
 
 // ── Pull / checkout-default ──────────────────────────────────────────────────
 
+/// `POST /api/v1/projects/{id}/pull`: answered as [`project_folder_action`] answers it.
 async fn pull_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !id_within_bound(&id) {
-        return unknown_project();
-    }
-    if let Err(response) = require_project(&state, &id).await {
-        return *response;
-    }
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::PullProject { project_id: id },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    project_folder_action(
+        &state,
+        &headers,
+        &operation,
+        id,
+        |project_id| WireCommand::PullProject { project_id },
+        OperationKind::ProjectPull,
+    )
+    .await
 }
 
+/// `POST /api/v1/projects/{id}/checkout-default`: answered as
+/// [`project_folder_action`] answers it.
 async fn checkout_default(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
+) -> Response {
+    project_folder_action(
+        &state,
+        &headers,
+        &operation,
+        id,
+        |project_id| WireCommand::CheckoutProjectDefaultBranch { project_id },
+        OperationKind::ProjectCheckoutDefault,
+    )
+    .await
+}
+
+/// A git action on project `id`'s folder, dispatched under a record of `kind`:
+/// `200` when the record ended succeeded at dispatch and the client did not ask
+/// to follow it, else `202` with the record; `404` for an unknown project, and
+/// a refusal by its reason.
+async fn project_folder_action(
+    state: &AppState,
+    headers: &HeaderMap,
+    operation: &OperationQuery,
+    id: String,
+    command: impl FnOnce(String) -> WireCommand,
+    kind: OperationKind,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    if let Err(response) = require_project(&state, &id).await {
+    if let Err(response) = require_project(state, &id).await {
         return *response;
     }
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::CheckoutProjectDefaultBranch { project_id: id },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
+    let scope = scope_from_headers(headers, &state.connections);
+    let dispatched = if operation.asked() {
+        state
+            .engine
+            .apply_wire_asked(command(id), scope, kind)
+            .await
+    } else {
+        state
+            .engine
+            .apply_wire_recorded(command(id), scope, kind)
+            .await
+    };
+    match dispatched {
+        Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
+        Ok(outcome) => settled_or_accepted(outcome.operation.as_deref(), |_| {
+            StatusCode::OK.into_response()
+        }),
         Err(e) => refusal(e),
     }
 }
@@ -892,9 +892,10 @@ struct ChangeBaseBranchBody {
     branch: String,
 }
 
-/// "Change base branch": answers `200` once the engine takes it, `400` with the
-/// engine's sentence for what it refuses, and `404` for an unknown project;
-/// followed (`?operation=1`), `202` with a record the checkout's final ends.
+/// "Change base branch": answers `200` when its record ended succeeded at
+/// dispatch, `202` with the record the checkout's final ends while it runs or
+/// when the client follows it (`?operation=1`), `400` for an over-long branch,
+/// `404` for an unknown project, and a refusal by its reason.
 async fn change_base_branch(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -908,14 +909,15 @@ async fn change_base_branch(
         return unknown_project();
     }
     if body.branch.chars().count() > MAX_BRANCH_LEN {
-        return (
-            StatusCode::BAD_REQUEST,
+        return Answer::new(
+            Reason::Invalid,
             format!(
                 "A branch name longer than {MAX_BRANCH_LEN} characters can't be a base branch. \
                  Pick a branch from the list."
             ),
         )
-            .into_response();
+        .field("branch")
+        .into_response();
     }
     if let Err(response) = require_project(&state, &id).await {
         return *response;
@@ -936,13 +938,22 @@ async fn change_base_branch(
         )
         .await;
     }
-    match state
-        .engine
-        .apply_wire_scoped(command, scope_from_headers(&headers, &state.connections))
-        .await
+    match dispatch_guarded(
+        &state,
+        command,
+        &headers,
+        OperationKind::ProjectSetBase,
+        &operation,
+        &force_connected,
+        &client,
+    )
+    .await
     {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
+        Ok(Ok(guarded)) => {
+            settled_or_accepted(guarded.record.as_ref(), |_| StatusCode::OK.into_response())
+        }
+        Ok(Err(failure)) => refusal(failure),
+        Err(refused) => refused.into_response(),
     }
 }
 
@@ -1052,11 +1063,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-            .await
-            .unwrap();
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "invalid");
         assert_eq!(
-            String::from_utf8_lossy(&bytes),
+            resp.headers()[dux_core::client::stated::FIELD_HEADER],
+            "branch"
+        );
+        assert_eq!(
+            json_body(resp).await["message"],
             "A branch name longer than 1024 characters can't be a base branch. Pick a branch \
              from the list."
         );
@@ -1095,13 +1108,14 @@ mod tests {
 
         let (_tmp, app) = router_no_auth();
         let resp = app
+            .clone()
             .oneshot(post_add_with_initial_commit(&path))
             .await
             .unwrap();
+        let record = followed_outcome(&app, resp).await;
         assert_eq!(
-            resp.status(),
-            axum::http::StatusCode::CREATED,
-            "add should succeed and create the project"
+            record["state"], "succeeded",
+            "add should succeed and create the project: {record}"
         );
         assert!(
             dux_core::git::repo_has_commits(repo.path()),
@@ -1121,7 +1135,7 @@ mod tests {
 
         let (_tmp, app) = router_no_auth();
         let resp = app.oneshot(post_add(&path)).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         assert!(
             !dux_core::git::repo_has_commits(repo.path()),
             "a rejected plain add must not create a commit"
@@ -1170,8 +1184,9 @@ mod tests {
     }
 
     /// A plain add whose config.toml write outlasts the wait is never answered
-    /// as created: it states that it is still being written, names the record
-    /// that ends with the write, and that record ends once the write lands.
+    /// as created: it is accepted with the record that ends with the write, a
+    /// retry under the same key answers that record while it runs, and the
+    /// record ends once the write lands.
     #[tokio::test]
     async fn a_project_add_still_being_written_is_accepted_not_created() {
         let repo = tempfile::tempdir().unwrap();
@@ -1186,20 +1201,42 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let keyed = || {
+            let mut request = post_add(&path);
+            request
+                .headers_mut()
+                .insert("idempotency-key", "still-writing-1".parse().unwrap());
+            request
+        };
 
-        let resp = app.clone().oneshot(post_add(&path)).await.unwrap();
+        let resp = app.clone().oneshot(keyed()).await.unwrap();
+        let retried = app.clone().oneshot(keyed()).await.unwrap();
         drop(held);
         assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
-        let header = |name: &str| {
+        let header = |resp: &axum::response::Response, name: &str| {
             resp.headers()
                 .get(name)
                 .map(|value| value.to_str().unwrap().to_string())
         };
         assert_eq!(
-            header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
-            Some("still-writing")
+            header(&resp, dux_core::client::stated::FAILURE_HEADER),
+            None
         );
-        let record = header(dux_core::client::stated::OPERATION_HEADER).expect("a record");
+        let record = header(&resp, dux_core::client::stated::OPERATION_HEADER).expect("a record");
+        assert_eq!(
+            header(&resp, "location"),
+            Some(format!("/api/v1/operations/{record}"))
+        );
+        assert_eq!(retried.status(), axum::http::StatusCode::ACCEPTED);
+        assert_eq!(
+            header(&retried, dux_core::client::stated::OPERATION_HEADER).as_deref(),
+            Some(record.as_str()),
+            "a retry under the same key answers the same record"
+        );
+        let accepted = json_body(resp).await;
+        assert_eq!(accepted["id"], record.as_str());
+        assert_eq!(accepted["kind"], "project.add");
+        assert_eq!(json_body(retried).await["id"], record.as_str());
         let ended = json_body(
             app.oneshot(
                 Request::get(format!("/api/v1/operations/{record}?wait_seconds=20"))
@@ -1211,6 +1248,86 @@ mod tests {
         )
         .await;
         assert_eq!(ended["state"], "succeeded", "{ended}");
+    }
+
+    /// A plain add whose config.toml write fails is rolled back and answered
+    /// at once as dux's own failure, in the rollback's sentence, followed or not.
+    #[tokio::test]
+    async fn a_plain_add_rolled_back_answers_failed_at_once() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        for uri in ["/api/v1/projects", "/api/v1/projects?operation=1"] {
+            let mut request = post_add(&path);
+            *request.uri_mut() = uri.parse().unwrap();
+            let started = std::time::Instant::now();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{uri} answered after {:?}",
+                started.elapsed()
+            );
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "{uri}"
+            );
+            assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+            let body = json_body(resp).await;
+            assert_eq!(body["error"], "failed", "{uri}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("was rolled back"),
+                "{uri}: {body}"
+            );
+        }
+    }
+
+    /// Pulling a project and checking out its default branch are taken and
+    /// followed by a record of their own kind, asked to be followed or not.
+    #[tokio::test]
+    async fn a_project_pull_and_default_checkout_answer_their_records() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let (_tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &path).await;
+        for (action, kind) in [
+            ("pull", "project.pull"),
+            ("checkout-default", "project.checkout_default"),
+        ] {
+            for query in ["", "?operation=1"] {
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::post(format!("/api/v1/projects/{id}/{action}{query}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let operation = resp
+                    .headers()
+                    .get(dux_core::client::stated::OPERATION_HEADER)
+                    .map(|value| value.to_str().unwrap().to_string());
+                let record = followed_outcome(&app, resp).await;
+                assert_eq!(record["kind"], kind, "{action}{query}: {record}");
+                assert_eq!(record["id"].as_str(), operation.as_deref());
+                assert_ne!(record["state"], "unknown", "{action}{query}: {record}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1271,6 +1388,19 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["id"].as_str(), Some(id.as_str()));
+
+        // The same folder added again with no key is already registered.
+        let resp = app.clone().oneshot(post_add(&path)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "refused");
+        let refused = json_body(resp).await;
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("already registered"),
+            "{refused}"
+        );
 
         // Followed as an operation, a plain add has already finished when the
         // route answers, and its record names the project it added.
@@ -1473,9 +1603,9 @@ mod tests {
             .unwrap()
     }
 
-    /// The add's checks run in the route, and a refusal is still the
-    /// synchronous 400 with the engine's own sentence, for each add flow and
-    /// whether or not the client follows the change.
+    /// The add's checks run in the route, and a refusal is answered at once as
+    /// refused, in the check's own sentence, for each add flow and whether or
+    /// not the client follows the change.
     #[tokio::test]
     async fn an_add_of_a_folder_that_is_no_repository_is_refused_at_once() {
         let folder = tempfile::tempdir().unwrap();
@@ -1494,13 +1624,13 @@ mod tests {
             let resp = app.oneshot(request).await.unwrap();
             assert_eq!(
                 resp.status(),
-                axum::http::StatusCode::BAD_REQUEST,
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
                 "{uri}{flags}"
             );
-            let sentence = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                .await
-                .unwrap();
-            assert_eq!(String::from_utf8_lossy(&sentence), expected, "{uri}{flags}");
+            assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "refused");
+            let body = json_body(resp).await;
+            assert_eq!(body["error"], "refused", "{uri}{flags}");
+            assert_eq!(body["message"], expected.as_str(), "{uri}{flags}");
         }
     }
 
@@ -1529,20 +1659,22 @@ mod tests {
 
         let (_tmp, app) = router_no_auth();
         let resp = app
+            .clone()
             .oneshot(post_add_flags(
                 &path,
                 r#","init_repo":true,"create_initial_commit":true,"checkout_default":true"#,
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::CREATED);
+        let record = followed_outcome(&app, resp).await;
+        assert_eq!(record["state"], "succeeded", "{record}");
         assert!(
             folder.path().join(".git").exists(),
             "init_repo must win and initialize the folder"
         );
 
         // A clone address outranks it in turn: the route answers at once with
-        // the clone's operation, and a check that refuses answers 400 with its
+        // the clone's record, and a check that refuses answers 422 with its
         // sentence.
         let (_tmp, app) = router_no_auth();
         let dest = std::fs::canonicalize(folder.path()).unwrap().join("clone");
@@ -1553,22 +1685,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
-        let accepted = json_body(resp).await;
-        let op_id = accepted["op_id"]
-            .as_str()
-            .expect("the clone's operation id");
-        let record = json_body(
-            app.clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(format!("/api/v1/operations/{op_id}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap(),
-        )
-        .await;
+        let record = json_body(resp).await;
         assert_eq!(record["kind"], "project.add");
         let resp = app
             .oneshot(post_add_flags("relative/clone", flags))
@@ -1622,10 +1739,12 @@ mod tests {
         };
         let (_tmp, app) = router_no_auth();
         let resp = app
+            .clone()
             .oneshot(post_add_flags(&folder, r#","init_repo":true"#))
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::CREATED);
+        let record = followed_outcome(&app, resp).await;
+        assert_eq!(record["state"], "succeeded", "{record}");
         assert!(dux_core::git::repo_has_commits(Path::new(&folder)));
     }
 
@@ -1633,7 +1752,7 @@ mod tests {
     async fn add_with_init_repo_succeeds_with_no_git_identity() {
         // The exact condition a clean CI runner boots in: no configured
         // identity and no synthesizable one. Adopting a plain folder must still
-        // answer 201, because the commit it needs is dux's own.
+        // succeed, because the commit it needs is dux's own.
         let folder = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
 
@@ -1671,7 +1790,7 @@ mod tests {
             .expect("re-run the test binary");
         assert!(
             out.status.success(),
-            "the identity-free add must answer 201:\n{}\n{}",
+            "the identity-free add must succeed:\n{}\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -1687,13 +1806,15 @@ mod tests {
 
         let (_tmp, app) = router_no_auth();
         let resp = app
+            .clone()
             .oneshot(post_add_flags(
                 &path,
                 r#","create_initial_commit":true,"checkout_default":true"#,
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::CREATED);
+        let record = followed_outcome(&app, resp).await;
+        assert_eq!(record["state"], "succeeded", "{record}");
         assert!(dux_core::git::repo_has_commits(repo.path()));
     }
 
@@ -2654,10 +2775,12 @@ mod tests {
 
         let (_tmp, app) = router_no_auth();
         let resp = app
+            .clone()
             .oneshot(post_add_with_initial_commit(&path))
             .await
             .unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::CREATED);
+        let record = followed_outcome(&app, resp).await;
+        assert_eq!(record["state"], "succeeded", "{record}");
         assert!(dux_core::git::repo_has_commits(repo.path()));
     }
 }
