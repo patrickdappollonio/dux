@@ -7044,15 +7044,16 @@ interface Waited {
  * first: then the dialog is freed (`unanswered`), the notice `unanswered`
  * words is raised, and the request runs on. Its late answer takes that
  * notice's place: what it came to, `went` when dux took a request whose answer
- * names nothing it made, or no notice when dux's status tells it. A wait of 0
- * waits for ever. */
+ * names nothing it made, or no notice when dux's status tells it. The notices
+ * share `id` when one is given. A wait of 0 waits for ever. */
 function outwaited(
   answer: (waited: Waited) => Promise<ConfirmAnswer>,
   unanswered: (seconds: string) => Prose,
   went?: Prose,
+  noticeId?: string,
 ): Promise<ConfirmAnswer> {
   const wait = newAgentRequestTimeoutMs()
-  const id = `create-wait:#${String(++createWaits)}`
+  const id = noticeId ?? `create-wait:#${String(++createWaits)}`
   let late = false
   let told = false
   const answering = answer({
@@ -7112,93 +7113,82 @@ export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> 
   return closeForm(answer)
 }
 
-// Identity token for the active followed create; cleared on answer.
+// Identity token for the New agent form's latest create.
 let newAgentCreate: object | null = null
 let unnamedNewAgentCreates = 0
 
-// Keeps the New agent form busy until the server's answer arrives, or the app's
-// wait for it passes, so existing-branch prompts open over the preserved form.
-// The request runs on past the wait, and its late answer takes the place of
-// the notice that said dux had not answered.
+/** Keeps the New agent form busy until dux answers its create, or the app's
+ * wait for it passes: a create dux took closes the form, a branch that already
+ * exists opens its prompt over the form as it was, and any other answer closes
+ * the form and is raised as a notice. A create the form no longer waits for,
+ * because the wait passed or another create was sent, is told as a notice
+ * under the create's own id, and dux's late take closes the form only while it
+ * still holds what was sent. */
 function submitNewAgent(projectId: string, name: string, copyChanges: boolean): void {
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
+  const sent = createFormHolds()
   const stillOpen = () => state.createAgentTarget === form
   const create = {}
   newAgentCreate = create
-  let late = false
-  const waited: Waited = {
-    late: () => late,
-    unrecorded: (said) => {
-      tellUnrecordedSaid(said, late ? toastId : undefined)
-    },
-  }
-  const answered = () => {
-    clearTimeout(deadline)
-    if (newAgentCreate !== create) return false
-    newAgentCreate = null
-    return true
-  }
-  setState({ createAgentSubmitting: true })
-  const toastId =
+  const making = agentMaking(name)
+  const id =
     name === ""
       ? `new-agent-create:${projectId}:#${String(++unnamedNewAgentCreates)}`
       : `new-agent-create:${projectId}:${name}`
-  const wait = newAgentRequestTimeoutMs()
-  const deadline =
-    wait <= 0
-      ? undefined
-      : setTimeout(() => {
-          if (newAgentCreate !== create) return
-          newAgentCreate = null
-          late = true
-          if (stillOpen()) setState({ createAgentSubmitting: false })
-          const agent = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
-          notifyWarning(
-            prose`The server has not answered the request to create ${agent} after ${String(Math.round(wait / 1000))} seconds. The agent may still appear in the list, so look there before creating it again.`,
-            { id: toastId },
-          )
-        }, wait)
-  sessionsApi
-    .createFollowed({
-      kind: "new",
-      project_id: projectId,
-      name,
-      copy_uncommitted_changes: copyChanges,
-    })
-    .then(
-      (taken) => {
-        const current = answered()
-        const answer = tookIt(taken, agentMaking(name), waited)
-        if (current && stillOpen()) closeCreateAgent()
-        else if (late && taken.kind !== "unrecorded" && !raiseCreateAnswer(answer, toastId)) {
-          dismissNotification(toastId)
-        }
-      },
-      (e) => {
-        tellingFailedRecord(e)
-        const current = answered()
-        const conflict = existingBranchConflict(e)
-        if (!current) {
-          toastForgottenCreateAnswer(name, e, conflict, toastId)
-          return
-        }
-        if (conflict) {
-          setState({
-            ...(stillOpen() ? { createAgentSubmitting: false } : {}),
-            existingBranchTarget: {
-              projectId,
-              name,
-              copyChanges,
-              location: conflict.location,
-            },
-          })
-          return
-        }
-        if (stillOpen()) closeCreateAgent()
-        notifyError(errorNotice(e, "Could not create the agent."))
-      },
-    )
+  setState({ createAgentSubmitting: true })
+  // A fault in the app is no answer from dux: the form is freed and the fault
+  // goes on to whoever reports it.
+  const free = (fault: unknown): never => {
+    if (stillOpen()) setState({ createAgentSubmitting: false })
+    throw fault
+  }
+  const answer = (waited: Waited) =>
+    sessionsApi
+      .createFollowed({
+        kind: "new",
+        project_id: projectId,
+        name,
+        copy_uncommitted_changes: copyChanges,
+      })
+      .then(
+        (taken): ConfirmAnswer => tookIt(taken, making, waited),
+        (e: unknown): ConfirmAnswer => {
+          tellingFailedRecord(e)
+          const conflict = existingBranchConflict(e)
+          if (waited.late() || newAgentCreate !== create) return forgottenCreateAnswer(name, e, conflict)
+          if (conflict) {
+            setState({
+              existingBranchTarget: { projectId, name, copyChanges, location: conflict.location },
+            })
+            return { kind: "refused", message: confirmSentence(e, "create the agent"), notice: null }
+          }
+          return { kind: "refused", message: errorNotice(e, "Could not create the agent."), notice: "error" }
+        },
+      )
+  void outwaited(answer, makingUnanswered(making), undefined, id).then((answered) => {
+    const current = newAgentCreate === create
+    if (current) newAgentCreate = null
+    if (answered.kind === "unanswered") {
+      if (stillOpen()) setState({ createAgentSubmitting: false })
+      closeFormOnLateTake(answered.later, sent)
+      return
+    }
+    if (!current) {
+      if (answered.kind !== "went") raiseCreateAnswer(answered, id)
+      return
+    }
+    if (answered.kind === "went") {
+      if (stillOpen()) closeCreateAgent()
+      return
+    }
+    if (answered.kind === "refused" && answered.notice === null) {
+      if (stillOpen()) setState({ createAgentSubmitting: false })
+      return
+    }
+    if (stillOpen()) closeCreateAgent()
+    raiseCreateAnswer(answered)
+  }, free)
 }
 
 /** The refusal of a create over an existing branch, for a person no prompt
@@ -7207,27 +7197,23 @@ function existingBranchRefusal(conflict: ExistingBranchConflict): Prose {
   return prose`The agent ${chip(conflict.name)} was not created, because a branch of that name already exists. Creating it again from New agent will offer to attach to that branch.`
 }
 
-/** Says what a create the form stopped waiting for came to, in place of the
- * warning under `id` that it had not answered. */
-function toastForgottenCreateAnswer(
+/** What a create the New agent form stopped waiting for came to, as the notice
+ * that tells it. */
+function forgottenCreateAnswer(
   name: string,
   e: unknown,
   conflict: ExistingBranchConflict | null,
-  id: string,
-): void {
-  if (conflict) {
-    notifyError(existingBranchRefusal(conflict), { id })
-    return
-  }
+): ConfirmAnswer {
+  if (conflict) return { kind: "refused", message: existingBranchRefusal(conflict), notice: "error" }
   const lower = agentToCreate(name)
   if (createLeftUnknown(e)) {
     const said = e instanceof SessionsApiError && e.body === null ? plainSentence(e.said) : null
     if (said !== null && e instanceof ReplyError) {
-      notifyWarning(
-        prose`The server answered the request to create ${lower} with an error (HTTP ${String(e.status)}): ${said} Look in the list before creating it again.`,
-        { id },
-      )
-      return
+      return {
+        kind: "refused",
+        message: prose`The server answered the request to create ${lower} with an error (HTTP ${String(e.status)}): ${said} Look in the list before creating it again.`,
+        notice: "warning",
+      }
     }
     const why =
       e instanceof ReplyError
@@ -7237,14 +7223,18 @@ function toastForgottenCreateAnswer(
         : e instanceof Error && e.message !== ""
           ? e.message
           : "No answer came back."
-    notifyWarning(
-      prose`It is not known whether ${lower} was created. ${why} The agent may still appear in the list, so look there before creating it again.`,
-      { id },
-    )
-    return
+    return {
+      kind: "refused",
+      message: prose`It is not known whether ${lower} was created. ${why} The agent may still appear in the list, so look there before creating it again.`,
+      notice: "warning",
+    }
   }
   const agent = name === "" ? prose`The agent` : prose`The agent ${chip(name)}`
-  notifyError(prose`${agent} was not created. ${errorNotice(e, "The server refused it.")}`, { id })
+  return {
+    kind: "refused",
+    message: prose`${agent} was not created. ${errorNotice(e, "The server refused it.")}`,
+    notice: "error",
+  }
 }
 
 function noReplyCame(e: ReplyError): boolean {
@@ -7705,14 +7695,19 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
         return
       case "unanswered":
         setState({ createAgentSubmitting: false })
-        // A late create dux took closes the form still holding what was sent,
-        // so a second press cannot make it twice.
-        void answer.later.then((late) => {
-          if (late.kind === "went" && createFormStillHolds(sent)) closeCreateAgent()
-        })
+        closeFormOnLateTake(answer.later, sent)
         return
     }
   }, free)
+}
+
+/** Closes the New agent form once dux's late answer `later` is that it took the
+ * create, while the form still holds what was `sent`, so a second press cannot
+ * ask for the same agent again. */
+function closeFormOnLateTake(later: Promise<ConfirmAnswer>, sent: readonly unknown[]): void {
+  void later.then((late) => {
+    if (late.kind === "went" && createFormStillHolds(sent)) closeCreateAgent()
+  })
 }
 
 /** What the New agent form holds, as the person opened, chose and typed it. */

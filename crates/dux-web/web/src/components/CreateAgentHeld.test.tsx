@@ -24,10 +24,17 @@ const errorIds: Array<string | undefined> = []
 const dismissed: string[] = []
 const successes: string[] = []
 const successIds: Array<string | undefined> = []
+const infos: string[] = []
+const infoIds: Array<string | undefined> = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
     ...actual,
+    notifyInfo: (...args: Parameters<typeof actual.notifyInfo>) => {
+      infos.push(actual.noticeText(args[0]))
+      infoIds.push(args[1]?.id)
+      actual.notifyInfo(...args)
+    },
     notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
       successes.push(actual.noticeText(args[0]))
       successIds.push(args[1]?.id)
@@ -146,6 +153,9 @@ beforeEach(() => {
   dismissed.length = 0
   successes.length = 0
   successIds.length = 0
+  infos.length = 0
+  infoIds.length = 0
+  statuses.length = 0
   fetchMock.mockClear()
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 })
 })
@@ -354,18 +364,103 @@ describe("the New agent form with its create unanswered", () => {
     expect(nameField().value).toBe("feature-old")
   })
 
-  it("says in place of its warning that dux is creating the agent when dux takes it after the wait, and closes nothing", async () => {
+  it("closes the form as it was sent, and says in place of its warning that dux is creating the agent, when dux takes it after the wait", async () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
     await passDeadline()
     act(() => held[0](started()))
-    await waitFor(() => expect(successes).toEqual(["dux is creating the agent feature-old."]))
+    await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+    expect(successes).toEqual(["dux is creating the agent feature-old."])
     expect(successIds[0]).toBe(warningIds[0])
-    expect(form()).not.toBeNull()
-    expect(nameField().value).toBe("feature-old")
     expect(warnings).toHaveLength(1)
     expect(errors).toEqual([])
+  })
+
+  it.each([
+    [
+      "changed",
+      () => fireEvent.change(nameField(), { target: { value: "feature-new" } }),
+      "feature-new",
+    ],
+    [
+      "closed and opened again",
+      async () => {
+        act(() => store.closeCreateAgent())
+        act(() => store.openCreateAgent("p1"))
+        await waitFor(() => expect(form()).not.toBeNull())
+      },
+      "",
+    ],
+  ] as const)(
+    "leaves a form the person %s after the wait as they left it, and says dux is creating the agent, when dux takes it late",
+    async (_how, change, value) => {
+      await openForm()
+      fireEvent.click(createButton())
+      await waitFor(() => expect(posts()).toBe(1))
+      await passDeadline()
+      await change()
+      act(() => held[0](started()))
+      await waitFor(() => expect(successes).toEqual(["dux is creating the agent feature-old."]))
+      await act(async () => {})
+      expect(form()).not.toBeNull()
+      expect(nameField().value).toBe(value)
+      expect(successIds[0]).toBe(warningIds[0])
+    },
+  )
+
+  it("shows dux's sentence in place of its warning, and keeps it, when dux takes it after the wait without a record", async () => {
+    await openForm()
+    fireEvent.click(createButton())
+    await waitFor(() => expect(posts()).toBe(1))
+    await passDeadline()
+    act(() =>
+      held[0](
+        new Response(JSON.stringify({ message: "dux took the create, but cannot say how it ends." }), {
+          status: 202,
+          headers: { "content-type": "application/json", "x-dux-accepted": "without-record" },
+        }),
+      ),
+    )
+    await waitFor(() => expect(infos).toEqual(["dux took the create, but cannot say how it ends."]))
+    await act(async () => {})
+    expect(infoIds[0]).toBe(warningIds[0])
+    expect(dismissed).toEqual([])
+    expect(successes).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  it("tells once, in place of its warning, a create whose record had already failed when dux answered after the wait", async () => {
+    await openForm()
+    fireEvent.click(createButton())
+    await waitFor(() => expect(posts()).toBe(1))
+    await passDeadline()
+    act(() =>
+      held[0](
+        new Response(JSON.stringify(record("failed", { id: "op-failed", message: "The disk is full." })), {
+          status: 202,
+          headers: {
+            "content-type": "application/json",
+            location: "/api/v1/operations/op-failed",
+            "x-dux-operation": "op-failed",
+          },
+        }),
+      ),
+    )
+    await waitFor(() => expect(errors).toHaveLength(1))
+    expect(errors[0]).toMatch(/The disk is full\./)
+    expect(errorIds[0]).toBe(warningIds[0])
+    act(() =>
+      store.eventsSocket.onEvent({
+        event: "status",
+        key: "op-failed",
+        tone: "error",
+        message: "The disk is full.",
+      } as never),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(statuses).toEqual([])
+    expect(errors).toHaveLength(1)
   })
 
   // The form closed when dux took the create; dux's own status tells that it
