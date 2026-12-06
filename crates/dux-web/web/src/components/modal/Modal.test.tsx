@@ -1581,6 +1581,64 @@ describe("a busy modal", () => {
     expect(submitted).not.toHaveBeenCalled()
   })
 
+  it("offers Close while saving once the save has been out for five seconds, and it leaves without asking", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const left = vi.fn()
+      const onClose = vi.fn()
+      const form = (busy: boolean) => (
+        <Modal
+          kind="form"
+          open
+          busy={busy}
+          onClose={onClose}
+          title="Sample"
+          historyEntry={false}
+          submit={save}
+          unsavedEdits={{ changes: 1, holder: "The sample has", leaves: ["the sample"] }}
+          leaveWhileBusy={left}
+        />
+      )
+      const closeWhileSaving = () => screen.queryByRole("button", { name: "Close while saving" })
+      const view = render(form(true))
+      act(() => vi.advanceTimersByTime(4900))
+      expect(closeWhileSaving()).toBeNull()
+      expect(cancel().getAttribute("aria-disabled")).toBe("true")
+      // A save that ends and starts again counts its five seconds afresh.
+      view.rerender(form(false))
+      view.rerender(form(true))
+      act(() => vi.advanceTimersByTime(4900))
+      expect(closeWhileSaving()).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      const close = closeWhileSaving()!
+      expect(close.getAttribute("aria-disabled")).not.toBe("true")
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull()
+      fireEvent.keyDown(close, { key: "Escape" })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.click(close)
+      expect(left).toHaveBeenCalledTimes(1)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.queryByText("Discard unsaved changes?")).toBeNull()
+      view.rerender(form(false))
+      expect(closeWhileSaving()).toBeNull()
+      expect(cancel().getAttribute("aria-disabled")).not.toBe("true")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("offers no way out while saving to a caller that does not tell the answer itself", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      render(<Saving busy onClose={() => {}} />)
+      act(() => vi.advanceTimersByTime(60_000))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      expect(cancel().getAttribute("aria-disabled")).toBe("true")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // A disabled button would drop the focus it holds to the page.
   it("shows and announces that its ways out do nothing, and keeps them focusable", () => {
     for (const kind of ["form", "picker"] as const) {

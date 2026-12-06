@@ -190,6 +190,11 @@ export interface FormModalProps extends ModalBase, ModalFrame {
   footerNote?: ReactNode
   unsavedEdits?: ModalUnsavedEdits | null
   safeRef?: Ref<HTMLButtonElement>
+  /** Once `busy` has lasted five seconds, the safe button becomes "Close while
+   * saving", which calls this in place of `onClose` and asks nothing: the
+   * caller closes the modal, lets the save carry on and tells its answer in a
+   * notice. Without it, a busy modal offers no way out. */
+  leaveWhileBusy?: () => void
 }
 
 export interface PickerModalProps extends ModalBase, ModalFrame {

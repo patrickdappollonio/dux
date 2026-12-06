@@ -76,6 +76,16 @@ export function Modal(props: ModalProps) {
     return true
   }
 
+  const leaveWhileBusy = kind === "form" ? (props.leaveWhileBusy ?? null) : null
+  const [busyLong, setBusyLong] = useState(false)
+  if (busyLong && !busy) setBusyLong(false)
+  const offersLeave = leaveWhileBusy !== null
+  useEffect(() => {
+    if (!busy || !offersLeave) return
+    const timer = setTimeout(() => setBusyLong(true), LEAVE_WHILE_BUSY_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [busy, offersLeave])
+
   useEffect(() => {
     if (props.open && vanished) onClose("vanished")
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -167,6 +177,7 @@ export function Modal(props: ModalProps) {
             {...parts}
             phone={phone}
             leave={leave}
+            leaveWhileBusy={busy && busyLong ? leaveWhileBusy : null}
             onFocusTarget={(target) => {
               placeFocus.current = target
             }}
@@ -191,6 +202,8 @@ export function Modal(props: ModalProps) {
     </>
   )
 }
+
+const LEAVE_WHILE_BUSY_AFTER_MS = 5000
 
 function submitsOnEnter(
   target: EventTarget,
@@ -248,10 +261,12 @@ function ModalParts(
   props: ModalProps & {
     phone: boolean
     leave: (reason: ModalCloseReason) => boolean
+    /** Non-null while the safe button is "Close while saving". */
+    leaveWhileBusy: (() => void) | null
     onFocusTarget: (target: () => HTMLElement | null) => void
   },
 ) {
-  const { kind, phone, leave, open, onFocusTarget } = props
+  const { kind, phone, leave, leaveWhileBusy, open, onFocusTarget } = props
   const cover = modalPresentation(kind, phone) === "cover"
   const coarse = useIsCoarsePointer()
   const busy = props.busy === true
@@ -385,7 +400,11 @@ function ModalParts(
           ? (props.closeLabel ?? "Close")
           : null
   const safe: SafeButton | null =
-    safeLabel === null ? null : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
+    safeLabel === null
+      ? null
+      : leaveWhileBusy !== null
+        ? { label: "Close while saving", onSelect: leaveWhileBusy, inert: false }
+        : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
 
   const actions = footerActions(props)
   const leading = kind === "report" ? actions.filter((a) => a.tone === "destructive") : []
