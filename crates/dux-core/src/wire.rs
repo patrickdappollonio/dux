@@ -13291,9 +13291,9 @@ mod tests {
         assert_eq!(engine.projects[0].startup_command, None);
     }
 
-    /// Project saves wait their turn in one lane and complete in the order
-    /// they were asked for, so an older save can never land after a newer
-    /// one, in the database or in the memory its completion mirrors.
+    /// A second save of a project that arrives while an earlier save of it is
+    /// still being written is refused and writes nothing, so an older save can
+    /// never land after a newer one; a save sent once the first has ended lands.
     #[test]
     fn an_older_project_save_cannot_land_after_a_newer_one() {
         let (mut engine, _tmp) = engine_with_project_p1();
@@ -13303,21 +13303,28 @@ mod tests {
         .wait();
 
         let older = set_startup_command(&mut engine, "older");
-        let newer = set_startup_command(&mut engine, "newer");
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let refused = engine
+            .dispatch_project_setting(WireCommand::UpdateProjectStartupCommand {
+                project_id: "p1".to_string(),
+                startup_command: Some("newer".to_string()),
+            })
+            .expect_err("a save arriving while an earlier one is written is refused");
         assert_eq!(
-            stored_startup_command(&engine),
-            None,
-            "neither save may write while an earlier one holds the lane"
+            refused.to_string(),
+            crate::operations::project_change_still_saving()
         );
         drop(held);
 
         let first = next_project_saved(&mut engine);
-        let second = next_project_saved(&mut engine);
         assert_eq!(first.status_op_id.as_deref(), Some(older.as_str()));
-        assert_eq!(second.status_op_id.as_deref(), Some(newer.as_str()));
-        assert_eq!(stored_startup_command(&engine).as_deref(), Some("newer"));
-        assert_eq!(engine.projects[0].startup_command.as_deref(), Some("newer"));
+        assert_eq!(stored_startup_command(&engine).as_deref(), Some("older"));
+        assert_eq!(engine.projects[0].startup_command.as_deref(), Some("older"));
+
+        let later = set_startup_command(&mut engine, "later");
+        let landed = next_project_saved(&mut engine);
+        assert_eq!(landed.status_op_id.as_deref(), Some(later.as_str()));
+        assert_eq!(stored_startup_command(&engine).as_deref(), Some("later"));
+        assert_eq!(engine.projects[0].startup_command.as_deref(), Some("later"));
     }
 
     /// `apply_wire` cannot answer a project setting before it is written: it
