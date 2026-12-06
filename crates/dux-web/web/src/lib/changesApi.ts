@@ -1,9 +1,8 @@
 // HTTP client for session changed-files and folded-folder children with request deadlines.
 
-import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { changesRequestTimeoutMs } from "./connectionTiming"
+import { bodyOr, send } from "./reply"
 import type { ChangedFileView } from "./types"
-import { refusalDetail } from "./refusalDetail"
 
 export interface SessionChangesResponse {
   rev: number
@@ -23,12 +22,6 @@ export class ChangesFetchError extends Error {
     this.status = status
     this.retryAfter = retryAfter
   }
-}
-
-function parseRetryAfter(raw: string | null): number | null {
-  if (!raw) return null
-  const seconds = Number(raw)
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null
 }
 
 /** Raised when a caller's AbortSignal supersedes the request (suppressed from UI errors). */
@@ -83,48 +76,22 @@ async function fetchJsonWithDeadline<T>(
   timeoutMessage: (seconds: number) => string,
   unreadable: string,
 ): Promise<T> {
-  const controller = new AbortController()
   const deadlineMs = changesRequestTimeoutMs()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, deadlineMs)
-  const forward = () => controller.abort()
-  if (signal?.aborted) controller.abort()
-  else signal?.addEventListener("abort", forward)
-  const stopped = (fallback: ChangesFetchError): Error => {
-    if (timedOut) return new ChangesFetchError(timeoutMessage(deadlineMs / 1000), 0)
-    if (controller.signal.aborted) return new ChangesFetchAborted()
-    return fallback
+  const outcome = await send<T>("GET", url, { signal, timeoutMs: deadlineMs })
+  if (outcome.kind === "no-answer" && outcome.reason === "timeout") {
+    throw new ChangesFetchError(timeoutMessage(deadlineMs / 1000), 0)
   }
-  try {
-    let resp: Response
-    try {
-      resp = await apiFetch(url, { credentials: "same-origin", signal: controller.signal })
-    } catch (e) {
-      rethrowAuthInterruption(e)
-      // Status 0 marks transport failures retryable rather than a 404 "session gone".
-      throw stopped(new ChangesFetchError("Could not reach the server.", 0))
-    }
-    if (!resp.ok) {
-      throw stopped(
-        new ChangesFetchError(
-          await refusalDetail(resp),
-          resp.status,
-          parseRetryAfter(resp.headers.get("retry-after")),
-        ),
-      )
-    }
-    try {
-      return (await resp.json()) as T
-    } catch (error) {
-      throw stopped(
-        new ChangesFetchError(error instanceof Error ? error.message : unreadable, 0),
-      )
-    }
-  } finally {
-    clearTimeout(timer)
-    signal?.removeEventListener("abort", forward)
+  if (outcome.kind === "no-answer" && outcome.reason === "aborted") {
+    throw new ChangesFetchAborted()
   }
+  // Status 0 marks transport failures retryable rather than a 404 "session gone".
+  const body = bodyOr(
+    outcome,
+    (failed) => new ChangesFetchError(failed.message, failed.reply.status, failed.retryAfter),
+  )
+  const { bodyError } = outcome.reply
+  if (bodyError !== null) {
+    throw new ChangesFetchError(bodyError instanceof Error ? bodyError.message : unreadable, 0)
+  }
+  return body
 }

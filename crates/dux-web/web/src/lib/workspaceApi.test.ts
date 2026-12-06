@@ -82,9 +82,10 @@ describe("fetchWorkspace", () => {
         },
       ],
     })
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/workspace", {
-      credentials: "same-origin",
-    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/workspace",
+      expect.objectContaining({ method: "GET", credentials: "same-origin" }),
+    )
   })
 
   // Leaving a browser tab open while dux restarts is ordinary, so a client can
@@ -341,6 +342,33 @@ describe("fetchWorkspace", () => {
     const err = await fetchWorkspace().catch((e) => e)
     expect(err).toBeInstanceOf(WorkspaceFetchError)
     expect(err.status).toBe(0)
+  })
+
+  it("gives up after a read's deadline and says the server did not answer", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_path: string, init: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                reject(new DOMException("aborted", "AbortError"))
+              })
+            }),
+        ),
+      )
+      let error: unknown = null
+      void fetchWorkspace().catch((e: unknown) => {
+        error = e
+      })
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(error).toBeInstanceOf(WorkspaceFetchError)
+      expect(error).toMatchObject({ status: 0 })
+      expect((error as Error).message).toMatch(/did not answer within 15 seconds/)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
