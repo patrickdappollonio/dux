@@ -35,7 +35,7 @@ export function IconButtonGroup({ actions, size = "md", overContent = false }: I
     <ButtonGroup className={cn(overContent && OVER_CONTENT)}>
       {actions.map((action, index) => (
         <Fragment key={action.label}>
-          {index > 0 ? <ButtonGroupSeparator /> : null}
+          {index > 0 ? <ButtonGroupSeparator aria-hidden /> : null}
           <SimpleTooltip content={action.label}>
             <Button
               variant={look.variant}

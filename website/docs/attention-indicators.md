@@ -19,7 +19,7 @@ looking.
 - **In the web UI**, the agent's icon turns cyan with the same rhythm, in the sidebar
   and in the mobile list, plus a small dot on the specific tab's pill when you are
   running several tabs. With an agent's terminal maximized and its strips hidden, the
-  floating layout pill carries a dot that does the same: cyan and blinking when the agent
+  floating layout button has a dot beside it that does the same: cyan and blinking when the agent
   needs you, green and pulsing while it works. On a phone, while one of an agent's
   terminals is on screen, the agent icon on the switch in the action flap does the same,
   with no dot, so an agent waiting on you is never hidden behind its terminal. A docked

@@ -73,6 +73,21 @@ describe("IconButtonGroup", () => {
     }
   })
 
+  // The halves are already two buttons, and a stack's own divider is the
+  // separator a screen reader should meet beside the group.
+  it("draws its dividers for the eye only", () => {
+    render(
+      <IconButtonGroup
+        actions={[
+          { label: "Hide terminals", icon: ChevronDown, onClick: () => {} },
+          { label: "Maximize terminal", icon: Maximize2, onClick: () => {} },
+        ]}
+      />,
+    )
+    expect(screen.queryAllByRole("separator")).toEqual([])
+    expect(document.querySelectorAll('[data-slot="button-group-separator"]')).toHaveLength(1)
+  })
+
   it("is one squared icon button with one action, with no divider", () => {
     render(<IconButtonGroup actions={[{ label: "Restore the split", icon: Minimize2, onClick: () => {} }]} />)
     const button = screen.getByRole("button", { name: "Restore the split" })

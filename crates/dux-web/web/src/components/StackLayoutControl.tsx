@@ -3,13 +3,13 @@ import { Circle } from "lucide-react"
 import { layoutControls } from "@/components/stackLayoutControls"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
-import { Button } from "@/components/ui/button"
+import { IconButtonGroup, type IconAction } from "@/components/ui/icon-button-group"
 import { ATTENTION_LOOK } from "@/lib/agentRow"
 import type { ComputerLayout, LayoutAction } from "@/lib/layoutModel"
 import type { SessionView } from "@/lib/types"
 
-/** Where the pill rests on the stack's box. */
-export type LayoutPillPlacement =
+/** Where the control rests on the stack's box. */
+export type LayoutControlPlacement =
   /** Centred on the divider, whose top edge sits this far down the stack. */
   | { kind: "divider"; agentPercent: number }
   /** Tucked inside the bottom of the stack, over a divider folded to it. */
@@ -17,11 +17,10 @@ export type LayoutPillPlacement =
   /** Tucked under a divider folded to the top, below the agent's strip or band. */
   | { kind: "top"; belowPx: number }
 
-const PILL_BUTTON = "size-8 shrink-0 rounded-full pointer-coarse:size-10"
-
-// Floating layout-control pill over an agent stack's divider; includes an
-// agent state dot when the terminal is maximized and hides the agent pane.
-export function StackLayoutPill({
+// Floating layout control over an agent stack's divider: the layout's actions
+// as one icon group, with the agent's state dot beside it while the terminal is
+// maximized and hides the agent pane.
+export function StackLayoutControl({
   session,
   layout,
   placement,
@@ -29,34 +28,29 @@ export function StackLayoutPill({
 }: {
   session: SessionView
   layout: ComputerLayout
-  placement: LayoutPillPlacement
+  placement: LayoutControlPlacement
   onLayoutAction: (action: LayoutAction) => void
 }) {
+  const [first, ...rest] = layoutControls(layout).map(
+    (control): IconAction => ({
+      label: control.label,
+      icon: control.icon,
+      onClick: () => onLayoutAction(control.action),
+    }),
+  )
   return (
     <div
-      data-testid="stack-layout-pill"
-      className="dux-pill-surface absolute right-3 z-30 flex items-center gap-0.5 rounded-full border p-1 shadow-lg"
+      data-testid="stack-layout-control"
+      className="absolute right-3 z-30 flex items-center gap-1.5"
       style={placementStyle(placement)}
     >
       {layout === "terminal" ? <AgentStateDot session={session} /> : null}
-      {layoutControls(layout).map((control) => (
-        <SimpleTooltip key={control.action} content={control.label}>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={control.label}
-            className={PILL_BUTTON}
-            onClick={() => onLayoutAction(control.action)}
-          >
-            <control.icon />
-          </Button>
-        </SimpleTooltip>
-      ))}
+      <IconButtonGroup actions={[first, ...rest]} overContent />
     </div>
   )
 }
 
-function placementStyle(placement: LayoutPillPlacement): React.CSSProperties {
+function placementStyle(placement: LayoutControlPlacement): React.CSSProperties {
   switch (placement.kind) {
     case "divider":
       // The divider is 1px, so its middle is half a pixel below where it starts.
@@ -68,14 +62,15 @@ function placementStyle(placement: LayoutPillPlacement): React.CSSProperties {
   }
 }
 
-// Non-bouncing agent activity dot shown in the pill while the terminal is maximized.
+// Non-bouncing agent activity dot shown beside the control while the terminal
+// is maximized, on an opaque disc so it reads over the terminal's text.
 function AgentStateDot({ session }: { session: SessionView }) {
   const attention = session.needs_attention
   const working = !attention && session.status === "active" && session.working && !session.typing
   if (!attention && !working) return null
   const label = attention ? "Needs attention" : "The agent is working"
   return (
-    <span className="flex size-8 items-center justify-center pointer-coarse:size-10">
+    <span className="dux-pill-surface flex size-4 items-center justify-center rounded-full border shadow-lg">
       <SimpleTooltip content={label}>
         <span role="img" aria-label={label} className="inline-flex">
           <WorkingGlyph
