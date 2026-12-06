@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react"
 
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
 import { FormGroup } from "@/components/ui/form-group"
@@ -24,8 +25,17 @@ export function GlobalEnvDialog() {
 }
 
 function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void }) {
-  const { bootstrap, globalEnvDraft, globalEnvConflict, globalEnvEpoch } = useDux()
+  const {
+    bootstrap,
+    globalEnvDraft,
+    globalEnvConflict,
+    globalEnvEpoch,
+    globalEnvSaving,
+    globalEnvRefusal,
+  } = useDux()
   const conflict = useHeldWhileClosed(open, globalEnvConflict)
+  const saving = useHeldWhileClosed(open, globalEnvSaving === true)
+  const refusal = useHeldWhileClosed(open, globalEnvRefusal ?? null)
   // Reseeded whenever the store bumps the epoch: a refused save reopening it
   // with its edits, or a reload from the server's table.
   const seed = () => ({
@@ -63,9 +73,8 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
   }, [seeded.epoch, coarse])
 
   function handleSave() {
-    if (edit.changed === 0) return
+    if (edit.changed === 0 || saving) return
     saveGlobalEnv(edit.env)
-    closeGlobalEnv()
   }
 
   return (
@@ -74,6 +83,8 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
       open={open}
       onClose={closeGlobalEnv}
       onClosed={onClosed}
+      busy={saving}
+      leaveWhileBusy={closeGlobalEnv}
       historyEntry={historyEntry}
       title="Global environment"
       description="KEY=VALUE per line. Applied to new agents and terminals unless a project overrides the same key."
@@ -84,6 +95,7 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
         label: "Save",
         tone: "primary",
         onSelect: handleSave,
+        busy: saving,
         disabledReason: edit.changed === 0 ? "Nothing to save yet: no variable has changed." : null,
       }}
       unsavedEdits={{
@@ -106,10 +118,12 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
             placeholder="KEY=VALUE"
             value={text}
             onChange={(e) => setText(e.target.value)}
+            disabled={saving}
             className="min-h-48 font-mono max-md:flex-1"
           />
         )}
       </FormGroup>
+      <ConfirmRefusal refusal={refusal} />
       {conflict ? (
         <StaleSaveNotice
           message={conflict}

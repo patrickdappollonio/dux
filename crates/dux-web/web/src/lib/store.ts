@@ -457,6 +457,10 @@ export interface DuxState {
   // Opening generation, ignoring refusals from earlier opens.
   globalEnvSession: number
   globalEnvRejected: Record<string, string> | null
+  // A save of this opening is out and dux has not answered it.
+  globalEnvSaving: boolean
+  // Why this opening's last save was not made, in dux's words when it gave them.
+  globalEnvRefusal: Notice | null
   projectSettingsTarget: string | null
   // Session id whose project startup-command or env editor is open (resolved to its project).
   agentStartupCommandTarget: string | null
@@ -832,6 +836,8 @@ let state: DuxState = {
   globalEnvEpoch: 0,
   globalEnvSession: 0,
   globalEnvRejected: null,
+  globalEnvSaving: false,
+  globalEnvRefusal: null,
   projectSettingsTarget: null,
   agentStartupCommandTarget: null,
   agentEnvTarget: null,
@@ -5481,45 +5487,57 @@ export function openGlobalEnv(): void {
     globalEnvConflict: null,
     globalEnvRejected: null,
     globalEnvSession: state.globalEnvSession + 1,
+    globalEnvSaving: false,
+    globalEnvRefusal: null,
   })
 }
 
 export function closeGlobalEnv(): void {
-  setState({ globalEnvOpen: false, globalEnvDraft: null, globalEnvConflict: null })
+  setState({
+    globalEnvOpen: false,
+    globalEnvDraft: null,
+    globalEnvConflict: null,
+    globalEnvSaving: false,
+    globalEnvRefusal: null,
+  })
 }
 
 // Dialog-specific wording because the dialog retains the user's edits (unlike the server's generic error).
 const GLOBAL_ENV_SAVE_REFUSED =
   "The global environment changed after this dialog read it, so nothing was saved. Reload the environment shows it as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
 
-/** Persists global env, reopening the dialog with conflict state if the server version changed. */
+const GLOBAL_ENV_LEFT_REFUSED =
+  "The global environment changed after its dialog read it, so your edits were not saved. Open Global environment to edit it as it is now."
+
+/** Persists global env, one save at a time, while the dialog waits open: dux's
+ * answer closes it, or keeps it with the conflict or the reason. The answer to
+ * a save whose dialog was closed or opened again meanwhile is a notice. */
 export function saveGlobalEnv(env: Record<string, string>): void {
+  if (state.globalEnvSaving) return
   const version = state.globalEnvVersion
   const session = state.globalEnvSession
-  configApi.persistGlobalEnv(env, version ?? undefined).catch((e) => {
-    if (e instanceof SetChangedError) {
-      if (state.globalEnvOpen && state.globalEnvSession !== session) {
-        // Leave the newer opening's draft intact when an earlier save is refused.
-        setState({
-          globalEnvRejected: env,
-          globalEnvConflict: earlierSaveRefused("global environment"),
-        })
+  const waiting = () => state.globalEnvOpen && state.globalEnvSession === session
+  setState({ globalEnvSaving: true, globalEnvConflict: null, globalEnvRefusal: null })
+  configApi.persistGlobalEnv(env, version ?? undefined).then(
+    () => {
+      if (waiting()) closeGlobalEnv()
+      else notifySuccess("Saved the global environment. New agents and terminals start with it.")
+    },
+    (e) => {
+      const stale = e instanceof SetChangedError
+      const said = errorNotice(e, "Could not save the global environment.")
+      if (!waiting()) {
+        if (stale) notifyWarning(GLOBAL_ENV_LEFT_REFUSED)
+        else notifyError(said)
         return
       }
-      setState({
-        globalEnvOpen: true,
-        globalEnvVersion: version,
-        globalEnvDraft: env,
-        globalEnvConflict: GLOBAL_ENV_SAVE_REFUSED,
-        globalEnvEpoch: state.globalEnvEpoch + 1,
-        globalEnvSession: state.globalEnvSession + 1,
-      })
-      return
-    }
-    notifyError(
-      errorText(e, "Could not save the global environment."),
-    )
-  })
+      setState(
+        stale
+          ? { globalEnvSaving: false, globalEnvConflict: GLOBAL_ENV_SAVE_REFUSED }
+          : { globalEnvSaving: false, globalEnvRefusal: said },
+      )
+    },
+  )
 }
 
 /** Discards refused edits and reseeds the global env dialog from the server's current bootstrap. */

@@ -297,20 +297,105 @@ describe("store macros dialog", () => {
 })
 
 describe("store global environment dialog", () => {
-  it("a refused save comes back with the edits and says what each way out does to them", async () => {
+  function holdSave() {
+    const held = heldReply()
+    let saves = 0
+    answerFor = (url, init) => {
+      if (!url.includes("/api/v1/global-env") || init?.method !== "PUT") return undefined
+      saves += 1
+      // As a browser does, a request the app gives up on rejects.
+      init.signal?.addEventListener("abort", () =>
+        held.answer(Promise.reject(new DOMException("The operation was aborted.", "AbortError")) as never),
+      )
+      return held.promise
+    }
+    return { answer: held.answer, saves: () => saves }
+  }
+
+  it("keeps the dialog open with the reason when the app's own time limit runs out", async () => {
+    const mod = await loadStore()
+    holdSave()
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+    expect(mod.getSnapshot().globalEnvRefusal).toBe(
+      "The server did not answer within 15 seconds, so it is not known whether this was done. Look before trying it again.",
+    )
+  })
+
+  it("a save the list changed under stays open with the edits and says what each way out does to them", async () => {
     const mod = await loadStore()
     staleGlobalEnvPut = true
     mod.openGlobalEnv()
     mod.saveGlobalEnv({ FOO: "edited" })
-    mod.closeGlobalEnv()
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().globalEnvOpen).toBe(true)
-    })
+    await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
     expect(mod.getSnapshot().globalEnvConflict).toBe(
       "The global environment changed after this dialog read it, so nothing was saved. Reload the environment shows it as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload.",
     )
-    expect(mod.getSnapshot().globalEnvDraft).toEqual({ FOO: "edited" })
+    expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
   })
+
+  it("sends one save while dux has it and closes the dialog once dux saved", async () => {
+    const mod = await loadStore()
+    const save = holdSave()
+    mod.openGlobalEnv()
+    mod.saveGlobalEnv({ FOO: "edited" })
+    mod.saveGlobalEnv({ FOO: "edited" })
+    expect(mod.getSnapshot().globalEnvSaving).toBe(true)
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+    await vi.waitFor(() => expect(save.saves()).toBe(1))
+    save.answer(reply(200, { version: "v2" }))
+    await vi.waitFor(() => expect(mod.getSnapshot().globalEnvOpen).toBe(false))
+    expect(mod.getSnapshot().globalEnvSaving).toBe(false)
+    expect(save.saves()).toBe(1)
+  })
+
+  it.each([
+    ["dux fails", () => reply(500, "dux could not write config.toml."), "dux could not write config.toml."],
+    ["no answer comes", () => Promise.reject(new TypeError("Failed to fetch")), "Could not reach the server."],
+  ] as const)("keeps the dialog open with the reason when %s", async (_how, answered, said) => {
+    const mod = await loadStore()
+    const save = holdSave()
+    mod.openGlobalEnv()
+    mod.saveGlobalEnv({ FOO: "edited" })
+    await vi.waitFor(() => expect(save.saves()).toBe(1))
+    save.answer(answered() as Response)
+    await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+    expect(mod.getSnapshot().globalEnvRefusal).toBe(said)
+  })
+
+  it.each([
+    ["saved", () => reply(200, { version: "v2" }), "success", "Saved the global environment. New agents and terminals start with it."],
+    ["failed", () => reply(500, "dux could not write config.toml."), "error", "dux could not write config.toml."],
+  ] as const)(
+    "tells a save dux %s after the person left in a notice, once, and leaves the dialog opened since alone",
+    async (_answer, answered, level, said) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const save = holdSave()
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+      await vi.waitFor(() => expect(save.saves()).toBe(1))
+      mod.closeGlobalEnv()
+      mod.openGlobalEnv()
+      expect(mod.getSnapshot().globalEnvSaving).toBe(false)
+      save.answer(answered())
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledWith(said, expect.anything()))
+      expect(vi.mocked(toast[level]).mock.calls.filter((call) => call[0] === said)).toHaveLength(1)
+      expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+      expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
+      expect(mod.getSnapshot().globalEnvConflict).toBeNull()
+    },
+  )
 })
 
 describe("store macros commands", () => {

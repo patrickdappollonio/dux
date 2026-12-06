@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
+import { chip } from "@/lib/prose"
 import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
@@ -59,6 +60,7 @@ afterEach(() => {
   phone = false
   vi.unstubAllGlobals()
   vi.mocked(store.closeGlobalEnv).mockClear()
+  vi.mocked(store.saveGlobalEnv).mockClear()
 })
 
 describe("GlobalEnvDialog", () => {
@@ -147,6 +149,59 @@ describe("GlobalEnvDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
     fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }))
     expect(store.closeGlobalEnv).toHaveBeenCalled()
+  })
+
+  it("waits in place for dux: Save loads and sends once, nothing but the way out changes, and dux's reason stays with the edits", () => {
+    const { rerender } = render(<GlobalEnvDialog />)
+    const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(text, { target: { value: "FOO=2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(store.saveGlobalEnv).toHaveBeenCalledTimes(1)
+    expect(store.saveGlobalEnv).toHaveBeenCalledWith({ FOO: "2" })
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+
+    mockState = { ...mockState, globalEnvSaving: true } as DuxState
+    rerender(<GlobalEnvDialog />)
+    const save = screen.getByRole("button", { name: "Save" })
+    expect(save.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(save)
+    fireEvent.keyDown(text, { key: "Enter", ctrlKey: true })
+    expect(store.saveGlobalEnv).toHaveBeenCalledTimes(1)
+    expect(text.disabled).toBe(true)
+    fireEvent.keyDown(text, { key: "Escape" })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+
+    mockState = {
+      ...mockState,
+      globalEnvSaving: false,
+      globalEnvRefusal: ["dux could not write ", chip("config.toml"), "."],
+    } as DuxState
+    rerender(<GlobalEnvDialog />)
+    const said = screen
+      .getAllByRole("alert")
+      .filter((el) => el.textContent === "dux could not write config.toml.")
+    expect(said).toHaveLength(1)
+    expect(said[0].querySelector("code")?.textContent).toBe("config.toml")
+    expect(text.value).toBe("FOO=2")
+    expect(text.disabled).toBe(false)
+    expect(screen.getByRole("button", { name: "Save" }).getAttribute("aria-busy")).toBeNull()
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+  })
+
+  it("offers Close while saving once the save has been out for five seconds, and it closes the dialog", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      mockState = { ...mockState, globalEnvSaving: true } as DuxState
+      render(<GlobalEnvDialog />)
+      act(() => vi.advanceTimersByTime(4900))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(store.closeGlobalEnv).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("holds Save while nothing would change, and says why", async () => {
