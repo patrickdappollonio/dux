@@ -56,8 +56,6 @@ const fetchMock = vi.fn((url: string, init?: RequestInit) => {
     return new Promise<Response>((resolve, reject) => {
       held.push(resolve)
       unreached.push(() => reject(new TypeError("Failed to fetch")))
-      // A request the app gives up on is cancelled, as the browser's fetch is.
-      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
     })
   }
   if (String(url).includes("/api/v1/operations/")) {
@@ -433,11 +431,58 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
       expect(warnings).toEqual([
         "The server has not answered the request to create the agent feat after 45 seconds. It may still appear in the list, so look there before creating it again.",
       ])
-      // The app gave the create up, so a late answer neither closes the form nor says more.
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
+  // The request runs on past the app's wait, and dux's late answer still lands.
+  async function pastTheWait() {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+    const button = await open()
+    fireEvent.click(button())
+    await waitFor(() => expect(button().getAttribute("aria-busy")).toBe("true"))
+    await act(async () => vi.advanceTimersByTimeAsync(45_000))
+    await waitFor(() => expect(warnings).toHaveLength(1))
+  }
+
+  it("closes the form as it was sent, and says so once, when dux's late answer is that it took the create", async () => {
+    try {
+      await pastTheWait()
       act(() => held[0](taken()))
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+      expect(successes).toEqual(["dux is creating the agent feat."])
+      expect(warnings).toHaveLength(1)
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
+  it("leaves a form the person changed after the wait as they left it on dux's late answer", async () => {
+    try {
+      await pastTheWait()
+      fireEvent.change(nameField(), { target: { value: "feat-two" } })
+      act(() => held[0](taken()))
+      await waitFor(() => expect(successes).toEqual(["dux is creating the agent feat."]))
+      await act(async () => {})
       expect(form()).not.toBeNull()
-      expect(successes).toEqual([])
+      expect(nameField().value).toBe("feat-two")
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
+  it("tells dux's late refusal once as a notice, and leaves the form as it is", async () => {
+    try {
+      await pastTheWait()
+      act(() => held[0](duxAnswer(422, { "x-dux-reason": "refused" }, REFUSAL)))
+      await waitFor(() => expect(errors).toEqual(["The branch feat is checked out elsewhere."]))
+      expect(within(form()!).queryByRole("alert")).toBeNull()
+      expect(nameField().value).toBe("feat")
     } finally {
       publishConnectionTiming(undefined)
       vi.useRealTimers()

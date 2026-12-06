@@ -145,15 +145,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     body: init?.body ? JSON.parse(init.body as string) : undefined,
   })
   if (actionThrows) throw new TypeError("Failed to fetch")
-  if (beforeAnswer !== null) {
-    // A request the app gives up on is cancelled, as the browser's fetch is.
-    const signal = init?.signal
-    const cancelled = new Promise<never>((_, reject) =>
-      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
-    )
-    cancelled.catch(() => {})
-    await Promise.race([beforeAnswer(), cancelled])
-  }
+  await beforeAnswer?.()
   if (actionAnswer !== null) return actionAnswer()
   if (actionFails) {
     const reason = actionReason
@@ -597,9 +589,9 @@ describe("a create dux took names what it made, for a person who left the dialog
     )
   })
 
-  // dux answers at once; one that does not by the app's wait is given up, so
-  // no answer of its can come after the notice that says so.
-  it.each(creates)("%s frees its dialog once the app's wait passes and says dux has not answered", async (_, act, thing) => {
+  // Holds a create past the app's wait, checks the notice that says dux has
+  // not answered, then lets dux answer it as `answer` sets up.
+  async function lateCreate(act: (m: Store) => Promise<unknown>, thing: string, answer: () => void) {
     bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
     const mod = await loadStore()
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -607,7 +599,7 @@ describe("a create dux took names what it made, for a person who left the dialog
       let release: () => void = () => {}
       beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
       let answered: unknown = null
-      void act(mod).then((answer) => (answered = answer))
+      void act(mod).then((a) => (answered = a))
       await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
       await vi.advanceTimersByTimeAsync(44_000)
       expect(answered).toBeNull()
@@ -616,20 +608,116 @@ describe("a create dux took names what it made, for a person who left the dialog
       await vi.waitFor(() => expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) }))
       expect(alerts).toHaveLength(1)
       expect(alerts[0].tone).toBe("warning")
+      expect(alerts[0].id).toBeDefined()
       expect(alerts[0].text).toMatch(
         new RegExp(
           `^The server has not answered the request to (create|add) ${thing} after 45 seconds\\. It may still appear in the list, so look there before (creating|adding) it again\\.$`,
         ),
       )
-
+      answer()
       release()
       await vi.advanceTimersByTimeAsync(100)
-      expect(alerts).toHaveLength(1)
-      expect(raised).toEqual([])
     } finally {
       vi.useRealTimers()
     }
+  }
+
+  // The request runs on past the app's wait; dux's answer to it takes the place
+  // of the notice that said dux had not answered.
+  it.each(creates)("%s frees its dialog once the app's wait passes, and tells dux's late refusal in its notice's place", async (_, act, thing) => {
+    await lateCreate(act, thing, () => {
+      actionFails = true
+      actionStatus = 422
+      actionReason = "refused"
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "error", text: "the server said no", id: alerts[0].id })
+    expect(raised).toEqual([])
   })
+
+  it.each(creates)("%s tells in its notice's place that dux took it, when that is dux's late answer", async (_, act, thing) => {
+    await lateCreate(act, thing, () => {
+      actionAnswer = () => acceptedWith(record("running"))
+    })
+    await vi.waitFor(() => expect(raised).toHaveLength(1))
+    expect(raised[0].tone).toBe("success")
+    expect(raised[0].text).toMatch(new RegExp(`^dux is (creating|adding) ${thing}\\.$`))
+    expect(raised[0].id).toBe(alerts[0].id)
+    expect(alerts).toHaveLength(1)
+  })
+
+  it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
+    await lateCreate((m) => m.forkAgent("s1", "otter"), "the agent otter", () => {
+      actionFails = true
+      actionStatus = 409
+      actionReason = "attached"
+      actionData = {
+        message: "Firefox is attached to Claude.",
+        segments: ["Firefox is attached to ", { name: "Claude", quoted: false }, "."],
+        blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
+      }
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    // A create dux held back is one it did not make, said as a refusal.
+    expect(alerts[1]).toEqual({ tone: "error", text: "Firefox is attached to Claude.", id: alerts[0].id })
+    expect(raised).toEqual([])
+  })
+
+  // A dialog the person left before the wait passed awaits no late answer;
+  // the fork form still open on the create does.
+  it.each(["a dialog the person left", "the fork form still open"])(
+    "reports a fault of the app's that comes after the app's wait has passed, once, for %s",
+    async (form) => {
+      bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+      const mod = await loadStore()
+      const { sessionsApi } = await import("./sessionsApi")
+      const fault = new Error("the app broke")
+      const unreadable = new Proxy(
+        {},
+        {
+          has() {
+            throw fault
+          },
+          get(_, key) {
+            if (key === "then") return undefined
+            throw fault
+          },
+        },
+      )
+      let release: () => void = () => {}
+      const create = vi.spyOn(sessionsApi, "create").mockImplementation(
+        () => new Promise((resolve) => (release = () => resolve(unreadable as never))),
+      )
+      const reporters = process.listeners("unhandledRejection")
+      process.removeAllListeners("unhandledRejection")
+      const reported: unknown[] = []
+      process.on("unhandledRejection", (reason) => reported.push(reason))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        let answered: unknown = null
+        if (form === "the fork form still open") {
+          mod.openForkAgent("s1")
+          mod.submitNameDialog("otter")
+        } else {
+          void mod.forkAgent("s1", "otter").then((answer) => (answered = answer))
+        }
+        await vi.advanceTimersByTimeAsync(45_000)
+        await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
+        if (form === "a dialog the person left") {
+          await vi.waitFor(() => expect(answered).toMatchObject({ kind: "unanswered" }))
+        }
+        release()
+        await vi.waitFor(() => expect(reported).toEqual([fault]))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(reported).toEqual([fault])
+      } finally {
+        vi.useRealTimers()
+        process.removeAllListeners("unhandledRejection")
+        for (const reporter of reporters) process.on("unhandledRejection", reporter)
+        create.mockRestore()
+      }
+    },
+  )
 
   it("frees the fork form and passes the fault on when sending its request throws", async () => {
     const mod = await loadStore()
@@ -745,11 +833,60 @@ describe("attaching a pull request that dux has not answered", () => {
         {
           tone: "warning",
           text: "The server has not answered the request to attach the pull request #7 to the agent after 45 seconds. It may already be attached, so look at the agent's pull requests before attaching it again.",
+          id: expect.any(String),
         },
       ])
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  // Holds the attach past the app's wait, then lets dux answer it.
+  async function lateAttach(answer: () => void) {
+    bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+    const mod = await loadStore()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let release: () => void = () => {}
+      beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
+      void mod.attachPullRequest("s1", "#7")
+      await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(alerts).toHaveLength(1)
+      answer()
+      release()
+      await vi.advanceTimersByTimeAsync(100)
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it("says in the place of its notice that dux is attaching it when dux's late answer is that it took the attach", async () => {
+    await lateAttach(() => {
+      actionAnswer = () => acceptedWith(record("running", { kind: "pull-request.attach" }))
+    })
+    await vi.waitFor(() =>
+      expect(raised).toEqual([
+        { tone: "success", text: "dux is attaching the pull request #7 to the agent.", id: alerts[0].id },
+      ]),
+    )
+    expect(alerts).toHaveLength(1)
+  })
+
+  it("says in the place of its notice that somebody is attached when that is dux's late answer", async () => {
+    await lateAttach(() => {
+      actionFails = true
+      actionStatus = 409
+      actionReason = "attached"
+      actionData = {
+        message: "Firefox is attached to Claude.",
+        segments: ["Firefox is attached to ", { name: "Claude", quoted: false }, "."],
+        blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
+      }
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "warning", text: "Firefox is attached to Claude.", id: alerts[0].id })
+    expect(raised).toEqual([])
   })
 })
 

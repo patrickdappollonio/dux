@@ -2,7 +2,7 @@ import { forceConnectedQuery } from "./attached"
 import { RecordFailedError } from "./configApi"
 import { type AnswerRead, ReplyError, answerRead, createJsonRequest } from "./jsonRequest"
 import type { Prose } from "./prose"
-import { type Accepted, NO_TIMEOUT, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
+import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   BranchChoiceView,
@@ -94,19 +94,13 @@ export interface CreateProjectBody {
   review_copy_branch?: string
 }
 
-async function createProject(body: CreateProjectBody, timeoutMs = NO_TIMEOUT): Promise<Accepted> {
-  const outcome = await send("POST", "/api/v1/projects", {
-    change: true,
-    json: body,
-    connection: true,
-    timeoutMs,
-  })
+async function createProject(body: CreateProjectBody): Promise<Accepted> {
+  const outcome = await send("POST", "/api/v1/projects", { change: true, json: body, connection: true })
   return acceptedOr(outcome, changeError)
 }
 
 export const projectsApi = {
-  // 201 with the project when the add ended at once, else 202 with its record;
-  // `timeoutMs` gives the request up when dux has not answered.
+  // 201 with the project when the add ended at once, else 202 with its record.
   create: createProject,
   // Long-polls until the operation settles or `waitSeconds` elapses (server caps at 25s).
   operation: (opId: string, waitSeconds: number) =>
