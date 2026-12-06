@@ -1548,6 +1548,20 @@ export async function forceRefreshChanges(): Promise<void> {
   }
 }
 
+/** Pushes an agent's branch; dux's status tells how a push it took ends. */
+export function pushAgentBranch(sessionId: string): Promise<void> {
+  return git.push(sessionId).catch((e: unknown) => {
+    notifyError(errorNotice(e, "Could not push the agent's branch."))
+  })
+}
+
+/** Pulls an agent's branch; dux's status tells how a pull it took ends. */
+export function pullAgentBranch(sessionId: string): Promise<void> {
+  return git.pull(sessionId).catch((e: unknown) => {
+    notifyError(errorNotice(e, "Could not pull the agent's branch."))
+  })
+}
+
 // Coalesces the visibilitychange + focus pair browsers emit together on return.
 let revisitRefreshInFlight: string | null = null
 
@@ -4581,7 +4595,7 @@ export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
         const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
         setState({ pendingRowTabOrder: rest })
       }
-      notifyError(errorText(e, "Could not reorder the terminal's tabs."))
+      notifyError(errorNotice(e, "Could not reorder the terminal's tabs."))
     },
   )
 }
@@ -4848,7 +4862,7 @@ export function reorderTabs(sessionId: string, orderedIds: string[]): void {
     },
     (e) => {
       drop()
-      notifyError(errorText(e, "Could not reorder the tabs."))
+      notifyError(errorNotice(e, "Could not reorder the tabs."))
     },
   )
 }
@@ -4877,7 +4891,7 @@ export function makeTabFirst(sessionId: string, tabId: string): void {
   tabsApi
     .makeFirst(sessionId, tabId)
     .catch((e) =>
-      notifyError(errorText(e, "Could not make the tab the first tab.")),
+      notifyError(errorNotice(e, "Could not make the tab the first tab.")),
     )
 }
 
@@ -4888,7 +4902,7 @@ export function startDormantTab(sessionId: string, tabId: string): Promise<void>
     .start(sessionId, tabId)
     .then(() => markTabStarted(tabId))
     .catch((e) =>
-      notifyError(errorText(e, "Could not start the tab.")),
+      notifyError(errorNotice(e, "Could not start the tab.")),
     )
 }
 
@@ -5359,7 +5373,7 @@ export function closePullRequests(): void {
 }
 
 function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
-  return (e) => notifyError(errorText(e, fallback))
+  return (e) => notifyError(errorNotice(e, fallback))
 }
 
 export function toggleHideFinishedPullRequests(): void {
@@ -5420,7 +5434,7 @@ export function reorderPullRequests(
 export function detachPullRequest(sessionId: string, pr: PrKeyView): void {
   sessionsApi.detachPullRequest(sessionId, pr).catch((e) => {
     notifyError(
-      errorText(e, "Could not detach the pull request."),
+      errorNotice(e, "Could not detach the pull request."),
     )
   })
 }
@@ -5737,7 +5751,7 @@ export function rerunStartupCommand(sessionId: string): void {
     .rerunStartupCommand(sessionId)
     .catch((e) =>
       notifyError(
-        errorText(e, "Could not rerun the startup command."),
+        errorNotice(e, "Could not rerun the startup command."),
       ),
     )
 }
@@ -7756,7 +7770,7 @@ export function reorderAgents(orderedIds: string[]): void {
   setState({ pendingAgentOrder: orderedIds })
   sessionsApi.reorderGlobal(orderedIds).catch((e) => {
     if (state.pendingAgentOrder === orderedIds) setState({ pendingAgentOrder: null })
-    notifyError(errorText(e, "Could not reorder the agents."))
+    notifyError(errorNotice(e, "Could not reorder the agents."))
   })
 }
 
@@ -7764,7 +7778,7 @@ export function reorderAgents(orderedIds: string[]): void {
 export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
   const rows = agentRowsReordered(shownTerminalOrder(), orderedIds)
   setState({ pendingTerminalOrder: orderedIds })
-  const fail = (message: string) => {
+  const fail = (message: Notice) => {
     if (state.pendingTerminalOrder === orderedIds) setState({ pendingTerminalOrder: null })
     notifyError(message)
     return false
@@ -7772,7 +7786,7 @@ export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
   const send = () =>
     terminalsApi.reorder(orderedIds).then(
       () => true,
-      (e) => fail(errorText(e, "Could not reorder the terminals.")),
+      (e) => fail(errorNotice(e, "Could not reorder the terminals.")),
     )
   // Wait for any in-flight take-over on affected rows before sending.
   const held = takeoverRefusalForRows(rows)
@@ -7813,7 +7827,7 @@ export function placeTerminalsInList(placements: Record<string, string | null>):
         delete rest[terminalId]
         setState({ pendingTerminalPlacement: rest })
       }
-      notifyError(errorText(e, "Could not move the terminal in the list."))
+      notifyError(errorNotice(e, "Could not move the terminal in the list."))
     })
   }
 }
@@ -9273,7 +9287,7 @@ export function recreateWorkingCopy(
     sessionsApi.recreateWorkingCopy(sessionId, restartTabs, accepted),
     (e) =>
       notifyError(
-        errorText(e, "Could not recreate the working copy."),
+        errorNotice(e, "Could not recreate the working copy."),
       ),
   )
 }

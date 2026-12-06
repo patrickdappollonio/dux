@@ -1188,6 +1188,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     guarded.flatMap(([name, act]) =>
       (
         [
+          ["unreadable", 400, "invalid", "error"],
           ["refused", 422, "refused", "error"],
           ["driven", 423, "driven", "error"],
           ["in the way", 409, "in-the-way", "error"],
@@ -1447,5 +1448,101 @@ describe("a confirmed change answers the dialog that asked for it", () => {
       kind: "gone",
       message: ["The project ", { name: "web", quoted: false }, " no longer exists, so nothing was done."],
     })
+  })
+})
+
+// Lets every answer already in flight be read and acted on.
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+const prKey = { host: "github.com", owner_repo: "o/r", number: 12 }
+
+// dux tells how work it took under a record ends in its own status notice, so
+// the app raises nothing and follows no record, whether the record still runs
+// or already failed when dux answered.
+describe("an action dux took to run on under its record", () => {
+  const actions = [
+    ["reconnectSession", "agent.start", (m: Store) => m.reconnectSession("s1", false), { kind: "went" }],
+    ["killSessionPty", "agent.stop", (m: Store) => m.killSessionPty("s1"), { kind: "went" }],
+    ["rerunStartupCommand", "agent.startup_rerun", (m: Store) => m.rerunStartupCommand("s1"), undefined],
+    ["recreateWorkingCopy", "agent.recreate", (m: Store) => m.recreateWorkingCopy("s1", true), null],
+    ["startDormantTab", "tab.start", (m: Store) => m.startDormantTab("s1", "t1"), undefined],
+    ["closeTab", "tab.close", (m: Store) => m.closeTab("s1", "t1"), { kind: "went" }],
+    ["stopTab", "tab.stop", (m: Store) => m.stopTab("s1", "t1"), { kind: "went" }],
+    ["makeTabFirst", "tab.make_first", (m: Store) => m.makeTabFirst("s1", "t1"), undefined],
+    ["deleteTerminal", "terminal.close", (m: Store) => m.deleteTerminal("st-1"), { kind: "went" }],
+    ["deleteTerminalRow", "terminal.close", (m: Store) => m.deleteTerminalRow("trow-1"), { kind: "went" }],
+    ["pushAgentBranch", "agent.push", (m: Store) => m.pushAgentBranch("s1"), undefined],
+    ["pullAgentBranch", "agent.pull", (m: Store) => m.pullAgentBranch("s1"), undefined],
+  ] as const
+
+  it.each(
+    actions.flatMap(([name, kind, act, answer]) =>
+      (["running", "failed"] as const).map((state) => [name, state, kind, act, answer] as const),
+    ),
+  )("%s is taken when its record is %s, and the app tells nothing of its own", async (_, state, kind, act, answer) => {
+    workspaceTerminals = [listedTerminal]
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record(state, { kind, message: "dux's own words." }))
+    const settled = await act(mod)
+    await settle()
+    expect(settled).toEqual(answer)
+    // Starting a tab also selects it, which saves the focused tab beside it.
+    expect(actionCalls.filter((call) => !call.url.endsWith("/focused-tab"))).toHaveLength(1)
+    expect(alerts).toEqual([])
+    expect(raised).toEqual([])
+    expect(operationCalls).toEqual([])
+  })
+})
+
+// A change dux did not make is answered by its reason, and only the code that
+// asked tells it: once, in dux's words, with its names as chips.
+describe("a change dux did not make is told once by the code that asked", () => {
+  const actions = [
+    ["pushAgentBranch", (m: Store) => m.pushAgentBranch("s1")],
+    ["pullAgentBranch", (m: Store) => m.pullAgentBranch("s1")],
+    ["detachPullRequest", (m: Store) => m.detachPullRequest("s1", prKey)],
+    ["hidePullRequest", (m: Store) => m.hidePullRequest("s1", prKey)],
+    ["showPullRequest", (m: Store) => m.showPullRequest("s1", prKey)],
+    ["setPullRequestSort", (m: Store) => m.setPullRequestSort("s1", "manual")],
+    ["movePullRequest", (m: Store) => m.movePullRequest("s1", prKey, "up")],
+    ["reorderPullRequests", (m: Store) => m.reorderPullRequests("s1", [prKey])],
+    ["reorderAgents", (m: Store) => m.reorderAgents(["s1"])],
+    ["reorderTerminals", (m: Store) => m.reorderTerminals([])],
+    ["placeTerminalsInList", (m: Store) => m.placeTerminalsInList({ "st-1": null })],
+    ["reorderTabs", (m: Store) => m.reorderTabs("s1", ["t1"])],
+    ["reorderTerminalRow", (m: Store) => m.reorderTerminalRow("trow-1", ["st-1"])],
+    ["makeTabFirst", (m: Store) => m.makeTabFirst("s1", "t1")],
+    ["startDormantTab", (m: Store) => m.startDormantTab("s1", "t1")],
+    ["rerunStartupCommand", (m: Store) => m.rerunStartupCommand("s1")],
+    ["recreateWorkingCopy", (m: Store) => m.recreateWorkingCopy("s1", false)],
+  ] as const
+
+  it.each(
+    actions.flatMap(([name, act]) =>
+      (
+        [
+          ["unreadable", 400, "invalid"],
+          ["in the way", 409, "in-the-way"],
+          ["refused", 422, "refused"],
+          ["not saved", 500, "failed"],
+        ] as const
+      ).map(([why, status, reason]) => [name, why, act, status, reason] as const),
+    ),
+  )("%s tells dux's sentence once when %s", async (_, __, act, status, reason) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = status
+    actionReason = reason
+    const sentence = ["The pull request ", { name: "#12", quoted: false }, " is in the way."]
+    actionData = { message: "The pull request #12 is in the way.", segments: sentence }
+    await act(mod)
+    await settle()
+    expect(alerts).toEqual([
+      { tone: "error", text: "The pull request #12 is in the way.", id: undefined },
+    ])
+    // dux's sentence with a name is drawn with its chip, never as plain text.
+    expect(typeof vi.mocked(toast.error).mock.calls[0][0]).toBe("object")
   })
 })

@@ -98,7 +98,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       status: 201,
       json: async () => ({ tab_id: "b9", provider: "codex" }),
       text: async () => JSON.stringify({ tab_id: "b9", provider: "codex" }),
-      headers: { get: () => null },
+      // dux names the record the new tab's start continues under.
+      headers: { get: (name: string) => (name === "x-dux-operation" ? "op-7" : null) },
     } as unknown as Response
   }
   if (u.endsWith("/tabs/reorder") && init?.method === "POST") {

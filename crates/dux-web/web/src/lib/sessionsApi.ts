@@ -398,7 +398,7 @@ export const sessionsApi = {
   // Attaches a PR reference: 202 with the record of its lookup, or a refusal.
   attachPullRequest: (id: string, pr: string) => sendTaken(`${sessionUrl(id)}/pull-requests`, { pr }),
   // Detach one pull request the user attached. Synchronous; the info status
-  // rides the stream.
+  // rides the stream, and a change dux did not make is refused by its reason.
   detachPullRequest: (id: string, pr: PrKeyView) =>
     request<void>(
       "POST",
@@ -406,7 +406,8 @@ export const sessionsApi = {
       pr,
     ),
   // Hide, show again, sort and move are synchronous too: the final status rides
-  // the stream and the changed list arrives with the next workspace document.
+  // the stream, a change dux did not make is refused by its reason, and the
+  // changed list arrives with the next workspace document.
   hidePullRequest: (id: string, pr: PrKeyView) =>
     request<void>(
       "POST",
