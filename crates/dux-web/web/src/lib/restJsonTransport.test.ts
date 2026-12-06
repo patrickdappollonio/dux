@@ -123,11 +123,11 @@ describe.each(clients)("$name JSON transport", (client) => {
 
     expect(fetchMock).not.toHaveBeenCalled()
     if (client.mapsSerializationFailure) {
+      // Never sent, so nothing changed: said as such, never as dux not answering.
+      const unbuilt =
+        "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
       expect(error).toBeInstanceOf(client.ErrorType)
-      expect(error).toMatchObject({
-        message: "Could not reach the server.",
-        status: 0,
-      })
+      expect(error).toMatchObject({ message: unbuilt, status: 0, said: unbuilt, unsure: false })
     } else {
       expect(error).toBe(serializationError)
     }

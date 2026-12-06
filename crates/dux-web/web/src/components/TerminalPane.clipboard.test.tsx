@@ -695,6 +695,7 @@ describe("when an image paste cannot be taken", () => {
       new FileDropApiError(
         "That file is over the 1024 byte limit for a dropped file.",
         413,
+        "too-large",
       ),
     )
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)

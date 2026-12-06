@@ -85,9 +85,12 @@ export interface SaveProvidersResult {
   segments?: ProseSegment[]
 }
 
-function statusError(message: string, status: number): Error & { status: number } {
-  const err = new Error(message) as Error & { status: number }
-  err.status = status
+type StatusError = Error & { status: number; reason: Outcome<unknown>["reason"] }
+
+function statusError(outcome: Outcome<unknown>): StatusError {
+  const err = new Error(outcome.message) as StatusError
+  err.status = outcome.reply.status
+  err.reason = outcome.reason
   return err
 }
 
@@ -95,7 +98,7 @@ function failure(outcome: Outcome<unknown>): Error {
   if (unansweredOutcome(outcome)) return plainError(outcome)
   const message = statedMessage(outcome)
   if (outcome.reason === "changed" && message !== null) return new SetChangedError(message)
-  return statusError(outcome.message, outcome.reply.status)
+  return statusError(outcome)
 }
 
 const DEADLINE_MS = 15_000

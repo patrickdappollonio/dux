@@ -198,7 +198,9 @@ describe("performTreeDrop", () => {
   it("sends nothing more once a file is refused because another device drives the row", async () => {
     const driven = "This agent is being driven from Firefox on Linux right now."
     const { deps, calls, finals } = harness((file) =>
-      file.name === "a.png" ? ok(file.name) : Promise.reject(new FileDropApiError(driven, 423)),
+      file.name === "a.png"
+        ? ok(file.name)
+        : Promise.reject(new FileDropApiError(driven, 423, "driven")),
     )
     await performTreeDrop("assets", justFiles(f("a.png"), f("b.png"), f("c.png")), deps)
 
@@ -243,7 +245,7 @@ describe("performTreeDrop", () => {
     // abandoning the rest of the drop would lose files that were fine.
     const { deps, finals } = harness((file) =>
       file.name === "bad.png"
-        ? Promise.reject(new FileDropApiError("the file name is unusable", 400))
+        ? Promise.reject(new FileDropApiError("the file name is unusable", 400, "invalid"))
         : ok(file.name),
     )
     await performTreeDrop("docs", justFiles(f("bad.png"), f("good.png")), deps)
@@ -258,7 +260,7 @@ describe("performTreeDrop", () => {
     // Refreshing would be a round trip that can only report what is already
     // on screen, and it would imply something changed.
     const { deps, finals } = harness(() =>
-      Promise.reject(new FileDropApiError("no", 400)),
+      Promise.reject(new FileDropApiError("no", 400, "invalid")),
     )
     await performTreeDrop("docs", justFiles(f("a.png")), deps)
 

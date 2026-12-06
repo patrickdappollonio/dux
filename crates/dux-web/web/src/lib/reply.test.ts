@@ -251,10 +251,10 @@ describe("the older answers", () => {
     [403, { error: "blocked" }, "auth", "blocked", null],
     [503, { error: "auth_config_invalid" }, "auth", "auth-config-invalid", null],
     [401, { error: "wrong_password", message: "m" }, "wrong", "wrong-password", null],
-  ])("reads a %i %j as %s", async (status, body, kind, reason, subject) => {
-    const text = JSON.stringify(body)
+  ])("reads a %i %j as %s, never with its JSON as the sentence", async (status, body, kind, reason, subject) => {
+    const said = "message" in body ? body.message : `request failed (${String(status)})`
     const outcome = await readReply(json(status, body), change)
-    expect(outcome).toMatchObject({ kind, reason, subject, body, message: text })
+    expect(outcome).toMatchObject({ kind, reason, subject, body, message: said, prose: said })
   })
 
   it("reads a 2xx that skipped fields as partly done, still taken", async () => {

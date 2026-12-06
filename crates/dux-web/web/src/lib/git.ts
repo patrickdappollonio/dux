@@ -2,7 +2,7 @@
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
 import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
-import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
+import { type Outcome, bodyOr, jsonBodyOr, send } from "./reply"
 import { isRowDriven } from "./rowDriven"
 
 export class GitRequestError extends ReplyError {
@@ -13,14 +13,19 @@ export class GitRequestError extends ReplyError {
 }
 
 function refusal(outcome: Outcome<unknown>): Error {
-  return new GitRequestError(outcome.message, outcome.reply.status, answerRead(outcome))
+  return new GitRequestError(
+    lostSentence(outcome) ?? outcome.message,
+    outcome.reply.status,
+    answerRead(outcome),
+  )
 }
 
-// A request the network lost rejects with the network's own error.
-function throwIfLost(outcome: Outcome<unknown>): void {
-  if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
-    throw outcome.cause
-  }
+/** What a request the network dropped before dux answered came to, or null. */
+function lostSentence(outcome: Outcome<unknown>): string | null {
+  if (outcome.kind !== "no-answer" || outcome.reason !== "network") return null
+  return outcome.changed === "unknown"
+    ? "The connection to dux dropped before it answered, so it is not known whether the change was made. Look at the changes before trying again."
+    : "The connection to dux dropped before it answered. Try again once dux is reachable."
 }
 
 async function postGit(
@@ -34,7 +39,6 @@ async function postGit(
     json: body,
     connection: opts?.scopeToConnection === true,
   })
-  throwIfLost(outcome)
   bodyOr(outcome, refusal)
 }
 
@@ -64,7 +68,6 @@ async function postGitJson<T>(
   body: Record<string, unknown>,
 ): Promise<T> {
   const outcome = await send<T>("POST", path, { change: true, json: body })
-  throwIfLost(outcome)
   return jsonBodyOr(outcome, refusal)
 }
 
@@ -99,12 +102,12 @@ export const git = {
     const failed: { path: string; message: string }[] = []
     for (const [index, path] of paths.entries()) {
       try {
-        const answer = await postGitJson<{ files_deleted?: number }>(
+        const answer = await postGitJson<{ files_deleted?: number } | undefined>(
           gitUrl(sessionId, "discard"),
           { path, ...(confirmations[path] ?? { kind: "file" }) },
         )
         done.push(path)
-        if (typeof answer.files_deleted === "number") deleted[path] = answer.files_deleted
+        if (typeof answer?.files_deleted === "number") deleted[path] = answer.files_deleted
       } catch (err) {
         if (isRowDriven(err)) {
           const stopped = { message: err.message, unsent: paths.length - index }
@@ -125,11 +128,12 @@ export const git = {
     path: string,
     confirmation: DiscardConfirmation,
   ): Promise<number | undefined> => {
-    const answer = await postGitJson<{ files_deleted?: number }>(
+    // A discard dux took to run on answers without a body.
+    const answer = await postGitJson<{ files_deleted?: number } | undefined>(
       gitUrl(sessionId, "discard"),
       { path, ...confirmation },
     )
-    return answer.files_deleted
+    return answer?.files_deleted
   },
   commit: (sessionId: string, message: string) =>
     postGit(gitUrl(sessionId, "commit"), { message }),

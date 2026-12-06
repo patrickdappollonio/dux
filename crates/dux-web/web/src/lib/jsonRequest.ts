@@ -17,8 +17,9 @@ export interface AnswerRead {
   reason: Reason | Unanswered | null
   subject: Subject | null
   stopped: Stopped | null
-  /** dux's own sentence, with its names as chips when dux sent them; null
-   * when the reply carried no sentence or no reply came. */
+  /** dux's own sentence, with its names as chips when dux sent them, or the
+   * app's own for a request it could not send; null when the reply carried no
+   * sentence or no reply came. */
   said: string | Prose | null
   /** True when no answer says whether the change was made. */
   unsure: boolean
@@ -95,6 +96,10 @@ export interface RequestOptions {
   read?: boolean
 }
 
+// A request whose body could not be written was never sent, so nothing changed.
+const UNBUILT =
+  "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
+
 function serializeJsonBody(body: unknown): string | undefined {
   return body === undefined ? undefined : JSON.stringify(body)
 }
@@ -132,7 +137,7 @@ export function createJsonRequest(
       try {
         payload = serializeJsonBody(body)
       } catch {
-        throw createError("Could not reach the server.", 0, "", answerRead(null))
+        throw createError(UNBUILT, 0, "", { ...answerRead(null), said: UNBUILT })
       }
     } else {
       payload = serializeJsonBody(body)
