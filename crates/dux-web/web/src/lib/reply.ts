@@ -265,7 +265,8 @@ async function readBody(resp: Readable, success: boolean): Promise<ReadBody> {
   try {
     return { text, json: JSON.parse(text), error: null }
   } catch (error) {
-    return { text, json: undefined, error }
+    // A failure's body is often a plain sentence; only a success owes JSON.
+    return { text, json: undefined, error: success ? error : null }
   }
 }
 
@@ -444,7 +445,14 @@ function failedOutcome(reply: Reply, body: unknown, change: boolean): Outcome {
     return failure({ ...said, subject: legacy.subject }, kind, legacy.reason, change)
   }
   if (done.length > 0) return failure(said, "partly-done", null, change)
-  return failure(said, statusKind(reply.status), reply.status === 423 ? "driven" : null, change)
+  return failure(said, statusKind(reply.status), STATUS_REASONS[reply.status] ?? null, change)
+}
+
+/** The statuses only one reason answers with: a row another device drives,
+ * and too many sign-in attempts. */
+const STATUS_REASONS: Readonly<Partial<Record<number, Reason>>> = {
+  423: "driven",
+  429: "rate-limited",
 }
 
 /** Reads one reply into its outcome. `change` says whether the request could

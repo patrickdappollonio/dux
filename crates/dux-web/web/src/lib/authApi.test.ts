@@ -196,6 +196,11 @@ describe("fetchAuthStatus", () => {
     }
   })
 
+  it("answers blocked from the reason header without the old code", async () => {
+    stubFetch(reply(403, { message: "Blocked." }, { "x-dux-reason": "blocked" }))
+    expect(await fetchAuthStatus()).toStrictEqual({ kind: "blocked" })
+  })
+
   it("answers unknown for a gateway's page while dux restarts behind it", async () => {
     stubFetch(new Response("<html>Bad Gateway</html>", { status: 502 }))
     expect(await fetchAuthStatus()).toEqual({ kind: "unknown" })
@@ -289,6 +294,19 @@ describe("postLogin", () => {
       kind: "refused",
       message: "dux refused to sign in (HTTP 500).",
     })
+  })
+
+  it("reads blocked and broken from the reason header without the old codes", async () => {
+    stubFetch(reply(403, { message: "Blocked." }, { "x-dux-reason": "blocked" }))
+    expect(await postLogin("x")).toStrictEqual({ kind: "blocked" })
+    stubFetch(
+      reply(
+        503,
+        { error: "auth-config-invalid", message: "Broken.", detail: "bad" },
+        { "x-dux-reason": "auth-config-invalid" },
+      ),
+    )
+    expect(await postLogin("x")).toEqual({ kind: "broken", detail: "bad" })
   })
 
   it("reads any other refusal with the server's words", async () => {
