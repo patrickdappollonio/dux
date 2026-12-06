@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -43,17 +43,28 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
   const changed = project !== undefined && next !== (project.startup_command ?? null)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
+  // Set by Close while saving: the save's answer is then the store's notice
+  // alone, and closes nothing.
+  const left = useRef(false)
 
   async function handleSave() {
     if (project === undefined || !changed || saving) return
     setSaving(true)
     try {
-      if (await updateProjectSettings(project.id, { startup_command: next }, "startup command")) {
-        closeAgentStartupCommand()
-      }
+      const saved = await updateProjectSettings(
+        project.id,
+        { startup_command: next },
+        "startup command",
+      )
+      if (saved && !left.current) closeAgentStartupCommand()
     } finally {
       setSaving(false)
     }
+  }
+
+  function leaveWhileSaving() {
+    left.current = true
+    closeAgentStartupCommand()
   }
 
   const projectName = project?.name ?? ""
@@ -77,6 +88,7 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
         </>
       }
       busy={saving}
+      leaveWhileBusy={leaveWhileSaving}
       submit={{
         label: "Save",
         tone: "primary",

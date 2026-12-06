@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { FormGroup } from "@/components/ui/form-group"
@@ -91,6 +91,9 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
   const [envText, setEnvText] = useState(openedEnv)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
+  // Set by Close while saving: the save's answer is then the store's notice
+  // alone, and closes nothing.
+  const left = useRef(false)
   const env = envEdit(openedTable, openedEnv, envText)
   const patch =
     project === undefined ? {} : settingsPatch(project, { provider, autoReopen, startup, env })
@@ -103,10 +106,15 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
     try {
       // The PATCH is not atomic across its fields, so a rejection (toasted)
       // keeps the dialog open over what may be a partly applied change.
-      if (await updateProjectSettings(project.id, patch)) closeProjectSettings()
+      if ((await updateProjectSettings(project.id, patch)) && !left.current) closeProjectSettings()
     } finally {
       setSaving(false)
     }
+  }
+
+  function leaveWhileSaving() {
+    left.current = true
+    closeProjectSettings()
   }
 
   const projectName = project?.name ?? ""
@@ -118,6 +126,7 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
       onClose={closeProjectSettings}
       onClosed={onClosed}
       busy={saving}
+      leaveWhileBusy={leaveWhileSaving}
       size="lg"
       title={
         <>
