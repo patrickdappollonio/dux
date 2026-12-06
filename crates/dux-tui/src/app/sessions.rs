@@ -11473,9 +11473,10 @@ mod tests {
         let mut app = app_with_one_session();
         let options = crate::theme::discover_available(&app.engine.paths);
         let current = app.engine.config.ui.theme.clone();
-        let Some(target) = options.iter().position(|theme| theme.id != current) else {
-            return;
-        };
+        let target = options.iter().position(|theme| theme.id != current).expect(
+            "this test needs a second theme besides the one dux runs with, and this machine \
+                 has none",
+        );
         let loaded: HashMap<_, _> = options
             .iter()
             .map(|option| {
