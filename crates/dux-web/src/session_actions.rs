@@ -38,11 +38,10 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
-    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op,
-    changed_or_refusal, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, dispatch_guarded_unrecorded, engine_unavailable, followed_change,
-    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
-    require_configured_provider, scope_from_headers, unknown_session,
+    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
+    delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
+    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
+    refusal, require_configured_provider, scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 
@@ -286,7 +285,10 @@ async fn replay_created_session(
                 op_id: Some(record.id),
             }));
         };
-        let (session, terminals) = state.engine.session(created).await??;
+        let (session, terminals) = match state.engine.session(created).await {
+            Ok(found) => found?,
+            Err(unanswered) => return Some(unanswered.into_response()),
+        };
         return Some(
             (
                 StatusCode::OK,
@@ -297,7 +299,10 @@ async fn replay_created_session(
                 .into_response(),
         );
     }
-    let (session, terminals) = state.engine.session(previous_id).await??;
+    let (session, terminals) = match state.engine.session(previous_id).await {
+        Ok(found) => found?,
+        Err(unanswered) => return Some(unanswered.into_response()),
+    };
     Some(
         (
             StatusCode::OK,
@@ -316,7 +321,6 @@ async fn replay_created_session(
 async fn checked_create_command(
     state: &AppState,
     body: CreateSessionBody,
-    operation: &OperationQuery,
 ) -> Result<WireCommand, crate::rest_common::RouteRejection> {
     match body.into_wire() {
         WireCommand::CreateAgent {
@@ -334,7 +338,7 @@ async fn checked_create_command(
                     .create_agent_branch_plan(project_id.clone(), trimmed.clone())
                     .await
                 {
-                    Some(dux_core::git::CreateAgentBranchPlan::ExistingBranch { location }) => {
+                    Ok(Some(dux_core::git::CreateAgentBranchPlan::ExistingBranch { location })) => {
                         let location = match location {
                             dux_core::git::BranchLocation::Local => "local",
                             dux_core::git::BranchLocation::Remote => "remote",
@@ -348,8 +352,9 @@ async fn checked_create_command(
                             .into_response()
                             .into());
                     }
-                    Some(_) => name_checked = Some(trimmed),
-                    None => {}
+                    Ok(Some(_)) => name_checked = Some(trimmed),
+                    Ok(None) => {}
+                    Err(unanswered) => return Err(unanswered.into_response().into()),
                 }
             }
             Ok(WireCommand::CreateAgent {
@@ -365,7 +370,7 @@ async fn checked_create_command(
             worktree_path,
             name,
             ..
-        } => checked_adopt_command(state, project_id, worktree_path, name, operation).await,
+        } => checked_adopt_command(state, project_id, worktree_path, name).await,
         other => Ok(other),
     }
 }
@@ -377,7 +382,6 @@ async fn checked_adopt_command(
     project_id: String,
     worktree_path: String,
     name: String,
-    operation: &OperationQuery,
 ) -> Result<WireCommand, crate::rest_common::RouteRejection> {
     // A change in the way (the project being removed) is refused first, as the
     // engine refuses it, and before git runs against a project that is going.
@@ -387,25 +391,29 @@ async fn checked_adopt_command(
         name: name.clone(),
         checked: None,
     };
-    if let Some(refused) = state.engine.wire_admission_refusal(unchecked).await {
-        let response = if operation.asked() {
-            followed_refusal(state, StatusCode::CONFLICT, refused)
-        } else {
-            (StatusCode::CONFLICT, refused).into_response()
-        };
-        return Err(response.into());
+    match state.engine.wire_admission_refusal(unchecked).await {
+        // The admission refuses only for a change in the way, never for a create.
+        Ok(Some(refused)) => {
+            return Err(create_refusal(refused.into(), state, &OperationQuery::default()).into());
+        }
+        Ok(None) => {}
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     }
-    let Some(inputs) = state
+    let inputs = match state
         .engine
         .project_worktree_inputs(project_id.clone())
         .await
-    else {
-        return Ok(WireCommand::CreateAgentFromWorktree {
-            project_id,
-            worktree_path,
-            name,
-            checked: None,
-        });
+    {
+        Ok(Some(inputs)) => inputs,
+        Ok(None) => {
+            return Ok(WireCommand::CreateAgentFromWorktree {
+                project_id,
+                worktree_path,
+                name,
+                checked: None,
+            });
+        }
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     };
     let path = worktree_path.clone();
     let checked = tokio::task::spawn_blocking(move || {
@@ -436,15 +444,15 @@ async fn checked_adopt_command(
     }
 }
 
-/// Dispatch a create and tell an accepted outcome from a refusal to serve back:
-/// a synchronous guard refusal is a 400, an in-flight one a 409. The refusal is
-/// the status and sentence, kept small enough for clippy's large-error lint.
+/// Dispatch a create and tell an accepted outcome from a refusal to serve back;
+/// an outcome that came back as an error status is answered as in the way, as
+/// [`dux_core::wire::WireCommandOutcome::refused`] is never set for a create.
 async fn dispatch_create(
     state: &AppState,
     command: WireCommand,
     headers: &HeaderMap,
     operation: &OperationQuery,
-) -> Result<dux_core::wire::WireCommandOutcome, (StatusCode, String)> {
+) -> Result<dux_core::wire::WireCommandOutcome, crate::engine_actor::WireFailure> {
     let scope = scope_from_headers(headers, &state.connections);
     let outcome = if operation.asked() {
         state
@@ -457,37 +465,43 @@ async fn dispatch_create(
             .engine
             .apply_wire_recorded(command, scope, OperationKind::AgentCreate)
             .await
-    }
-    .map_err(|e| {
-        let status = if dux_core::operations::is_in_the_way(&e) {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        (status, e)
-    })?;
+    }?;
     if outcome_is_error(&outcome) {
         let msg = outcome
             .status
             .map_or_else(|| "create rejected".to_string(), |s| s.message);
-        return Err((StatusCode::CONFLICT, msg));
+        return Err(crate::engine_actor::WireError {
+            reason: dux_core::answer::Reason::InTheWay,
+            ..msg.into()
+        }
+        .into());
     }
     Ok(outcome)
 }
 
-/// A refused create answered to a client that follows its change; refused for
-/// another create running, it also carries that create's operation id.
-fn followed_refusal(state: &AppState, status: StatusCode, message: String) -> Response {
-    if message == dux_core::operations::CREATE_IN_FLIGHT_REFUSAL
-        && let Some(operation) = state.engine.operations().create_guard_record()
-    {
-        return (
-            status,
-            Json(serde_json::json!({ "message": message, "operation": operation })),
-        )
-            .into_response();
+/// A refused create's answer; refused for another create running, it is
+/// `409 create-in-flight`, whose header names that create's operation record
+/// when it has one, and whose body names it too when the client asked to follow
+/// its change.
+fn create_refusal(
+    failure: crate::engine_actor::WireFailure,
+    state: &AppState,
+    followed: &OperationQuery,
+) -> Response {
+    if failure.refusal() == Some(dux_core::operations::CREATE_IN_FLIGHT_REFUSAL) {
+        let mut answer = crate::answer::Answer::new(
+            dux_core::answer::Reason::CreateInFlight,
+            dux_core::operations::CREATE_IN_FLIGHT_REFUSAL,
+        );
+        if let Some(operation) = state.engine.operations().create_guard_record() {
+            answer = answer.operation(operation.clone());
+            if followed.asked() {
+                answer = answer.data("operation", operation);
+            }
+        }
+        return answer.into_response();
     }
-    (status, message).into_response()
+    refusal(failure)
 }
 
 async fn create_session(
@@ -514,7 +528,7 @@ async fn create_session(
 
     // The from-PR create resolves differently, below.
     let from_pr = matches!(body, CreateSessionBody::FromPr { .. });
-    let command = match checked_create_command(&state, body, &operation).await {
+    let command = match checked_create_command(&state, body).await {
         Ok(command) => command,
         Err(response) => return response.into_response(),
     };
@@ -530,13 +544,11 @@ async fn create_session(
                     }
                     operation_accepted(record)
                 }
-                None => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                None => refusal(crate::engine_actor::WireError::failed(
                     crate::engine_actor::MISSING_OPERATION_RECORD,
-                )
-                    .into_response(),
+                )),
             },
-            Err((status, message)) => followed_refusal(&state, status, message),
+            Err(failure) => create_refusal(failure, &state, &operation),
         };
     }
 
@@ -551,13 +563,13 @@ async fn create_session(
     // Snapshot the existing session ids for the from-PR fallback await. The
     // synchronous variants use the race-free op-id path instead and ignore this.
     let pre: std::collections::HashSet<String> = match state.engine.spine().await {
-        Some(spine) => spine.sessions.into_iter().map(|s| s.id).collect(),
-        None => return engine_unavailable(),
+        Ok(spine) => spine.sessions.into_iter().map(|s| s.id).collect(),
+        Err(unanswered) => return unanswered.into_response(),
     };
 
     let outcome = match dispatch_create(&state, command, &headers, &operation).await {
         Ok(outcome) => outcome,
-        Err(refusal) => return refusal.into_response(),
+        Err(failure) => return create_refusal(failure, &state, &operation),
     };
 
     resolve_created_session(&state, outcome, default_window, &pre, key).await
@@ -613,9 +625,9 @@ async fn created_response(state: &AppState, id: String, key: Option<String>) -> 
     }
     let location = format!("/api/v1/sessions/{id}");
     let body = match state.engine.session(id.clone()).await {
-        Some(Some((session, terminals))) => Json(
-            crate::workspace_routes::SessionWithTerminals::new(session, terminals),
-        )
+        Ok(Some((session, terminals))) => Json(crate::workspace_routes::SessionWithTerminals::new(
+            session, terminals,
+        ))
         .into_response(),
         _ => Json(CreatedRef { id }).into_response(),
     };
@@ -690,8 +702,10 @@ async fn session_branch_unpushed(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some(inputs) = state.engine.session_branch_delete_inputs(id.clone()).await else {
-        return unknown_session();
+    let inputs = match state.engine.session_branch_delete_inputs(id.clone()).await {
+        Ok(Some(inputs)) => inputs,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Ok(offer) =
         tokio::task::spawn_blocking(move || dux_core::branch_history::delete_branch_offer(&inputs))
@@ -751,8 +765,10 @@ async fn session_uncommitted_files(
         return unknown_session();
     }
     // The rename probe is the managed workspace's own worktree path; its branch is unused.
-    let Some((worktree, _branch)) = state.engine.rename_pushed_probe(id).await else {
-        return unknown_session();
+    let worktree = match state.engine.rename_pushed_probe(id).await {
+        Ok(Some((worktree, _branch))) => worktree,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Ok(answer) = tokio::task::spawn_blocking(move || {
         dux_core::branch_history::worktree_uncommitted_files(std::path::Path::new(&worktree))
@@ -792,7 +808,11 @@ async fn session_folder_files(State(state): State<AppState>, Path(id): Path<Stri
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let (path, created_by_dux) = match state.engine.standalone_folder(id).await {
+    let answer = match state.engine.standalone_folder(id).await {
+        Ok(answer) => answer,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let (path, created_by_dux) = match answer {
         crate::engine_actor::StandaloneFolderAnswer::UnknownSession => return unknown_session(),
         crate::engine_actor::StandaloneFolderAnswer::InWorktree => {
             return (
@@ -861,12 +881,9 @@ async fn standalone_new_folder(
         )
             .into_response();
     }
-    let Some(lookup) = state.engine.new_folder_lookup(typed.to_string()).await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "dux is shutting down, so the folder could not be looked up.",
-        )
-            .into_response();
+    let lookup = match state.engine.new_folder_lookup(typed.to_string()).await {
+        Ok(lookup) => lookup,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let answer = tokio::task::spawn_blocking(move || {
         let root_label = dux_core::home_path::shorten_home(&lookup.root);
@@ -916,8 +933,10 @@ async fn session_branch_pushed(State(state): State<AppState>, Path(id): Path<Str
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some((worktree, branch)) = state.engine.rename_pushed_probe(id).await else {
-        return unknown_session();
+    let (worktree, branch) = match state.engine.rename_pushed_probe(id).await {
+        Ok(Some(probe)) => probe,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let pushed = tokio::task::spawn_blocking(move || {
         dux_core::git::branch_is_pushed(std::path::Path::new(&worktree), &branch).ok()
@@ -1071,6 +1090,25 @@ fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     )
 }
 
+/// [`partly_applied`] for a request whose first field in `unknown` the engine
+/// took and never answered, so whether it changed is not known, and whose
+/// later fields were never tried.
+fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
+    let Some((asked, untried)) = unknown.split_first().filter(|_| !changed.is_empty()) else {
+        return why.to_string();
+    };
+    let untried = if untried.is_empty() {
+        String::new()
+    } else {
+        format!(", and it did not change {}", untried.join(" or "))
+    };
+    format!(
+        "dux changed {} and that stays changed; it is not known whether it changed \
+         {asked}{untried}. What stopped it: {why}",
+        changed.join(" and "),
+    )
+}
+
 async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1154,13 +1192,13 @@ async fn apply_session_fields(
         .collect();
     let mut applied = 0;
     let stopped = |applied: usize, failure: crate::engine_actor::WireFailure| {
-        stopped_at(&fields, applied, failure)
+        stopped_at(&fields, applied, &failure)
     };
 
     if let Some(title) = body.title {
         if let Err(e) = state
             .engine
-            .apply_wire_reported(
+            .apply_wire_scoped(
                 WireCommand::RenameSession {
                     session_id: id.to_string(),
                     title,
@@ -1178,7 +1216,7 @@ async fn apply_session_fields(
     if let Some(enabled) = body.auto_reopen {
         if let Err(e) = state
             .engine
-            .apply_wire_reported(
+            .apply_wire_scoped(
                 WireCommand::ToggleAgentAutoReopen {
                     session_id: id.to_string(),
                     enabled,
@@ -1196,7 +1234,7 @@ async fn apply_session_fields(
     if let Some(provider) = body.provider {
         if let Err(e) = state
             .engine
-            .apply_wire_reported(
+            .apply_wire_scoped(
                 WireCommand::ChangeAgentProvider {
                     session_id: id.to_string(),
                     provider,
@@ -1224,7 +1262,7 @@ async fn apply_session_fields(
 fn stopped_at(
     fields: &[(&str, &str)],
     applied: usize,
-    failure: crate::engine_actor::WireFailure,
+    failure: &crate::engine_actor::WireFailure,
 ) -> Response {
     let words: Vec<&str> = fields.iter().map(|(words, _)| *words).collect();
     let named = |fields: &[(&str, &str)]| -> Vec<String> {
@@ -1236,21 +1274,17 @@ fn stopped_at(
     let (changed, unchanged) = words.split_at(applied);
     crate::row_asker::RowAsker::current()
         .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
-    let stated = dux_core::client::stated::Stated {
-        failure: failure.failure(),
-        field: Some(fields[applied].1.to_string()),
-        done: named(&fields[..applied]),
-        not_tried: named(&fields[applied + 1..]),
+    let reason = failure.reason();
+    let why = failure.sentence();
+    let message = match failure {
+        crate::engine_actor::WireFailure::NoAnswer => maybe_applied(changed, unchanged, &why),
+        _ => partly_applied(changed, unchanged, &why),
     };
-    let why = crate::engine_actor::WireError::from(failure).message;
-    crate::rest_common::with_stated(
-        (
-            StatusCode::BAD_REQUEST,
-            partly_applied(changed, unchanged, &why),
-        )
-            .into_response(),
-        &stated,
-    )
+    crate::answer::Answer::new(reason, message)
+        .field(fields[applied].1)
+        .done(named(&fields[..applied]))
+        .not_tried(named(&fields[applied + 1..]))
+        .into_response()
 }
 
 // ── Reconnect ────────────────────────────────────────────────────────────────
@@ -1307,7 +1341,7 @@ async fn reconnect_session(
     }) {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -1350,7 +1384,7 @@ async fn rerun_startup_command(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -1414,8 +1448,12 @@ async fn kill_session(
         Ok(None) => StatusCode::OK.into_response(),
         // The engine returns "unknown session: …" when the row is gone (e.g. a
         // concurrent delete); surface that as 404, not a generic 400.
-        Err(e) if e.contains("unknown session") => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(crate::engine_actor::WireFailure::Refused(e))
+            if e.message.contains("unknown session") =>
+        {
+            (StatusCode::NOT_FOUND, e.message).into_response()
+        }
+        Err(e) => refusal(e),
     }
 }
 
@@ -1450,9 +1488,9 @@ async fn recreate_working_copy(
         // The other followed agent changes answer an unknown id at their
         // `resolve_worktree`, which this route cannot call.
         match state.engine.session(id.clone()).await {
-            None => return engine_unavailable(),
-            Some(None) => return unknown_session(),
-            Some(Some(_)) => {}
+            Err(unanswered) => return unanswered.into_response(),
+            Ok(None) => return unknown_session(),
+            Ok(Some(_)) => {}
         }
     }
     let command = WireCommand::RecreateWorkingCopy {
@@ -1480,8 +1518,12 @@ async fn recreate_working_copy(
         };
     match result {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) if e.contains("unknown session") => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(crate::engine_actor::WireFailure::Refused(e))
+            if e.message.contains("unknown session") =>
+        {
+            (StatusCode::NOT_FOUND, e.message).into_response()
+        }
+        Err(e) => refusal(e),
     }
 }
 
@@ -1503,8 +1545,9 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some(copies) = state.engine.managed_working_copies(vec![id.clone()]).await else {
-        return engine_unavailable();
+    let copies = match state.engine.managed_working_copies(vec![id.clone()]).await {
+        Ok(copies) => copies,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Some((_, worktree, known)) = copies.into_iter().next() else {
         return unknown_session();
@@ -1536,7 +1579,8 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
         let applied = state
             .engine
             .record_managed_worktree_status(id.clone(), observed)
-            .await;
+            .await
+            == Ok(true);
         if applied && !observed.changes_panel_works() {
             state.changes.empty_for_missing_folder(&id).await;
         }
@@ -1571,9 +1615,9 @@ async fn attach_pull_request(
     // Existence first, before even reading the body: the dispatch checks the gh
     // gate before its session lookup, which would turn an unknown id into a 400.
     match state.engine.session(id.clone()).await {
-        None => return engine_unavailable(),
-        Some(None) => return unknown_session(),
-        Some(Some(_)) => {}
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_session(),
+        Ok(Some(_)) => {}
     }
     // Parse the body ourselves so a malformed shape is a clean 400 (axum's
     // typed `Json` rejection would be a 422), matching the create handler.
@@ -1603,17 +1647,22 @@ async fn attach_pull_request(
 }
 
 /// How a pull-request change's refusal answers: a missing session or pull request
-/// is a 404, an attach still resolving is a 409, and anything else a 400.
-fn pull_request_refusal(error: String) -> Response {
+/// is a 404, an attach still resolving is in the way, and anything else answers
+/// by its reason.
+fn pull_request_refusal(failure: crate::engine_actor::WireFailure) -> Response {
+    let Some(error) = failure.refusal() else {
+        return refusal(failure);
+    };
     if error.contains("unknown session")
         || error.contains(dux_core::engine::UNKNOWN_PULL_REQUEST_MARKER)
     {
-        return (StatusCode::NOT_FOUND, error).into_response();
+        return (StatusCode::NOT_FOUND, error.to_string()).into_response();
     }
     if error.contains(dux_core::engine::PR_ATTACH_IN_FLIGHT_MARKER) {
-        return (StatusCode::CONFLICT, error).into_response();
+        return crate::answer::Answer::new(dux_core::answer::Reason::InTheWay, error)
+            .into_response();
     }
-    refusal(error, StatusCode::BAD_REQUEST)
+    refusal(failure)
 }
 
 /// Run one synchronous pull-request change: `200` with its status, or with
@@ -1820,6 +1869,10 @@ async fn pull_request_branches(State(state): State<AppState>, Path(id): Path<Str
     }
     match state.engine.pull_request_branches(id).await {
         Ok(view) => Json(view).into_response(),
+        // A read the engine took and never answered changed nothing.
+        Err(crate::engine_actor::WireFailure::NoAnswer) => {
+            crate::engine_actor::Unanswered::NoAnswer.into_response()
+        }
         Err(e) => pull_request_refusal(e),
     }
 }
@@ -1849,7 +1902,7 @@ async fn reorder_agents(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -1867,16 +1920,16 @@ async fn apply_sidebar_order(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation_err(command, scope, OperationKind::SidebarMove)
+            .apply_wire_operation(command, scope, OperationKind::SidebarMove)
             .await
         {
             Ok((_, record)) => operation_accepted(&record),
-            Err(e) => changed_or_refusal(e),
+            Err(e) => refusal(e),
         };
     }
-    match state.engine.apply_wire_scoped_err(command, scope).await {
+    match state.engine.apply_wire_scoped(command, scope).await {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => changed_or_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -2165,6 +2218,62 @@ mod tests {
         );
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         crate::server::router(handle)
+    }
+
+    /// A delete the engine declines for good (removing a folder the person
+    /// chose) is a 422 refusal, and one that cannot run until a tab finishes
+    /// launching is a 409 in the way, with or without a followed record.
+    #[tokio::test]
+    async fn a_declined_delete_is_refused_or_in_the_way_as_the_engine_said() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let mut chosen = crate::test_support::sample_agent("s1");
+        chosen.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(tmp.path().to_string_lossy().into_owned()),
+        );
+        engine.sessions.push(chosen);
+        engine
+            .sessions
+            .push(crate::test_support::sample_agent("s2"));
+        engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
+            dux_core::ids::TabId::new("s2-slot"),
+        ));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        assert_each_answers(
+            &app,
+            &[
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s1?delete_folder=true",
+                    "",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    r#""error":"refused""#,
+                ),
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s1?delete_folder=true&operation=1",
+                    "",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    r#""error":"refused""#,
+                ),
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s2",
+                    "",
+                    StatusCode::CONFLICT,
+                    r#""error":"in-the-way""#,
+                ),
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s2?operation=1",
+                    "",
+                    StatusCode::CONFLICT,
+                    r#""error":"in-the-way""#,
+                ),
+            ],
+        )
+        .await;
     }
 
     /// Send each `(method, uri, body)` and assert its status and that its body
@@ -2576,7 +2685,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_for_an_unknown_project_is_the_engines_refusal_as_bad_request() {
+    async fn create_for_an_unknown_project_is_the_engines_refusal() {
         // The synchronous guard arm: the engine refuses the dispatch outright and
         // its sentence, not a generic one, is what the client is told.
         let (_tmp, app) = router_no_auth();
@@ -2586,11 +2695,16 @@ mod tests {
         )
         .await;
 
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "refused"
+        );
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(
-            !String::from_utf8_lossy(&body).is_empty(),
-            "the refusal must carry the engine's message"
+            body["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "the refusal must carry the engine's message: {body}"
         );
     }
 
@@ -2625,11 +2739,15 @@ mod tests {
         .await;
 
         assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "in-the-way"
+        );
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(
-            dux_core::operations::is_in_the_way(&String::from_utf8_lossy(&body)),
-            "{}",
-            String::from_utf8_lossy(&body)
+            dux_core::operations::is_in_the_way(body["message"].as_str().unwrap_or_default()),
+            "{body}"
         );
     }
 
@@ -2686,10 +2804,11 @@ mod tests {
     }
 
     /// A create refused because another create is running keeps its sentence
-    /// and status for every caller; one that asked to follow the change as an
-    /// operation also learns which operation is in the way, when there is one.
+    /// and status for every caller, and names the operation in the way in its
+    /// header whether or not the caller follows it; one that follows it also
+    /// reads the operation in the body.
     #[tokio::test]
-    async fn a_create_refused_for_another_create_names_its_operation_only_when_following() {
+    async fn a_create_refused_for_another_create_names_its_operation() {
         let (_tmp, mut engine) = engine_with_project_and_branch("feature-x");
         engine.mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
         // An older create-kind record (a pull-request lookup, say) does not own the guard.
@@ -2703,11 +2822,27 @@ mod tests {
 
         let plain = post_create_at(&app, "/api/v1/sessions", body.clone()).await;
         assert_eq!(plain.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            plain.headers()[dux_core::answer::REASON_HEADER],
+            "create-in-flight"
+        );
+        assert_eq!(
+            plain.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-first"
+        );
         let bytes = to_bytes(plain.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(String::from_utf8_lossy(&bytes), sentence);
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "error": "create-in-flight", "message": sentence })
+        );
 
         let followed = post_create_at(&app, "/api/v1/sessions?operation=1", body).await;
         assert_eq!(followed.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            followed.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-first"
+        );
         let bytes = to_bytes(followed.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["message"], sentence);
@@ -2732,9 +2867,13 @@ mod tests {
         let followed = post_create_at(&app, "/api/v1/sessions?operation=1", body).await;
         assert_eq!(followed.status(), StatusCode::CONFLICT);
         let bytes = to_bytes(followed.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
-            String::from_utf8_lossy(&bytes),
-            "An agent is already being created or forked."
+            json,
+            serde_json::json!({
+                "error": "create-in-flight",
+                "message": "An agent is already being created or forked.",
+            })
         );
     }
 
@@ -2851,6 +2990,33 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert!(String::from_utf8_lossy(&body).contains("still launching"));
+    }
+
+    /// A delete dux tried whose agent record could not be cleaned up is
+    /// answered as dux's failure, with the engine's sentence.
+    #[tokio::test]
+    async fn session_delete_whose_cleanup_fails_answers_failed() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            rusqlite::Connection::open(&engine.paths.sessions_db_path)
+                .unwrap()
+                .execute("DROP TABLE session_prs", [])
+                .unwrap();
+        });
+
+        let response = send_json(&app, "DELETE", "/api/v1/sessions/s1", None).await;
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()["x-dux-reason"], "failed");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], "failed");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("Session cleanup failed")),
+            "{body}"
+        );
     }
 
     /// An attach on an id no session has is the truthful 404, not the gh-gate 400
@@ -3012,9 +3178,9 @@ mod tests {
 
     /// With a real session but no usable gh (the test engine never probes gh,
     /// so its status stays Unknown), the dispatch refuses synchronously with a
-    /// message naming gh, mapped to 400.
+    /// message naming gh, answered as refused.
     #[tokio::test]
-    async fn attach_pull_request_400_mentions_gh_when_unavailable() {
+    async fn attach_pull_request_refusal_mentions_gh_when_unavailable() {
         let (_tmp, app) = router_with_seeded_session("s1");
         let resp = send_json(
             &app,
@@ -3023,7 +3189,7 @@ mod tests {
             Some(serde_json::json!({ "pr": "#12" })),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let msg = String::from_utf8_lossy(&bytes);
         assert!(
@@ -3190,11 +3356,15 @@ mod tests {
             })),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
-            String::from_utf8_lossy(&bytes),
-            "\"seeded\" shows 1 pull request; a position is 1 to 1."
+            json,
+            serde_json::json!({
+                "error": "refused",
+                "message": "\"seeded\" shows 1 pull request; a position is 1 to 1.",
+            })
         );
 
         let resp = send_json(
@@ -3464,8 +3634,9 @@ async fn resolve_pull_request_reference(
             .into_response();
     }
 
-    let Some(inputs) = state.engine.pull_request_resolution_inputs().await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "engine unavailable").into_response();
+    let inputs = match state.engine.pull_request_resolution_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let crate::engine_actor::PullRequestResolutionInputs {
         projects,
@@ -3585,8 +3756,9 @@ async fn check_pull_request_clone_destination(
     State(state): State<AppState>,
     Json(body): Json<PullRequestCloneDestinationBody>,
 ) -> Response {
-    let Some(inputs) = state.engine.pull_request_resolution_inputs().await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "engine unavailable").into_response();
+    let inputs = match state.engine.pull_request_resolution_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
     if !inputs.gh_available {
         return (

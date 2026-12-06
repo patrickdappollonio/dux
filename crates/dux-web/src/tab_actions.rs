@@ -28,8 +28,8 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    ForceConnectedQuery, OperationQuery, changed_or_refusal, dispatch_guarded, id_within_bound,
-    operation_accepted, refusal, scope_from_headers, ticket_accepted, unknown_session,
+    ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound, operation_accepted,
+    refusal, scope_from_headers, ticket_accepted, unknown_session,
 };
 use crate::server::AppState;
 use std::sync::Arc;
@@ -121,7 +121,7 @@ async fn create_tab(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -167,14 +167,14 @@ async fn reorder_tabs(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation_err(command, scope, OperationKind::TabMove)
+            .apply_wire_operation(command, scope, OperationKind::TabMove)
             .await
         {
             Ok((_, record)) => operation_accepted(&record),
-            Err(e) => changed_or_refusal(e),
+            Err(e) => refusal(e),
         };
     }
-    match state.engine.apply_wire_scoped_err(command, scope).await {
+    match state.engine.apply_wire_scoped(command, scope).await {
         Ok(_) => {
             let published = state
                 .engine
@@ -187,7 +187,7 @@ async fn reorder_tabs(
             })
             .into_response()
         }
-        Err(e) => changed_or_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -208,11 +208,14 @@ async fn resolve_tab_of_session(
     if let Err(resp) = resolve_worktree(state, id.to_string()).await {
         return Err(Box::new(resp.into_response()));
     }
-    if !state.engine.is_slot_tab(id.to_string(), tab).await {
-        match state.engine.tab_session(tab.to_string()).await {
-            Some(owner) if owner == id => {}
-            _ => return Err(Box::new(unknown_tab())),
-        }
+    match state.engine.is_slot_tab(id.to_string(), tab).await {
+        Ok(true) => {}
+        Ok(false) => match state.engine.tab_session(tab.to_string()).await {
+            Ok(Some(owner)) if owner == id => {}
+            Ok(_) => return Err(Box::new(unknown_tab())),
+            Err(unanswered) => return Err(Box::new(unanswered.into_response())),
+        },
+        Err(unanswered) => return Err(Box::new(unanswered.into_response())),
     }
     Ok(())
 }
@@ -272,8 +275,10 @@ async fn delete_tab(
         }
         // A concurrent close removed the row after the ownership check; that is a
         // 404, not a validation error.
-        Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(crate::engine_actor::WireFailure::Refused(e)) if e.message.contains("unknown tab") => {
+            (StatusCode::NOT_FOUND, e.message).into_response()
+        }
+        Err(e) => refusal(e),
     }
 }
 
@@ -294,7 +299,7 @@ async fn start_tab(
     match state.engine.start_agent_tab(tab, ticket).await {
         Ok(()) if let Some(record) = &followed => ticket_accepted(record),
         Ok(()) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -339,8 +344,10 @@ async fn stop_tab(
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(crate::engine_actor::WireFailure::Refused(e)) if e.message.contains("unknown tab") => {
+            (StatusCode::NOT_FOUND, e.message).into_response()
+        }
+        Err(e) => refusal(e),
     }
 }
 
@@ -385,10 +392,12 @@ async fn make_tab_first(
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        Err(e) if e == dux_core::engine::MAKE_FIRST_UNKNOWN_TAB => {
-            (StatusCode::NOT_FOUND, e).into_response()
+        Err(crate::engine_actor::WireFailure::Refused(e))
+            if e.message == dux_core::engine::MAKE_FIRST_UNKNOWN_TAB =>
+        {
+            (StatusCode::NOT_FOUND, e.message).into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -405,7 +414,7 @@ async fn retarget_tab(
     }
     let Err(failure) = state
         .engine
-        .apply_wire_reported(
+        .apply_wire_scoped(
             WireCommand::ChangeAgentTabProvider {
                 session_id: id,
                 tab_id: tab,
@@ -417,21 +426,16 @@ async fn retarget_tab(
     else {
         return StatusCode::OK.into_response();
     };
-    let stated = dux_core::client::stated::Stated {
-        failure: failure.failure(),
-        field: Some("provider".to_string()),
-        done: Vec::new(),
-        not_tried: Vec::new(),
-    };
-    let e = crate::engine_actor::WireError::from(failure).message;
     // A concurrent close removed the row after the ownership check; that is a
     // 404, not a validation error.
-    let status = if e.contains("unknown tab") {
-        StatusCode::NOT_FOUND
-    } else {
-        StatusCode::BAD_REQUEST
-    };
-    crate::rest_common::with_stated((status, e).into_response(), &stated)
+    if let Some(e) = failure.refusal()
+        && e.contains("unknown tab")
+    {
+        return (StatusCode::NOT_FOUND, e.to_string()).into_response();
+    }
+    crate::answer::Answer::from(failure)
+        .field("provider")
+        .into_response()
 }
 
 /// `PUT /api/v1/sessions/:id/focused-tab`: remember the tab the user last focused
@@ -460,7 +464,7 @@ async fn set_focused_tab_route(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 

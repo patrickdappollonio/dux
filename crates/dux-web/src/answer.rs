@@ -278,13 +278,37 @@ pub fn unknown(subject: Subject) -> Answer {
 
 /// 503: the request never reached the engine, so nothing changed.
 pub fn not_sent() -> Answer {
-    Answer::new(
-        Reason::NotSent,
-        format!(
-            "dux could not hand the request to its engine, so nothing was changed. {}",
-            dux_core::answer::NOT_SENT_ADVICE
-        ),
+    Answer::new(Reason::NotSent, not_sent_sentence())
+}
+
+/// The sentence of a [`not_sent`].
+pub fn not_sent_sentence() -> String {
+    format!(
+        "dux could not hand the request to its engine, so nothing was changed. {}",
+        dux_core::answer::NOT_SENT_ADVICE
     )
+}
+
+/// The sentence of a [`no_answer`]: the engine took the request and stopped
+/// answering, so nobody can say whether the change was made.
+pub const NO_ANSWER_SENTENCE: &str = "dux's engine stopped answering before it said whether the \
+                                      change was made, so it may or may not have been. Check \
+                                      what is set now before trying again.";
+
+/// 503: the engine took the request and stopped answering.
+pub fn no_answer() -> Answer {
+    Answer::new(Reason::NoAnswer, NO_ANSWER_SENTENCE)
+}
+
+/// The sentence of a [`no_answer_to_question`].
+pub const NO_ANSWER_TO_QUESTION_SENTENCE: &str = "dux's engine took the request and stopped \
+                                                  answering before it replied. Restart dux, \
+                                                  then try again.";
+
+/// 503: the engine took a read, or a question a route asks before it changes
+/// anything, and stopped answering.
+pub fn no_answer_to_question() -> Answer {
+    Answer::new(Reason::NoAnswer, NO_ANSWER_TO_QUESTION_SENTENCE)
 }
 
 /// 500: the blocking task that does `what` (a phrase that follows "dux could

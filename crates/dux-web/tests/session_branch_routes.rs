@@ -649,7 +649,9 @@ async fn branch_pushed(addr: SocketAddr, id: &str) -> (u16, serde_json::Value) {
     (status, body)
 }
 
-/// A rename, scoped to an events connection so its statuses come back on it.
+/// A rename, scoped to an events connection so its statuses come back on it:
+/// the status, and the sentence of a refusal (the envelope's `message`) or the
+/// body as it is.
 async fn rename(
     addr: SocketAddr,
     id: &str,
@@ -664,7 +666,12 @@ async fn rename(
         .await
         .expect("send the request");
     let status = resp.status().as_u16();
-    (status, resp.text().await.unwrap_or_default())
+    let text = resp.text().await.unwrap_or_default();
+    let sentence = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|body| body["message"].as_str().map(str::to_string))
+        .unwrap_or(text);
+    (status, sentence)
 }
 
 async fn session_title(addr: SocketAddr, id: &str) -> serde_json::Value {
@@ -844,7 +851,7 @@ async fn a_branch_rename_to_an_empty_name_is_refused() {
         &connection,
     )
     .await;
-    assert_eq!(status, 400);
+    assert_eq!(status, 422);
     assert!(
         body.contains("untick \"Also rename the git branch\""),
         "{body}"
@@ -877,7 +884,7 @@ async fn a_rename_without_the_box_leaves_the_branch_alone() {
         &connection,
     )
     .await;
-    assert_eq!(status, 400, "{body}");
+    assert_eq!(status, 422, "{body}");
 
     let (status, body) = rename(
         f.addr,

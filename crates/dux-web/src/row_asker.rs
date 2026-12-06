@@ -5,11 +5,10 @@
 use std::sync::{Arc, Mutex};
 
 use axum::extract::Request;
-use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use dux_core::client::stated::{Failure, Stated};
+use dux_core::client::stated::{DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER};
 use dux_core::pty_owners::PageId;
 
 use crate::rest_common::{ForceConnectedQuery, RouteRejection};
@@ -33,9 +32,6 @@ pub(crate) struct RowAsker {
     /// Whether the request said to go ahead over everybody.
     force: bool,
     refused: Arc<Mutex<Option<String>>>,
-    /// The failure the request's reply states to a program, when it is not an
-    /// ordinary refusal.
-    unanswered: Arc<Mutex<Option<Failure>>>,
 }
 
 impl RowAsker {
@@ -87,17 +83,6 @@ impl RowAsker {
         }
     }
 
-    /// The change this request made failed as `failure`, which the reply states
-    /// in its headers whatever its status and body are.
-    pub(crate) fn state_failure(&self, failure: Failure) {
-        if failure != Failure::Refused {
-            *self
-                .unanswered
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(failure);
-        }
-    }
-
     fn refusal(&self) -> std::sync::MutexGuard<'_, Option<String>> {
         self.refused
             .lock()
@@ -107,9 +92,11 @@ impl RowAsker {
 
 /// `423 Locked` with the engine's sentence: another device drives the row.
 pub(crate) fn driven_refusal(sentence: &str) -> RouteRejection {
-    (StatusCode::LOCKED, sentence.to_string())
-        .into_response()
-        .into()
+    driven(sentence).into_response().into()
+}
+
+fn driven(sentence: &str) -> crate::answer::Answer {
+    crate::answer::Answer::new(dux_core::answer::Reason::Driven, sentence)
 }
 
 /// The well-formed page ids in the request's [`PAGE_HEADER`], read from its raw
@@ -125,7 +112,8 @@ fn named_pages(headers: &axum::http::HeaderMap) -> Vec<PageId> {
 }
 
 /// Run the request with its asker set, and answer any change the engine
-/// refused because another device drives the row.
+/// refused because another device drives the row, keeping the fields the
+/// route's own answer says it applied before the refusal and never tried.
 pub(crate) async fn identify(request: Request, next: Next) -> Response {
     let asker = RowAsker {
         pages: named_pages(request.headers()),
@@ -134,26 +122,31 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
         force: axum::extract::Query::<ForceConnectedQuery>::try_from_uri(request.uri())
             .is_ok_and(|axum::extract::Query(force)| force.over_everybody()),
         refused: Arc::default(),
-        unanswered: Arc::default(),
     };
     let answered = asker.clone();
     let response = ASKING.scope(asker, next.run(request)).await;
-    let refusal = answered.refusal().clone();
-    let unanswered = *answered
-        .unanswered
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match (refusal, unanswered) {
-        (Some(sentence), _) => driven_refusal(&sentence).into_response(),
-        (None, Some(failure)) => crate::rest_common::with_stated(
-            response,
-            &Stated {
-                failure,
-                field: None,
-                done: Vec::new(),
-                not_tried: Vec::new(),
-            },
-        ),
-        (None, None) => response,
+    let Some(sentence) = answered.refusal().clone() else {
+        return response;
+    };
+    let list = |name: &str| -> Vec<String> {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map_or_else(Vec::new, |value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+    };
+    let mut refused = driven(&sentence)
+        .done(list(DONE_HEADER))
+        .not_tried(list(NOT_TRIED_HEADER));
+    if let Some(field) = list(FIELD_HEADER).into_iter().next() {
+        refused = refused.field(field);
     }
+    refused.into_response()
 }

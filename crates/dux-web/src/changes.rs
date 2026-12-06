@@ -165,6 +165,8 @@ pub(crate) enum GitError {
     /// A git lock/rebase or other git failure. The handler maps this to
     /// `409 + Retry-After`. The failure's text is logged where it happens.
     Git,
+    /// The engine could not say whether the session exists.
+    Unanswered(crate::engine_actor::Unanswered),
 }
 
 /// The per-session changed-files cache, its single-flight compute and the
@@ -324,7 +326,7 @@ impl ChangesService {
     }
 
     async fn check_working_copies_exist(self: &Arc<Self>, sessions: Vec<String>) {
-        let Some(targets) = self.engine.managed_working_copies(sessions).await else {
+        let Ok(targets) = self.engine.managed_working_copies(sessions).await else {
             return;
         };
         futures_util::stream::iter(targets)
@@ -361,7 +363,8 @@ impl ChangesService {
                         let applied = svc
                             .engine
                             .record_managed_worktree_status(session_id.clone(), observed)
-                            .await;
+                            .await
+                            == Ok(true);
                         if !applied {
                             return;
                         }
@@ -511,13 +514,10 @@ impl ChangesService {
         }
         // No entry after the compute. An unknown session (no worktree) is a 404; a real
         // session whose entry raced with an evict is retried once.
-        if self
-            .engine
-            .session_worktree(session_id.to_string())
-            .await
-            .is_none()
-        {
-            return Err(GitError::SessionNotFound);
+        match self.engine.session_worktree(session_id.to_string()).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(GitError::SessionNotFound),
+            Err(unanswered) => return Err(GitError::Unanswered(unanswered)),
         }
         // Known session whose entry was evicted between the compute and the read:
         // recompute once and serve that.
@@ -762,13 +762,13 @@ impl ChangesService {
         // An unknown session leaves no cache entry, so `get` can tell a 404 from a real git
         // error. A standalone agent whose folder is not a repository stores an empty success.
         let worktree = match self.engine.session_git_access(session_id.to_string()).await {
-            Some(access) if access.changes_panel_works() => access.directory().to_path_buf(),
-            Some(_) => {
+            Ok(Some(access)) if access.changes_panel_works() => access.directory().to_path_buf(),
+            Ok(Some(_)) => {
                 self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
                     .await;
                 return;
             }
-            None => return,
+            Ok(None) | Err(_) => return,
         };
 
         // The git work, off the reactor, in the worktree's lane: a poll that finds the lane
@@ -1947,7 +1947,7 @@ mod tests {
 
     async fn is_worktree_missing(engine: &EngineHandle, id: &str) -> bool {
         match engine.session(id.to_string()).await {
-            Some(Some((session, _))) => match session.workspace {
+            Ok(Some((session, _))) => match session.workspace {
                 dux_core::viewmodel::AgentWorkspaceView::Managed {
                     worktree_missing, ..
                 } => worktree_missing,
@@ -1959,7 +1959,7 @@ mod tests {
 
     async fn folder_repo_status_wire(engine: &EngineHandle, id: &str) -> Option<String> {
         match engine.session(id.to_string()).await {
-            Some(Some((session, _))) => match session.workspace {
+            Ok(Some((session, _))) => match session.workspace {
                 dux_core::viewmodel::AgentWorkspaceView::Folder { repo_status, .. } => {
                     Some(repo_status)
                 }

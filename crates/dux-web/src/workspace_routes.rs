@@ -31,7 +31,7 @@ use axum::{
 use dux_core::viewmodel::{ProjectView, SessionView, TerminalOwnerView, TerminalView};
 use serde::Serialize;
 
-use crate::rest_common::{engine_unavailable, id_within_bound, unknown_session};
+use crate::rest_common::{id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// A `SessionView` with its terminals nested under it, the shape the thin session
@@ -125,7 +125,7 @@ async fn get_workspace(State(state): State<AppState>) -> Response {
     // Returned raw so these are the exact bytes the push frame carries; the run
     // clock rides in a header because the browser ages verdicts against it.
     match state.engine.spine_json().await {
-        Some(json) => (
+        Ok(json) => (
             [
                 (header::CONTENT_TYPE, "application/json".to_string()),
                 (
@@ -136,7 +136,7 @@ async fn get_workspace(State(state): State<AppState>) -> Response {
             json,
         )
             .into_response(),
-        None => engine_unavailable(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 
@@ -146,7 +146,7 @@ const RUN_CLOCK_HEADER: &str = "x-dux-run-clock";
 
 async fn get_projects(State(state): State<AppState>) -> Response {
     match state.engine.spine().await {
-        Some(spine) => {
+        Ok(spine) => {
             let (_, mut by_project) = nest_terminals_by_owner(spine.terminals);
             let projects: Vec<ProjectWithTerminals> = spine
                 .projects
@@ -158,7 +158,7 @@ async fn get_projects(State(state): State<AppState>) -> Response {
                 .collect();
             Json(projects).into_response()
         }
-        None => engine_unavailable(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 
@@ -201,7 +201,7 @@ impl TerminalWithViewers {
 /// that lists standalone terminals, which own nothing to nest under.
 async fn get_terminals(State(state): State<AppState>) -> Response {
     match state.engine.spine().await {
-        Some(spine) => {
+        Ok(spine) => {
             let terminals: Vec<TerminalWithViewers> = spine
                 .terminals
                 .into_iter()
@@ -209,13 +209,13 @@ async fn get_terminals(State(state): State<AppState>) -> Response {
                 .collect();
             Json(terminals).into_response()
         }
-        None => engine_unavailable(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 
 async fn get_sessions(State(state): State<AppState>) -> Response {
     match state.engine.spine().await {
-        Some(spine) => {
+        Ok(spine) => {
             let (mut by_session, _) = nest_terminals_by_owner(spine.terminals);
             let sessions: Vec<SessionWithTerminals> = spine
                 .sessions
@@ -245,7 +245,7 @@ async fn get_sessions(State(state): State<AppState>) -> Response {
             sessions.extend(removing);
             Json(sessions).into_response()
         }
-        None => engine_unavailable(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 
@@ -255,14 +255,13 @@ async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> R
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // Project ONLY the requested session, not the whole spine. The outer `None`
-    // is a dead engine (503); the inner `None` is an unknown session id (404).
+    // Project ONLY the requested session, not the whole spine.
     match state.engine.session(id).await {
-        Some(Some((session, terminals))) => {
+        Ok(Some((session, terminals))) => {
             Json(SessionWithTerminals::new(session, terminals)).into_response()
         }
-        Some(None) => (StatusCode::NOT_FOUND, "unknown session").into_response(),
-        None => engine_unavailable(),
+        Ok(None) => (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 

@@ -1374,6 +1374,22 @@ pub struct WireCommandOutcome {
     /// The key of the busy following that write, whose final ends the change's record.
     #[serde(skip)]
     pub still_writing_key: Option<String>,
+    /// Why an agent delete or a project removal whose `status` is error-toned
+    /// did not do what it asked; `None` for every other command.
+    #[serde(skip)]
+    pub not_made: Option<NotMade>,
+}
+
+/// Why a delete the engine answered with an error-toned status was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotMade {
+    /// Declined for good: the same request fails the same way.
+    Refused,
+    /// Declined while something it needs is busy: the same request can
+    /// succeed once that ends.
+    InTheWay,
+    /// Tried, and it failed part of the way.
+    Failed,
 }
 
 impl WireCommandOutcome {
@@ -2317,14 +2333,47 @@ impl Engine {
             }
         }
         let core = self.wire_to_command(pending)?;
+        let removal_waits = match &core {
+            Command::RemoveProject { project_id, .. }
+            | Command::DeleteProject { project_id, .. } => {
+                Some(self.project_removal_waits(project_id))
+            }
+            _ => None,
+        };
         let reaction = self.apply(core)?;
         let mut status = wire_status_from_reaction(&reaction);
         if status.is_none() {
             status = self.drive_delete_followup(&reaction).into_iter().next();
         }
         let settled = settled_final_from_reaction(&reaction, status.as_ref());
+        let errored = status
+            .as_ref()
+            .is_some_and(|status| StatusTone::from_wire(&status.tone) == StatusTone::Error);
+        let not_made = match &reaction {
+            EventReaction::BeginDeleteSessionView(view) => match &view.outcome {
+                BeginDeleteSessionOutcome::Refused { .. } => Some(NotMade::Refused),
+                BeginDeleteSessionOutcome::AlreadyInFlight
+                | BeginDeleteSessionOutcome::TabLaunching => Some(NotMade::InTheWay),
+                // An inline delete removes the agent's record before anything
+                // else, so a record still here is a delete that failed.
+                BeginDeleteSessionOutcome::Inline { .. }
+                    if self.sessions.iter().any(|s| s.id == view.session_id) =>
+                {
+                    Some(NotMade::Failed)
+                }
+                BeginDeleteSessionOutcome::Inline { .. }
+                | BeginDeleteSessionOutcome::NotFound
+                | BeginDeleteSessionOutcome::AsyncStarted { .. } => None,
+            },
+            _ => match removal_waits {
+                Some(true) if errored => Some(NotMade::InTheWay),
+                Some(false) if errored => Some(NotMade::Failed),
+                Some(_) | None => None,
+            },
+        };
         Ok(WireCommandOutcome {
             settled,
+            not_made,
             ..WireCommandOutcome::with_optional_status(status)
         })
     }
@@ -13280,9 +13329,9 @@ mod tests {
         assert_eq!(engine.projects[0].startup_command, None);
     }
 
-    /// Project saves wait their turn in one lane and complete in the order
-    /// they were asked for, so an older save can never land after a newer
-    /// one, in the database or in the memory its completion mirrors.
+    /// A second save of a project that arrives while an earlier save of it is
+    /// still being written is refused and writes nothing, so an older save can
+    /// never land after a newer one; a save sent once the first has ended lands.
     #[test]
     fn an_older_project_save_cannot_land_after_a_newer_one() {
         let (mut engine, _tmp) = engine_with_project_p1();
@@ -13292,21 +13341,28 @@ mod tests {
         .wait();
 
         let older = set_startup_command(&mut engine, "older");
-        let newer = set_startup_command(&mut engine, "newer");
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let refused = engine
+            .dispatch_project_setting(WireCommand::UpdateProjectStartupCommand {
+                project_id: "p1".to_string(),
+                startup_command: Some("newer".to_string()),
+            })
+            .expect_err("a save arriving while an earlier one is written is refused");
         assert_eq!(
-            stored_startup_command(&engine),
-            None,
-            "neither save may write while an earlier one holds the lane"
+            refused.to_string(),
+            crate::operations::project_change_still_saving()
         );
         drop(held);
 
         let first = next_project_saved(&mut engine);
-        let second = next_project_saved(&mut engine);
         assert_eq!(first.status_op_id.as_deref(), Some(older.as_str()));
-        assert_eq!(second.status_op_id.as_deref(), Some(newer.as_str()));
-        assert_eq!(stored_startup_command(&engine).as_deref(), Some("newer"));
-        assert_eq!(engine.projects[0].startup_command.as_deref(), Some("newer"));
+        assert_eq!(stored_startup_command(&engine).as_deref(), Some("older"));
+        assert_eq!(engine.projects[0].startup_command.as_deref(), Some("older"));
+
+        let later = set_startup_command(&mut engine, "later");
+        let landed = next_project_saved(&mut engine);
+        assert_eq!(landed.status_op_id.as_deref(), Some(later.as_str()));
+        assert_eq!(stored_startup_command(&engine).as_deref(), Some("later"));
+        assert_eq!(engine.projects[0].startup_command.as_deref(), Some("later"));
     }
 
     /// `apply_wire` cannot answer a project setting before it is written: it
@@ -13416,6 +13472,37 @@ mod tests {
             !engine.pty_activity.contains_key("s1-slot"),
             "deleting a session over the wire must clear its activity stamp"
         );
+        assert_eq!(outcome.not_made, None);
+    }
+
+    /// An inline agent delete whose record could not be removed is a delete
+    /// that failed, not one that waits for something.
+    #[test]
+    fn apply_wire_delete_session_whose_cleanup_fails_is_not_made_as_failed() {
+        let (mut engine, _tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let session = sample_session("s1", "p1", "feat");
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        rusqlite::Connection::open(&engine.paths.sessions_db_path)
+            .unwrap()
+            .execute("DROP TABLE session_prs", [])
+            .unwrap();
+
+        let outcome = engine
+            .apply_wire(WireCommand::DeleteSession {
+                branches: None,
+                session_id: "s1".to_string(),
+                delete_worktree: false,
+                delete_branch: None,
+                delete_folder: None,
+            })
+            .expect("apply_wire");
+
+        let status = outcome.status.expect("status");
+        assert_eq!(status.tone, "error", "{status:?}");
+        assert_eq!(outcome.not_made, Some(NotMade::Failed));
+        assert!(engine.sessions.iter().any(|s| s.id == "s1"));
     }
 
     #[test]

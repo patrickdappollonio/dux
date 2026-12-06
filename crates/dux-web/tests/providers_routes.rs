@@ -245,7 +245,16 @@ async fn put_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode
     (status, value)
 }
 
-/// [`put_json`], with the reply's failure header.
+/// The sentence of an answer: the envelope's `message`, or a plain-text body.
+fn sentence(body: &Value) -> &str {
+    body["message"]
+        .as_str()
+        .or_else(|| body.as_str())
+        .unwrap_or_default()
+}
+
+/// [`put_json`], with the reply's reason header, or its failure header when
+/// it has no reason (a 202 still being written).
 async fn put_json_stated(
     app: &axum::Router,
     uri: &str,
@@ -268,7 +277,8 @@ async fn put_json_stated(
     let status = resp.status();
     let failure = resp
         .headers()
-        .get(dux_core::client::stated::FAILURE_HEADER)
+        .get(dux_core::answer::REASON_HEADER)
+        .or_else(|| resp.headers().get(dux_core::client::stated::FAILURE_HEADER))
         .map(|value| value.to_str().expect("a text header").to_string());
     let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
         .await
@@ -697,9 +707,7 @@ async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(failure.as_deref(), Some("in-the-way"));
     assert!(
-        refused
-            .as_str()
-            .is_some_and(|m| m.contains("still being written")),
+        sentence(&refused).contains("still being written"),
         "{refused}"
     );
 
@@ -883,14 +891,16 @@ async fn a_provider_save_whose_commit_and_put_back_both_fail_answers_half_saved(
             .map(str::to_string)
     };
     assert_eq!(
-        header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+        header(dux_core::answer::REASON_HEADER).as_deref(),
         Some("half-saved")
     );
     let operation = header(dux_core::client::stated::OPERATION_HEADER).expect("the record");
     let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("read PUT body");
-    let message = String::from_utf8_lossy(&body).into_owned();
+    let body: Value = serde_json::from_slice(&body).expect("the envelope");
+    assert_eq!(body["error"], "half-saved", "{body}");
+    let message = sentence(&body).to_string();
     assert!(
         message.contains("and putting the provider settings in config.toml back also failed"),
         "{message}"
@@ -941,8 +951,13 @@ async fn put_providers_enforces_every_rule_in_c_with_full_sentence_and_writes_no
     let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
 
     let assert_refused = |status: StatusCode, body: Value, needle: &str| {
-        assert_eq!(status, StatusCode::BAD_REQUEST, "expected 400: {body}");
-        let text = body.as_str().unwrap_or_default();
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422: {body}"
+        );
+        assert_eq!(body["error"], "refused", "{body}");
+        let text = sentence(&body);
         assert!(
             text.contains(needle) && text.ends_with('.'),
             "expected full sentence containing {needle:?}, got: {text:?}"
@@ -1300,8 +1315,8 @@ async fn put_providers_deleting_default_provider_requires_new_default_and_moves_
         .expect("providers")
         .retain(|p| p["name"] != "mytool");
     let (status, err) = put_json(&h.app, "/api/v1/providers", &no_default).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
-    let err_text = err.as_str().unwrap_or_default();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let err_text = sentence(&err);
     assert!(err_text.contains("mytool") && err_text.contains("default"));
 
     let mut with_default = no_default;
@@ -1637,8 +1652,8 @@ async fn put_providers_supports_simultaneous_swap_and_rename_plus_reuse_and_refu
         json!({ "name": "gamma", "renamed_from": "ghost", "settings": { "command": "true" } }),
     );
     let (s, b) = put_json(&h.app, "/api/v1/providers", &bad).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
-    assert!(b.as_str().unwrap_or_default().contains("ghost"));
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert!(sentence(&b).contains("ghost"));
 
     let mut dup = save_payload_from_get(&initial);
     for entry in dup["providers"].as_array_mut().expect("providers") {
@@ -1651,8 +1666,8 @@ async fn put_providers_supports_simultaneous_swap_and_rename_plus_reuse_and_refu
         json!({ "name": "alpha2", "renamed_from": "alpha", "settings": { "command": "true" } }),
     );
     let (s, b) = put_json(&h.app, "/api/v1/providers", &dup).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
-    assert!(b.as_str().unwrap_or_default().contains("more than once"));
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert!(sentence(&b).contains("more than once"));
 
     let mut swap = save_payload_from_get(&initial);
     for entry in swap["providers"].as_array_mut().expect("providers") {
@@ -2078,7 +2093,7 @@ resume_args = [\"--continue\"]
         .send()
         .await
         .expect("PUT without replacement default");
-    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
 
     // Safari attempting the valid save while Firefox drives s2 (on old `b`) must get 423 Locked.
     let resp = client
@@ -2189,10 +2204,10 @@ async fn put_providers_refuses_renaming_custom_provider_onto_builtin_name() {
     let (status, body) = put_json(&h.app, "/api/v1/providers", &bad).await;
     assert_eq!(
         status,
-        StatusCode::BAD_REQUEST,
+        StatusCode::UNPROCESSABLE_ENTITY,
         "renaming custom provider onto built-in `claude` must be refused: {body}"
     );
-    let msg = body.as_str().unwrap_or_default();
+    let msg = sentence(&body);
     assert!(
         msg.contains("mytool") && msg.contains("claude") && msg.ends_with('.'),
         "refusal should be a full sentence naming both providers: {msg}"
@@ -2210,7 +2225,7 @@ async fn put_providers_refuses_renaming_custom_provider_onto_builtin_name() {
 }
 
 #[tokio::test]
-async fn put_providers_returns_409_changed_or_400_before_423_locked_when_stale_or_malformed() {
+async fn put_providers_returns_409_changed_or_422_before_423_locked_when_stale_or_refused() {
     let initial_toml = "[providers.existing]\ncommand = \"sh\"\n";
     let h = harness_with(
         initial_toml,
@@ -2288,8 +2303,8 @@ async fn put_providers_returns_409_changed_or_400_before_423_locked_when_stale_o
         .expect("PUT malformed");
     assert_eq!(
         resp.status(),
-        reqwest::StatusCode::BAD_REQUEST,
-        "malformed payload must return 400 Bad Request instead of 423 Locked"
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "a payload the save refuses must be refused as such instead of 423 Locked"
     );
     drop(ws);
 }
@@ -2643,10 +2658,10 @@ async fn put_providers_refuses_resume_wait_timeout_above_i64_max_without_corrupt
         let (status, body) = put_json(&h.app, "/api/v1/providers", &payload).await;
         assert_eq!(
             status,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "timeout {bad_timeout} above i64::MAX must be refused: {body}"
         );
-        let msg = body.as_str().unwrap_or_default();
+        let msg = sentence(&body);
         assert!(
             msg.contains("mytool") && msg.ends_with('.'),
             "refusal should be a full sentence naming the provider: {msg}"
@@ -2701,7 +2716,8 @@ command = \"sh\"
         StatusCode::INTERNAL_SERVER_ERROR,
         "SQLite failure must return 500 Internal Server Error, got {status}: {body}"
     );
-    let msg = body.as_str().unwrap_or_default();
+    assert_eq!(body["error"], "failed", "{body}");
+    let msg = sentence(&body);
     assert!(
         msg.chars().next().is_some_and(char::is_uppercase)
             && msg.ends_with('.')
@@ -2748,7 +2764,8 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
         StatusCode::INTERNAL_SERVER_ERROR,
         "config write failure must return 500 Internal Server Error, got {status}: {body}"
     );
-    let msg = body.as_str().unwrap_or_default();
+    assert_eq!(body["error"], "failed", "{body}");
+    let msg = sentence(&body);
     assert!(
         msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
         "config write error must be a full sentence: {msg}"
@@ -2771,13 +2788,14 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
 }
 
 fn assert_busy_refusal(status: StatusCode, body: &Value, failure: Option<&str>, what: &str) {
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{what}: {body}");
     assert_eq!(
         failure,
-        Some(dux_core::client::stated::Failure::InTheWay.token()),
+        Some(dux_core::answer::Reason::InTheWay.token()),
         "{what}: a program reads that the change was in the way"
     );
-    let msg = body.as_str().unwrap_or_default();
+    assert_eq!(body["error"], "in-the-way", "{what}: {body}");
+    let msg = sentence(body);
     assert_eq!(
         msg,
         "dux is in the middle of another change to an agent, a tab or a project, so the provider \
@@ -2886,15 +2904,15 @@ async fn put_providers_while_the_configuration_reloads_is_stated_as_in_the_way()
         &save_payload_from_get(&initial),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
-        body.as_str().unwrap_or_default(),
+        sentence(&body),
         "Configuration is reloading right now, so providers were not saved. Wait for the reload \
          to finish and try again."
     );
     assert_eq!(
         failure.as_deref(),
-        Some(dux_core::client::stated::Failure::InTheWay.token())
+        Some(dux_core::answer::Reason::InTheWay.token())
     );
 }
 
@@ -3234,8 +3252,8 @@ async fn a_new_entry_cannot_take_a_built_in_name_or_also_be_a_rename() {
         }
         providers.push(bad);
         let (status, body) = put_json(&h.app, "/api/v1/providers", &save).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        let msg = body.as_str().unwrap_or_default();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let msg = sentence(&body);
         assert!(
             msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
             "{msg}"

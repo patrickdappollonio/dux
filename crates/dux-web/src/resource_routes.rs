@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use dux_core::resource_stats::ResourceCollector;
 use dux_core::viewmodel::ResourceStatsView;
 
+use crate::answer::{Answer, not_sent, task_failed};
 use crate::engine_actor::EngineHandle;
-use crate::rest_common::engine_unavailable;
 use crate::server::AppState;
 
 /// How long a sample is served before a fresh walk; one second matches the poll
@@ -53,6 +53,12 @@ pub(crate) struct ResourceService {
     /// Total sysinfo walks run. Test instrumentation for the single-flight and
     /// TTL tests.
     collect_count: AtomicUsize,
+    /// Why the last sample stored nothing: the engine gave no targets, or the
+    /// walk failed. `None` once a sample got as far as the engine's targets.
+    missed: Mutex<Option<Answer>>,
+    /// Test instrumentation: make the sysinfo walk panic.
+    #[cfg(test)]
+    walk_panics: std::sync::atomic::AtomicBool,
 }
 
 impl ResourceService {
@@ -63,11 +69,15 @@ impl ResourceService {
             cache: Mutex::new(None),
             inflight: Mutex::new(None),
             collect_count: AtomicUsize::new(0),
+            missed: Mutex::new(None),
+            #[cfg(test)]
+            walk_panics: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     /// Serve the current sample, taking a fresh one under single-flight when the
-    /// cache is cold or stale. `None` means the engine actor is gone.
+    /// cache is cold or stale. `None` means the sample stored nothing, and
+    /// [`Self::missed`] says why.
     pub(crate) async fn get(self: &Arc<Self>) -> Option<Vec<ResourceStatsView>> {
         if let Some(rows) = self.read_fresh() {
             return Some(rows);
@@ -83,6 +93,13 @@ impl ResourceService {
             Some(c) if c.at.elapsed() < CACHE_TTL => Some(c.rows.clone()),
             _ => None,
         }
+    }
+
+    /// The answer for a read that got no rows: why the last sample stored
+    /// nothing, or that the request never reached the engine when it recorded
+    /// no reason (the sample that would have was cancelled).
+    fn missed(&self) -> Answer {
+        lock(&self.missed).clone().unwrap_or_else(not_sent)
     }
 
     /// The cached rows regardless of age; after a cancelled or failed sample this
@@ -154,16 +171,30 @@ impl ResourceService {
     /// sysinfo walk in `spawn_blocking`; a gone engine or panicked walk stores nothing.
     async fn sample(self: &Arc<Self>) {
         // Stage 1: the target list, off the engine thread.
-        let Some(targets) = self.engine.resource_targets().await else {
-            // The actor is gone. Leave the cache alone so `get` reports it.
-            return;
+        let targets = match self.engine.resource_targets().await {
+            Ok(targets) => {
+                *lock(&self.missed) = None;
+                targets
+            }
+            Err(unanswered) => {
+                // Leave the cache alone so `get` reports it, and why.
+                *lock(&self.missed) = Some(Answer::from(unanswered));
+                return;
+            }
         };
 
         // Stage 2: the sysinfo walk, off the reactor. It is genuinely blocking: a
         // full process-table refresh with up to `MINIMUM_CPU_UPDATE_INTERVAL` of sleep.
         self.collect_count.fetch_add(1, Ordering::SeqCst);
         let collector = Arc::clone(&self.collector);
-        let sampled = tokio::task::spawn_blocking(move || lock(&collector).sample(&targets)).await;
+        #[cfg(test)]
+        let walk_panics = self.walk_panics.load(Ordering::SeqCst);
+        let sampled = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            assert!(!walk_panics, "the sysinfo walk was told to panic");
+            lock(&collector).sample(&targets)
+        })
+        .await;
 
         match sampled {
             // `was_baseline` is a TUI-only marker (the `~` in
@@ -176,7 +207,7 @@ impl ResourceService {
                 });
             }
             Err(join_err) => {
-                dux_core::logger::error(&format!("resource stats sample task failed: {join_err}"));
+                *lock(&self.missed) = Some(task_failed("read the resource usage", &join_err));
             }
         }
     }
@@ -195,9 +226,13 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn get_resources(State(state): State<AppState>) -> Response {
-    match state.resources.get().await {
+    resources_response(&state.resources).await
+}
+
+async fn resources_response(resources: &Arc<ResourceService>) -> Response {
+    match resources.get().await {
         Some(rows) => Json(ResourcesResponseBody { rows }).into_response(),
-        None => engine_unavailable(),
+        None => resources.missed().into_response(),
     }
 }
 
@@ -268,6 +303,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn a_sample_that_failed_with_the_engine_answering_is_a_failure_not_an_unsent_request() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let svc = ResourceService::new(test_engine_handle(tmp.path()));
+        svc.walk_panics.store(true, Ordering::SeqCst);
+
+        let resp = resources_response(&svc).await;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            resp.headers()[dux_core::answer::REASON_HEADER],
+            "failed",
+            "the engine answered, so the request was handed to it"
+        );
+        let json = body_json(resp).await;
+        let message = json["message"].as_str().expect("a message");
+        assert!(
+            message.starts_with("dux could not read the resource usage"),
+            "{message}"
+        );
+        assert!(!message.contains("hand the request"), "{message}");
     }
 
     #[tokio::test]

@@ -29,7 +29,7 @@ use dux_core::wire::WireStatus;
 
 use crate::engine_actor::EngineHandle;
 use crate::event_bus::EventBus;
-use crate::rest_common::{engine_unavailable, scope_from_headers};
+use crate::rest_common::scope_from_headers;
 use crate::server::AppState;
 
 /// The status key for the on-demand release-notes fetch; its `Busy` and final share
@@ -86,7 +86,7 @@ pub(crate) fn spawn_first_load_resolver(
 ) {
     tokio::spawn(async move {
         // No engine means no stored version and no config: show nothing and stamp nothing.
-        let Some(inputs) = engine.first_load_inputs().await else {
+        let Ok(inputs) = engine.first_load_inputs().await else {
             return;
         };
         let plan = first_load::plan(
@@ -181,7 +181,8 @@ async fn mark_seen_logging_failure(engine: &EngineHandle, version: &str) {
 /// `POST /api/v1/first-load/dismiss`. Records the running version as seen and drops
 /// the pending screen. The write makes dismissal shared: `last_seen_version` is one
 /// SQLite row the TUI reads too. On failure the screen stays pending and the answer
-/// is `500`, so disk and memory cannot disagree.
+/// is `500` (`503` when the engine never took or answered it), so disk and memory
+/// cannot disagree.
 async fn dismiss_first_load(State(state): State<AppState>) -> Response {
     let version = dux_core::display_version().to_string();
     match state.engine.mark_version_seen(version).await {
@@ -192,7 +193,16 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
             state.event_bus.emit(crate::server::config_changed_event());
             StatusCode::OK.into_response()
         }
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        Err(crate::engine_actor::NotDone::Said(err)) => crate::answer::Answer::new(
+            dux_core::answer::Reason::Failed,
+            format!(
+                "dux could not record that this screen was dismissed: {err}, so it stays \
+                 open. Dismiss it again."
+            ),
+        )
+        .into_response(),
+        Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
+        Err(crate::engine_actor::NotDone::NoAnswer) => crate::answer::no_answer().into_response(),
     }
 }
 
@@ -201,8 +211,9 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
 /// Answers `404` when GitHub has no release for this tag, `502` for anything retryable.
 async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let scope = scope_from_headers(&headers, &state.connections);
-    let Some(inputs) = state.engine.first_load_inputs().await else {
-        return engine_unavailable();
+    let inputs = match state.engine.first_load_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
 
     state.engine.emit_status(
@@ -275,6 +286,43 @@ async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dismissal the engine could not record is answered as dux's failure,
+    /// in a sentence that says what came of it and what to do.
+    #[tokio::test]
+    async fn a_dismissal_that_cannot_be_recorded_answers_failed_with_a_sentence() {
+        use tower::ServiceExt as _;
+        let (tmp, app) = crate::test_support::router_no_auth();
+        rusqlite::Connection::open(tmp.path().join("sessions.sqlite3"))
+            .unwrap()
+            .execute("DROP TABLE app_state", [])
+            .unwrap();
+
+        let response = app
+            .oneshot(
+                axum::http::Request::post("/api/v1/first-load/dismiss")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()["x-dux-reason"], "failed");
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"], "failed");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("dux could not record that this screen was dismissed: "),
+            "{message}"
+        );
+        assert!(message.ends_with("Dismiss it again."), "{message}");
+    }
 
     #[test]
     fn a_fresh_state_has_no_pending_screen() {

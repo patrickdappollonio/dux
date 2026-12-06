@@ -323,22 +323,15 @@ async fn change_one_entry(
     }
 }
 
-/// How a macro or environment change's refusal answers.
-fn config_refusal(error: String) -> Response {
-    if dux_core::wire::is_stale_set(&error) {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "changed", "message": error })),
-        )
-            .into_response();
+/// How a macro, environment or provider change's refusal answers: by its
+/// reason, an unknown entry being a 404.
+fn config_refusal(failure: crate::engine_actor::WireFailure) -> Response {
+    if let Some(error) = failure.refusal()
+        && (error.starts_with("unknown macro") || error.starts_with("unknown global environment"))
+    {
+        return (StatusCode::NOT_FOUND, error.to_string()).into_response();
     }
-    if error.starts_with("unknown macro") || error.starts_with("unknown global environment") {
-        return (StatusCode::NOT_FOUND, error).into_response();
-    }
-    if dux_core::operations::is_in_the_way(&error) {
-        return crate::rest_common::in_the_way(error);
-    }
-    refusal(error, StatusCode::BAD_REQUEST)
+    refusal(failure)
 }
 
 // ── Config-file listings ─────────────────────────────────────────────────────
@@ -365,8 +358,8 @@ async fn config_listing<T: Serialize + Send + 'static>(
 /// shipped values for built-ins, current usage, and the save version token.
 async fn get_providers(State(state): State<AppState>) -> Response {
     match state.engine.providers().await {
-        Some(view) => Json(view).into_response(),
-        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Ok(view) => Json(view).into_response(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 
@@ -399,7 +392,7 @@ async fn save_providers(
 ) -> Response {
     match state
         .engine
-        .apply_wire_reported(
+        .apply_wire_scoped(
             WireCommand::SaveProviders {
                 providers: body.providers,
                 default_provider: body.default_provider,
@@ -437,44 +430,7 @@ async fn save_providers(
             }
             reply
         }
-        Err(failure) => providers_refusal(failure),
-    }
-}
-
-/// How a provider save the engine did not make answers.
-fn providers_refusal(failure: crate::engine_actor::WireFailure) -> Response {
-    use crate::engine_actor::{WireError, WireFailure};
-    match failure {
-        WireFailure::Refused(WireError {
-            message,
-            partly_saved: Some(record),
-            ..
-        }) => crate::rest_common::partly_saved(message, &record),
-        WireFailure::Refused(e) if e.internal => {
-            (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response()
-        }
-        WireFailure::Refused(e) if e.busy => crate::rest_common::with_stated(
-            config_refusal(e.message),
-            &dux_core::client::stated::Stated {
-                failure: dux_core::client::stated::Failure::InTheWay,
-                field: None,
-                done: Vec::new(),
-                not_tried: Vec::new(),
-            },
-        ),
-        WireFailure::Refused(e) => config_refusal(e.message),
-        failure => {
-            let stated = dux_core::client::stated::Stated {
-                failure: failure.failure(),
-                field: None,
-                done: Vec::new(),
-                not_tried: Vec::new(),
-            };
-            crate::rest_common::with_stated(
-                config_refusal(WireError::from(failure).message),
-                &stated,
-            )
-        }
+        Err(failure) => config_refusal(failure),
     }
 }
 
@@ -608,7 +564,7 @@ async fn set_agent_sort(
         .await
     {
         Ok((_, record)) => operation_accepted(&record),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -836,7 +792,8 @@ struct WriteRawConfigBody {
 }
 
 /// `GET /api/v1/config/raw`. Return the raw `config.toml` text for the editor; a read
-/// failure or a missing engine is a `503`, so the editor surfaces an error instead of blank content.
+/// failure is a `500` and a missing engine a `503`, so the editor surfaces an error
+/// instead of blank content.
 async fn read_raw_config(State(state): State<AppState>) -> Response {
     match state.engine.read_raw_config().await {
         Ok(raw) => Json(RawConfigBody {
@@ -844,7 +801,20 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
             token: raw.token,
         })
         .into_response(),
-        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        Err(crate::engine_actor::NotDone::Said(why)) => crate::answer::Answer::prose(
+            dux_core::answer::Reason::Failed,
+            dux_core::prose::Prose::new()
+                .text("dux could not read ")
+                .name("config.toml")
+                .text(format!(
+                    ": {why}. Check that the file can be read, then open the editor again."
+                )),
+        )
+        .into_response(),
+        Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
+        Err(crate::engine_actor::NotDone::NoAnswer) => {
+            crate::answer::no_answer_to_question().into_response()
+        }
     }
 }
 
@@ -865,6 +835,12 @@ async fn write_raw_config(
             Json(serde_json::json!({ "error": "config_changed", "message": message })),
         )
             .into_response(),
+        Err(crate::engine_actor::RawWriteError::NotSent) => {
+            crate::answer::not_sent().into_response()
+        }
+        Err(crate::engine_actor::RawWriteError::NoAnswer) => {
+            crate::answer::no_answer().into_response()
+        }
         Err(crate::engine_actor::RawWriteError::Refused(message)) => {
             (StatusCode::BAD_REQUEST, message).into_response()
         }
@@ -912,7 +888,7 @@ async fn set_tailscale_mode(
         )
         .await
     {
-        return (StatusCode::BAD_REQUEST, e).into_response();
+        return refusal(e);
     }
     // Parsing again rather than threading the engine's answer back: the engine has already
     // refused anything outside the tri-state, so this cannot fail and keeps `mode` canonical.
@@ -936,11 +912,11 @@ async fn set_tailscale_mode(
 
 /// Dispatch a config-mutating wire command, scoping its status toasts to the
 /// originating connection: `200 OK` on success, `202` with the busy's sentence while its
-/// `config.toml` write is still running, `500` for dux's own failure to write, `400` otherwise.
+/// `config.toml` write is still running, and otherwise the refusal by its reason.
 async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
-        .apply_wire_scoped_err(cmd, scope_from_headers(headers, &state.connections))
+        .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
         Ok(outcome) if outcome.still_writing => crate::rest_common::still_writing(
@@ -954,11 +930,7 @@ async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Re
             outcome.still_writing_key.as_deref(),
         ),
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
-        Err(e) if dux_core::operations::is_in_the_way(&e.message) => {
-            crate::rest_common::in_the_way(e.message)
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, e.message).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -975,15 +947,11 @@ mod tests {
     /// half-saved statement and the record a program reads it by, not a bare 500.
     #[tokio::test]
     async fn a_partly_saved_provider_save_names_its_record() {
-        let refusal = providers_refusal(crate::engine_actor::WireFailure::Refused(
-            crate::engine_actor::WireError {
+        let refusal = config_refusal(crate::engine_actor::WireFailure::Refused(
+            crate::engine_actor::WireError::of(&anyhow::Error::new(dux_core::wire::PartlySaved {
                 message: "Could not save provider settings.".to_string(),
-                attached: None,
-                internal: false,
-                busy: false,
-                stale_order: false,
-                partly_saved: Some("op-9".to_string()),
-            },
+                record: "op-9".to_string(),
+            })),
         ));
         assert_eq!(refusal.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let header = |name: &str| {
@@ -994,7 +962,7 @@ mod tests {
                 .map(str::to_string)
         };
         assert_eq!(
-            header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            header(dux_core::answer::REASON_HEADER).as_deref(),
             Some("half-saved")
         );
         assert_eq!(
@@ -1004,7 +972,14 @@ mod tests {
         let body = axum::body::to_bytes(refusal.into_body(), 1024)
             .await
             .unwrap();
-        assert_eq!(body, "Could not save provider settings.");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "half-saved",
+                "message": "Could not save provider settings.",
+            })
+        );
     }
 
     fn json_req(method: &str, uri: &str, body: &str) -> Request<axum::body::Body> {
@@ -1288,11 +1263,13 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
-        let message = String::from_utf8(body.to_vec()).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "refused", "{body}");
+        let message = body["message"].as_str().unwrap_or_default().to_string();
         assert!(message.contains("maybe"), "{message}");
         assert!(
             message.contains("auto") && message.contains("yes") && message.contains("no"),
@@ -1382,7 +1359,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
@@ -1460,7 +1437,11 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "a macro needs text");
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a macro needs text"
+        );
 
         let (status, record) = answer(
             &app,
@@ -1561,7 +1542,11 @@ mod tests {
             json_req("PUT", "/api/v1/global-env/1BAD", r#"{"value":"x"}"#),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "not a variable name");
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not a variable name"
+        );
         assert!(
             !refusal.to_string().contains("1BAD"),
             "a name that is no variable name is never echoed: {refusal}"
@@ -1574,7 +1559,11 @@ mod tests {
             let body = serde_json::json!({ "value": bad }).to_string();
             let (status, refusal) =
                 answer(app, json_req("PUT", "/api/v1/global-env/BAD_VALUE", &body)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {refusal}");
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{bad:?}: {refusal}"
+            );
             assert!(
                 !refusal.to_string().contains("inside")
                     && !refusal.to_string().contains("UNCLOSED"),
@@ -1737,7 +1726,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(before, after, "a rejected favicon must not mutate config");
@@ -1831,6 +1820,52 @@ mod tests {
         assert_eq!(
             done["message"],
             "Configuration reloaded. New settings are active now."
+        );
+    }
+
+    /// A `config.toml` the engine cannot read is answered as dux's failure, in
+    /// a sentence that names the file and says what to do.
+    #[tokio::test]
+    async fn an_unreadable_raw_config_answers_failed_with_a_sentence() {
+        let (tmp, app) = router_no_auth();
+        let config = tmp.path().join("config.toml");
+        let _ = std::fs::remove_file(&config);
+        std::fs::create_dir(&config).unwrap();
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/config/raw")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()["x-dux-reason"], "failed");
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"], "failed");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("dux could not read config.toml: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("then open the editor again."),
+            "{message}"
+        );
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segments| segments.iter().any(|s| s["name"] == "config.toml")),
+            "{body}"
         );
     }
 
@@ -2112,7 +2147,7 @@ mod tests {
         let again = app.clone().oneshot(patch()).await.unwrap();
         assert_eq!(again.status(), StatusCode::CONFLICT);
         assert_eq!(
-            header(&again, dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            header(&again, dux_core::answer::REASON_HEADER).as_deref(),
             Some("in-the-way")
         );
         drop(held);
@@ -2418,7 +2453,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
@@ -2428,7 +2463,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_settings_rejects_unknown_enum_value_with_400() {
+    async fn set_settings_refuses_an_unknown_enum_value() {
         let (_tmp, app) = router_no_auth();
         let before = read_raw_config_text(&app).await;
 
@@ -2441,7 +2476,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let resp = app
             .clone()
@@ -2452,7 +2487,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
@@ -2624,11 +2659,10 @@ mod tests {
 
     // Test engines default to the five built-in providers (claude, codex,
     // opencode, copilot, grok; see `Config::default()`/`default_provider_commands()`),
-    // so a name outside that set is unconfigured and must be rejected with a
-    // plain-text 400, mirroring `set_settings_rejects_unknown_enum_value_with_400`
-    // for `pr_banner_position`.
+    // so a name outside that set is unconfigured and must be refused, mirroring
+    // `set_settings_refuses_an_unknown_enum_value` for `pr_banner_position`.
     #[tokio::test]
-    async fn set_settings_rejects_an_unconfigured_default_provider_with_400() {
+    async fn set_settings_refuses_an_unconfigured_default_provider() {
         let (_tmp, app) = router_no_auth();
         let before = read_raw_config_text(&app).await;
 
@@ -2641,7 +2675,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(

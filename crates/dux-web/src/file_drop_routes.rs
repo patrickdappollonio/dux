@@ -160,10 +160,14 @@ async fn drop_pty(
     // Canonicalized once, before anything is asked about it: a pane addresses its PTY by
     // whichever id its surface holds, so resolving here keeps the courtesy check on the
     // real pty key rather than a placeholder that would find nothing and pass.
-    let Some(pty) = state.engine.pty_key_for_pane_id(query.pty.clone()).await else {
-        return Err((StatusCode::NOT_FOUND, unknown_pane(&query.pty))
-            .into_response()
-            .into());
+    let pty = match state.engine.pty_key_for_pane_id(query.pty.clone()).await {
+        Ok(Some(pty)) => pty,
+        Ok(None) => {
+            return Err((StatusCode::NOT_FOUND, unknown_pane(&query.pty))
+                .into_response()
+                .into());
+        }
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     };
 
     admit_drop(state, &pty, query).await?;
@@ -301,13 +305,18 @@ async fn upload_dropped_file(
         }
         None => state.engine.file_drop_destination(pty.clone()).await,
     };
-    let Some(destination) = destination else {
-        return (StatusCode::NOT_FOUND, unknown_pane(&query.pty)).into_response();
+    let destination = match destination {
+        Ok(Some(destination)) => destination,
+        Ok(None) => return (StatusCode::NOT_FOUND, unknown_pane(&query.pty)).into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     };
 
     // Which agent, if any, wants to hear that its files changed. Asked before the write
     // so the containment check runs inside the same blocking task as the write.
-    let refresh_target = state.engine.file_drop_refresh_target(pty.clone()).await;
+    let refresh_target = match state.engine.file_drop_refresh_target(pty.clone()).await {
+        Ok(refresh_target) => refresh_target,
+        Err(unanswered) => return unanswered.into_response(),
+    };
     let worktree = refresh_target.as_ref().map(|(_, w)| w.clone());
     // A drop into an agent's worktree holds it while it writes, so a removal waits for it
     // and a begun removal refuses the drop instead of creating the upload directory.
@@ -560,7 +569,7 @@ mod tests {
             );
             let want = std::fs::canonicalize(dir).unwrap();
             for _ in 0..300 {
-                if let Some(dest) = self
+                if let Ok(Some(dest)) = self
                     .handle
                     .file_drop_destination(terminal_id.to_string())
                     .await
@@ -983,6 +992,7 @@ mod tests {
                 .handle
                 .slot_tab_id("s1".to_string())
                 .await
+                .expect("the engine answers")
                 .expect("the fixture agent has a slot tab");
             world.state.give_input_to(&slot, 7);
 
@@ -1378,7 +1388,7 @@ mod tests {
         let want = std::fs::canonicalize(&elsewhere).unwrap();
         let mut arrived = false;
         for _ in 0..200 {
-            if let Some(dest) = handle.file_drop_destination(terminal_id.clone()).await
+            if let Ok(Some(dest)) = handle.file_drop_destination(terminal_id.clone()).await
                 && let Ok(dir) = dest.open()
                 && std::fs::canonicalize(dir.path()).ok() == Some(want.clone())
             {

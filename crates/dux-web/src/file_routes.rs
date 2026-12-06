@@ -352,11 +352,12 @@ async fn resolve_terminal_root(
         return Err(unknown_terminal().into());
     }
     match state.engine.terminal_root(tid.to_string()).await {
-        Some((owner, path)) if owner.is_at_route(route) => Ok(TerminalDir {
+        Ok(Some((owner, path))) if owner.is_at_route(route) => Ok(TerminalDir {
             terminal_id: tid.to_string(),
             path,
         }),
-        _ => Err(unknown_terminal().into()),
+        Ok(_) => Err(unknown_terminal().into()),
+        Err(unanswered) => Err(unanswered.into_response().into()),
     }
 }
 
@@ -1057,10 +1058,8 @@ async fn destructive_editor_op(
             .engine
             .destructive_check(root.join(target))
             .await
-            .ok_or_else(|| {
-                crate::rest_common::RouteRejection::from(
-                    (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response(),
-                )
+            .map_err(|unanswered| {
+                crate::rest_common::RouteRejection::from(unanswered.into_response())
             })?;
         check = Some(match check {
             Some(check) => check.and(one),
@@ -1099,7 +1098,10 @@ async fn open_in_editor<R: EditorRoot>(
     Json(op): Json<OpenInEditorOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
-    let configured = state.engine.editor_default().await;
+    let configured = match state.engine.editor_default().await {
+        Ok(configured) => configured,
+        Err(unanswered) => return unanswered.into_response(),
+    };
     let path = op.path;
     let requested = op.editor;
     // Detecting editors scans PATH and launching spawns a process, both blocking,
@@ -1446,6 +1448,13 @@ mod tests {
         /// directory containing `hello.txt`. Returns the temp root (kept alive
         /// for the test), the worktree path, and the router.
         fn router_with_session() -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
+            router_with_session_through(|handle| handle)
+        }
+
+        /// [`router_with_session`] with the engine handle passed through `wrap`.
+        fn router_with_session_through(
+            wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
+        ) -> (tempfile::TempDir, std::path::PathBuf, axum::Router) {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().to_path_buf();
             let wt = root.join("wt");
@@ -1474,8 +1483,36 @@ mod tests {
             }
             let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
             let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-            let app = crate::server::router(handle);
+            let app = crate::server::router(wrap(handle));
             (tmp, wt, app)
+        }
+
+        /// A delete whose occupancy check the engine takes and never answers is
+        /// the 503 for no answer, and deletes nothing.
+        #[tokio::test]
+        async fn a_delete_the_engine_never_checks_is_no_answer_and_deletes_nothing() {
+            use crate::engine_actor::{EngineRequest, Pass, passing_through};
+            let (_tmp, wt, app) = router_with_session_through(|handle| {
+                passing_through(handle, |request| match request {
+                    EngineRequest::DestructiveCheck(..) => Pass::Drop,
+                    _ => Pass::Forward,
+                })
+            });
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/delete",
+                    &serde_json::json!({ "path": "hello.txt" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                resp.headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-answer")
+            );
+            assert!(wt.join("hello.txt").exists());
         }
 
         /// Every editor write into a worktree whose removal has begun is

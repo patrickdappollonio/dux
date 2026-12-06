@@ -138,10 +138,11 @@ pub(crate) async fn resolve_worktree(
     session_id: String,
 ) -> Result<PathBuf, RouteRejection> {
     match state.engine.session_worktree(session_id.clone()).await {
-        Some(w) => Ok(PathBuf::from(w)),
+        Ok(Some(w)) => Ok(PathBuf::from(w)),
+        Err(unanswered) => Err(unanswered.into_response().into()),
         // An agent a delete took off the list while it still runs is not unknown:
         // the change in the way is named.
-        None => match state
+        Ok(None) => match state
             .engine
             .operations()
             .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
@@ -162,12 +163,14 @@ pub(crate) async fn resolve_editor_worktree(
     state: &AppState,
     session_id: String,
 ) -> Result<PathBuf, RouteRejection> {
-    if let Some(reason) = state
+    match state
         .engine
         .session_missing_directory_reason(session_id.clone())
         .await
     {
-        return Err((StatusCode::CONFLICT, reason).into_response().into());
+        Ok(Some(reason)) => return Err((StatusCode::CONFLICT, reason).into_response().into()),
+        Ok(None) => {}
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     }
     resolve_worktree(state, session_id).await
 }
@@ -372,10 +375,14 @@ async fn resolve_git_directory(
     session_id: String,
     ask: GitAsk,
 ) -> Result<PathBuf, RouteRejection> {
-    let Some(access) = state.engine.session_git_access(session_id).await else {
-        return Err((StatusCode::NOT_FOUND, "unknown session")
-            .into_response()
-            .into());
+    let access = match state.engine.session_git_access(session_id).await {
+        Ok(Some(access)) => access,
+        Ok(None) => {
+            return Err((StatusCode::NOT_FOUND, "unknown session")
+                .into_response()
+                .into());
+        }
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     };
     let allowed = match ask {
         GitAsk::Read => access.changes_panel_works(),
@@ -682,8 +689,9 @@ async fn discard(
     } else {
         None
     };
-    let Some(check) = state.engine.destructive_check(target.clone()).await else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
+    let check = match state.engine.destructive_check(target.clone()).await {
+        Ok(check) => check,
+        Err(unanswered) => return unanswered.into_response(),
     };
     // A folder no longer what the user confirmed is a refusal they can act on, which
     // `run_git` answers as one.
@@ -1149,10 +1157,12 @@ async fn pull(
 
 /// Map an `apply_wire` result to an HTTP response: `Ok` is accepted, with its status
 /// and completion arriving over the WS broadcast; `Err` is a synchronous refusal.
-fn apply_wire_response(result: Result<dux_core::wire::WireCommandOutcome, String>) -> Response {
+fn apply_wire_response(
+    result: Result<dux_core::wire::WireCommandOutcome, crate::engine_actor::WireFailure>,
+) -> Response {
     match result {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => crate::rest_common::refusal(e),
     }
 }
 
@@ -1214,6 +1224,14 @@ mod tests {
     }
 
     async fn router_at(root: PathBuf) -> (Router, AppState) {
+        router_at_through(root, |handle| handle).await
+    }
+
+    /// [`router_at`] with the engine handle passed through `wrap` first.
+    async fn router_at_through(
+        root: PathBuf,
+        wrap: impl FnOnce(crate::engine_actor::EngineHandle) -> crate::engine_actor::EngineHandle,
+    ) -> (Router, AppState) {
         // The git repo lives in its own subdir so the dux runtime files at `root`
         // never show up as untracked changes.
         let wt = root.join("wt");
@@ -1275,6 +1293,7 @@ mod tests {
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let handle = wrap(handle);
 
         let slot: std::sync::Arc<std::sync::Mutex<Option<AppState>>> = std::sync::Arc::default();
         let captured = std::sync::Arc::clone(&slot);
@@ -1790,6 +1809,41 @@ mod tests {
             "{}",
             body_text(committed).await
         );
+    }
+
+    /// A discard whose occupancy check the engine takes and never answers is
+    /// the 503 for no answer, and deletes nothing.
+    #[tokio::test]
+    async fn a_discard_the_engine_never_checks_is_no_answer_and_deletes_nothing() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let (app, _state) = router_at_through(tmp.path().to_path_buf(), |handle| {
+            passing_through(handle, |request| match request {
+                EngineRequest::DestructiveCheck(..) => Pass::Drop,
+                _ => Pass::Forward,
+            })
+        })
+        .await;
+        let worktree = tmp.path().join("wt");
+        dirty_three(&worktree);
+
+        let resp = app
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/sessions/s1/git/discard",
+                r#"{"path":"second.txt","kind":"file"}"#,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-answer")
+        );
+        assert!(worktree.join("second.txt").exists());
     }
 
     /// A discard asked for after a stage of the same new file reads the file

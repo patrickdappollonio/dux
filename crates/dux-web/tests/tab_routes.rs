@@ -263,7 +263,8 @@ async fn post_tabs_rejects_an_unconfigured_provider() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 422);
+    assert_eq!(resp.headers()["x-dux-reason"], "refused");
 }
 
 /// Poll `/api/v1/sessions/:id` until `pred` matches the decoded body, or give
@@ -632,12 +633,12 @@ async fn reordering_tabs_moves_the_slot_tab_without_moving_the_pointer() {
         .send()
         .await
         .unwrap();
-    assert_eq!(partial.status(), 400);
+    assert_eq!(partial.status(), 422);
 }
 
 /// The agent's ONLY tab still cannot be closed: an agent always has a slot, and
 /// that gesture is the agent's detach rather than a tab close. The engine's own
-/// sentence reaches the caller through the same 400 shape as before.
+/// sentence reaches the caller as the refusal's message.
 #[tokio::test]
 async fn delete_the_only_tab_is_refused_with_the_engine_sentence() {
     let (addr, _tmp) = boot().await;
@@ -649,10 +650,11 @@ async fn delete_the_only_tab_is_refused_with_the_engine_sentence() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 400);
-    let body = resp.text().await.unwrap();
+    assert_eq!(resp.status(), 422);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "refused", "{body}");
     assert_eq!(
-        body,
+        body["message"],
         dux_core::agent_tabs::ONLY_TAB_CLOSE_REFUSAL,
         "the refusal is the one core-owned sentence, verbatim"
     );
@@ -843,7 +845,8 @@ async fn patch_tab_rejects_an_unconfigured_provider() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 422);
+    assert_eq!(resp.headers()["x-dux-field"], "provider");
 }
 
 // PATCH retarget success path (the negative, unconfigured-provider case is

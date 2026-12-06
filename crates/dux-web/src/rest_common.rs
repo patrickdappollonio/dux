@@ -221,16 +221,6 @@ pub fn unknown_session() -> Response {
     (StatusCode::NOT_FOUND, "unknown session").into_response()
 }
 
-/// The 503 returned when the engine actor is gone, so a dead engine is
-/// distinguishable from a real (possibly empty) payload.
-pub fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
-}
-
 /// 404 for an unknown or over-length project id.
 pub fn unknown_project() -> Response {
     (StatusCode::NOT_FOUND, "unknown project").into_response()
@@ -253,41 +243,42 @@ pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
         .is_some_and(|status| status.tone == "error")
 }
 
-/// Answer an engine refusal: `409` when another change still holds what this
-/// one wanted ([`dux_core::operations::is_in_the_way`]), else `otherwise`.
-pub(crate) fn refusal(error: String, otherwise: StatusCode) -> Response {
-    let status = if dux_core::operations::is_in_the_way(&error) {
-        StatusCode::CONFLICT
-    } else {
-        otherwise
-    };
-    (status, error).into_response()
+/// Answer a change the engine refused or failed, or never took or answered,
+/// by the reason it carries.
+pub(crate) fn refusal(failure: impl Into<crate::engine_actor::WireFailure>) -> Response {
+    crate::answer::Answer::from(failure.into()).into_response()
 }
 
-/// The answer to a move refused because its list changed: `409
-/// {"error":"changed"}`, which the command line reads as a stale order and
-/// tells the person to run again.
-pub(crate) fn changed_or_refusal(error: crate::engine_actor::WireError) -> Response {
-    if error.stale_order {
-        return (
-            StatusCode::CONFLICT,
-            axum::Json(serde_json::json!({ "error": "changed", "message": error.message })),
-        )
-            .into_response();
-    }
-    refusal(error.message, StatusCode::BAD_REQUEST)
+/// The answer to a delete whose outcome came back as an error status rather
+/// than an engine error, said in the status's sentence, by why the engine
+/// says it was not made. One it gives no why for is answered as a failure.
+pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
+    use dux_core::answer::Reason;
+    use dux_core::wire::NotMade;
+    let reason = match outcome.not_made {
+        Some(NotMade::Refused) => Reason::Refused,
+        Some(NotMade::InTheWay) => Reason::InTheWay,
+        Some(NotMade::Failed) => Reason::Failed,
+        None => {
+            dux_core::logger::warn(&format!(
+                "a delete came back error-toned with no reason it was not made: {:?}",
+                outcome.status
+            ));
+            Reason::Failed
+        }
+    };
+    let message = outcome.status.map_or_default(|status| status.message);
+    crate::answer::Answer::new(reason, message).into_response()
 }
 
 /// Map a delete command's accepted, soft-refused, and hard-error outcomes.
-pub(crate) fn delete_wire_response(result: Result<WireCommandOutcome, String>) -> Response {
+pub(crate) fn delete_wire_response(
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+) -> Response {
     match result {
-        Ok(outcome) => match outcome.status {
-            Some(status) if status.tone == "error" => {
-                (StatusCode::CONFLICT, status.message).into_response()
-            }
-            _ => StatusCode::NO_CONTENT.into_response(),
-        },
-        Err(error) => refusal(error, StatusCode::BAD_REQUEST),
+        Ok(outcome) if outcome_is_error(&outcome) => error_outcome(outcome),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(failure) => refusal(failure),
     }
 }
 
@@ -324,27 +315,24 @@ pub(crate) fn ticket_accepted(
 ) -> Response {
     match record.get() {
         Some(record) => operation_accepted(record),
-        None => (
-            StatusCode::INTERNAL_SERVER_ERROR,
+        None => refusal(crate::engine_actor::WireError::failed(
             crate::engine_actor::MISSING_OPERATION_RECORD,
-        )
-            .into_response(),
+        )),
     }
 }
 
 /// [`delete_wire_response`] for a delete followed as an operation: the same
 /// refusals, and the record in place of the bare `204`.
 pub(crate) fn delete_operation_response(
-    result: Result<(WireCommandOutcome, dux_core::operations::OperationView), String>,
+    result: Result<
+        (WireCommandOutcome, dux_core::operations::OperationView),
+        crate::engine_actor::WireFailure,
+    >,
 ) -> Response {
     match result {
-        Ok((outcome, _)) if outcome_is_error(&outcome) => (
-            StatusCode::CONFLICT,
-            outcome.status.map_or_default(|status| status.message),
-        )
-            .into_response(),
+        Ok((outcome, _)) if outcome_is_error(&outcome) => error_outcome(outcome),
         Ok((_, record)) => operation_accepted(&record),
-        Err(error) => refusal(error, StatusCode::BAD_REQUEST),
+        Err(failure) => refusal(failure),
     }
 }
 
@@ -383,25 +371,19 @@ impl ForceConnectedQuery {
     }
 }
 
-/// `409 {"error":"attached","blockers":[...]}`: each blocker as it serializes, plus the
-/// `key` a dialog sends back in `force_connected` to go ahead over exactly those.
-pub(crate) fn attached_refusal(blockers: &[dux_core::attachments::Blocker]) -> Response {
-    let blockers: Vec<serde_json::Value> = blockers
+/// The `blockers` of a `409 attached` answer: each blocker as it serializes, plus
+/// the `key` a dialog sends back in `force_connected` to go ahead over exactly those.
+pub(crate) fn blockers_with_keys(
+    blockers: &[dux_core::attachments::Blocker],
+) -> Vec<serde_json::Value> {
+    blockers
         .iter()
         .map(|blocker| {
             let mut value = serde_json::to_value(blocker).unwrap_or_default();
             value["key"] = serde_json::Value::String(blocker.key());
             value
         })
-        .collect();
-    (
-        StatusCode::CONFLICT,
-        axum::Json(serde_json::json!({
-            "error": "attached",
-            "blockers": blockers,
-        })),
-    )
-        .into_response()
+        .collect()
 }
 
 /// The requesting tab's own events connection, exempt from the guard, when it is live and
@@ -428,7 +410,7 @@ pub(crate) async fn dispatch_guarded(
     operation: &OperationQuery,
     force: &ForceConnectedQuery,
     client: &crate::server::SocketClient,
-) -> Result<Result<Guarded, String>, RouteRejection> {
+) -> Result<Result<Guarded, crate::engine_actor::WireFailure>, RouteRejection> {
     dispatch_under_guard(
         state,
         command,
@@ -448,7 +430,7 @@ pub(crate) async fn dispatch_guarded_unrecorded(
     headers: &HeaderMap,
     force: &ForceConnectedQuery,
     client: &crate::server::SocketClient,
-) -> Result<Result<Guarded, String>, RouteRejection> {
+) -> Result<Result<Guarded, crate::engine_actor::WireFailure>, RouteRejection> {
     dispatch_under_guard(state, command, headers, None, force, client).await
 }
 
@@ -466,9 +448,9 @@ pub(crate) async fn followed_change(
     match dispatch_guarded(state, command, headers, kind, operation, force, client).await {
         Ok(Ok(guarded)) => match guarded.followed() {
             Ok((_, record)) => operation_accepted(&record),
-            Err(missing) => (StatusCode::INTERNAL_SERVER_ERROR, missing).into_response(),
+            Err(missing) => refusal(missing),
         },
-        Ok(Err(error)) => refusal(error, StatusCode::BAD_REQUEST),
+        Ok(Err(failure)) => refusal(failure),
         Err(refused) => refused.into_response(),
     }
 }
@@ -482,7 +464,7 @@ async fn dispatch_under_guard(
     record: Option<(dux_core::operations::OperationKind, &OperationQuery)>,
     force: &ForceConnectedQuery,
     client: &crate::server::SocketClient,
-) -> Result<Result<Guarded, String>, RouteRejection> {
+) -> Result<Result<Guarded, crate::engine_actor::WireFailure>, RouteRejection> {
     let kind = record.map(|(kind, _)| kind);
     let answered = record.is_some_and(|(_, operation)| operation.asked());
     let scope = scope_from_headers(headers, &state.connections);
@@ -508,14 +490,10 @@ async fn dispatch_under_guard(
             record: outcome.operation.as_deref().cloned(),
             outcome,
         })),
-        Err(crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
-            attached: Some(blockers),
-            ..
-        })) => Err(attached_refusal(&blockers).into()),
-        Err(failure) => {
-            crate::row_asker::RowAsker::current().state_failure(failure.failure());
-            Ok(Err(crate::engine_actor::WireError::from(failure).message))
+        Err(failure) if failure.reason() == dux_core::answer::Reason::Attached => {
+            Err(refusal(failure).into())
         }
+        Err(failure) => Ok(Err(failure)),
     }
 }
 
@@ -531,10 +509,16 @@ impl Guarded {
     /// change that came back without one is the engine's own failure.
     pub(crate) fn followed(
         self,
-    ) -> Result<(WireCommandOutcome, dux_core::operations::OperationView), String> {
+    ) -> Result<
+        (WireCommandOutcome, dux_core::operations::OperationView),
+        crate::engine_actor::WireFailure,
+    > {
         match self.record {
             Some(record) => Ok((self.outcome, record)),
-            None => Err(crate::engine_actor::MISSING_OPERATION_RECORD.to_string()),
+            None => Err(crate::engine_actor::WireError::failed(
+                crate::engine_actor::MISSING_OPERATION_RECORD,
+            )
+            .into()),
         }
     }
 }
@@ -629,14 +613,14 @@ pub(crate) async fn require_configured_provider(
         .await
         .map(|bootstrap| bootstrap.available_providers.iter().any(|p| p == provider))
     {
-        Some(true) => Ok(()),
-        Some(false) => Err((
+        Ok(true) => Ok(()),
+        Ok(false) => Err((
             StatusCode::BAD_REQUEST,
             dux_core::provider::provider_not_configured(provider),
         )
             .into_response()
             .into()),
-        None => Err(engine_unavailable().into()),
+        Err(unanswered) => Err(unanswered.into_response().into()),
     }
 }
 
@@ -708,7 +692,7 @@ pub(crate) async fn await_session_for_op(
 ) -> AwaitedCreate {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(id) = engine.created_session_for_op(op_id.clone()).await {
+        if let Ok(Some(id)) = engine.created_session_for_op(op_id.clone()).await {
             return AwaitedCreate::Resolved(id);
         }
         if let Some(message) = failed_op_message(engine, Some(&op_id)) {
@@ -719,26 +703,6 @@ pub(crate) async fn await_session_for_op(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-}
-
-/// `500` with `sentence`, stating that the change failed after part of it was
-/// saved and naming its record, which already reads partly applied.
-pub(crate) fn partly_saved(sentence: String, record: &str) -> Response {
-    let mut response = with_stated(
-        (StatusCode::INTERNAL_SERVER_ERROR, sentence).into_response(),
-        &dux_core::client::stated::Stated {
-            failure: dux_core::client::stated::Failure::HalfSaved,
-            field: None,
-            done: Vec::new(),
-            not_tried: Vec::new(),
-        },
-    );
-    if let Ok(value) = axum::http::HeaderValue::from_str(record) {
-        response
-            .headers_mut()
-            .insert(dux_core::client::stated::OPERATION_HEADER, value);
-    }
-    response
 }
 
 /// `response`, which should be a `202`, stating that the change's
@@ -761,19 +725,6 @@ pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Respons
     response
 }
 
-/// `409` with `sentence`, stating that another change is in the way.
-pub(crate) fn in_the_way(sentence: String) -> Response {
-    with_stated(
-        (StatusCode::CONFLICT, sentence).into_response(),
-        &dux_core::client::stated::Stated {
-            failure: dux_core::client::stated::Failure::InTheWay,
-            field: None,
-            done: Vec::new(),
-            not_tried: Vec::new(),
-        },
-    )
-}
-
 /// Poll until a session id not in `pre` appears, `watch_op` fails, or the timeout
 /// elapses: the fallback for the from-PR create. It can race another concurrent create.
 pub(crate) async fn await_new_session(
@@ -784,7 +735,7 @@ pub(crate) async fn await_new_session(
 ) -> AwaitedCreate {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(spine) = engine.spine().await
+        if let Ok(spine) = engine.spine().await
             && let Some(found) = spine.sessions.iter().find(|s| !pre.contains(&s.id))
         {
             return AwaitedCreate::Resolved(found.id.clone());
@@ -809,7 +760,7 @@ pub(crate) async fn await_new_project(
 ) -> AwaitedCreate {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(spine) = engine.spine().await
+        if let Ok(spine) = engine.spine().await
             && let Some(found) = spine.projects.iter().find(|p| !pre.contains(&p.id))
         {
             return AwaitedCreate::Resolved(found.id.clone());
@@ -982,10 +933,19 @@ mod tests {
     /// A move is answered as changed by the refusal's type, never by its words.
     #[test]
     fn only_a_stale_order_refusal_answers_changed() {
-        let worded_alike = changed_or_refusal(crate::engine_actor::WireError::from(
+        let worded_alike = refusal(crate::engine_actor::WireError::from(
             dux_core::wire::StaleOrder.to_string(),
         ));
-        assert_eq!(worded_alike.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(worded_alike.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            worded_alike.headers()[dux_core::answer::REASON_HEADER],
+            "refused"
+        );
+        let typed = refusal(crate::engine_actor::WireError::of(&anyhow::Error::new(
+            dux_core::wire::StaleOrder,
+        )));
+        assert_eq!(typed.status(), StatusCode::CONFLICT);
+        assert_eq!(typed.headers()[dux_core::answer::REASON_HEADER], "changed");
     }
 
     #[test]

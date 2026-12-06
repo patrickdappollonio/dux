@@ -109,7 +109,7 @@ async fn create_terminal(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -123,8 +123,10 @@ async fn create_project_terminal(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    if state.engine.project_path(id.clone()).await.is_none() {
-        return unknown_project();
+    match state.engine.project_path(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return unknown_project(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     let (ticket, followed) = terminal_ticket(&operation);
     match state
@@ -135,7 +137,14 @@ async fn create_project_terminal(
         Ok(_) if let Some(record) = &followed => ticket_accepted(record),
         Ok((terminal_id, label)) => {
             let location = format!("/api/v1/projects/{id}/terminals/{terminal_id}");
-            let row_id = state.engine.terminal_row_of(terminal_id.clone()).await;
+            // The terminal is made; a row the engine could not name is left out
+            // rather than turning the creation into a failure.
+            let row_id = state
+                .engine
+                .terminal_row_of(terminal_id.clone())
+                .await
+                .ok()
+                .flatten();
             (
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
@@ -147,7 +156,7 @@ async fn create_project_terminal(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -162,7 +171,14 @@ async fn create_standalone_terminal(
         Ok(_) if let Some(record) = &followed => ticket_accepted(record),
         Ok((terminal_id, label)) => {
             let location = format!("/api/v1/terminals/{terminal_id}");
-            let row_id = state.engine.terminal_row_of(terminal_id.clone()).await;
+            // The terminal is made; a row the engine could not name is left out
+            // rather than turning the creation into a failure.
+            let row_id = state
+                .engine
+                .terminal_row_of(terminal_id.clone())
+                .await
+                .ok()
+                .flatten();
             (
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
@@ -174,7 +190,7 @@ async fn create_standalone_terminal(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -191,14 +207,37 @@ async fn delete_standalone_terminal(
     if !id_within_bound(&tid) {
         return unknown_terminal();
     }
-    if !state
-        .engine
-        .terminal_at_route(&tid, TerminalRoute::Standalone)
-        .await
-    {
-        return unknown_terminal();
+    if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Standalone).await {
+        return *response;
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
+}
+
+/// Nothing when terminal `tid` exists and is owned at `route`; else the 404 for
+/// an unknown terminal, or the 503 for an engine that could not say.
+async fn terminal_at(
+    state: &AppState,
+    tid: &str,
+    route: TerminalRoute<'_>,
+) -> Result<(), Box<Response>> {
+    match state.engine.terminal_at_route(tid, route).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Box::new(unknown_terminal())),
+        Err(unanswered) => Err(Box::new(unanswered.into_response())),
+    }
+}
+
+/// Nothing when terminal row `row` is open; else the 404 for an unknown row,
+/// or the 503 for an engine that could not say.
+async fn open_terminal_row(state: &AppState, row: &str) -> Result<(), Box<Response>> {
+    if !id_within_bound(row) {
+        return Err(Box::new(unknown_terminal_row()));
+    }
+    match state.engine.terminal_row_open(row.to_string()).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Box::new(unknown_terminal_row())),
+        Err(unanswered) => Err(Box::new(unanswered.into_response())),
+    }
 }
 
 /// `DELETE /api/v1/sessions/:id/terminals/:tid`: delete a companion terminal,
@@ -219,12 +258,8 @@ async fn delete_terminal(
     }
     // Route membership is decided by the owner's exhaustive `is_at_route`: an
     // unknown terminal or another owner's is a 404, never a cross-owner delete.
-    if !state
-        .engine
-        .terminal_at_route(&tid, TerminalRoute::Session(&id))
-        .await
-    {
-        return unknown_terminal();
+    if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Session(&id)).await {
+        return *response;
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -242,16 +277,14 @@ async fn delete_project_terminal(
     if !id_within_bound(&id) || !id_within_bound(&tid) {
         return unknown_terminal();
     }
-    if state.engine.project_path(id.clone()).await.is_none() {
-        return unknown_project();
+    match state.engine.project_path(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return unknown_project(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     // The same exhaustive `is_at_route`: a session-owned terminal is a 404 here.
-    if !state
-        .engine
-        .terminal_at_route(&tid, TerminalRoute::Project(&id))
-        .await
-    {
-        return unknown_terminal();
+    if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Project(&id)).await {
+        return *response;
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -280,7 +313,7 @@ async fn reorder_terminals(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -312,7 +345,7 @@ async fn place_terminal_in_list(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => refusal(e),
     }
 }
 
@@ -323,8 +356,8 @@ async fn add_terminal_row_tab(
     Path(row): Path<String>,
     Query(operation): Query<OperationQuery>,
 ) -> Response {
-    if !id_within_bound(&row) || !state.engine.terminal_row_open(row.clone()).await {
-        return unknown_terminal_row();
+    if let Err(response) = open_terminal_row(&state, &row).await {
+        return *response;
     }
     let (ticket, followed) = terminal_ticket(&operation);
     match state
@@ -334,11 +367,13 @@ async fn add_terminal_row_tab(
     {
         Ok(_) if let Some(record) = &followed => ticket_accepted(record),
         Ok((terminal_id, label)) => {
+            // The terminal is made; an owner the engine could not name gives the
+            // standalone address rather than turning the creation into a failure.
             let location = match state.engine.terminal_owner_of(terminal_id.clone()).await {
-                Some(TerminalOwner::Project(project_id)) => {
+                Ok(Some(TerminalOwner::Project(project_id))) => {
                     format!("/api/v1/projects/{project_id}/terminals/{terminal_id}")
                 }
-                Some(TerminalOwner::Standalone | TerminalOwner::Session(_)) | None => {
+                Ok(Some(TerminalOwner::Standalone | TerminalOwner::Session(_)) | None) | Err(_) => {
                     format!("/api/v1/terminals/{terminal_id}")
                 }
             };
@@ -353,7 +388,7 @@ async fn add_terminal_row_tab(
             )
                 .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -372,8 +407,8 @@ async fn reorder_terminal_row_tabs(
     headers: HeaderMap,
     Json(body): Json<ReorderTerminalsBody>,
 ) -> Response {
-    if !id_within_bound(&row) || !state.engine.terminal_row_open(row.clone()).await {
-        return unknown_terminal_row();
+    if let Err(response) = open_terminal_row(&state, &row).await {
+        return *response;
     }
     match state
         .engine
@@ -400,7 +435,7 @@ async fn reorder_terminal_row_tabs(
             })
             .into_response()
         }
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 
@@ -414,8 +449,8 @@ async fn delete_terminal_row(
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
-    if !id_within_bound(&row) || !state.engine.terminal_row_open(row.clone()).await {
-        return unknown_terminal_row();
+    if let Err(response) = open_terminal_row(&state, &row).await {
+        return *response;
     }
     let command = WireCommand::DeleteTerminalRow { row_id: row };
     dispatch_close(&state, command, &headers, &operation, &force, &client).await
@@ -468,7 +503,7 @@ async fn dispatch_close(
     }) {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+        Err(e) => refusal(e),
     }
 }
 

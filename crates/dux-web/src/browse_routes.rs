@@ -1,8 +1,8 @@
 //! The stateless reads the add-project and new-agent dialogs need:
 //!
 //! - `GET /api/v1/browse?path=` lists a directory. An absent or empty `path`
-//!   resolves `defaults.start_directory` from the live engine config, falling back
-//!   to `$HOME` when the engine is gone. The reply echoes the resolved path.
+//!   resolves `defaults.start_directory` from the live engine config. The reply
+//!   echoes the resolved path.
 //! - `GET /api/v1/agent-name` generates a two-word pet name for the new-agent
 //!   dialog's randomized-name preview.
 //! - `GET /api/v1/standalone-agent/project-shortcuts` lists the projects the
@@ -68,13 +68,13 @@ struct BrowseReply {
 
 async fn browse(State(state): State<AppState>, Query(query): Query<BrowseQuery>) -> Response {
     // Absent or empty means the configured default, read from the live engine
-    // config so a reload is reflected; `$HOME` then `/` if the engine is gone.
+    // config so a reload is reflected.
     let dir = if let Some(p) = query.path.filter(|p| !p.is_empty()) {
         p
     } else {
         let dir = match state.engine.browse_start_dir().await {
-            Some(dir) => dir,
-            None => std::env::var("HOME").unwrap_or_else(|_| "/".to_string()),
+            Ok(dir) => dir,
+            Err(unanswered) => return unanswered.into_response(),
         };
         // A configured start folder may be relative; the answer is the
         // folder it means, so a client can join onto it.
@@ -246,12 +246,9 @@ async fn agent_name(State(_state): State<AppState>) -> Response {
 /// `GET /api/v1/standalone-agent/project-shortcuts`: core's own shortcut rows for
 /// the New standalone agent picker, built off the reactor and off the engine thread.
 async fn standalone_project_shortcuts(State(state): State<AppState>) -> Response {
-    let Some(inputs) = state.engine.standalone_shortcut_inputs().await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "dux is shutting down, so the projects could not be listed.",
-        )
-            .into_response();
+    let inputs = match state.engine.standalone_shortcut_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let built = tokio::task::spawn_blocking(move || {
         dux_core::standalone_shortcuts::project_shortcuts(&inputs)

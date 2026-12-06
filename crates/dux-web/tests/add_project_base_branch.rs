@@ -795,9 +795,10 @@ async fn both_base_branch_routes_refuse_a_project_whose_folder_is_gone() {
         );
         assert_eq!(frame["tone"], "error");
     } else {
-        assert_eq!(accepted, reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(accepted, reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+        let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(
-            resp.text().await.unwrap(),
+            body["message"],
             "Cannot change base branch: path not found for \"repo\""
         );
     }
