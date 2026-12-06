@@ -154,11 +154,6 @@ impl From<String> for WireError {
     }
 }
 
-/// What a route says when a followed change came back without its record,
-/// which the engine sets before replying: something broke in between.
-pub const MISSING_OPERATION_RECORD: &str =
-    "the change was made, but its operation record did not come back with the reply";
-
 /// Everything the pull-request reference resolver reads from the engine.
 pub(crate) struct PullRequestResolutionInputs {
     pub(crate) projects: Vec<dux_core::model::Project>,
@@ -1452,25 +1447,9 @@ impl EngineHandle {
         rx.await.map_err(|_| ProjectSaveFailure::NoAnswer)?
     }
 
-    /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), followed as an operation
-    /// of `kind`: the outcome plus the record a client polls.
-    pub(crate) async fn apply_wire_operation(
-        &self,
-        command: WireCommand,
-        origin: StatusScope,
-        kind: OperationKind,
-    ) -> Result<(WireCommandOutcome, OperationView), WireFailure> {
-        let outcome = self.apply_wire_asked(command, origin, kind).await?;
-        let record = outcome
-            .operation
-            .clone()
-            .map(|record| *record)
-            .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))?;
-        Ok((outcome, record))
-    }
-
-    /// [`apply_wire_operation`](Self::apply_wire_operation) whose outcome carries
-    /// the record in `operation`, `None` when it cannot be found.
+    /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), followed as an
+    /// operation of `kind`: the outcome carries the record a client polls in
+    /// `operation`, `None` when it cannot be found.
     pub(crate) async fn apply_wire_asked(
         &self,
         command: WireCommand,

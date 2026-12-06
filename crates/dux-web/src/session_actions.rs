@@ -1576,12 +1576,8 @@ async fn change_pull_requests(
     }
     let scope = scope_from_headers(headers, &state.connections);
     if operation.asked() {
-        return match state
-            .engine
-            .apply_wire_operation(command, scope, kind)
-            .await
-        {
-            Ok((_, record)) => operation_accepted(&record),
+        return match state.engine.apply_wire_asked(command, scope, kind).await {
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -1816,10 +1812,10 @@ async fn apply_sidebar_order(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation(command, scope, OperationKind::SidebarMove)
+            .apply_wire_asked(command, scope, OperationKind::SidebarMove)
             .await
         {
-            Ok((_, record)) => operation_accepted(&record),
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -2982,6 +2978,15 @@ mod tests {
         id: &str,
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
     ) -> (TempDir, axum::Router) {
+        let (tmp, handle) = seeded_session_handle(id, prepare);
+        (tmp, crate::server::router(handle))
+    }
+
+    /// The engine handle [`router_with_seeded_session_prepared`] routes to.
+    fn seeded_session_handle(
+        id: &str,
+        prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
+    ) -> (TempDir, crate::engine_actor::EngineHandle) {
         let tmp = tempfile::tempdir().unwrap();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
@@ -3017,7 +3022,7 @@ mod tests {
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         prepare(&mut engine, tmp.path());
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        (tmp, crate::server::router(handle))
+        (tmp, handle)
     }
 
     async fn send_json(
@@ -3355,6 +3360,76 @@ mod tests {
             let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(record["kind"], kind, "{uri}");
             assert_eq!(record["state"], "succeeded", "{uri}: {record}");
+        }
+    }
+
+    /// Every followed ordering and pull-request change whose record cannot be
+    /// found is accepted without it, never answered as dux's failure.
+    #[tokio::test]
+    async fn every_followed_change_without_its_record_is_accepted_without_it() {
+        let (_tmp, handle) = seeded_session_handle("s1", |engine, _| {
+            let mut found = dux_core::model::AgentPr::found(
+                &dux_core::model::PrInfo {
+                    number: 12,
+                    host: "github.com".to_string(),
+                    owner_repo: "o/r".to_string(),
+                    title: "Found".to_string(),
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            );
+            found.attached = true;
+            engine
+                .session_store
+                .replace_agent_prs("s1", &[found], &dux_core::model::PrPrefs::default())
+                .unwrap();
+        });
+        let app = crate::server::router(crate::engine_actor::answering_without_records(handle));
+        let mut routes: Vec<(&str, String, serde_json::Value)> = vec![
+            (
+                "POST",
+                "/api/v1/sidebar/order".to_string(),
+                serde_json::json!({
+                    "expected_session_ids": ["s1"],
+                    "expected_terminal_ids": [],
+                    "expected_sort": "active",
+                    "session_ids": ["s1"],
+                    "terminal_ids": [],
+                    "placements": [],
+                    "sort": "manual",
+                }),
+            ),
+            (
+                "POST",
+                "/api/v1/projects/reorder".to_string(),
+                serde_json::json!({ "project_ids": [], "expected_project_ids": [] }),
+            ),
+            (
+                "POST",
+                "/api/v1/sessions/s1/tabs/reorder".to_string(),
+                serde_json::json!({ "tab_ids": ["s1-slot"], "expected_tab_ids": ["s1-slot"] }),
+            ),
+        ];
+        routes.extend(pull_request_change_routes("s1"));
+        for (method, uri, body) in routes {
+            let resp = send_json(&app, method, &format!("{uri}?operation=1"), Some(body)).await;
+            let status = resp.status();
+            let accepted = resp
+                .headers()
+                .get(dux_core::client::stated::ACCEPTED_HEADER)
+                .map(|value| value.to_str().unwrap().to_string());
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                (status, accepted.as_deref(), reason),
+                (
+                    StatusCode::ACCEPTED,
+                    Some(dux_core::client::stated::ACCEPTED_WITHOUT_RECORD),
+                    None
+                ),
+                "{method} {uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
         }
     }
 

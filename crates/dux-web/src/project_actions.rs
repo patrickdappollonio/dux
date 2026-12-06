@@ -799,10 +799,10 @@ async fn reorder_projects(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation(command, scope, OperationKind::ProjectMove)
+            .apply_wire_asked(command, scope, OperationKind::ProjectMove)
             .await
         {
-            Ok((_, record)) => operation_accepted(&record),
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
