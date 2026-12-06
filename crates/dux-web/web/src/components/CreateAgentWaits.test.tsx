@@ -380,6 +380,7 @@ describe("the New agent form's from-PR create", () => {
       await act(async () => {})
       expect(form()).not.toBeNull()
       expect(box().getAttribute("aria-checked")).toBe("false")
+      expect(successes).toEqual([])
     } finally {
       publishConnectionTiming(undefined)
       vi.useRealTimers()
@@ -445,6 +446,7 @@ describe("the New agent form's from-PR create", () => {
         fireEvent.change(nameField(), { target: { value: "feat-two" } })
         await answerAndAsk(askId, answerFirst)
         expect(statuses).toEqual(["The branch feat is checked out elsewhere."])
+        expect(successes).toEqual([])
         expect(noErrorLeft()).toBe(true)
         expect(dismissed).toContain(warningIds[0])
         expect(nameField().value).toBe("feat-two")
