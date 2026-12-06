@@ -15,6 +15,9 @@ import { PAGE_HEADER, actingPageIds } from "./pageSeat"
 import { ROW_DRIVEN_STATUS } from "./rowDriven"
 import { takeoverRefusalFor } from "./takeoverFlight"
 
+/** The header in which dux names the reason of an answer that is not a 2xx. */
+export const REASON_HEADER = "x-dux-reason"
+
 // Thrown when the auth gate stops a request (`not_sent` before leaving, `refused` by the server).
 // Callers need not special-case it: the auth screen is already shown and notifications are held.
 export class AuthInterruptedError extends Error {
@@ -72,7 +75,12 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   if (held !== null) {
     const refusal = await held
     // Synthesize a driven-row Response so callers handle takeover refusal like the server's.
-    if (refusal !== null) return new Response(refusal, { status: ROW_DRIVEN_STATUS })
+    if (refusal !== null) {
+      return new Response(refusal, {
+        status: ROW_DRIVEN_STATUS,
+        headers: { [REASON_HEADER]: "driven" },
+      })
+    }
     if (authPaused()) throw new AuthInterruptedError("not_sent")
   }
   const sentIn = authEpoch()
@@ -84,22 +92,26 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   if (resp.ok) return resp
   if (resp.status !== 401 && resp.status !== 403 && resp.status !== 503) return resp
   const body = await readErrorBody(resp)
-  if (isAuthRequired(resp.status, body)) {
+  const reason = resp.headers?.get(REASON_HEADER) ?? null
+  if (reason === "auth-required" || isAuthRequired(resp.status, body)) {
     if (current) reportUnauthorized()
     throw new AuthInterruptedError("refused", "signed_out")
   }
-  if (resp.status === 401 && str(body.json.error) === null) {
+  if (resp.status === 401 && reason === null && str(body.json.error) === null) {
     // Every dux 401 carries its code, so one without came from something else:
     // not this browser's session ending. The status route says what it was.
     if (current) reportUnrecognizedRefusal()
     return resp
   }
-  if (isBlocked(resp.status, body)) {
+  if (reason === "blocked" || isBlocked(resp.status, body)) {
     // About the address, not the session, so it holds whichever session asked.
     reportBlocked()
     throw new AuthInterruptedError("refused", "blocked")
   }
-  const detail = brokenDetail(resp.status, body)
+  const detail =
+    reason === "auth-config-invalid"
+      ? (str(body.json.detail) ?? "")
+      : brokenDetail(resp.status, body)
   if (detail !== undefined) {
     reportBroken(detail)
     throw new AuthInterruptedError("refused", "broken")
