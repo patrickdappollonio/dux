@@ -3,9 +3,11 @@
 // columns forced through the DevTools protocol (a page cannot hover itself), and
 // then each menu the open column holds, opened by a click, one picture each.
 //
-//   node buttons.js <page url> <output directory>
+//   CHROME=<path-to-chrome> node buttons.js <page url> <output directory>
 //
-// A picture with no visible menu, or one that is blank, stops the run.
+// It needs puppeteer-core installed in tools/preview-env and a server already
+// serving the page; buttons.sh does both. A picture with no visible menu, or
+// one that is blank, stops the run before it is written.
 const fs = require("fs")
 const path = require("path")
 const puppeteer = require("puppeteer-core")
@@ -159,7 +161,7 @@ async function openMenus(browser) {
   for (const cell of cells) {
     const trigger = await page.$(`[data-open-cell="${cell}"] button[aria-haspopup="menu"]`)
     if (!trigger) throw new Error(`the open cell ${cell} has no menu trigger`)
-    await trigger.scrollIntoView({ block: "center" })
+    await trigger.evaluate((el) => el.scrollIntoView({ block: "center" }))
     await trigger.click()
     await page.waitForSelector('[role="menu"]', { visible: true, timeout: 5000 })
     await sleep(400)
@@ -167,13 +169,14 @@ async function openMenus(browser) {
     if (frame === null) throw new Error(`the open cell ${cell} lost its button or menu`)
     if (!frame.holdsMenu) throw new Error(`the open cell ${cell} would be framed without its menu`)
     const file = path.join(outDir, `open-${cell}.png`)
+    fs.rmSync(file, { force: true })
     const buffer = await page.screenshot({ clip: frame.clip })
-    fs.writeFileSync(file, buffer)
     const seen = await inspect(page, buffer, frame.clip, frame.menu)
     if (seen.nonBackground < 500) throw new Error(`the picture ${file} is blank`)
     if (seen.menuNonBackground < 200 || seen.menuNonBackground < seen.menuPixels * 0.2) {
       throw new Error(`the picture ${file} does not show its menu`)
     }
+    fs.writeFileSync(file, buffer)
     console.log("wrote", file)
     await page.keyboard.press("Escape")
     await page.waitForSelector('[role="menu"]', { hidden: true, timeout: 5000 })
