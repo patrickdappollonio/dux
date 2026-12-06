@@ -116,7 +116,8 @@ export function Notice({
   const stacked = (!strip && !banner) || title != null
   const look = TONE[tone]
   const frame = emphasis === "strong" ? (look.strongFrame ?? look.frame) : look.frame
-  const buttons = actions?.map((a) => {
+  // Keyed by place: two actions may share their words.
+  const buttons = actions?.map((a, index) => {
     const shared = {
       ref: a.buttonRef,
       size: strip || banner ? "sm" : "md",
@@ -128,11 +129,11 @@ export function Notice({
     } as const
     // A notice's actions sit together in its own row of controls.
     return a.look === "quiet" ? (
-      <ActionButton key={a.label} {...shared} purpose="quiet" quietIn="controlStrip">
+      <ActionButton key={index} {...shared} purpose="quiet" quietIn="controlStrip">
         {a.label}
       </ActionButton>
     ) : (
-      <ActionButton key={a.label} {...shared} purpose={PURPOSE[a.look ?? "default"]}>
+      <ActionButton key={index} {...shared} purpose={PURPOSE[a.look ?? "default"]}>
         {a.label}
       </ActionButton>
     )

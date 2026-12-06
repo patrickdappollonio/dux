@@ -923,6 +923,20 @@ describe("the changes pane's multi-select", () => {
     )
   })
 
+  // jsdom lays nothing out, so what lets the count shorten is read from the
+  // classes: the button may shrink below its words, which end in an ellipsis.
+  it("shortens the selection's count with an ellipsis in a narrow pane", () => {
+    render(<ChangedFiles />)
+    check("a.ts")
+    const selection = selectionButton()
+    const classes = selection.className.split(/\s+/)
+    expect(classes).toContain("min-w-0")
+    expect(classes).not.toContain("shrink-0")
+    const words = within(selection).getByText("1 selected")
+    expect(words).not.toBe(selection)
+    expect(words.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-w-0", "truncate"]))
+  })
+
   // The checkbox and the row mean different things, and base-ui re-dispatches a
   // click on the root's hidden input, so both clicks have to stop at the
   // wrapper or every tick would open a diff.

@@ -133,6 +133,7 @@ const WIDTHS: { width: Exclude<ButtonWidth, "fit"> | "listRow"; words: string }[
   { width: "row", words: LONG },
   { width: "rowWrap", words: LONG },
   { width: "listRow", words: LONG },
+  { width: "shrink", words: LONG },
 ]
 
 function NoIcon({ purpose, loading }: { purpose: ButtonPurpose; loading: boolean }) {
@@ -384,13 +385,18 @@ export function ButtonGallery() {
           Each in a cell narrower than its words, but stretch, which is a card's one action. Fill stretches across
           the cell and wraps its words, centred; stretch spans the cell at the button's own height; a row
           starts its words at the cell's edge and ends a label too long in an ellipsis; a wrapping row wraps it; a
-          list's row is exactly as tall as the list's rows and indents its icon as they do.
+          list's row is exactly as tall as the list's rows and indents its icon as they do; shrink is as wide as its
+          words until its row runs short, then ends them in an ellipsis.
         </p>
         <div className="mt-2 flex flex-wrap items-start gap-6">
           {WIDTHS.map(({ width, words }) => (
             <figure key={width} className="flex flex-col gap-1">
               <figcaption className="text-xs text-muted-foreground">{width}</figcaption>
-              <div data-width={width} className="w-48 rounded-md border border-dashed border-border">
+              {/* A shrinking button gives way only to a row that holds it. */}
+              <div
+                data-width={width}
+                className={`w-48 rounded-md border border-dashed border-border${width === "shrink" ? " flex" : ""}`}
+              >
                 {width === "listRow" ? (
                   <ActionButton purpose="standard" icon={FolderOpen} listRow={{ height: 28, indentRem: 1.25 }}>
                     {words}

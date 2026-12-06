@@ -118,6 +118,7 @@ const WIDTH = {
   stretch: "w-full",
   row: ROW,
   rowWrap: cn(ROW, "h-auto py-1 leading-tight whitespace-normal", AT_LEAST_FINGER),
+  shrink: "min-w-0 shrink",
 } as const satisfies Record<ButtonWidth, string>
 
 // Folded away on a phone, the words leave the icon in a finger's square.
@@ -128,7 +129,7 @@ const FOLD = {
 
 // A row's words are an item of their own, so a label too long can shrink.
 function words(children: string, width: ButtonWidth): ReactNode {
-  if (width === "row") return <span className="min-w-0 truncate">{children}</span>
+  if (width === "row" || width === "shrink") return <span className="min-w-0 truncate">{children}</span>
   if (width === "rowWrap") return <span className="min-w-0">{children}</span>
   return children
 }
@@ -211,8 +212,10 @@ type Shared = {
  *   at its size's own height: a card's one action.
  * - `row`: across the cell that holds it, its words at the left edge as a
  *   list's rows are; a label too long ends in an ellipsis.
- * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall. */
-export type ButtonWidth = "fit" | "fill" | "stretch" | "row" | "rowWrap"
+ * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall.
+ * - `shrink`: as wide as its words while there is room; in a crowded row it
+ *   gives way, its words ending in an ellipsis. */
+export type ButtonWidth = "fit" | "fill" | "stretch" | "row" | "rowWrap" | "shrink"
 
 /** A list's whole row: the button is as tall as the row, in pixels, and
  * `indentRem` is the padding before its icon, or its words when it has none,

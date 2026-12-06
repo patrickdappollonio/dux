@@ -88,6 +88,32 @@ describe("Notice", () => {
     expect(onSelect).toHaveBeenCalledTimes(1)
     expect(onDismiss).toHaveBeenCalledTimes(1)
   })
+
+  it("keeps two actions with the same words apart", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const first = vi.fn()
+    const second = vi.fn()
+    render(
+      <Notice
+        shape="box"
+        tone="info"
+        actions={[
+          { label: "Open", onSelect: first },
+          { label: "Open", onSelect: second },
+        ]}
+      >
+        words
+      </Notice>,
+    )
+    const keyWarnings = error.mock.calls.filter((call) => /same key/.test(String(call[0])))
+    error.mockRestore()
+    expect(keyWarnings).toEqual([])
+    const [a, b] = screen.getAllByRole("button", { name: "Open" })
+    fireEvent.click(a)
+    fireEvent.click(b)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("StaleSaveNotice", () => {

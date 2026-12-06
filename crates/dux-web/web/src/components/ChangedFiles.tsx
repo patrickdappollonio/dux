@@ -974,7 +974,12 @@ function BulkToolbar({
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <ActionButton purpose="standard" size="lg" opensMenu={busy !== null ? "working" : true}>
+            <ActionButton
+              purpose="standard"
+              size="lg"
+              width="shrink"
+              opensMenu={busy !== null ? "working" : true}
+            >
               {`${groupDigits(ticked)} selected`}
             </ActionButton>
           }
