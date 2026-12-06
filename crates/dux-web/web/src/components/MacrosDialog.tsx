@@ -1,5 +1,4 @@
 import { useRef } from "react"
-import type { ReactNode } from "react"
 import { ArrowUpToLine, Copy, SquareSlash, Trash2 } from "lucide-react"
 
 import {
@@ -228,14 +227,18 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
             ],
           }
         }}
-        renderDetail={(item, { phone, menu, primaryFocusRef, problemId }) => (
+        deleteAction={{
+          label: "Delete…",
+          canDelete: () => true,
+          onSelect: (item) => setDeleteKey(item.key),
+        }}
+        renderDetail={(item, { phone, primaryFocusRef, problemId }) => (
           <MacroFields
             macro={item}
             problemField={shownProblem?.key === item.key ? shownProblem.field : null}
             problemId={problemId}
             phone={phone}
             nameRef={primaryFocusRef}
-            menu={menu}
             onChange={(patch) => edit(item.key, patch)}
           />
         )}
@@ -308,7 +311,6 @@ function MacroFields({
   problemId,
   phone,
   nameRef,
-  menu,
   onChange,
 }: {
   macro: DraftMacro
@@ -316,7 +318,6 @@ function MacroFields({
   problemId: string
   phone: boolean
   nameRef: (el: HTMLElement | null) => void
-  menu: ReactNode
   onChange: (patch: Partial<Pick<DraftMacro, "name" | "text" | "surface">>) => void
 }) {
   return (
@@ -327,7 +328,6 @@ function MacroFields({
         label="Name"
         invalid={problemField === "name"}
         describedBy={problemField === "name" ? problemId : undefined}
-        after={menu}
       >
         {(field) => (
           <Input

@@ -681,6 +681,62 @@ describe("ProvidersDialog built-in and custom actions", () => {
     expect(listedNames()).not.toContain("aider")
   })
 
+  it("puts each provider's menu on its row without selecting it, and deletes that row", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    // claude is selected when the dialog opens.
+    await click(within(row("scratch")).getByRole("button", { name: "Actions for scratch" }))
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent)
+    expect(items).toEqual(["Duplicate", "Delete…"])
+    expect(row("scratch").getAttribute("aria-selected")).toBe("false")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+
+    await click(screen.getByRole("menuitem", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    expect(confirm.textContent).toContain("Nothing uses scratch.")
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    expect(listedNames()).not.toContain("scratch")
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+  })
+
+  it("offers a visible Delete… button for the selected provider that confirms and deletes it", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+    await click(row("scratch"))
+
+    const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+    await click(within(footer).getByRole("button", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    expect(confirm.textContent).toContain("Nothing uses scratch.")
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    expect(listedNames()).not.toContain("scratch")
+  })
+
+  it("omits the visible Delete… button for a provider dux ships and shows it for a custom one", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+    const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+
+    expect(within(footer).queryByRole("button", { name: "Delete…" })).toBeNull()
+    await click(row("aider"))
+    expect(within(footer).getByRole("button", { name: "Delete…" })).toBeTruthy()
+  })
+
+  it("leaves no actions menu beside the Name field", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    const nameGroup = screen.getByLabelText("Name").closest("[data-form-layout]")
+    expect(nameGroup?.querySelector("button")).toBeNull()
+    expect(within(row("claude")).getByRole("button", { name: "Actions for claude" })).toBeTruthy()
+  })
+
   it("restores focus to the actions trigger after ConfirmResetProvider (Cancel and Confirm) and cancelling ConfirmDeleteProvider", async () => {
     // Real browsers run a 100ms CSS exit animation on the closing dropdown menu,
     // so the clicked menuitem is still mounted and focused when the confirm modal
@@ -1077,22 +1133,21 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
     expect(document.activeElement).toBe(screen.getByLabelText("Command"))
 
-    // Delete from the edit step's menu returns to the list without the deleted provider.
-    await click(screen.getByRole("button", { name: "Actions for phone-tool" }))
-    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    // The footer's Delete… on the edit step returns to the list without the deleted provider.
+    await click(screen.getByRole("button", { name: "Delete…" }))
     const deleteConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
     await click(within(deleteConfirm).getByRole("button", { name: "Delete" }))
     await settle()
     expect(screen.getByRole("listbox")).toBeTruthy()
     expect(listedNames()).not.toContain("phone-tool")
 
-    // Resetting a changed built-in (codex) from the phone edit step restores its shipped values.
-    await click(row("codex"))
-    await settle()
-    await click(screen.getByRole("button", { name: "Actions for codex" }))
+    // Resetting a changed built-in (codex) from its row menu restores its shipped values.
+    await click(within(row("codex")).getByRole("button", { name: "Actions for codex" }))
     await click(await screen.findByRole("menuitem", { name: "Put back the shipped values…" }))
     const resetConfirm = await screen.findByRole("dialog", { name: "Put back the shipped values?" })
     await click(within(resetConfirm).getByRole("button", { name: "Put back shipped values" }))
+    await settle()
+    await click(row("codex"))
     await settle()
     expect(screen.getByLabelText("Command")).toHaveProperty("value", "codex")
     expect(screen.getByLabelText("Arguments (optional)")).toHaveProperty("value", "")

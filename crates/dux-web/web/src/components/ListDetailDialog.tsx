@@ -24,7 +24,7 @@ import {
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
-import { ChevronRight, Plus } from "lucide-react"
+import { ChevronRight, Plus, Trash2 } from "lucide-react"
 
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ErrorLine } from "@/components/ErrorLine"
@@ -34,6 +34,7 @@ import { Modal, type ModalCloseReason } from "@/components/modal"
 import { isTextEntry } from "@/components/modal/focus"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
+import { ActionButton } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -94,6 +95,13 @@ export interface ListDetailMenu {
   groups: readonly (readonly ListDetailMenuItem[])[]
 }
 
+/** The footer's danger action for the selected entry; absent when it cannot delete one. */
+export interface ListDetailDeleteAction<T> {
+  label: string
+  canDelete: (item: T) => boolean
+  onSelect: (item: T) => void
+}
+
 export interface ListDetailProblem<K> {
   key: K
   message: Prose
@@ -132,8 +140,6 @@ export interface ListDetailDetailContext {
   phone: boolean
   /** True while an async save or reload holds edits off. */
   disabled: boolean
-  /** The per-entry `⋯` menu built from `itemMenu`, or null when omitted/empty. */
-  menu: ReactNode
   /** Attach to the primary editable field of the detail form so opening a new,
    * duplicated, or set-aside entry puts focus there. */
   primaryFocusRef: (el: HTMLElement | null) => void
@@ -151,8 +157,8 @@ export interface ListDetailHandle<K extends string | number, F extends string = 
   /** The list row focus should land on after a confirmed delete closes, else
    * the empty state's New button or search field, else null. */
   listFocusTarget: () => HTMLElement | null
-  /** The detail pane's `⋯` menu trigger (or fallback inside the dialog), for
-   * returning focus after a menu-opened confirm closes without removing the entry. */
+  /** The row `⋯` or footer Delete that opened a confirm (or fallback inside the
+   * dialog), for returning focus when it closes without removing the entry. */
   menuFocusTarget: () => HTMLElement | null
   /** Entry currently open in the detail pane (null on the phone's list step). */
   activeKey: () => K | null
@@ -209,6 +215,7 @@ export interface ListDetailDialogProps<
   /** Opt-in drag-to-reorder. When omitted, no drag context or listeners mount. */
   onReorder?: (activeKey: K, overKey: K) => void
   itemMenu?: (item: T) => ListDetailMenu | null
+  deleteAction?: ListDetailDeleteAction<T>
   renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
   problem?: ListDetailProblem<K> | null
   staleNotice?: ListDetailStaleNotice | null
@@ -294,6 +301,7 @@ export function ListDetailDialog<
   onAdd,
   onReorder,
   itemMenu,
+  deleteAction,
   renderDetail,
   problem = null,
   staleNotice = null,
@@ -340,7 +348,8 @@ export function ListDetailDialog<
 
   const detailFocusRef = useRef<HTMLElement | null>(null)
   const detailScrollRef = useRef<HTMLDivElement | null>(null)
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const actionTriggerRef = useRef<HTMLElement | null>(null)
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const emptyNewRef = useRef<HTMLButtonElement | null>(null)
   const rowEls = useRef(new Map<K, HTMLLIElement>())
@@ -473,7 +482,8 @@ export function ListDetailDialog<
   }
 
   function menuFocusTarget(): HTMLElement | null {
-    if (menuTriggerRef.current?.isConnected) return menuTriggerRef.current
+    if (actionTriggerRef.current?.isConnected) return actionTriggerRef.current
+    if (deleteButtonRef.current?.isConnected) return deleteButtonRef.current
     if (detailFocusRef.current?.isConnected) return detailFocusRef.current
     return listFocusTarget()
   }
@@ -546,7 +556,8 @@ export function ListDetailDialog<
         searchRef.current ??
         detailFocusRef.current ??
         emptyNewRef.current ??
-        menuTriggerRef.current
+        actionTriggerRef.current ??
+        deleteButtonRef.current
       )?.closest<HTMLElement>('[data-slot="dialog-content"]') ?? null
     if (!sessionChanged && active instanceof HTMLElement && popup?.contains(active)) {
       return
@@ -597,20 +608,6 @@ export function ListDetailDialog<
   const emptyText = emptyFilteredText({ needle, filter })
   const showEmptyPage = items.length === 0 && emptyState !== undefined
 
-  const menuData = selected !== null && itemMenu ? itemMenu(selected) : null
-  const menuGroups = menuData ? menuData.groups.filter((group) => group.length > 0) : []
-  const menuEl =
-    selected !== null && menuData !== null && menuGroups.length > 0 ? (
-      <EntryActionsMenu
-        key={String(itemKey(selected))}
-        menu={menuData}
-        groups={menuGroups}
-        phone={phone}
-        disabled={locked}
-        triggerRef={menuTriggerRef}
-      />
-    ) : null
-
   const editor = selected !== null ? (
     <DetailPane
       key={String(itemKey(selected))}
@@ -618,7 +615,6 @@ export function ListDetailDialog<
       renderDetail={renderDetail}
       phone={phone}
       disabled={locked}
-      menu={menuEl}
       primaryFocusRef={setPrimaryFocus}
       problemId={problemId}
     />
@@ -640,6 +636,10 @@ export function ListDetailDialog<
       listLabel={listLabel}
       emptyText={emptyText}
       rowEls={rowEls}
+      itemMenu={itemMenu}
+      onActionTrigger={(el) => {
+        if (el !== null) actionTriggerRef.current = el
+      }}
       onRowDrawn={scrollOwed}
       onHighlight={setSelectedKey}
       onActivate={activate}
@@ -775,6 +775,43 @@ export function ListDetailDialog<
     : (saveDisabledReason ?? (changes === 0 ? unchangedSaveReason : null))
   const quiet = items.length === 0 && changes === 0
 
+  const deleteItem =
+    deleteAction !== undefined && selected !== null && deleteAction.canDelete(selected)
+      ? selected
+      : null
+  const deleteButton =
+    deleteAction !== undefined && deleteItem !== null ? (
+      <ActionButton
+        ref={deleteButtonRef}
+        purpose="danger"
+        icon={Trash2}
+        disabled={locked}
+        onClick={() => {
+          actionTriggerRef.current = deleteButtonRef.current
+          deleteAction.onSelect(deleteItem)
+        }}
+      >
+        {deleteAction.label}
+      </ActionButton>
+    ) : null
+  const desktopFooterNote = (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {deleteButton}
+      <span aria-live="polite">{changes > 0 ? unsavedChangesLabel(changes) : null}</span>
+    </div>
+  )
+  const phoneFooterNote =
+    deleteButton === null
+      ? (notices ?? undefined)
+      : notices === null
+        ? deleteButton
+        : (
+            <div className="flex min-w-0 flex-col gap-2">
+              {deleteButton}
+              {notices}
+            </div>
+          )
+
   const common = {
     kind: "form",
     open,
@@ -847,7 +884,7 @@ export function ListDetailDialog<
             <div className="flex flex-col gap-2">{listHead}</div>
           )
         }
-        footerNote={notices ?? undefined}
+        footerNote={phoneFooterNote}
       >
         {editing ? (
           editor
@@ -866,9 +903,7 @@ export function ListDetailDialog<
       title={title}
       description={description}
       step="ready"
-      footerNote={
-        <span aria-live="polite">{changes > 0 ? unsavedChangesLabel(changes) : null}</span>
-      }
+      footerNote={desktopFooterNote}
     >
       {showEmptyPage ? (
         <div className="flex min-h-0 flex-1 flex-col">{empty}</div>
@@ -937,6 +972,8 @@ interface EntryListProps<T, K extends string | number> {
   listLabel: string
   emptyText: string
   rowEls: RefObject<Map<K, HTMLLIElement>>
+  itemMenu?: (item: T) => ListDetailMenu | null
+  onActionTrigger: (el: HTMLElement | null) => void
   onRowDrawn: (key: K, el: HTMLLIElement) => void
   onHighlight: (key: K) => void
   onActivate: (key: K) => void
@@ -991,6 +1028,8 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
             tabbable={key === tabStop}
             phone={props.phone}
             disabled={disabled}
+            menu={props.itemMenu?.(item) ?? null}
+            onActionTrigger={props.onActionTrigger}
             rowRef={(el) => {
               if (el) {
                 rowEls.current.set(key, el)
@@ -1015,6 +1054,8 @@ function SortableEntryList<T, K extends string | number>({
   disabled,
   listLabel,
   rowEls,
+  itemMenu,
+  onActionTrigger,
   onRowDrawn,
   onActivate,
   onReorder,
@@ -1064,6 +1105,8 @@ function SortableEntryList<T, K extends string | number>({
                 tabbable={key === tabStop}
                 phone={phone}
                 disabled={disabled}
+                menu={itemMenu?.(item) ?? null}
+                onActionTrigger={onActionTrigger}
                 rowRef={(el) => {
                   if (el) {
                     rowEls.current.set(key, el)
@@ -1093,6 +1136,8 @@ function SortableEntryRow({
   tabbable: boolean
   phone: boolean
   disabled: boolean
+  menu: ListDetailMenu | null
+  onActionTrigger: (el: HTMLElement | null) => void
   rowRef: (el: HTMLLIElement | null) => void
   onActivate: () => void
 }) {
@@ -1129,6 +1174,8 @@ function EntryRowView({
   tabbable,
   phone,
   disabled = false,
+  menu,
+  onActionTrigger,
   rowRef,
   onActivate,
   style,
@@ -1141,6 +1188,8 @@ function EntryRowView({
   tabbable: boolean
   phone: boolean
   disabled?: boolean
+  menu: ListDetailMenu | null
+  onActionTrigger: (el: HTMLElement | null) => void
   rowRef: (el: HTMLLIElement | null) => void
   onActivate: () => void
   style?: CSSProperties
@@ -1149,6 +1198,7 @@ function EntryRowView({
 }) {
   const needles = needle === "" ? [] : [needle]
   const showEmptySubtitle = row.subtitle.trim() === "" && row.emptySubtitle !== undefined
+  const menuGroups = menu === null ? [] : menu.groups.filter((group) => group.length > 0)
 
   return (
     <li
@@ -1161,7 +1211,12 @@ function EntryRowView({
       tabIndex={tabbable && !disabled ? 0 : -1}
       onClick={disabled ? undefined : onActivate}
       onKeyDown={(event) => {
-        if (!disabled && phone && (event.key === "Enter" || event.key === " ")) {
+        if (
+          event.target === event.currentTarget &&
+          !disabled &&
+          phone &&
+          (event.key === "Enter" || event.key === " ")
+        ) {
           event.preventDefault()
           onActivate()
         }
@@ -1217,6 +1272,23 @@ function EntryRowView({
       {row.meta ? (
         <span className="shrink-0 text-xs text-muted-foreground">{row.meta}</span>
       ) : null}
+      {menu !== null && menuGroups.length > 0 ? (
+        <span
+          className="flex shrink-0"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation()
+          }}
+        >
+          <EntryActionsMenu
+            menu={menu}
+            groups={menuGroups}
+            phone={phone}
+            disabled={disabled}
+            onActionTrigger={onActionTrigger}
+          />
+        </span>
+      ) : null}
       {phone ? <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : null}
     </li>
   )
@@ -1227,7 +1299,6 @@ function DetailPane<T>({
   renderDetail,
   phone,
   disabled,
-  menu,
   primaryFocusRef,
   problemId,
 }: {
@@ -1235,11 +1306,10 @@ function DetailPane<T>({
   renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
   phone: boolean
   disabled: boolean
-  menu: ReactNode
   primaryFocusRef: (el: HTMLElement | null) => void
   problemId: string
 }) {
-  return renderDetail(item, { phone, disabled, menu, primaryFocusRef, problemId })
+  return renderDetail(item, { phone, disabled, primaryFocusRef, problemId })
 }
 
 function EntryActionsMenu({
@@ -1247,22 +1317,23 @@ function EntryActionsMenu({
   groups,
   phone,
   disabled = false,
-  triggerRef,
+  onActionTrigger,
 }: {
   menu: ListDetailMenu
   groups: readonly (readonly ListDetailMenuItem[])[]
   phone: boolean
   disabled?: boolean
-  triggerRef: RefObject<HTMLButtonElement | null>
+  onActionTrigger: (el: HTMLElement | null) => void
 }) {
   // An item that opens a confirm closes this menu at the same time; handing
   // focus back to the trigger then would take it from the confirm's Cancel.
   const confirming = useRef(false)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   return (
     <DropdownMenu>
       <EllipsisMenuTrigger
         ref={triggerRef}
-        placement="header"
+        placement="row"
         disabled={disabled}
         aria-label={menu.label}
       />
@@ -1289,6 +1360,7 @@ function EntryActionsMenu({
                 onClick={() => {
                   if (entry.opensDialog) {
                     confirming.current = true
+                    onActionTrigger(triggerRef.current)
                     triggerRef.current?.focus({ preventScroll: true })
                   }
                   entry.onSelect()

@@ -293,13 +293,12 @@ function ToolHarness({
             ],
           ],
         })}
-        renderDetail={(item, { menu, primaryFocusRef, problemId }) => (
+        renderDetail={(item, { primaryFocusRef, problemId }) => (
           <div className="flex flex-col gap-3">
             <FormGroup
               layout="stacked"
               control="single"
               label="Name"
-              after={menu}
               invalid={problem?.key === item.id}
               describedBy={problem?.key === item.id ? problemId : undefined}
             >
@@ -518,6 +517,17 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     await press(row("aider"), "Home")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
     expect(document.activeElement).toBe(row("claude"))
+  })
+
+  it("draws each entry's menu on its row, not in the detail, and opening one does not select", async () => {
+    render(<ToolHarness />)
+    await settle()
+
+    expect(screen.getByLabelText("Name").closest("[data-form-layout]")?.querySelector("button")).toBeNull()
+    await click(within(row("aider")).getByRole("button", { name: "Actions for aider" }))
+    expect(row("aider").getAttribute("aria-selected")).toBe("false")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+    expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy()
   })
 
   it("creates a new entry on New, clears search, selects it and focuses its primary field", async () => {
@@ -850,8 +860,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
 
-  it("passes menu as null when itemMenu returns only empty groups", () => {
-    let seenMenu: React.ReactNode = "unset"
+  it("draws no row menu when itemMenu returns only empty groups", () => {
     render(
       <ListDetailDialog<Tool, string, ToolFilter>
         open
@@ -878,21 +887,18 @@ describe("ListDetailDialog regressions and edge cases", () => {
           sheetTitle: "Tool",
           groups: [[]],
         })}
-        renderDetail={(item, { menu, primaryFocusRef }) => {
-          seenMenu = menu
-          return (
-            <FormGroup layout="stacked" control="single" label="Name" after={menu}>
-              {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
-            </FormGroup>
-          )
-        }}
+        renderDetail={(item, { primaryFocusRef }) => (
+          <FormGroup layout="stacked" control="single" label="Name">
+            {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
+          </FormGroup>
+        )}
         unsavedEdits={{ changes: 0, holder: "The tools have", leaves: [chip("config.toml")] }}
         onSave={vi.fn()}
         unchangedSaveReason="Nothing changed."
       />,
     )
 
-    expect(seenMenu).toBeNull()
+    expect(screen.queryByRole("button", { name: "Actions" })).toBeNull()
     const nameInput = screen.getByLabelText("Name")
     expect(nameInput.parentElement?.hasAttribute("data-form-control")).toBe(false)
     expect(nameInput.parentElement?.className).toBe("contents")
@@ -1054,7 +1060,6 @@ describe("ListDetailDialog regressions and edge cases", () => {
 
   it("supports omitting filters, onAdd, itemMenu, emptyState and unsavedEdits.setAside", async () => {
     const onClose = vi.fn()
-    let seenMenu: React.ReactNode = "unset"
     const { rerender } = render(
       <ListDetailDialog<Tool, string, ToolFilter>
         open
@@ -1076,14 +1081,11 @@ describe("ListDetailDialog regressions and edge cases", () => {
           match: () => true,
         }}
         emptyFilteredText={() => "No tools to show."}
-        renderDetail={(item, { menu, primaryFocusRef }) => {
-          seenMenu = menu
-          return (
-            <FormGroup layout="stacked" control="single" label="Name" after={menu}>
-              {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
-            </FormGroup>
-          )
-        }}
+        renderDetail={(item, { primaryFocusRef }) => (
+          <FormGroup layout="stacked" control="single" label="Name">
+            {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
+          </FormGroup>
+        )}
         unsavedEdits={{ changes: 1, holder: "The tools have", leaves: [chip("config.toml")] }}
         onSave={vi.fn()}
         unchangedSaveReason="Nothing changed."
@@ -1093,7 +1095,6 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(screen.queryByRole("radiogroup")).toBeNull()
     expect(screen.queryByRole("button", { name: "New" })).toBeNull()
     expect(screen.queryByRole("button", { name: /^Actions for / })).toBeNull()
-    expect(seenMenu).toBeNull()
 
     // Without setAside, browser Back with unsaved changes asks to discard instead of closing.
     await act(async () => {
