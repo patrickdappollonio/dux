@@ -2268,11 +2268,20 @@ impl SessionStore {
             .context("failed to read the promoted tab's owning agent")?;
         match owner.as_deref() {
             Some(owner) if owner == session_id => {}
-            Some(other) => anyhow::bail!(
-                "tab {new_slot_tab_id} belongs to agent {other}, not {session_id}, so it cannot \
-                 take its slot"
-            ),
-            None => anyhow::bail!("unknown tab {new_slot_tab_id}: it cannot take a slot"),
+            Some(_) => {
+                return Err(crate::answer::Refused::unknown(
+                    crate::answer::Subject::Tab,
+                    format!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}"),
+                )
+                .into());
+            }
+            None => {
+                return Err(crate::answer::Refused::unknown(
+                    crate::answer::Subject::Tab,
+                    format!("unknown tab {new_slot_tab_id}: it cannot take a slot"),
+                )
+                .into());
+            }
         }
         let sessions_updated = tx
             .execute(
@@ -2290,7 +2299,11 @@ impl SessionStore {
             )
             .context("failed to point the agent at its new slot tab")?;
         if sessions_updated == 0 {
-            anyhow::bail!("unknown agent {session_id}: its slot cannot be moved");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::Session,
+                format!("unknown agent {session_id}: its slot cannot be moved"),
+            )
+            .into());
         }
         let removed = tx
             .execute(
@@ -2331,7 +2344,11 @@ impl SessionStore {
             .optional()
             .context("failed to read the new first tab's owning agent")?;
         if owner.as_deref() != Some(session_id) {
-            anyhow::bail!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::Tab,
+                format!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}"),
+            )
+            .into());
         }
         let old_row = tx
             .query_row(
@@ -3741,6 +3758,8 @@ pub(crate) fn apply_env_changes(
             Some(value) => {
                 env.insert(name.clone(), value.clone());
             }
+            // A variable `env` does not set is already as asked, so removing
+            // it is not an error and nothing reports it as unknown.
             None => {
                 env.remove(name);
             }
@@ -5663,10 +5682,17 @@ mod tests {
             .insert_agent_tab(&test_tab("foreign", "s2", 1))
             .unwrap();
 
-        assert!(
-            store
-                .promote_tab_to_slot("s1", "foreign", "slot-1", "codex", Utc::now())
-                .is_err()
+        let err = store
+            .promote_tab_to_slot("s1", "foreign", "slot-1", "codex", Utc::now())
+            .expect_err("not a tab of s1");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::Tab)
+            ),
+            "{err}"
         );
 
         let session = store.load_sessions().unwrap();
@@ -5685,10 +5711,17 @@ mod tests {
         let store = test_store();
         session_with_one_extra_tab(&store);
 
-        assert!(
-            store
-                .promote_tab_to_slot("s1", "ghost", "slot-1", "codex", Utc::now())
-                .is_err()
+        let err = store
+            .promote_tab_to_slot("s1", "ghost", "slot-1", "codex", Utc::now())
+            .expect_err("no such tab");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::Tab)
+            ),
+            "{err}"
         );
         assert_eq!(store.load_sessions().unwrap()[0].slot_tab_id, "slot-1");
         assert_eq!(store.count_agent_tabs("s1").unwrap(), 2);

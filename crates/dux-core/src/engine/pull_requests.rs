@@ -9,8 +9,8 @@
 //! integration is off, when memory holds none.
 
 use super::{
-    Engine, InFlightKey, STANDALONE_ADD_AS_PROJECT_REMEDY, StatusUpdate,
-    pr_attach_in_flight_message,
+    Engine, InFlightKey, STANDALONE_ADD_AS_PROJECT_REMEDY, StatusUpdate, pr_attach_in_flight,
+    unknown_session,
 };
 use crate::git::GitHubRemote;
 use crate::model::{AgentPr, PrKey, PrPrefs, PrState};
@@ -18,10 +18,6 @@ use crate::pr_list::{self, Arrange, ArrangeOutcome, FinishedPrs, MoveTo, PrSortM
 use crate::status_text::StatusText;
 use crate::statusline::QuietSurfaces;
 use crate::viewmodel::{PrBranchView, PrBranchesView, PrKeyView};
-
-/// What a refusal about a pull request the agent does not have says, so a
-/// route can answer it as a missing resource.
-pub const UNKNOWN_PULL_REQUEST_MARKER: &str = "has no pull request";
 
 /// What is known of an agent's own repository, decided once over all of its
 /// rows so every sentence, list and projection about the agent agrees.
@@ -139,11 +135,15 @@ impl PrChange {
     fn index_of(&self, key: &PrKey) -> anyhow::Result<usize> {
         match self.rows.iter().position(|row| row.is(key)) {
             Some(index) => Ok(index),
-            None => anyhow::bail!(
-                "Agent \"{}\" {UNKNOWN_PULL_REQUEST_MARKER} {}.",
-                self.agent,
-                key_label(key)
-            ),
+            None => Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::PullRequest,
+                format!(
+                    "Agent \"{}\" has no pull request {}.",
+                    self.agent,
+                    key_label(key)
+                ),
+            )
+            .into()),
         }
     }
 
@@ -276,13 +276,13 @@ impl Engine {
     /// refusal: an unknown agent, a standalone one, or an attach still resolving.
     fn begin_pr_change(&self, session_id: &str) -> anyhow::Result<PrChange> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(unknown_session(session_id));
         };
         let agent = session.display_label();
         let _ =
             self.branch_git_workspace(session_id, PR_FEATURE, STANDALONE_ADD_AS_PROJECT_REMEDY)?;
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
-            anyhow::bail!(pr_attach_in_flight_message(&agent));
+            return Err(pr_attach_in_flight(&agent));
         }
         let (rows, prefs) = self.pr_change_base(session_id)?;
         let own = self.pr_own_repos.get(session_id).cloned();

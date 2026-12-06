@@ -362,7 +362,7 @@ async fn resolve_terminal_root(
 }
 
 fn unknown_terminal() -> Response {
-    (StatusCode::NOT_FOUND, "unknown terminal").into_response()
+    crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response()
 }
 
 /// Tell an agent's changes pane that a file moved underneath it; a terminal root has

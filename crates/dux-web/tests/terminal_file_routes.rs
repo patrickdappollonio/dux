@@ -403,4 +403,14 @@ async fn placing_a_terminal_in_the_list_moves_its_anchor_and_refuses_an_agents_o
     .await;
     assert_eq!(resp.status(), 422);
     assert_eq!(resp.headers()["x-dux-reason"], "refused");
+
+    let resp = post(
+        h.addr,
+        "/api/v1/terminals/place",
+        serde_json::json!({ "terminal_id": "term-gone", "after_agent": null }),
+    )
+    .await;
+    assert_eq!(resp.status(), 404);
+    assert_eq!(resp.headers()["x-dux-reason"], "unknown");
+    assert_eq!(resp.headers()["x-dux-subject"], "terminal");
 }

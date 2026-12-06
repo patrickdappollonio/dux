@@ -2437,3 +2437,27 @@ async fn the_repair_commands_are_refused_over_a_driver_and_made_when_told_to_go_
     }
     assert!(gone.join("f.txt").exists(), "s2's working copy is back");
 }
+
+/// A tab's provider change refused because another device drives the row
+/// does not blame the provider it named.
+#[tokio::test]
+async fn a_provider_change_over_a_driver_does_not_blame_the_provider() {
+    let (addr, _tmp) = boot().await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    let socket = driver.show(addr, "/ws/sessions/s1/pty").await;
+    driver.type_into(socket).await;
+    wait_until_driving(addr, &driver.events, 1).await;
+
+    let response = reqwest::Client::new()
+        .patch(format!("http://{addr}/api/v1/sessions/s1/tabs/s1-slot"))
+        .json(&json!({ "provider": "claude" }))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(response.status(), 423);
+    assert_eq!(
+        response.headers().get("x-dux-field"),
+        None,
+        "the provider is not what was refused"
+    );
+}

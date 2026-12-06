@@ -1,7 +1,7 @@
 //! The words every dux answer that is not a 2xx is told apart by: one
 //! [`Reason`] per answer, carried in [`REASON_HEADER`], which fixes the HTTP
 //! status, and a [`Subject`] in [`SUBJECT_HEADER`] where the reason needs one.
-//! The engine raises [`Refused`] and [`CreateInFlight`]; [`reason_of`] reads the
+//! The engine raises [`Refused`] and [`Failed`]; [`reason_of`] reads the
 //! reason off any engine error.
 //!
 //! `tests/fixtures/answer_reasons.json` lists the same reasons and subjects for
@@ -298,21 +298,23 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// An agent create or fork refused because another one holds the
-/// one-at-a-time guard. Nothing was changed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreateInFlight {
-    /// The holder's operation record, when it has one.
-    pub operation: Option<String>,
-}
+/// dux's own failure while carrying out a change, such as a program that could
+/// not be launched or a pseudo-terminal that could not be opened, answered as
+/// [`Reason::Failed`]. It reads as the error it wraps, causes included.
+#[derive(Debug)]
+pub struct Failed(pub anyhow::Error);
 
-impl std::fmt::Display for CreateInFlight {
+impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(crate::operations::CREATE_IN_FLIGHT_REFUSAL)
+        std::fmt::Display::fmt(&self.0, f)
     }
 }
 
-impl std::error::Error for CreateInFlight {}
+impl std::error::Error for Failed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
 
 /// What [`reason_of`] reads off an engine error, beside its sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,9 +351,6 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
         reasoned.blockers.clone_from(&attached.blockers);
     } else if error.downcast_ref::<crate::engine::RowDriven>().is_some() {
         reasoned.reason = Reason::Driven;
-    } else if let Some(in_flight) = error.downcast_ref::<CreateInFlight>() {
-        reasoned.reason = Reason::CreateInFlight;
-        reasoned.operation.clone_from(&in_flight.operation);
     } else if let Some(in_the_way) = error.downcast_ref::<crate::operations::InTheWay>() {
         reasoned.reason = Reason::InTheWay;
         reasoned.operation = Some(in_the_way.id.clone());
@@ -369,6 +368,7 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
     } else if error
         .downcast_ref::<crate::wire::PersistenceError>()
         .is_some()
+        || error.downcast_ref::<Failed>().is_some()
     {
         reasoned.reason = Reason::Failed;
     }
@@ -514,12 +514,6 @@ mod tests {
             })),
             (Reason::HalfSaved, None, Some("op-2".to_string()))
         );
-        assert_eq!(
-            reasoned(anyhow::Error::new(CreateInFlight {
-                operation: Some("op-3".into()),
-            })),
-            (Reason::CreateInFlight, None, Some("op-3".to_string()))
-        );
         let unknown = reason_of(&anyhow::Error::new(Refused::unknown(
             Subject::Tab,
             "No such tab.",
@@ -547,6 +541,28 @@ mod tests {
         assert_eq!(
             reasoned(anyhow::anyhow!("an unknown tab, said in words")),
             (Reason::Refused, None, None)
+        );
+    }
+
+    /// dux's own failure is answered as one under added context, and reads as
+    /// the error it wraps, causes included.
+    #[test]
+    fn a_failure_is_answered_as_failed_and_reads_as_what_it_wraps() {
+        let failed = || {
+            anyhow::Error::new(Failed(
+                anyhow::anyhow!("no such program").context("could not open a terminal"),
+            ))
+        };
+        assert_eq!(
+            reason_of(&failed().context("while opening")).reason,
+            Reason::Failed
+        );
+        assert_eq!(
+            (failed().to_string(), format!("{:#}", failed())),
+            (
+                "could not open a terminal".to_string(),
+                "could not open a terminal: no such program".to_string()
+            )
         );
     }
 }

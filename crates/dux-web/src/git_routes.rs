@@ -147,12 +147,11 @@ pub(crate) async fn resolve_worktree(
             .operations()
             .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
         {
-            Some(in_the_way) => Err((StatusCode::CONFLICT, in_the_way.to_string())
-                .into_response()
-                .into()),
-            None => Err((StatusCode::NOT_FOUND, "unknown session")
-                .into_response()
-                .into()),
+            Some(in_the_way) => Err(crate::rest_common::refusal(
+                crate::engine_actor::WireError::of(&in_the_way.into()),
+            )
+            .into()),
+            None => Err(unknown_session().into()),
         },
     }
 }
@@ -378,9 +377,7 @@ async fn resolve_git_directory(
     let access = match state.engine.session_git_access(session_id).await {
         Ok(Some(access)) => access,
         Ok(None) => {
-            return Err((StatusCode::NOT_FOUND, "unknown session")
-                .into_response()
-                .into());
+            return Err(unknown_session().into());
         }
         Err(unanswered) => return Err(unanswered.into_response().into()),
     };

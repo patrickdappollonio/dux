@@ -227,9 +227,7 @@ async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> R
         })
         .into_response(),
         // The session vanished between the resolve and the read.
-        Err(GitError::SessionNotFound) => {
-            (StatusCode::NOT_FOUND, "unknown session").into_response()
-        }
+        Err(GitError::SessionNotFound) => crate::rest_common::unknown_session(),
         Err(GitError::Unanswered(unanswered)) => unanswered.into_response(),
         // A git lock/rebase (or other git failure): the service already logged it.
         Err(GitError::Git) => (

@@ -1154,7 +1154,6 @@ pub(crate) fn agents(
             change_on_dux(selection, err, &args.change, |client, cwd| {
                 workspace::agents_add(client, how, args.name.as_deref(), cwd)
             })
-            .map_err(workspace::existing_branch_refusal)
         }
         AgentsSub::Rm {
             agent,

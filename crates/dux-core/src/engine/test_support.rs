@@ -171,6 +171,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         pending_web_launch_ops: HashMap::new(),
         live_status_keys: crate::statusline::LiveStatusKeys::default(),
         last_created_op_id: None,
+        declined: None,
         operations: crate::operations::Operations::default(),
         operation_in_dispatch: None,
         attachments: crate::attachments::Attachments::default(),

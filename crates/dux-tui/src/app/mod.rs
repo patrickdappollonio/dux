@@ -4924,6 +4924,7 @@ impl App {
             pending_web_launch_ops: HashMap::new(),
             live_status_keys,
             last_created_op_id: None,
+            declined: None,
             operations: Operations::default(),
             operation_in_dispatch: None,
             attachments: Attachments::default(),

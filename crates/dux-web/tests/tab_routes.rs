@@ -849,6 +849,29 @@ async fn patch_tab_rejects_an_unconfigured_provider() {
     assert_eq!(resp.headers()["x-dux-field"], "provider");
 }
 
+/// A refusal is answered by what the engine says it is, never by its words: a
+/// provider whose name reads "unknown tab" is a refused provider, not a missing tab.
+#[tokio::test]
+async fn a_provider_named_unknown_tab_is_refused_as_a_provider() {
+    let (addr, _tmp) = boot().await;
+    let client = reqwest::Client::new();
+    let tab = create_extra_tab(&client, addr, "s1").await;
+    let resp = client
+        .patch(format!("http://{addr}/api/v1/sessions/s1/tabs/{tab}"))
+        .json(&serde_json::json!({ "provider": "unknown tab" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 422);
+    assert_eq!(resp.headers()["x-dux-reason"], "refused");
+    assert_eq!(resp.headers()["x-dux-field"], "provider");
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(
+        body["message"],
+        dux_core::provider::provider_not_configured("unknown tab")
+    );
+}
+
 // PATCH retarget success path (the negative, unconfigured-provider case is
 // tested separately). `codex` is a default-configured provider. Retargeting a tab
 // while its process is still live only PINS the previous provider for display
@@ -915,9 +938,9 @@ async fn delete_tab_with_bad_session_id_is_unknown_session_not_unknown_tab() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
-    let body = resp.text().await.unwrap();
     assert_eq!(
-        body, "unknown session",
+        resp.headers()["x-dux-subject"],
+        "session",
         "an out-of-bound session id must be reported as an unknown session"
     );
 }
@@ -934,9 +957,9 @@ async fn patch_tab_with_bad_session_id_is_unknown_session_not_unknown_tab() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
-    let body = resp.text().await.unwrap();
     assert_eq!(
-        body, "unknown session",
+        resp.headers()["x-dux-subject"],
+        "session",
         "an out-of-bound session id must be reported as an unknown session"
     );
 }
@@ -1038,8 +1061,7 @@ async fn put_focused_tab_with_bad_session_id_is_unknown_session() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
-    let body = resp.text().await.unwrap();
-    assert_eq!(body, "unknown session");
+    assert_eq!(resp.headers()["x-dux-subject"], "session");
 }
 
 /// An extra tab's PTY socket under the WRONG session id is rejected before the

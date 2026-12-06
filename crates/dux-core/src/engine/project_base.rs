@@ -34,7 +34,7 @@ impl Engine {
             .iter()
             .find(|project| project.id == project_id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))?;
+            .ok_or_else(|| crate::engine::unknown_project(project_id))?;
         if project.path_missing {
             anyhow::bail!(
                 change_base_branch_path_missing_message(&project.name)

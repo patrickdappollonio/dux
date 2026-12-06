@@ -457,7 +457,8 @@ mod tests {
     /// Starting an agent stops any other agent running in the same folder, so
     /// the start is refused, naming who, while a device that was looking at
     /// that other agent has just lost its connection, forced or not; the other
-    /// agent keeps running.
+    /// agent keeps running. A new tab of the agent starts it too, so its create
+    /// is refused as that refusal and leaves no tab behind.
     #[test]
     fn a_start_that_would_stop_a_watched_agent_in_the_same_folder_is_refused() {
         let (mut engine, tmp) = test_engine();
@@ -504,6 +505,18 @@ mod tests {
                 "{refused}"
             );
         }
+        assert!(engine.providers.contains_key(&TabId::new("s2-slot")));
+
+        let tabs = engine.session_store.count_agent_tabs("s1").unwrap();
+        let refused = engine
+            .create_tab("s1", crate::model::ProviderKind::new("codex"), (24, 80))
+            .expect_err("a new tab would stop the watched agent too");
+        assert_eq!(
+            crate::answer::reason_of(&refused).reason,
+            crate::answer::Reason::Attached,
+            "{refused}"
+        );
+        assert_eq!(engine.session_store.count_agent_tabs("s1").unwrap(), tabs);
         assert!(engine.providers.contains_key(&TabId::new("s2-slot")));
     }
 

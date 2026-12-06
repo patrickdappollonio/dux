@@ -44,11 +44,9 @@ impl Engine {
     /// The refusal `command` would meet at admission now, holding nothing, for a
     /// caller that makes slow checks first: the in-the-way refusal comes first,
     /// as it would from the engine.
-    pub fn wire_admission_refusal(&self, command: &WireCommand) -> Option<String> {
+    pub fn wire_admission_refusal(&self, command: &WireCommand) -> Option<InTheWay> {
         let admission = self.wire_admission(command)?;
-        self.check_admission(&admission)
-            .err()
-            .map(|in_the_way| anyhow::Error::from(in_the_way).to_string())
+        self.check_admission(&admission).err()
     }
 
     /// Check `admission` without holding anything.

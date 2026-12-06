@@ -724,7 +724,8 @@ async fn set_project_env_var(
 }
 
 /// `DELETE /api/v1/projects/{id}/env/{name}`: remove one variable; one the
-/// project does not set is already gone, so it answers `200` too.
+/// project does not set is already gone, so it answers `200` too, never 404
+/// `unknown`/`env-var`: what was asked for holds, for a person and a script alike.
 async fn remove_project_env_var(
     State(state): State<AppState>,
     Path((id, name)): Path<(String, String)>,
@@ -1923,6 +1924,8 @@ mod tests {
         assert_eq!(set.status(), axum::http::StatusCode::OK);
         let removed = change_variable(&app, &id, "A", None).await;
         assert_eq!(removed.status(), axum::http::StatusCode::OK);
+        let already_gone = change_variable(&app, &id, "A", None).await;
+        assert_eq!(already_gone.status(), axum::http::StatusCode::OK);
 
         assert_eq!(
             listed_env(&app, &id).await,
@@ -2323,6 +2326,41 @@ mod tests {
         })
     }
 
+    /// A terminal whose shell dux cannot launch is dux's own failure, not a
+    /// refusal of what was asked.
+    #[tokio::test]
+    async fn a_terminal_whose_shell_cannot_be_launched_is_a_failure() {
+        let (_tmp, app) = router_with_project_engine(|engine| {
+            engine.config.terminal.command = "/nonexistent/dux-test-dir/cat".to_string();
+        });
+        for uri in ["/api/v1/projects/p1/terminals", "/api/v1/terminals"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "{uri}"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+                Some(dux_core::answer::Reason::Failed.token()),
+                "{uri}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_project_removal_in_the_way_of_an_operation_is_stated_in_the_header() {
         let (_tmp, app) = router_with_p1_held_by_an_operation();
@@ -2348,6 +2386,60 @@ mod tests {
         assert!(body.contains("op-remove"), "{body}");
     }
 
+    /// A removal that took the project out of the session database and could
+    /// not update `config.toml` is answered as saved in one and not the other.
+    #[tokio::test]
+    async fn a_removal_config_toml_could_not_follow_is_half_saved() {
+        let (_tmp, app) = router_with_project_engine(|engine| {
+            std::fs::remove_file(&engine.paths.config_path).unwrap();
+            std::fs::create_dir(&engine.paths.config_path).unwrap();
+        });
+
+        let response = app.clone().oneshot(delete_project_req("p1")).await.unwrap();
+
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some(dux_core::answer::Reason::HalfSaved.token())
+        );
+        let operation = response
+            .headers()
+            .get(dux_core::client::stated::OPERATION_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("the record the removal ended is named")
+            .to_string();
+        let body = json_body(response).await;
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("updating config.toml failed")),
+            "{body}"
+        );
+        let record = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/operations/{operation}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(record.status(), axum::http::StatusCode::OK);
+        let record = json_body(record).await;
+        assert_eq!(record["kind"], "project.remove", "{record}");
+        assert_eq!(
+            record["removed"],
+            serde_json::json!(["p1", "s1"]),
+            "{record}"
+        );
+    }
+
     #[tokio::test]
     async fn project_delete_reports_a_launch_refusal_as_conflict() {
         let (_tmp, app) = router_with_launching_project_session();
@@ -2362,6 +2454,33 @@ mod tests {
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&body).contains("still launching"));
+    }
+
+    /// A declined removal is answered with the engine's sentence and the parts
+    /// it was built from, so the browser draws the project's name as a chip.
+    #[tokio::test]
+    async fn a_declined_removal_keeps_the_names_of_its_sentence() {
+        let (_tmp, app) = router_with_launching_project_session();
+
+        let response = app.oneshot(delete_project_req("p1")).await.unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(
+            body["message"],
+            "Cannot remove project \"Project\" while an agent tab is still launching. Wait a \
+             moment, then try again.",
+            "{body}"
+        );
+        assert_eq!(
+            body["segments"],
+            serde_json::json!([
+                "Cannot remove project ",
+                { "name": "Project", "quoted": true },
+                " while an agent tab is still launching. Wait a moment, then try again.",
+            ]),
+            "{body}"
+        );
     }
 
     #[tokio::test]

@@ -227,6 +227,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         pending_web_launch_ops: HashMap::new(),
         live_status_keys: dux_core::statusline::LiveStatusKeys::default(),
         last_created_op_id: None,
+        declined: None,
         operations: dux_core::operations::Operations::default(),
         operation_in_dispatch: None,
         attachments: dux_core::attachments::Attachments::default(),

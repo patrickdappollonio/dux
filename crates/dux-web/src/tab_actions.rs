@@ -273,11 +273,6 @@ async fn delete_tab(
             )
                 .into_response()
         }
-        // A concurrent close removed the row after the ownership check; that is a
-        // 404, not a validation error.
-        Err(crate::engine_actor::WireFailure::Refused(e)) if e.message.contains("unknown tab") => {
-            (StatusCode::NOT_FOUND, e.message).into_response()
-        }
         Err(e) => refusal(e),
     }
 }
@@ -344,9 +339,6 @@ async fn stop_tab(
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        Err(crate::engine_actor::WireFailure::Refused(e)) if e.message.contains("unknown tab") => {
-            (StatusCode::NOT_FOUND, e.message).into_response()
-        }
         Err(e) => refusal(e),
     }
 }
@@ -392,11 +384,6 @@ async fn make_tab_first(
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        Err(crate::engine_actor::WireFailure::Refused(e))
-            if e.message == dux_core::engine::MAKE_FIRST_UNKNOWN_TAB =>
-        {
-            (StatusCode::NOT_FOUND, e.message).into_response()
-        }
         Err(e) => refusal(e),
     }
 }
@@ -426,16 +413,19 @@ async fn retarget_tab(
     else {
         return StatusCode::OK.into_response();
     };
-    // A concurrent close removed the row after the ownership check; that is a
-    // 404, not a validation error.
-    if let Some(e) = failure.refusal()
-        && e.contains("unknown tab")
-    {
-        return (StatusCode::NOT_FOUND, e.to_string()).into_response();
+    // Only a refusal of what was asked blames the provider; a tab that is not
+    // there, a dux that could not be reached, something in the way and dux's
+    // own failure do not.
+    let blames_provider = matches!(
+        failure.reason(),
+        dux_core::answer::Reason::Refused | dux_core::answer::Reason::Invalid
+    );
+    let answer = crate::answer::Answer::from(failure);
+    if blames_provider {
+        answer.field("provider").into_response()
+    } else {
+        answer.into_response()
     }
-    crate::answer::Answer::from(failure)
-        .field("provider")
-        .into_response()
 }
 
 /// `PUT /api/v1/sessions/:id/focused-tab`: remember the tab the user last focused
@@ -469,5 +459,5 @@ async fn set_focused_tab_route(
 }
 
 fn unknown_tab() -> Response {
-    (StatusCode::NOT_FOUND, "unknown tab").into_response()
+    crate::answer::unknown(dux_core::answer::Subject::Tab).into_response()
 }

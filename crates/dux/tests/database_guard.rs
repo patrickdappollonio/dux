@@ -300,11 +300,6 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "checks a variable's name",
     ),
     (
-        "dux_core::operations::CREATE_IN_FLIGHT_REFUSAL",
-        Vetted::Data,
-        "the sentence a create gets while another create runs",
-    ),
-    (
         "dux_core::answer::Reason",
         Vetted::Type("crates/dux-core/src/answer.rs", "Reason"),
         "why a dux answered with something other than a 2xx: its header token, its HTTP status, and the reason a token names",

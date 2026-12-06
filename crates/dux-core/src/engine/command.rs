@@ -896,7 +896,11 @@ impl Engine {
     /// whole row rather than one per tab.
     fn apply_delete_terminal_row(&mut self, row_id: &str) -> anyhow::Result<EventReaction> {
         let Some(row) = self.terminal_rows.get(row_id) else {
-            anyhow::bail!("That terminal is no longer open, so there is nothing of it to close.");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::TerminalRow,
+                "That terminal is no longer open, so there is nothing of it to close.",
+            )
+            .into());
         };
         let tabs = row.tabs.clone();
         let name = self.terminal_row_name(row_id);
@@ -918,12 +922,18 @@ impl Engine {
 
     /// Why a create may not start, before anything of it is minted: another
     /// create is running, or its project is being deleted.
-    fn create_agent_refusal(&self, request: &CreateAgentRequest) -> Option<StatusUpdate> {
+    fn create_agent_refusal(
+        &self,
+        request: &CreateAgentRequest,
+    ) -> Option<(crate::wire::NotMade, StatusUpdate)> {
         // Pre-check the in-flight guard before minting the op, so a rejected
         // dispatch cannot leak an unresolved op into `pending_create_ops`.
         if self.is_in_flight(&InFlightKey::CreateAgent) {
-            return Some(StatusUpdate::error(
-                crate::operations::CREATE_IN_FLIGHT_REFUSAL,
+            return Some((
+                crate::wire::NotMade::CreateInFlight {
+                    operation: self.operations.create_guard_record(),
+                },
+                StatusUpdate::error(crate::operations::CREATE_IN_FLIGHT_REFUSAL),
             ));
         }
         // A project being deleted takes no new agents: the deletion
@@ -937,11 +947,14 @@ impl Engine {
             .iter()
             .find(|project| project.id == project_id)
             .map_or_else(|| project_id.to_string(), |project| project.name.clone());
-        Some(StatusUpdate::error(crate::status_text![
-            "Project ",
-            q(name),
-            " is being deleted, so dux did not create an agent in it."
-        ]))
+        Some((
+            crate::wire::NotMade::Refused,
+            StatusUpdate::error(crate::status_text![
+                "Project ",
+                q(name),
+                " is being deleted, so dux did not create an agent in it."
+            ]),
+        ))
     }
 
     /// The request's project, and a fork's source agent, as they are now: a
@@ -1005,7 +1018,8 @@ impl Engine {
         busy_message: crate::status_text::StatusText,
         term_size: (u16, u16),
     ) -> EventReaction {
-        if let Some(refusal) = self.create_agent_refusal(&request) {
+        if let Some((declined, refusal)) = self.create_agent_refusal(&request) {
+            self.declined = Some(declined);
             return EventReaction::Status(refusal);
         }
         // An agent created on an existing folder (an adopted worktree or the
@@ -1049,6 +1063,11 @@ impl Engine {
                 crate::worktree_ops::WorktreeOpKind::CreateAgent,
             )
         {
+            // A folder being removed goes for good; a destructive edit in it ends.
+            self.declined = Some(match refused.by {
+                None => crate::wire::NotMade::Refused,
+                Some(_) => crate::wire::NotMade::InTheWay,
+            });
             return EventReaction::Status(StatusUpdate::error(
                 refused.sentence("create an agent there"),
             ));
@@ -1195,6 +1214,7 @@ impl Engine {
                 session_id,
                 tab_id: tab_id_view,
                 launched: false,
+                failed: false,
                 status: Some(status),
             }));
         }
@@ -1254,14 +1274,18 @@ impl Engine {
                     session_id,
                     tab_id: tab_id_view.clone(),
                     launched: true,
+                    failed: false,
                     status: None,
                 }))
             }
+            // The launch already in flight was refused above, so a status here
+            // is a worker thread that could not start.
             EventReaction::Status(status) => {
                 EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
                     session_id,
                     tab_id: tab_id_view,
                     launched: false,
+                    failed: true,
                     status: Some(status),
                 }))
             }
@@ -1599,7 +1623,11 @@ impl Engine {
             ConfigSetChange::RemoveMacro { name } => {
                 let mut macros = self.config.macros.clone();
                 if macros.entries.shift_remove(&name).is_none() {
-                    anyhow::bail!("unknown macro \"{name}\"");
+                    return Err(crate::answer::Refused::unknown(
+                        crate::answer::Subject::Macro,
+                        format!("unknown macro \"{name}\""),
+                    )
+                    .into());
                 }
                 (
                     ConfigSetSave::Macros(macros),
@@ -1621,7 +1649,7 @@ impl Engine {
             ConfigSetChange::RemoveEnvVar { name } => {
                 let mut env = self.config.env.clone();
                 if env.remove(&name).is_none() {
-                    anyhow::bail!("{}", crate::config_resources::unknown_env_var(&name));
+                    return Err(crate::config_resources::unknown_env_var(&name).into());
                 }
                 // A name that is no variable name may be a token pasted
                 // where a name goes, so the status does not repeat it.
@@ -1766,6 +1794,7 @@ impl Engine {
         project_name: &str,
     ) -> anyhow::Result<EventReaction> {
         if self.project_has_pending_deletion(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return Ok(EventReaction::Status(StatusUpdate::error(
                 crate::status_text![
                     "An agent in ",
@@ -1777,6 +1806,7 @@ impl Engine {
         // Removing the project removes its agents' records, so an agent still
         // coming up in it would come up with no record behind it.
         if self.project_has_launching_tab(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return Ok(EventReaction::Status(StatusUpdate::error(
                 crate::status_text![
                     "Cannot remove project ",
@@ -1786,6 +1816,7 @@ impl Engine {
             )));
         }
         if self.project_has_create_in_flight(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return Ok(EventReaction::Status(StatusUpdate::error(
                 crate::status_text![
                     "Cannot remove project ",
@@ -1796,7 +1827,10 @@ impl Engine {
             )));
         }
         let was_real = self.projects.iter().any(|project| project.id == project_id);
-        let removed = self.session_store.remove_project_records(project_id)?;
+        let removed = self
+            .session_store
+            .remove_project_records(project_id)
+            .map_err(crate::answer::Failed)?;
         // What became of each worktree, decided here: kept on disk.
         let kept: Vec<crate::operations::OperationPart> = self
             .sessions
@@ -1835,31 +1869,25 @@ impl Engine {
             crate::status_text!["the removal of project ", q(project_name)],
         ) {
             crate::engine::ProjectSave::Saved => Ok(EventReaction::Status(removed_status)),
-            crate::engine::ProjectSave::NotSaved(error) => Ok(EventReaction::Status(
-                StatusUpdate::error(crate::status_text![
-                    "Removed ",
-                    q(project_name),
-                    format!(
-                        "{} from dux, but updating config.toml failed: \
+            crate::engine::ProjectSave::NotSaved(error) => {
+                self.declined = Some(crate::wire::NotMade::HalfSaved);
+                Ok(EventReaction::Status(StatusUpdate::error(
+                    crate::status_text![
+                        "Removed ",
+                        q(project_name),
+                        format!(
+                            "{} from dux, but updating config.toml failed: \
                      {}. The project may reappear on restart. Check the file is writable.",
-                        detail, error
-                    )
-                ]),
-            )),
+                            detail, error
+                        )
+                    ],
+                )))
+            }
             crate::engine::ProjectSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
                 EventReaction::Status(removed_status),
                 EventReaction::Status(busy),
             ])),
         }
-    }
-
-    /// Whether project `project_id` holds something its removal must wait
-    /// for: an agent still being removed, a tab still launching, or an agent
-    /// still being created.
-    pub(crate) fn project_removal_waits(&self, project_id: &str) -> bool {
-        self.project_has_pending_deletion(project_id)
-            || self.project_has_launching_tab(project_id)
-            || self.project_has_create_in_flight(project_id)
     }
 
     fn project_has_pending_deletion(&self, project_id: &str) -> bool {
@@ -2074,7 +2102,11 @@ impl Engine {
         terminal_ids: &[String],
     ) -> anyhow::Result<()> {
         let Some(row) = self.terminal_rows.get_mut(row_id) else {
-            anyhow::bail!("That terminal is no longer open, so its tabs cannot be reordered.");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::TerminalRow,
+                "That terminal is no longer open, so its tabs cannot be reordered.",
+            )
+            .into());
         };
         validate_reorder(&row.tabs, terminal_ids, "tab")?;
         row.tabs = terminal_ids.to_vec();
@@ -2089,9 +2121,13 @@ impl Engine {
         after_agent: Option<String>,
     ) -> anyhow::Result<()> {
         let Some(terminal) = self.companion_terminals.get(terminal_id) else {
-            anyhow::bail!(
-                "Terminal {terminal_id} is no longer running, so it has no place in the list to move."
-            );
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::Terminal,
+                format!(
+                    "Terminal {terminal_id} is no longer running, so it has no place in the list to move."
+                ),
+            )
+            .into());
         };
         match terminal.owner.as_ref() {
             crate::model::TerminalOwnerRef::Session(_) => anyhow::bail!(
@@ -2109,7 +2145,7 @@ impl Engine {
     /// [`Command::ReorderAgentTabs`]. Memory moves only after the store write.
     fn reorder_agent_tabs(&mut self, session_id: &str, tab_ids: &[String]) -> anyhow::Result<()> {
         if !self.sessions.iter().any(|s| s.id == session_id) {
-            anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
+            return Err(unknown_agent_tabs(session_id));
         }
         let current: Vec<String> = self
             .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
@@ -2182,7 +2218,7 @@ impl Engine {
         tab_ids: &[String],
     ) -> anyhow::Result<()> {
         if !self.sessions.iter().any(|s| s.id == session_id) {
-            anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
+            return Err(unknown_agent_tabs(session_id));
         }
         let current: Vec<String> = self
             .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
@@ -2318,6 +2354,15 @@ fn saved_global_env_message(count: usize) -> String {
 /// The status line confirming a macro save, counting the macros written.
 fn saved_macros_message(count: usize) -> String {
     format!("Saved {}.", count_of(count, "macro"))
+}
+
+/// The refusal of a tab reorder for agent `session_id`, which the engine does not know.
+fn unknown_agent_tabs(session_id: &str) -> anyhow::Error {
+    crate::answer::Refused::unknown(
+        crate::answer::Subject::Session,
+        format!("unknown agent {session_id}: its tabs cannot be reordered"),
+    )
+    .into()
 }
 
 /// Strict reorder validation: `requested` must be a permutation of `current`,
@@ -3664,6 +3709,32 @@ mod tests {
         assert_eq!(tabs, vec!["s1-slot"]);
     }
 
+    /// A tab order sent with the strip it was read from, for an agent that is
+    /// gone, is refused as an unknown agent rather than as a stale strip.
+    #[test]
+    fn a_tab_order_for_an_agent_that_is_gone_is_refused_as_unknown() {
+        let (mut engine, _tmp) = test_engine();
+
+        let err = engine
+            .apply_wire(crate::wire::WireCommand::ReorderAgentTabs {
+                session_id: "ghost".into(),
+                tab_ids: vec!["t-gone".into()],
+                expected_tab_ids: Some(vec!["t-gone".into()]),
+            })
+            .map(|_| ())
+            .expect_err("the agent is gone");
+
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::Session)
+            ),
+            "{err}"
+        );
+    }
+
     #[test]
     fn reorder_projects_happy_path_reorders_and_persists() {
         let (mut engine, _tmp) = test_engine();
@@ -4296,6 +4367,54 @@ mod tests {
             .map(|_| ())
             .expect_err("an unknown terminal is refused");
         assert!(err.to_string().contains("no longer running"), "err: {err}");
+    }
+
+    /// A terminal or a terminal row that is not open is refused as unknown,
+    /// naming which.
+    #[test]
+    fn a_terminal_or_row_that_is_not_open_is_refused_as_unknown() {
+        use crate::answer::{Reason, Subject};
+        let (mut engine, _tmp) = test_engine();
+        for (command, subject) in [
+            (
+                Command::PlaceTerminalInList {
+                    terminal_id: "term-gone".into(),
+                    after_agent: None,
+                },
+                Subject::Terminal,
+            ),
+            (
+                Command::DeleteTerminalRow {
+                    row_id: "trow-gone".into(),
+                },
+                Subject::TerminalRow,
+            ),
+            (
+                Command::ReorderTerminalRowTabs {
+                    row_id: "trow-gone".into(),
+                    terminal_ids: vec!["term-gone".into()],
+                },
+                Subject::TerminalRow,
+            ),
+            (
+                Command::ReorderAgentTabs {
+                    session_id: "ghost".into(),
+                    tab_ids: vec!["t-gone".into()],
+                },
+                Subject::Session,
+            ),
+        ] {
+            let err = engine
+                .apply(command)
+                .map(|_| ())
+                .expect_err("nothing of it is open");
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(
+                (reasoned.reason, reasoned.subject),
+                (Reason::Unknown, Some(subject)),
+                "{err}"
+            );
+        }
     }
 
     // Macro update tests.
