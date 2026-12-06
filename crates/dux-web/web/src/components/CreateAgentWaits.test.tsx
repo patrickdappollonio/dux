@@ -218,6 +218,12 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
       "It is not known whether the agent feat was created. The create was accepted but started no work; nothing to wait for. Look in the list before trying again.",
     ],
     [
+      "dux's sentence ends on a name and has no full stop",
+      () =>
+        held[0](duxAnswer(503, { "x-dux-reason": "no-answer" }, ["The engine did not answer about ", chip("feat")])),
+      "It is not known whether the agent feat was created. The engine did not answer about feat. Look in the list before trying again.",
+    ],
+    [
       "no answer came",
       () => unreached[0](),
       "It is not known whether the agent feat was created, because no answer from dux says so. Look in the list before trying again.",

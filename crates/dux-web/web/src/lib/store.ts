@@ -112,6 +112,7 @@ import {
 import { formatRegularCount } from "./formatRegularCount"
 import {
   chip,
+  endProse,
   type Prose,
   type ProseName,
   type ProseSegment,
@@ -6840,10 +6841,14 @@ function createAnswer(
 const SERVER_REASON_MAX_CHARS = 300
 
 /** dux's sentence set in one of the app's: a plain one gets a capital (dux's
- * own name keeps its spelling) and a full stop. Null for a plain body that is
- * a proxy's HTML page or a dump rather than a sentence. */
+ * own name keeps its spelling), and every one ends with one full stop. Null
+ * for a plain body that is a proxy's HTML page or a dump rather than a sentence. */
 function saidSentence(said: string | Prose | null): string | Prose | null {
-  if (typeof said !== "string") return said
+  if (said === null) return null
+  if (typeof said !== "string") {
+    const ended = endProse(said)
+    return ended.length === 0 ? null : ended
+  }
   const text = said.trim()
   if (text === "") return null
   if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
