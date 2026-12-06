@@ -5321,7 +5321,9 @@ export function setAttachPullRequestDraft(raw: string): void {
 }
 
 /** Asks dux to attach `pr` to the agent, giving it the app's wait for a new
- * agent; the lookup runs on and its end rides the status stream. */
+ * agent; the lookup runs on and its end rides the status stream. An answer
+ * after the wait says what dux did: attached it, or is attaching it while its
+ * record runs; a record that ended partly done is dux's status to tell. */
 export function attachPullRequest(sessionId: string, pr: string): Promise<ConfirmAnswer> {
   const agent = agentNamed(sessionId)
   const attaching = prose`the pull request ${chip(pr)} to ${lowerFirst(agent)}`
@@ -5330,13 +5332,15 @@ export function attachPullRequest(sessionId: string, pr: string): Promise<Confir
       sessionsApi.attachPullRequest(sessionId, pr).then(
         (taken): ConfirmAnswer => {
           if (taken.kind === "unrecorded") waited.unrecorded(taken.said)
+          if (!waited.late()) return { kind: "went" }
+          if (taken.kind === "made") return { kind: "went", made: prose`dux attached ${attaching}.` }
+          if (taken.kind === "running") return { kind: "went", made: prose`dux is attaching ${attaching}.` }
           return { kind: "went" }
         },
         (e: unknown): ConfirmAnswer => refusedChange(e, "attach the pull request", { session: agent }),
       ),
     (seconds) =>
       prose`The server has not answered the request to attach ${attaching} after ${seconds} seconds. It may already be attached, so look at the agent's pull requests before attaching it again.`,
-    prose`dux is attaching ${attaching}.`,
   )
 }
 
@@ -7043,13 +7047,12 @@ interface Waited {
 /** The answer `answer` resolves, unless the app's wait for a new agent passes
  * first: then the dialog is freed (`unanswered`), the notice `unanswered`
  * words is raised, and the request runs on. Its late answer takes that
- * notice's place: what it came to, `went` when dux took a request whose answer
- * names nothing it made, or no notice when dux's status tells it. The notices
- * share `id` when one is given. A wait of 0 waits for ever. */
+ * notice's place: what it came to, or no notice when dux's status tells it.
+ * The notices go under `noticeId` when one is given. A wait of 0 waits for
+ * ever. */
 function outwaited(
   answer: (waited: Waited) => Promise<ConfirmAnswer>,
   unanswered: (seconds: string) => Prose,
-  went?: Prose,
   noticeId?: string,
 ): Promise<ConfirmAnswer> {
   const wait = newAgentRequestTimeoutMs()
@@ -7077,9 +7080,7 @@ function outwaited(
         clearTimeout(deadline)
         if (!late) resolve(answered)
         else if (told) return
-        else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
-          notifySuccess(went, { id })
-        } else if (!raiseCreateAnswer(answered, id)) dismissNotification(id)
+        else if (!raiseCreateAnswer(answered, id)) dismissNotification(id)
       },
       // A fault in the app is no answer from dux: it goes on to the dialog at
       // once, or after the wait to the page's report of an unhandled rejection,
@@ -7166,7 +7167,7 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
           return { kind: "refused", message: errorNotice(e, "Could not create the agent."), notice: "error" }
         },
       )
-  void outwaited(answer, makingUnanswered(making), undefined, id).then((answered) => {
+  void outwaited(answer, makingUnanswered(making), id).then((answered) => {
     const current = newAgentCreate === create
     if (current) newAgentCreate = null
     if (answered.kind === "unanswered") {

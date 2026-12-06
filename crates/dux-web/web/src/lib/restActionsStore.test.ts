@@ -1003,6 +1003,29 @@ describe("attaching a pull request that dux has not answered", () => {
     expect(alerts).toHaveLength(1)
   })
 
+  it("says in the place of its notice that dux attached it when dux's late answer is a record that already ended well", async () => {
+    await lateAttach(() => {
+      actionAnswer = () => acceptedWith(record("succeeded", { kind: "pull-request.attach" }))
+    })
+    await vi.waitFor(() =>
+      expect(raised).toEqual([
+        { tone: "success", text: "dux attached the pull request #7 to the agent.", id: alerts[0].id },
+      ]),
+    )
+    expect(alerts).toHaveLength(1)
+  })
+
+  // dux's own status tells what the record that ended partly done came to.
+  it("takes its notice away and says nothing of its own when dux's late answer is a record that ended partly done", async () => {
+    await lateAttach(() => {
+      actionAnswer = () =>
+        acceptedWith(record("partial", { kind: "pull-request.attach", message: "dux attached it but could not look it up." }))
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "dismissed", text: "", id: alerts[0].id })
+    expect(raised).toEqual([])
+  })
+
   it("shows dux's sentence once, as information, when dux took the attach without a record", async () => {
     const mod = await loadStore()
     actionAnswer = withoutRecord
