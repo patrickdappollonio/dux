@@ -1937,9 +1937,8 @@ these exit codes:
   0  success
   1  the change failed, or what was named does not exist
   2  the command line is wrong
-  3  refused: another device is driving it or lost its connection while
-     driving it, another change is in the way, or the change was not
-     confirmed
+  3  refused: dux understood the request and did not do it; the sentence it
+     printed says why and what to do next
   4  dux isn't running, or does not answer
   5  the remote asks for its password; sign in with `dux remote login`
   6  the outcome is unknown: the wait ran out, and the change keeps running"
