@@ -30,14 +30,20 @@ fail() {
   exit 1
 }
 
+case "$PORT" in
+  '' | *[!0-9]* | 0*) fail "DUX_BUTTONS_PORT must be a plain decimal port number with no leading zero, got '$PORT'" ;;
+esac
+
 # The compose command and prepare_browser, shared with the scenes and checks.
 # shellcheck source=preview.sh
 . "$HERE/preview.sh"
 
 answering() { curl -fsS --max-time 3 "http://127.0.0.1:$PREVIEW_PORT/api/v1/workspace" > /dev/null 2>&1; }
 buttons_ready() {
-  compose exec -T dux test -d /web > /dev/null 2>&1 &&
-    compose port dux "$CONTAINER_PORT" > /dev/null 2>&1
+  compose exec -T dux test -d /web > /dev/null 2>&1 || return 1
+  local mapped
+  mapped=$(compose port dux "$CONTAINER_PORT" 2> /dev/null | sed 's/.*://')
+  [ "$mapped" = "$PORT" ]
 }
 
 if ! answering || ! buttons_ready; then
