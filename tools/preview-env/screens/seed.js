@@ -4,6 +4,7 @@ const {
   agents,
   api,
   containerSh,
+  createAgent,
   get,
   project,
   setFixture,
@@ -65,8 +66,7 @@ function writeFile(path, body) {
   return `cat > ${shellQuote(path)} <<'DUXSEEDEOF'\n${body}DUXSEEDEOF\n`
 }
 
-// Agent creation is a worker chain and the engine refuses a second while it runs,
-// so each creation is waited out rather than slept over.
+// A created agent's first tab appears a moment after its create record ends.
 async function waitForAgent(name, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -117,7 +117,7 @@ async function seedManagedAgents(projectId) {
   for (const [name, fixture] of MANAGED_AGENTS) {
     if (have.has(name)) continue
     await setFixture(fixture)
-    await api("POST", "/api/v1/sessions", {
+    await createAgent({
       kind: "new",
       project_id: projectId,
       name,
@@ -138,7 +138,7 @@ async function seedStandaloneAgent() {
     await api("DELETE", `/api/v1/sessions/${existing.id}`)
     await sleep(1000)
   }
-  await api("POST", "/api/v1/sessions", {
+  await createAgent({
     kind: "standalone",
     folder: STANDALONE_FOLDER,
     name: "design-notes",

@@ -8,6 +8,7 @@ const {
   clearToasts,
   clickText,
   containerSh,
+  createAgent,
   expectDialogOpen,
   expectVisible,
   expectVisibleText,
@@ -43,7 +44,7 @@ async function stageProjects() {
   await addProject(PICKED)
   await addProject(TAKEN)
   if (!(await agents())[TAKEN_AGENT]) {
-    await api("POST", "/api/v1/sessions", {
+    await createAgent({
       kind: "standalone",
       folder: TAKEN.path,
       name: TAKEN_AGENT,

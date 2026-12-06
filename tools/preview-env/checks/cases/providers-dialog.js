@@ -171,7 +171,7 @@ module.exports = {
     await H.frames(desk.page)
 
     // Rename the provider while an agent uses it and verify the agent follows.
-    await H.lib.api("POST", "/api/v1/sessions", {
+    await H.lib.createAgent({
       kind: "standalone_new_folder",
       name: AGENT_NAME,
       provider: ADDED_NAME,

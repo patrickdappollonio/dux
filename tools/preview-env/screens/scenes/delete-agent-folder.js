@@ -8,6 +8,7 @@ const {
   clickLabel,
   clickText,
   containerSh,
+  createAgent,
   expectDialogOpen,
   expectVisibleText,
   goto,
@@ -33,7 +34,7 @@ module.exports = {
     // and the folder dux made for it.
     after(removeSketch)
     await removeSketch()
-    await api("POST", "/api/v1/sessions", { kind: "standalone_new_folder", name: NAME, provider: "claude" })
+    await createAgent({ kind: "standalone_new_folder", name: NAME, provider: "claude" })
     let made
     for (let i = 0; i < 30 && !made; i++) {
       made = (await agents())[NAME]

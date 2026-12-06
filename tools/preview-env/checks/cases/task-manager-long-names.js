@@ -28,7 +28,7 @@ async function createAgents(ctx, H) {
     }
   })
   for (const name of NAMES) {
-    await H.lib.api("POST", "/api/v1/sessions", {
+    await H.lib.createAgent({
       kind: "new",
       project_id: project.id,
       name,

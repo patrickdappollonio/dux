@@ -40,6 +40,28 @@ async function api(method, path, body) {
 
 const get = (path) => api("GET", path)
 
+// dux makes one agent at a time and answers a create with a record to follow, so a
+// create is not over when its POST returns. This waits for the record to end and
+// answers it; one that ends failed or partial throws with the record's own words.
+// Every script that creates an agent goes through here, which is also what keeps
+// the next create from meeting the 409 of one still running.
+async function createAgent(body, timeoutMs = 90000) {
+  let record = await api("POST", "/api/v1/sessions", body)
+  const name = body.name || body.kind
+  const deadline = Date.now() + timeoutMs
+  while (record && ["running", "unknown"].includes(record.state)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`creating the agent ${name} was still ${record.state} after ${timeoutMs / 1000} seconds`)
+    }
+    record = await get(`/api/v1/operations/${record.id}?wait_seconds=20`)
+  }
+  if (!record || record.state !== "succeeded") {
+    const state = record ? record.state : "answered no record"
+    throw new Error(`creating the agent ${name} ${state}: ${(record && record.message) || "dux gave no reason"}`)
+  }
+  return record
+}
+
 // The fake provider reads its fixture out of the global environment, so the
 // scene picked for an agent is whatever was set when its process was spawned.
 const setFixture = (name) => api("PUT", "/api/v1/global-env", { env: { DUX_FAKE_FIXTURE: name } })
@@ -1095,6 +1117,7 @@ module.exports = {
   steadyBox,
   clearToasts,
   clickLabel,
+  createAgent,
   clickText,
   devicePage,
   dismissNoPasswordBanner,
