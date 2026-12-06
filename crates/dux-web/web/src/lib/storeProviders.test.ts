@@ -569,4 +569,28 @@ describe("store providers dialog", () => {
     expect(notifySpies.notifyError).toHaveBeenCalledTimes(2)
     expect(notifySpies.notifyError).toHaveBeenLastCalledWith("Provider \"claude\" has no command.")
   })
+
+  it("confirms each of two saves left by Close while saving that went through, the second notice beside the first", async () => {
+    const store = await loadStore()
+    const leaveOneSave = async () => {
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      let release!: () => void
+      holdPut = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      store.leaveProvidersWhileSaving()
+      return { release, saving }
+    }
+    const first = await leaveOneSave()
+    const second = await leaveOneSave()
+    first.release()
+    await first.saving
+    second.release()
+    await second.saving
+    expect(notifySpies.notifySuccess).toHaveBeenCalledTimes(2)
+    const ids = notifySpies.notifySuccess.mock.calls.map((call) => (call[1] as { id?: string } | undefined)?.id)
+    expect(ids[0]).not.toBe(ids[1])
+  })
 })

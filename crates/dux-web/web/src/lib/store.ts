@@ -8047,9 +8047,12 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
   try {
     const result = await providersApi.save(buildSaveRequest(edit))
     if (saveEpoch !== providersSaveEpoch && !left()) return
+    // Coalesce with the WebSocket status event in the same anonymous toast slot;
+    // a save left by Close while saving has a notice of its own, so another
+    // left save's notice does not take its place.
+    const id = left() ? `providers-save:#${String(saveEpoch)}` : ANON_TOAST_ID
     if (!left()) closeProvidersDialog()
-    // Coalesce with the WebSocket status event in the same anonymous toast slot.
-    notifySuccess(wireProse(result.message, result.segments), { id: ANON_TOAST_ID })
+    notifySuccess(wireProse(result.message, result.segments), { id })
     void refetchBootstrap().catch(() => {})
   } catch (e) {
     if (left()) {
