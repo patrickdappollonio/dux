@@ -84,6 +84,7 @@ describe("the refusal after a destructive press", () => {
     })
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toMatch(/lost its connection while in tab/)
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
     expect(document.activeElement).toBe(screen.getByText("Cancel"))
   })
 

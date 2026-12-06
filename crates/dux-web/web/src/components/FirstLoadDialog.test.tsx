@@ -387,7 +387,12 @@ describe("FirstLoadDialog", () => {
         error: "GitHub returned HTTP 503",
       })
       render(<FirstLoadDialog />)
-      expect(screen.getByText("GitHub returned HTTP 503")).toBeTruthy()
+      const block = screen.getByTestId("whats-new-error")
+      expect(block.textContent).toBe("GitHub returned HTTP 503")
+      expect(block.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
+      // The toast already said it.
+      expect(block.hasAttribute("role")).toBe(false)
+      expect(screen.queryByRole("alert")).toBeNull()
       expect(
         screen.queryByText("Fetching the release notes from GitHub…"),
       ).toBeNull()

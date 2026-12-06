@@ -206,7 +206,9 @@ function WhatsNewContent({ state }: { state: FirstLoadDialogState }) {
         </p>
       ) : state.error !== null ? (
         // Silent because the failed fetch already announced itself via a toast.
-        <ErrorLine announce="silent">{state.error}</ErrorLine>
+        <ErrorLine shape="block" announce="silent" data-testid="whats-new-error">
+          {state.error}
+        </ErrorLine>
       ) : notes && !hasRenderableBody(notes) ? (
         <p className="text-sm text-muted-foreground">{NO_NOTES_EXPLANATION}</p>
       ) : notes ? (

@@ -195,6 +195,9 @@ describe("FileInfoDialog", () => {
     await waitFor(() =>
       screen.getByText(/refusing to access the git directory/i),
     )
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("refusing to access the git directory: .git/config")
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
     expect(onClose).not.toHaveBeenCalled()
   })
 })

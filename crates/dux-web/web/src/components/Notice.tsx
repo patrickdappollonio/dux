@@ -10,7 +10,8 @@ import { cn } from "@/lib/utils"
 
 export type NoticeShape = "strip" | "banner" | "box"
 export type NoticeTone = "warning" | "danger" | "info" | "neutral"
-export type NoticeAnnounce = "alert" | "status" | "static"
+// "none" gives the notice no role, for words announced some other way.
+export type NoticeAnnounce = "alert" | "status" | "static" | "none"
 // "strong" heightens border and fill contrast for critical banners and prompts.
 export type NoticeEmphasis = "normal" | "strong"
 // The one place a notice is asked to hang: flush under a pane card's header.
@@ -47,10 +48,11 @@ const DEFAULT_ANNOUNCE: Record<NoticeTone, "alert" | "status"> = {
   neutral: "status",
 }
 
-const ROLE: Record<NoticeAnnounce, "alert" | "status" | "note"> = {
+const ROLE: Record<NoticeAnnounce, "alert" | "status" | "note" | undefined> = {
   alert: "alert",
   status: "status",
   static: "note",
+  none: undefined,
 }
 
 const PLACEMENT: Record<NoticePlacement, string> = { "under-card-header": "-mt-4" }

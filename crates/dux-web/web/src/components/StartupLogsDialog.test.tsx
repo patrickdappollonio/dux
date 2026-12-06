@@ -120,7 +120,9 @@ describe("StartupLogsDialog", () => {
       ...ONE_RUN,
       startupLogsError: "could not read the log directory",
     })
-    expect(screen.getByText("could not read the log directory")).toBeTruthy()
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toBe("could not read the log directory")
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true")
     expect(screen.queryByText("install ok")).toBeNull()
   })
 

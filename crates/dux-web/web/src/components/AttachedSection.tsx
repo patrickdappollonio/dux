@@ -1,3 +1,4 @@
+import { ErrorLine } from "@/components/ErrorLine"
 import type { DrivenElsewhere } from "@/hooks/use-agent-active-elsewhere"
 import {
   type AttachedBlocker,
@@ -26,20 +27,22 @@ export function AttachedSection({
     { lead: attachedLeadProse(), entries: entries.filter((entry) => !entry.driving) },
   ]
   return (
-    <div role="alert" className="space-y-2 text-sm">
-      {groups.map(({ lead, entries }, group) =>
-        entries.length === 0 ? null : (
-          <div key={group} className="space-y-1">
-            <p className="text-destructive">{renderProse(lead)}</p>
-            <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-              {entries.map((entry, index) => (
-                <li key={index}>{renderProse(attachedEntryProse(entry))}</li>
-              ))}
-            </ul>
-          </div>
-        ),
-      )}
-    </div>
+    <ErrorLine shape="block">
+      <div className="space-y-2">
+        {groups.map(({ lead, entries }, group) =>
+          entries.length === 0 ? null : (
+            <div key={group} className="space-y-1">
+              <p>{renderProse(lead)}</p>
+              <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                {entries.map((entry, index) => (
+                  <li key={index}>{renderProse(attachedEntryProse(entry))}</li>
+                ))}
+              </ul>
+            </div>
+          ),
+        )}
+      </div>
+    </ErrorLine>
   )
 }
 

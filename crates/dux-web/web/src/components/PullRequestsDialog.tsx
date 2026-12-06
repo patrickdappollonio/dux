@@ -701,9 +701,7 @@ function BranchesView({
   }
   if (!branches.data) {
     return branches.error ? (
-      <ListLine>
-        <ErrorLine>{branches.error}</ErrorLine>
-      </ListLine>
+      <ErrorLine shape="block">{branches.error}</ErrorLine>
     ) : (
       <ListLine muted>Reading the branches…</ListLine>
     )
@@ -715,7 +713,7 @@ function BranchesView({
   const listed = new Set(rows.flatMap((branch) => [branch.name, ...branch.former_names]))
   return (
     <div data-testid="branches-list" className={LIST}>
-      <ErrorLine size="xs">{branches.error}</ErrorLine>
+      <ErrorLine shape="block">{branches.error}</ErrorLine>
       <ScrollListRows gap="normal" semantics="list">
         {rows.map((branch) => {
           const seen = branch.first_seen_at ? formatFirstSeen(branch.first_seen_at) : null

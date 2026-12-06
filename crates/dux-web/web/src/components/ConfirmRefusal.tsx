@@ -6,5 +6,5 @@ import { renderProse } from "@/lib/prose"
  * chips; the dialog is the one place it is said, so it is announced. */
 export function ConfirmRefusal({ refusal }: { refusal: Notice | null }) {
   if (refusal === null) return null
-  return <ErrorLine>{typeof refusal === "string" ? refusal : renderProse(refusal)}</ErrorLine>
+  return <ErrorLine shape="block">{typeof refusal === "string" ? refusal : renderProse(refusal)}</ErrorLine>
 }
