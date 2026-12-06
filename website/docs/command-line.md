@@ -532,7 +532,7 @@ Scripts can rely on these:
 | `0` | It worked. |
 | `1` | The change failed or partly failed, or what you named does not exist. |
 | `2` | The command line is wrong: a bad flag, a name two things share, an unknown remote. |
-| `3` | Refused: somebody is connected, another device is driving it, another change is in the way, or the change was not confirmed. |
+| `3` | Refused: somebody is connected, another device is driving it, another change is in the way, the change was not confirmed, there were too many sign-in attempts, or the server is at capacity (wait and try again). |
 | `4` | dux isn't running, or does not answer. |
 | `5` | The remote asks for its password and this machine needs a sign-in there (none saved, or the saved one ended). |
 | `6` | The outcome is unknown: the wait ran out and the change keeps running, or the change was sent and its answer was lost or was a server error. |

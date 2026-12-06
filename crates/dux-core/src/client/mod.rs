@@ -26,7 +26,8 @@ pub enum Exit {
     /// The command line itself is wrong.
     Usage,
     /// Refused: another device is driving or recently dropped, another change is
-    /// in the way, or confirmation was declined or unavailable.
+    /// in the way, confirmation was declined or unavailable, there were too many
+    /// sign-in attempts, or the server is at capacity.
     Refused,
     /// No dux is running, or it does not answer.
     NotRunning,
@@ -55,7 +56,9 @@ impl Exit {
             Exit::Usage => "the command line is wrong",
             Exit::Refused => {
                 "refused: another device is driving it or lost its connection while driving \
-                 it, another change is in the way, or the change was not confirmed"
+                 it, another change is in the way, the change was not confirmed, there were \
+                 too many sign-in attempts, or the server is at capacity; wait and \
+                 try again"
             }
             Exit::NotRunning => "dux isn't running, or does not answer",
             Exit::PasswordNeeded => {
@@ -122,4 +125,29 @@ pub fn print_failure(error: &std::io::Error) -> Option<CliError> {
         Exit::Failed,
         format!("could not print the result: {error}"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Exit;
+
+    /// Exit 3 is also what a sign-in refused for too many attempts and a
+    /// server at its cap end with, so the code's text and the docs say so.
+    #[test]
+    fn exit_three_is_documented_for_waiting_and_for_a_full_server() {
+        let code_text = Exit::Refused.meaning();
+        let page = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../website/docs/command-line.md"),
+        )
+        .unwrap();
+        let row = page
+            .lines()
+            .find(|line| line.starts_with("| `3` |"))
+            .expect("the exit code table has a row for 3");
+        for (what, text) in [("code", code_text), ("page", row)] {
+            assert!(text.contains("too many sign-in attempts"), "{what}: {text}");
+            assert!(text.contains("capacity"), "{what}: {text}");
+        }
+    }
 }
