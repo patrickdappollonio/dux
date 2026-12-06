@@ -21,12 +21,12 @@ use dux_core::operations::{OperationKind, OperationState};
 use dux_core::wire::WireCommand;
 
 use crate::answer::Answer;
-use crate::engine_actor::ProjectSaveFailure;
+use crate::engine_actor::{ProjectSaveFailure, WireFailure};
 use crate::rest_common::{
-    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer,
+    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, delete_answer,
     dispatch_guarded, error_outcome, followed_change, id_within_bound, idempotency_key,
-    key_still_taken, operation_accepted, refusal, require_configured_provider, scope_from_headers,
-    settled_or_accepted, unknown_project,
+    key_outcome_unknown, key_still_taken, operation_accepted, refusal, require_configured_provider,
+    scope_from_headers, settled_or_accepted, unknown_project,
 };
 use crate::server::AppState;
 
@@ -234,13 +234,14 @@ async fn add_project(
     // Idempotency replay: a key that already produced a still-present project
     // returns it without adding another, one whose add is still under its
     // record answers that record, and one another request is being taken
-    // under now is in the way.
+    // under now, or was taken under with its outcome lost, is in the way.
     let key = idempotency_key(&headers);
-    let _claim = match &key {
+    let mut claim = match &key {
         Some(key) => loop {
             match state.idempotency.claim(key) {
                 Claimed::Mine(claim) => break Some(claim),
                 Claimed::Taking => return key_still_taken(),
+                Claimed::Unknown => return key_outcome_unknown(),
                 Claimed::Answered(previous) => {
                     if let Some(response) =
                         replay_added_project(&state, previous.clone(), &operation).await
@@ -271,6 +272,9 @@ async fn add_project(
     let keep_until = key
         .as_ref()
         .map(|_| std::time::Instant::now() + crate::rest_common::IDEMPOTENCY_TTL);
+    if let Some(claim) = claim.as_mut() {
+        claim.dispatching();
+    }
     let dispatched = state
         .engine
         .apply_wire_kept(
@@ -281,20 +285,31 @@ async fn add_project(
             keep_until,
         )
         .await;
+    // An answer that says nothing was made frees the key; a lost one keeps it.
     let outcome = match dispatched {
-        Ok(outcome) if outcome.not_made.is_some() => return error_outcome(outcome),
+        Ok(outcome) if outcome.not_made.is_some() => {
+            if let Some(claim) = claim {
+                claim.release();
+            }
+            return error_outcome(outcome);
+        }
         Ok(outcome) => outcome,
-        Err(e) => return refusal(e),
+        Err(e) => {
+            if let Some(claim) = claim.filter(|_| !matches!(e, WireFailure::NoAnswer)) {
+                claim.release();
+            }
+            return refusal(e);
+        }
     };
     let record = outcome.operation.as_deref();
     let made = record
         .filter(|record| !operation.asked() && record.state == OperationState::Succeeded)
         .and_then(|record| record.created.first());
     if let Some(id) = made {
-        return created_project_response(&state, id.clone(), key).await;
+        return created_project_response(&state, id.clone(), claim).await;
     }
-    if let (Some(key), Some(record), Some(until)) = (key, record, keep_until) {
-        state.idempotency.record_operation(key, &record.id, until);
+    if let (Some(claim), Some(record), Some(until)) = (claim, record, keep_until) {
+        claim.record_operation(&record.id, until);
     }
     operation_accepted(record)
 }
@@ -338,9 +353,13 @@ async fn replay_added_project(
 
 /// Build the `201 Created` response for a resolved project: record the idempotency
 /// key, set `Location`, and return the project view when the spine still has it.
-async fn created_project_response(state: &AppState, id: String, key: Option<String>) -> Response {
-    if let Some(key) = key {
-        state.idempotency.record_made(key, id.clone());
+async fn created_project_response(
+    state: &AppState,
+    id: String,
+    claim: Option<KeyClaim>,
+) -> Response {
+    if let Some(claim) = claim {
+        claim.record_made(id.clone());
     }
     let location = format!("/api/v1/projects/{id}");
     let body = match state.engine.spine().await {
@@ -1966,6 +1985,67 @@ mod tests {
                 && message.contains("invalid gitfile format"),
             "{body}"
         );
+    }
+
+    /// An add the engine took and whose answer was lost keeps its key: the
+    /// same add sent again is told its outcome is not known and is not sent.
+    #[tokio::test]
+    async fn an_add_whose_answer_was_lost_keeps_its_key_taken() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let sent = std::sync::Arc::new(AtomicUsize::new(0));
+        let handle = {
+            let sent = std::sync::Arc::clone(&sent);
+            passing_through(
+                crate::test_support::test_engine_handle(tmp.path()),
+                move |request| match request {
+                    EngineRequest::ApplyWire(..) => {
+                        sent.fetch_add(1, Ordering::SeqCst);
+                        Pass::Drop
+                    }
+                    _ => Pass::Forward,
+                },
+            )
+        };
+        let app = crate::server::router(handle);
+        let keyed = || {
+            let mut request = post_add(&path);
+            request
+                .headers_mut()
+                .insert("idempotency-key", "lost-1".parse().unwrap());
+            request
+        };
+
+        let first = app.clone().oneshot(keyed()).await.unwrap();
+        assert!(!first.status().is_success(), "{}", first.status());
+        let again = app.oneshot(keyed()).await.unwrap();
+        let status = again.status();
+        let reason = again
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .cloned();
+        let body = json_body(again).await;
+        assert_eq!(
+            (status, reason),
+            (
+                axum::http::StatusCode::CONFLICT,
+                Some(axum::http::HeaderValue::from_static("in-the-way"))
+            ),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("its outcome is not known under this key"),
+            "{body}"
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 1, "the repeat was not sent");
     }
 
     /// Two adds sent at once under the same key make one project: the second

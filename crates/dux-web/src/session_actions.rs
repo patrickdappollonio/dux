@@ -500,14 +500,18 @@ async fn create_session(
 ) -> Response {
     // Idempotency replay: if this key already produced a session that still
     // exists, return it without creating another; a key another request is
-    // being taken under now is in the way.
+    // being taken under now, or was taken under with its outcome lost, is in
+    // the way.
     let key = idempotency_key(&headers);
-    let _claim = match &key {
+    let mut claim = match &key {
         Some(key) => loop {
             match state.idempotency.claim(key) {
                 crate::rest_common::Claimed::Mine(claim) => break Some(claim),
                 crate::rest_common::Claimed::Taking => {
                     return crate::rest_common::key_still_taken();
+                }
+                crate::rest_common::Claimed::Unknown => {
+                    return crate::rest_common::key_outcome_unknown();
                 }
                 crate::rest_common::Claimed::Answered(previous) => {
                     if let Some(response) =
@@ -532,28 +536,43 @@ async fn create_session(
     let keep_until = key
         .as_ref()
         .map(|_| std::time::Instant::now() + crate::rest_common::IDEMPOTENCY_TTL);
+    if let Some(claim) = claim.as_mut() {
+        claim.dispatching();
+    }
+    // A refusal frees the key; a lost answer keeps it.
     let outcome = match dispatch_create(&state, command, &headers, &operation, keep_until).await {
         Ok(outcome) => outcome,
-        Err(failure) => return create_refusal(failure, &operation),
+        Err(failure) => {
+            if let Some(claim) =
+                claim.filter(|_| !matches!(failure, crate::engine_actor::WireFailure::NoAnswer))
+            {
+                claim.release();
+            }
+            return create_refusal(failure, &operation);
+        }
     };
     let record = outcome.operation.as_deref();
     let made = record
         .filter(|record| !operation.asked() && record.state == OperationState::Succeeded)
         .and_then(|record| record.created.first());
     if let Some(id) = made {
-        return created_response(&state, id.clone(), key).await;
+        return created_response(&state, id.clone(), claim).await;
     }
-    if let (Some(key), Some(record), Some(until)) = (key, record, keep_until) {
-        state.idempotency.record_operation(key, &record.id, until);
+    if let (Some(claim), Some(record), Some(until)) = (claim, record, keep_until) {
+        claim.record_operation(&record.id, until);
     }
     operation_accepted(record)
 }
 
 /// Build the `201` for a resolved session id: record the idempotency key, set
 /// `Location`, and return the session view when projectable, else the bare id.
-async fn created_response(state: &AppState, id: String, key: Option<String>) -> Response {
-    if let Some(key) = key {
-        state.idempotency.record_made(key, id.clone());
+async fn created_response(
+    state: &AppState,
+    id: String,
+    claim: Option<crate::rest_common::KeyClaim>,
+) -> Response {
+    if let Some(claim) = claim {
+        claim.record_made(id.clone());
     }
     let location = format!("/api/v1/sessions/{id}");
     let body = match state.engine.session(id.clone()).await {
