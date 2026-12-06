@@ -106,6 +106,8 @@ pub struct Refused {
     pub operation: Option<String>,
     /// Whether the dux refused it because the list it read changed under it.
     pub changed: bool,
+    /// The reason the dux stated for the refusal, when it stated one.
+    pub reason: Option<crate::answer::Reason>,
 }
 
 impl From<CliError> for Refused {
@@ -114,6 +116,7 @@ impl From<CliError> for Refused {
             error,
             operation: None,
             changed: false,
+            reason: None,
         }
     }
 }
@@ -178,6 +181,7 @@ impl Client {
                 changed: Client::changed_refusal(&reply),
                 error: self.refusal(&reply),
                 operation,
+                reason: super::stated::Answered::read(&reply).map(|answered| answered.reason),
             });
         }
         self.parse(&reply).map_err(|error| {

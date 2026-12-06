@@ -26,7 +26,7 @@ use crate::model::{
     AgentSession, AgentWorkspace, BranchProvenance, FolderWorkspace, ManagedWorkspace,
     ProviderKind, SessionStatus,
 };
-use crate::operations::CREATE_IN_FLIGHT_REFUSAL;
+use crate::answer::Reason;
 use crate::pr_reference::TypedReference;
 use crate::prose::Prose;
 use crate::status_text::ReviewCopyOutlook;
@@ -1477,7 +1477,7 @@ pub fn perform(
                 return Err(stale.refusal());
             }
             match deadline {
-                Some(deadline) if refused.error.message == CREATE_IN_FLIGHT_REFUSAL => {
+                Some(deadline) if refused.reason == Some(Reason::CreateInFlight) => {
                     retry_after_other_create(client, planned, refused, deadline)?
                 }
                 _ => return Err(refused.error),
@@ -1624,7 +1624,7 @@ fn retry_after_other_create(
             }
             match send() {
                 Ok(record) => return Ok(record),
-                Err(again) if again.error.message == CREATE_IN_FLIGHT_REFUSAL => {
+                Err(again) if again.reason == Some(Reason::CreateInFlight) => {
                     last = again.error;
                 }
                 Err(again) => return Err(again.error),
@@ -5048,20 +5048,23 @@ mod create_wait_tests {
     const OTHER_DONE: &str = r#"{"id":"op-1","kind":"agent.create","state":"succeeded","message":"Created agent first.","created":["s1"],"removed":[],"parts":[]}"#;
     const MINE_RUNNING: &str = r#"{"id":"op-2","kind":"agent.create","state":"running","message":"","created":[],"removed":[],"parts":[]}"#;
     const MINE_DONE: &str = r#"{"id":"op-2","kind":"agent.create","state":"succeeded","message":"Created agent second.","created":["s2"],"removed":[],"parts":[]}"#;
-    const NAMED: &str =
-        r#"{"message":"An agent is already being created or forked.","operation":"op-1"}"#;
+    /// A `409` refusal of a create, saying [`SENTENCE`]: the reason it states,
+    /// and the operation it names as in the way.
+    type Refusal = (&'static str, Option<&'static str>);
+    const NAMED: Refusal = ("create-in-flight", Some("op-1"));
+    const UNNAMED: Refusal = ("create-in-flight", None);
 
     /// What the stand-in answers: the n-th create POST gets `refusals[n]` (later ones are
     /// accepted with `accepted`), and the n-th read of operation op-1 gets `other[n]`
     /// (the last repeats).
     struct Script {
-        refusals: Vec<&'static str>,
+        refusals: Vec<Refusal>,
         other: Vec<(u16, &'static str)>,
         accepted: &'static str,
     }
 
     impl Script {
-        fn new(refusals: Vec<&'static str>) -> Self {
+        fn new(refusals: Vec<Refusal>) -> Self {
             Self {
                 refusals,
                 other: vec![(200, OTHER_DONE)],
@@ -5095,7 +5098,14 @@ mod create_wait_tests {
             if seen.path == "/api/v1/sessions?operation=1" {
                 let n = posts.fetch_add(1, Ordering::SeqCst);
                 return match script.refusals.get(n) {
-                    Some(body) => Reply::json(409, body),
+                    Some(&(reason, operation)) => {
+                        let mut headers = vec![("x-dux-reason", reason.to_string())];
+                        if let Some(operation) = operation {
+                            headers.push(("x-dux-operation", operation.to_string()));
+                        }
+                        let body = serde_json::json!({ "error": reason, "message": SENTENCE });
+                        Reply::with_headers(409, &headers, &body.to_string())
+                    }
                     None => Reply::json(202, script.accepted),
                 };
             }
@@ -5178,10 +5188,23 @@ mod create_wait_tests {
     #[test]
     fn a_create_refused_for_another_create_without_an_operation_is_retried_until_accepted() {
         let dir = private_dir();
-        let (fake, _lock, client) = dux_running(dir.path(), Script::new(vec![SENTENCE, SENTENCE]));
+        let (fake, _lock, client) = dux_running(dir.path(), Script::new(vec![UNNAMED, UNNAMED]));
         let out = perform(&client, &add(&client), Some(Duration::from_secs(10))).unwrap();
         assert_eq!(out, "Created agent second.\ns2\n");
         assert_eq!(posts(&fake), 3);
+    }
+
+    /// Only the reason a refusal states makes the create wait: the same
+    /// sentence stated as something else in the way is the command's refusal.
+    #[test]
+    fn a_refusal_worded_like_another_create_but_stated_otherwise_is_not_retried() {
+        let dir = private_dir();
+        let (fake, _lock, client) =
+            dux_running(dir.path(), Script::new(vec![("in-the-way", None)]));
+        let error = perform(&client, &add(&client), Some(Duration::from_secs(5))).unwrap_err();
+        assert_eq!(error.exit, Exit::Refused);
+        assert_eq!(error.message, SENTENCE);
+        assert_eq!(posts(&fake), 1);
     }
 
     #[test]
@@ -5273,7 +5296,7 @@ mod create_wait_tests {
 
         // The same with no operation named: it gives up with the refusal.
         let dir = private_dir();
-        let (fake, _lock, client) = dux_running(dir.path(), Script::new(vec![SENTENCE; 100]));
+        let (fake, _lock, client) = dux_running(dir.path(), Script::new(vec![UNNAMED; 100]));
         let started = Instant::now();
         let error = perform(&client, &add(&client), Some(Duration::from_secs(1))).unwrap_err();
         assert_eq!(error.exit, Exit::Refused);
