@@ -55,12 +55,8 @@ impl Exit {
             Exit::Failed => "the change failed, or what was named does not exist",
             Exit::Usage => "the command line is wrong",
             Exit::Refused => {
-                "refused: somebody is connected, another device is driving it or lost its \
-                 connection while driving it, what the change was based on has changed, the \
-                 new agent's branch already exists, or the change was not confirmed; waiting \
-                 and trying again helps only when another change is in the way, another agent \
-                 is being created, there were too many sign-in attempts, or the server is at \
-                 capacity"
+                "refused: dux understood the request and did not do it; the sentence it \
+                 printed says why and what to do next"
             }
             Exit::NotRunning => "dux isn't running, or does not answer",
             Exit::PasswordNeeded => {
@@ -133,11 +129,10 @@ pub fn print_failure(error: &std::io::Error) -> Option<CliError> {
 mod tests {
     use super::Exit;
 
-    /// Every reason that exits 3 is in the code's text and the page's row, and
-    /// "wait and try again" is said only of the reasons where waiting helps.
+    /// The page's row for exit code 3 says what the code's text says, apart
+    /// from the capital the page starts its sentences with and the full stop.
     #[test]
-    fn exit_three_names_every_reason_and_waits_only_where_waiting_helps() {
-        let code_text = Exit::Refused.meaning();
+    fn the_pages_row_for_exit_three_says_what_the_codes_text_says() {
         let page = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../website/docs/command-line.md"),
@@ -145,35 +140,10 @@ mod tests {
         .unwrap();
         let row = page
             .lines()
-            .find(|line| line.starts_with("| `3` |"))
+            .find_map(|line| line.strip_prefix("| `3` |"))
             .expect("the exit code table has a row for 3");
-        let marker = "waiting and trying again helps";
-        let no_wait = [
-            "somebody is connected",
-            "another device is driving it",
-            "has changed",
-            "already exists",
-            "was not confirmed",
-        ];
-        let wait = [
-            "another change is in the way",
-            "another agent is being created",
-            "too many sign-in attempts",
-            "server is at capacity",
-        ];
-        for (what, text) in [("code", code_text), ("page", row)] {
-            let at = text
-                .find(marker)
-                .unwrap_or_else(|| panic!("{what}: no {marker:?}: {text}"));
-            for phrase in no_wait {
-                let found = text.find(phrase);
-                assert!(found.is_some_and(|i| i < at), "{what}: {phrase:?}: {text}");
-            }
-            for phrase in wait {
-                let found = text.find(phrase);
-                assert!(found.is_some_and(|i| i > at), "{what}: {phrase:?}: {text}");
-            }
-            assert!(!text.contains("wait and try again"), "{what}: {text}");
-        }
+        let said = row.trim().trim_end_matches('|').trim().trim_end_matches('.');
+        assert_eq!(said.to_lowercase(), Exit::Refused.meaning().to_lowercase());
     }
+
 }

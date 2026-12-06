@@ -36,7 +36,7 @@ commands fit together, and examples, see [The command line](/docs/command-line).
 | `0` | success |
 | `1` | the change failed, or what was named does not exist |
 | `2` | the command line is wrong |
-| `3` | refused: somebody is connected, another device is driving it or lost its connection while driving it, what the change was based on has changed, the new agent's branch already exists, or the change was not confirmed; waiting and trying again helps only when another change is in the way, another agent is being created, there were too many sign-in attempts, or the server is at capacity |
+| `3` | refused: dux understood the request and did not do it; the sentence it printed says why and what to do next |
 | `4` | dux isn't running, or does not answer |
 | `5` | the remote asks for its password; sign in with `dux remote login` |
 | `6` | the outcome is unknown: the wait ran out, and the change keeps running |
