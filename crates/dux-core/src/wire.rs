@@ -2038,12 +2038,18 @@ fn validate_settings_patch(
     mut patch: SettingsPatch,
     config: &crate::config::Config,
 ) -> anyhow::Result<SettingsPatch> {
+    use crate::answer::Refused;
     patch.pr_banner_position = patch
         .pr_banner_position
         .map(|raw| {
             crate::config_effective::PrBannerPosition::parse(&raw)
                 .map(|position| position.as_str().to_string())
-                .ok_or_else(|| anyhow::anyhow!("unknown PR banner position \"{raw}\""))
+                .ok_or_else(|| {
+                    Refused::invalid(
+                        Some("ui.pr_banner_position"),
+                        format!("unknown PR banner position \"{raw}\""),
+                    )
+                })
         })
         .transpose()?;
     patch.compose_bar = patch
@@ -2051,7 +2057,12 @@ fn validate_settings_patch(
         .map(|raw| {
             crate::config::ComposeBarMode::parse(&raw)
                 .map(|mode| mode.as_str().to_string())
-                .ok_or_else(|| anyhow::anyhow!("unknown compose bar mode \"{raw}\""))
+                .ok_or_else(|| {
+                    Refused::invalid(
+                        Some("ui.compose_bar"),
+                        format!("unknown compose bar mode \"{raw}\""),
+                    )
+                })
         })
         .transpose()?;
     patch.extended_keys = patch
@@ -2059,13 +2070,22 @@ fn validate_settings_patch(
         .map(|raw| {
             crate::config::ExtendedKeysMode::parse(&raw)
                 .map(|mode| mode.as_str().to_string())
-                .ok_or_else(|| anyhow::anyhow!("unknown extended keys mode \"{raw}\""))
+                .ok_or_else(|| {
+                    Refused::invalid(
+                        Some("ui.extended_keys"),
+                        format!("unknown extended keys mode \"{raw}\""),
+                    )
+                })
         })
         .transpose()?;
     if let Some(provider) = &patch.default_provider
         && !config.providers.commands.contains_key(provider.as_str())
     {
-        anyhow::bail!("{}", crate::provider::provider_not_configured(provider));
+        return Err(Refused::invalid(
+            Some("defaults.provider"),
+            crate::provider::provider_not_configured(provider),
+        )
+        .into());
     }
     Ok(patch)
 }
@@ -2880,8 +2900,12 @@ impl Engine {
         let title = title.map(|raw| crate::config_effective::effective_server_title(&raw));
         let favicon = match favicon {
             Some(raw) => Some(
-                crate::config_effective::parse_server_favicon(&raw)
-                    .ok_or_else(|| anyhow::anyhow!("unknown favicon color \"{raw}\""))?,
+                crate::config_effective::parse_server_favicon(&raw).ok_or_else(|| {
+                    crate::answer::Refused::invalid(
+                        Some("favicon"),
+                        format!("unknown favicon color \"{raw}\""),
+                    )
+                })?,
             ),
             None => None,
         };

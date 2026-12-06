@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -120,7 +120,7 @@ struct UpdateMacrosBody {
 async fn update_macros(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<UpdateMacrosBody>,
+    DuxJson(body): DuxJson<UpdateMacrosBody>,
 ) -> Response {
     save_whole_set(
         &state,
@@ -145,9 +145,9 @@ struct SetMacroBody {
 async fn set_macro(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<SetMacroBody>,
+    DuxJson(body): DuxJson<SetMacroBody>,
 ) -> Response {
     change_one_entry(
         &state,
@@ -167,7 +167,7 @@ async fn set_macro(
 async fn remove_macro(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
     change_one_entry(
@@ -197,7 +197,7 @@ struct GlobalEnvBody {
 async fn persist_global_env(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<GlobalEnvBody>,
+    DuxJson(body): DuxJson<GlobalEnvBody>,
 ) -> Response {
     save_whole_set(
         &state,
@@ -220,9 +220,9 @@ struct SetGlobalEnvVarBody {
 async fn set_global_env_var(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<SetGlobalEnvVarBody>,
+    DuxJson(body): DuxJson<SetGlobalEnvVarBody>,
 ) -> Response {
     change_one_entry(
         &state,
@@ -242,7 +242,7 @@ async fn set_global_env_var(
 async fn remove_global_env_var(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
     change_one_entry(
@@ -338,12 +338,10 @@ async fn config_listing<T: Serialize + Send + 'static>(
     let paths = state.engine.paths();
     match tokio::task::spawn_blocking(move || build(&paths)).await {
         Ok(Ok(listing)) => Json(listing).into_response(),
-        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "reading config.toml stopped before it finished",
-        )
-            .into_response(),
+        Ok(Err(error)) => {
+            crate::answer::Answer::new(dux_core::answer::Reason::Failed, error).into_response()
+        }
+        Err(error) => crate::answer::task_failed("read config.toml", &error).into_response(),
     }
 }
 
@@ -470,7 +468,7 @@ struct ChangesPaneBody {
 async fn set_changes_pane(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ChangesPaneBody>,
+    DuxJson(body): DuxJson<ChangesPaneBody>,
 ) -> Response {
     dispatch(
         &state,
@@ -548,9 +546,9 @@ struct AgentSortBody {
 /// `202` whose record says what the engine did, failed for an unknown mode.
 async fn set_agent_sort(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<AgentSortBody>,
+    DuxJson(body): DuxJson<AgentSortBody>,
 ) -> Response {
     let command = WireCommand::SetAgentSort { sort: body.sort };
     if !operation.asked() {
@@ -621,11 +619,11 @@ struct InstanceIdentityBody {
 }
 
 /// `POST /api/v1/config/instance-identity`. Persist this instance's browser tab title
-/// and favicon color, a bare `200` or a plain-text `400` for an unknown favicon color.
+/// and favicon color: a bare `200`, or `400 invalid` naming `favicon` for an unknown color.
 async fn set_instance_identity(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<InstanceIdentityBody>,
+    DuxJson(body): DuxJson<InstanceIdentityBody>,
 ) -> Response {
     dispatch(
         &state,
@@ -717,20 +715,12 @@ struct SettingsBody {
 }
 
 /// `PATCH /api/v1/config/settings`. Set the Settings modal's fields in one request; an omitted
-/// field is untouched, an empty body a no-op `200`, and a validation error a plain-text `400`.
+/// field is untouched, an empty body a no-op `200`, and a bad body or value `400 invalid`.
 async fn set_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Result<Json<SettingsBody>, axum::extract::rejection::JsonRejection>,
+    DuxJson(body): DuxJson<SettingsBody>,
 ) -> Response {
-    // Deliberately unlike `set_instance_identity`, which lets axum answer a bad body with 422:
-    // this route maps a deserialize rejection to the same plain-text 400 its validation uses.
-    let Json(body) = match body {
-        Ok(json) => json,
-        Err(rejection) => {
-            return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response();
-        }
-    };
     dispatch(
         &state,
         &headers,
@@ -891,7 +881,7 @@ struct TailscaleModeReply {
 async fn set_tailscale_mode(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<TailscaleModeBody>,
+    DuxJson(body): DuxJson<TailscaleModeBody>,
 ) -> Response {
     if let Err(e) = state
         .engine
@@ -1000,6 +990,19 @@ mod tests {
         );
     }
 
+    /// The reason and the field an answer names in its headers.
+    fn reason_and_field(resp: &Response) -> (Option<&str>, Option<&str>) {
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap())
+        };
+        (
+            header(dux_core::answer::REASON_HEADER),
+            header(dux_core::client::stated::FIELD_HEADER),
+        )
+    }
+
     fn json_req(method: &str, uri: &str, body: &str) -> Request<axum::body::Body> {
         Request::builder()
             .method(method)
@@ -1053,6 +1056,26 @@ mod tests {
         assert_eq!(providers[0]["settings"]["command"], "my-cli");
         assert_eq!(providers[1]["name"], "claude");
         assert_eq!(providers[1]["source"], "built in");
+
+        std::fs::write(tmp.path().join("config.toml"), "this = = not toml\n").unwrap();
+        for uri in [
+            "/api/v1/config/providers",
+            "/api/v1/config/keys",
+            "/api/v1/config/themes",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(reason_and_field(&resp), (Some("failed"), None), "{uri}");
+        }
     }
 
     /// Followed, the sort answers a record that says what the engine did; a
@@ -1974,7 +1997,20 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), Some("favicon")));
+
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/config/instance-identity",
+                r#"{"favicon":7}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), None));
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(before, after, "a rejected favicon must not mutate config");
@@ -2757,7 +2793,11 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reason_and_field(&resp),
+            (Some("invalid"), Some("defaults.provider"))
+        );
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
@@ -2780,18 +2820,24 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reason_and_field(&resp),
+            (Some("invalid"), Some("ui.pr_banner_position"))
+        );
 
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "PATCH",
-                "/api/v1/config/settings",
-                r#"{"ui":{"extended_keys":"kitty"}}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        for (body, field) in [
+            (r#"{"ui":{"extended_keys":"kitty"}}"#, "ui.extended_keys"),
+            (r#"{"ui":{"compose_bar":"sometimes"}}"#, "ui.compose_bar"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("PATCH", "/api/v1/config/settings", body))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(reason_and_field(&resp), (Some("invalid"), Some(field)));
+        }
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
@@ -2864,6 +2910,7 @@ mod tests {
         // `deny_unknown_fields` rejects a "server" group outright: title/favicon
         // stay on the dedicated instance-identity endpoint, not this one.
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), None));
     }
 
     #[tokio::test]
@@ -2979,7 +3026,11 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reason_and_field(&resp),
+            (Some("invalid"), Some("defaults.provider"))
+        );
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
