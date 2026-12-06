@@ -266,7 +266,10 @@ struct SetVersion {
 /// runs, [`still_writing`]'s.
 fn set_answer(state: &AppState, outcome: dux_core::wire::WireCommandOutcome) -> Response {
     if outcome.still_writing {
-        return still_writing(state, outcome.still_writing_key.as_deref());
+        return still_writing(
+            state.engine.operations(),
+            outcome.still_writing_key.as_deref(),
+        );
     }
     Json(SetVersion {
         version: outcome.version,
@@ -275,19 +278,25 @@ fn set_answer(state: &AppState, outcome: dux_core::wire::WireCommandOutcome) -> 
 }
 
 /// `202` with the record that follows a change's `config.toml` write still
-/// running, which `key` names; dux's own failure when there is no such record.
-fn still_writing(state: &AppState, key: Option<&str>) -> Response {
-    match key.and_then(|key| {
-        state
-            .engine
-            .operations()
-            .peek(key, std::time::Instant::now())
-    }) {
+/// running, which `key` names; [`accepted_without_record`] when there is no such record.
+fn still_writing(operations: &dux_core::operations::Operations, key: Option<&str>) -> Response {
+    match key.and_then(|key| operations.peek(key, std::time::Instant::now())) {
         Some(record) => crate::answer::record(&record),
-        None => refusal(crate::engine_actor::WireError::failed(
-            crate::engine_actor::MISSING_OPERATION_RECORD,
-        )),
+        None => accepted_without_record(),
     }
+}
+
+/// `202` for a change dux accepted whose operation record cannot be found:
+/// the change still stands, so it is answered as accepted, with no record.
+fn accepted_without_record() -> Response {
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "message": "dux accepted the change, but could not find its operation record to \
+                        follow it. dux says how it ends once it is done.",
+        })),
+    )
+        .into_response()
 }
 
 /// Run a whole-set save: [`set_answer`]'s answer, or [`refusal`]'s.
@@ -505,9 +514,7 @@ async fn reload_config(
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(outcome) => match outcome.operation.as_deref() {
             Some(record) => crate::answer::record(record),
-            None => refusal(crate::engine_actor::WireError::failed(
-                crate::engine_actor::MISSING_OPERATION_RECORD,
-            )),
+            None => accepted_without_record(),
         },
         Err(e) => refusal(e),
     }
@@ -945,9 +952,10 @@ async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Re
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
-        Ok(outcome) if outcome.still_writing => {
-            still_writing(state, outcome.still_writing_key.as_deref())
-        }
+        Ok(outcome) if outcome.still_writing => still_writing(
+            state.engine.operations(),
+            outcome.still_writing_key.as_deref(),
+        ),
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => refusal(e),
@@ -1710,6 +1718,32 @@ mod tests {
                 .unwrap()
                 .starts_with("dux finished writing the macros"),
             "{record}"
+        );
+    }
+
+    /// A change dux accepted whose record cannot be found is still answered as
+    /// accepted, with a sentence and no reason, never as dux's failure.
+    #[tokio::test]
+    async fn an_accepted_change_whose_record_is_gone_is_still_accepted() {
+        let resp = still_writing(
+            &dux_core::operations::Operations::default(),
+            Some("no-such-record"),
+        );
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .is_none(),
+            "{:?}",
+            resp.headers()
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            body["message"].as_str().unwrap().contains("accepted"),
+            "{body}"
         );
     }
 
