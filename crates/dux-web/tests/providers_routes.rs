@@ -823,6 +823,83 @@ async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() 
     );
 }
 
+/// A provider save whose commit of stored references fails and whose restoring
+/// write fails at once answers 500 with the half-saved statement and the record
+/// a program reads it by, and that record reads partly applied.
+#[tokio::test]
+async fn a_provider_save_whose_commit_and_put_back_both_fail_answers_half_saved() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", Vec::new());
+        },
+        |engine| {
+            let folder = engine
+                .paths
+                .config_path
+                .parent()
+                .expect("the config folder")
+                .to_path_buf();
+            engine.fail_next_provider_commit(move || {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500))
+                    .expect("make the put-back fail");
+            });
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/providers")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&payload).expect("serialize providers"),
+                ))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    let folder = h.paths.config_path.parent().expect("the config folder");
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+        .expect("make the folder writable again");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    assert_eq!(
+        header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+        Some("half-saved")
+    );
+    let operation = header(dux_core::client::stated::OPERATION_HEADER).expect("the record");
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("read PUT body");
+    let message = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        message.contains("and putting the provider settings in config.toml back also failed"),
+        "{message}"
+    );
+    let (_, record) = get_json(&h.app, &format!("/api/v1/operations/{operation}")).await;
+    assert_eq!(record["state"], "partial", "{record}");
+    assert_eq!(record["message"], message.as_str(), "{record}");
+}
+
 #[tokio::test]
 async fn put_providers_rejects_stale_version_with_409_changed_and_writes_nothing() {
     let h = harness_with("", |_, _| {}, |_| {});
