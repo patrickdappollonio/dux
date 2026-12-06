@@ -1330,6 +1330,28 @@ mod tests {
         }
     }
 
+    /// The same folder added again with no key is already registered, and
+    /// refused in the check's own sentence.
+    #[tokio::test]
+    async fn a_folder_already_registered_is_refused() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let (_tmp, app) = router_no_auth();
+        add_project_and_id(&app, &path).await;
+        let resp = app.oneshot(post_add(&path)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "refused");
+        let refused = json_body(resp).await;
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("already registered"),
+            "{refused}"
+        );
+    }
+
     #[tokio::test]
     async fn a_created_project_answers_with_its_location_body_and_idempotency_replay() {
         let repo = tempfile::tempdir().unwrap();
@@ -1388,19 +1410,6 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["id"].as_str(), Some(id.as_str()));
-
-        // The same folder added again with no key is already registered.
-        let resp = app.clone().oneshot(post_add(&path)).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "refused");
-        let refused = json_body(resp).await;
-        assert!(
-            refused["message"]
-                .as_str()
-                .unwrap()
-                .contains("already registered"),
-            "{refused}"
-        );
 
         // Followed as an operation, a plain add has already finished when the
         // route answers, and its record names the project it added.

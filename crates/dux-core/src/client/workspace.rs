@@ -1557,7 +1557,8 @@ fn still_writing(
 }
 
 /// What a reply that answered "still being written" stated, and the record it
-/// named once that record ended, waited for up to `wait`.
+/// named once that record ended, waited for up to `wait`. The reply is a `202`
+/// holding the record, or one stating `still-writing` in `x-dux-failure`.
 ///
 /// # Errors
 ///
@@ -1568,7 +1569,8 @@ pub(crate) fn wait_for_the_write(
     wait: Duration,
 ) -> Result<(super::stated::Stated, OperationRecord), CliError> {
     let stated = super::stated::Stated::read(reply)
-        .filter(|stated| stated.failure == super::stated::Failure::StillWriting);
+        .filter(|stated| stated.failure == super::stated::Failure::StillWriting)
+        .or_else(|| (reply.status == 202).then(|| super::stated::Stated::still_writing(reply)));
     let operation = reply.header(super::stated::OPERATION_HEADER);
     let (Some(stated), Some(operation)) = (stated, operation) else {
         return Err(CliError::new(
@@ -1589,6 +1591,7 @@ pub(crate) fn wait_for_the_write(
         created: Vec::new(),
         removed: Vec::new(),
         parts: Vec::new(),
+        reason: None,
     };
     Ok((stated, client.wait(pending, wait)?))
 }
@@ -8010,16 +8013,20 @@ mod settings_tests {
         super::perform_answered(client, change, Duration::from_secs(10))
     }
 
-    /// The reply of a project PATCH still writing `field`, with its record `op-9`.
+    /// The reply of a project PATCH still writing `field`: accepted with its
+    /// running record `op-9`, naming the field it stopped at and the others.
     fn still_writing_reply(field: &str, done: &[&str], not_tried: &[&str]) -> Reply {
-        let mut headers = stated(Failure::StillWriting, field, done, not_tried);
+        let mut headers: Vec<(&'static str, String)> =
+            stated(Failure::StillWriting, field, done, not_tried)
+                .into_iter()
+                .filter(|(name, _)| *name != crate::client::stated::FAILURE_HEADER)
+                .collect();
         headers.push((OPERATION_HEADER, "op-9".to_string()));
+        headers.push(("location", "/api/v1/operations/op-9".to_string()));
         Reply::with_headers(
             202,
             &headers,
-            "dux is still writing the startup command for project \"app\" to config.toml, \
-             because the disk is slow or another program or an earlier write holds the file; \
-             it says here when the write ends.",
+            r#"{"id":"op-9","kind":"config.write","state":"running","message":"","created":[],"removed":[],"parts":[]}"#,
         )
     }
 

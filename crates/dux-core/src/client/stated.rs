@@ -116,6 +116,18 @@ impl Stated {
         })
     }
 
+    /// What a `202` holding the record of a change whose `config.toml` write
+    /// still runs states about its fields: the one still being written, those
+    /// saved before it and those never tried.
+    pub(crate) fn still_writing(reply: &Response) -> Self {
+        Self {
+            failure: Failure::StillWriting,
+            field: reply.header(FIELD_HEADER).map(str::to_string),
+            done: header_list(reply, DONE_HEADER),
+            not_tried: header_list(reply, NOT_TRIED_HEADER),
+        }
+    }
+
     /// What the request saved before the field it stopped at and never tried
     /// after it, as sentences to follow another; empty when neither.
     pub(crate) fn others_sentence(&self) -> String {

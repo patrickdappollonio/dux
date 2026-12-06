@@ -461,22 +461,8 @@ pub struct OperationView {
     pub parts: Vec<OperationPart>,
     /// Why the change failed, when dux can say more than the state does: a
     /// failure for something in the way can succeed when asked again.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_reason"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::answer::Reason>,
-}
-
-/// A record's reason as its token, the spelling `x-dux-reason` carries.
-fn serialize_reason<S: serde::Serializer>(
-    reason: &Option<crate::answer::Reason>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match reason {
-        Some(reason) => serializer.serialize_str(reason.token()),
-        None => serializer.serialize_none(),
-    }
 }
 
 /// The key a tab create or start waits on, finished by that tab's launch report.

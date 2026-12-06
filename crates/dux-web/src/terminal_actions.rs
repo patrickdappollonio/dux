@@ -494,13 +494,7 @@ async fn dispatch_close(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    match result.and_then(|guarded| {
-        if operation.asked() {
-            Ok(Some(guarded.followed().1))
-        } else {
-            Ok(None)
-        }
-    }) {
+    match result.map(|guarded| operation.asked().then(|| guarded.followed().1)) {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => refusal(e),

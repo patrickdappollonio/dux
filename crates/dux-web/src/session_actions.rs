@@ -1264,13 +1264,7 @@ async fn reconnect_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    match result.and_then(|guarded| {
-        if operation.asked() {
-            Ok(Some(guarded.followed().1))
-        } else {
-            Ok(None)
-        }
-    }) {
+    match result.map(|guarded| operation.asked().then(|| guarded.followed().1)) {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
         Err(e) => refusal(e),
@@ -1368,13 +1362,7 @@ async fn kill_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
-        if operation.asked() {
-            Ok(Some(guarded.followed().1))
-        } else {
-            Ok(None)
-        }
-    });
+    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),

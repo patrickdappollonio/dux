@@ -187,7 +187,8 @@ It then says which of these happened:
   web server, the Tailscale address) and that could not be done: `set` waits for the
   listener to answer, and the message names what it refused or why it failed.
 - **Something else was in the way.** The running dux was busy with another write to its
-  config, so the reload did not run. Nothing is wrong with the file, and dux keeps its
+  config, so the reload did not run, either when it was asked or, when another reload was
+  already running, when its turn came. Nothing is wrong with the file, and dux keeps its
   current settings. `set` prints "The edit is saved in config.toml, but the running dux did
   not reload it because something else was in the way:" followed by dux's reason, and says
   to reload again in a moment. Exit status **3**, the command line's code for a request dux

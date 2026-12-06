@@ -251,12 +251,12 @@ async fn delete_tab(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
+    let result = result.map(|guarded| {
         if operation.asked() {
             let (outcome, op) = guarded.followed();
-            Ok((outcome, Some(op)))
+            (outcome, Some(op))
         } else {
-            Ok((guarded.outcome, None))
+            (guarded.outcome, None)
         }
     });
     match result {
@@ -330,13 +330,7 @@ async fn stop_tab(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
-        if operation.asked() {
-            Ok(Some(guarded.followed().1))
-        } else {
-            Ok(None)
-        }
-    });
+    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
@@ -375,13 +369,7 @@ async fn make_tab_first(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
-        if operation.asked() {
-            Ok(Some(guarded.followed().1))
-        } else {
-            Ok(None)
-        }
-    });
+    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),

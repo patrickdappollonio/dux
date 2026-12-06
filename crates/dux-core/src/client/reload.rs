@@ -77,16 +77,25 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
     // leaves the reload's outcome unknown, however the wait ended.
     match client.wait(started, wait) {
         Ok(record) => {
+            let in_the_way = in_the_way(&record);
             let message = record.message;
             match record.state {
                 RecordState::Succeeded => ReloadAnswer::Applied(message),
                 RecordState::Partial => ReloadAnswer::PartlyApplied(message),
+                RecordState::Failed if in_the_way => ReloadAnswer::InTheWay(message),
                 RecordState::Failed => ReloadAnswer::Refused(message),
                 RecordState::Running | RecordState::Unknown => ReloadAnswer::Unknown(message),
             }
         }
         Err(error) => ReloadAnswer::Unknown(error.message),
     }
+}
+
+/// Whether a reload's record says it did not run because something else was in
+/// the way (the config writer busy when a queued reload came to start), rather
+/// than because of the file.
+fn in_the_way(record: &super::wait::OperationRecord) -> bool {
+    record.reason == Some(crate::answer::Reason::InTheWay)
 }
 
 /// `dux reload`: ask the dux `client` reaches to reload `config.toml`, wait up to
@@ -105,6 +114,14 @@ pub fn reload(client: &Client, wait: Option<Duration>) -> Result<String, CliErro
     match record.state {
         RecordState::Succeeded => Ok(format!("{}\n", record.message)),
         RecordState::Partial => Err(CliError::new(Exit::Failed, record.message)),
+        RecordState::Failed if in_the_way(&record) => Err(CliError::new(
+            Exit::Refused,
+            format!(
+                "The running dux kept its current settings because something else was in the \
+                 way: {} Nothing is wrong with config.toml; run \"dux reload\" again in a moment.",
+                record.message
+            ),
+        )),
         RecordState::Failed => Err(CliError::new(
             Exit::Failed,
             format!(
@@ -126,6 +143,12 @@ mod tests {
         format!(
             r#"{{"id":"op-9","kind":"config.reload","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
         )
+    }
+
+    /// A reload queued behind another that then could not start because the
+    /// config writer was busy: failed, for something in the way.
+    fn busy_record() -> String {
+        r#"{"id":"op-9","kind":"config.reload","state":"failed","message":"Config writer is busy; please retry.","created":[],"removed":[],"parts":[],"reason":"in-the-way"}"#.to_string()
     }
 
     fn running_dux(dir: &Path, outcome: String) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
@@ -184,6 +207,13 @@ mod tests {
                 accepted(),
                 record("failed", "Config reload failed: bad toml"),
                 ReloadAnswer::Refused("Config reload failed: bad toml".to_string()),
+            ),
+            // Queued, then stopped by something in the way: nothing is wrong
+            // with the file.
+            (
+                accepted(),
+                busy_record(),
+                ReloadAnswer::InTheWay("Config writer is busy; please retry.".to_string()),
             ),
             // Refused as it was asked: the running dux answered, and said no,
             // for the file or because something else was in the way.
@@ -346,6 +376,16 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(refused.exit, Exit::Refused);
+        let in_the_way = reload_with(accepted(), busy_record(), wait).unwrap_err();
+        assert_eq!(
+            (in_the_way.exit, in_the_way.message.as_str()),
+            (
+                Exit::Refused,
+                "The running dux kept its current settings because something else was in the \
+                 way: Config writer is busy; please retry. Nothing is wrong with config.toml; run \
+                 \"dux reload\" again in a moment."
+            )
+        );
     }
 
     #[test]
