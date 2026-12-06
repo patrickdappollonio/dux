@@ -39,7 +39,7 @@ use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{
-    OperationQuery, error_outcome, operation_accepted, refusal, scope_from_headers,
+    DuxQuery, OperationQuery, error_outcome, operation_accepted, refusal, scope_from_headers,
 };
 use crate::server::AppState;
 
@@ -483,27 +483,33 @@ async fn set_changes_pane(
 
 // ── Reload ─────────────────────────────────────────────────────────────────────
 
-/// `POST /api/v1/config/reload`, no body needed. With `?operation=1`, a `202` whose record ends
-/// when the reload's owner says how it went; without, a bare `200` once it is under way.
+/// `POST /api/v1/config/reload`, no body needed: a `202` whose record ends when the reload's
+/// owner says how it went, followed (`?operation=1`) or not.
 async fn reload_config(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !operation.asked() {
-        return dispatch(&state, &headers, WireCommand::ReloadConfig {}).await;
-    }
     let scope = scope_from_headers(&headers, &state.connections);
-    match state
-        .engine
-        .apply_wire_operation(
-            WireCommand::ReloadConfig {},
-            scope,
-            OperationKind::ConfigReload,
-        )
-        .await
-    {
-        Ok((_, record)) => operation_accepted(&record),
+    let command = WireCommand::ReloadConfig {};
+    let kind = OperationKind::ConfigReload;
+    let outcome = if operation.asked() {
+        state
+            .engine
+            .apply_wire_operation(command, scope, kind)
+            .await
+            .map(|(outcome, _)| outcome)
+    } else {
+        state.engine.apply_wire_recorded(command, scope, kind).await
+    };
+    match outcome {
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+        Ok(outcome) => match outcome.operation.as_deref() {
+            Some(record) => crate::answer::record(record),
+            None => refusal(crate::engine_actor::WireError::failed(
+                crate::engine_actor::MISSING_OPERATION_RECORD,
+            )),
+        },
         Err(e) => refusal(e),
     }
 }
@@ -1942,14 +1948,36 @@ mod tests {
         assert_eq!(before, after, "an empty body must not mutate config");
     }
 
+    /// A reload under way answers its record, followed or not; one the config
+    /// writer is in the way of is refused as in the way, followed or not.
     #[tokio::test]
-    async fn reload_config_accepts_an_empty_body() {
+    async fn a_reload_answers_its_record_or_that_the_writer_is_in_the_way() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(json_req("POST", "/api/v1/config/reload", "{}"))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let (status, operation, stated, record) =
+            accepted(&app, json_req("POST", "/api/v1/config/reload", "{}")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert!(!stated, "{record}");
+        assert_eq!(record["kind"], "config.reload", "{record}");
+        assert_eq!(operation.as_deref(), record["id"].as_str(), "{record}");
+
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        for uri in ["/api/v1/config/reload", "/api/v1/config/reload?operation=1"] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("POST", uri, "{}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::CONFLICT, "{uri}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "in-the-way",
+                "{uri}"
+            );
+        }
     }
 
     /// Asked as an operation, a reload answers its record at once and the

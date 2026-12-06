@@ -1466,6 +1466,7 @@ impl Engine {
                 "Config writer is busy; please retry.",
                 std::time::Instant::now(),
             );
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return EventReaction::Status(StatusUpdate::error(
                 "Config writer is busy; please retry.",
             ));
