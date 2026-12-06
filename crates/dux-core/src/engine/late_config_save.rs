@@ -195,9 +195,6 @@ pub struct LateConfigSaves {
     left_writing: Option<String>,
     /// Projects with a change on its way to the session database, and how many.
     projects_saving: HashMap<String, usize>,
-    /// Projects a failed removal left in `config.toml`, with the records that
-    /// list them removed until a reload brings them back.
-    coming_back: Vec<(String, Vec<String>)>,
     /// What the next provider save runs in place of its commit, which then fails.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) provider_commit_fault: Option<super::providers_save::CommitFault>,
@@ -437,12 +434,6 @@ impl Engine {
         let mut reactions = Vec::new();
         let ended = self.end_late_change(result, follow_up, &record_key, &mut reactions);
         let reload = self.reload_once_late_writes_end();
-        if let LateEnd::ProjectBack { project_id, .. } = &ended {
-            let records = self.operations.awaiting_ids(&record_key);
-            self.late_config_saves
-                .coming_back
-                .push((project_id.clone(), records));
-        }
         let (tone, text, state) = ended.told(&subject, &reload);
         self.finish_late_records(&record_key, tone, state, &text);
         let scope = op.scope().clone();
@@ -487,18 +478,6 @@ impl Engine {
             }
             Ok(_) => OwnReload::NotStarted("the reload did not start".to_string()),
             Err(error) => OwnReload::NotStarted(as_clause(&format!("{error:#}"))),
-        }
-    }
-
-    /// Take each project a failed removal left in `config.toml` out of its
-    /// records' removed lists once the reload just applied has brought it back.
-    pub(crate) fn settle_projects_coming_back(&mut self) {
-        for (project_id, records) in std::mem::take(&mut self.late_config_saves.coming_back) {
-            if self.projects.iter().any(|project| project.id == project_id) {
-                for record in &records {
-                    self.operations.retract_removed(record, &project_id);
-                }
-            }
         }
     }
 
@@ -591,8 +570,8 @@ impl Engine {
                     reactions.push(EventReaction::RebuildLeftItems);
                     (self.undo_late_project_add(&project_id, record_key), None)
                 }
-                LateProjectChange::Removed { project_id } => {
-                    return LateEnd::ProjectBack { error, project_id };
+                LateProjectChange::Removed { .. } => {
+                    return LateEnd::ProjectBack { error };
                 }
                 LateProjectChange::Setting { action } => {
                     reactions.push(EventReaction::RebuildLeftItems);
@@ -715,7 +694,7 @@ enum LateEnd {
         state: Option<OperationState>,
     },
     /// A project removal not written, which `config.toml` still lists.
-    ProjectBack { error: String, project_id: String },
+    ProjectBack { error: String },
 }
 
 impl LateEnd {
@@ -781,7 +760,7 @@ impl LateEnd {
                 crate::status_text![not_written(subject, &error, after), reload_note(reload)],
                 state,
             ),
-            Self::ProjectBack { error, .. } => {
+            Self::ProjectBack { error } => {
                 let after = match reload {
                     OwnReload::NotStarted(why) => format!(
                         "config.toml still lists the project, so it comes back when config.toml \
@@ -1278,11 +1257,11 @@ mod tests {
         assert!(!text.contains("late-project"), "{text}");
     }
 
-    /// A project removal whose late write fails is partly applied: the project
-    /// already left the workspace and deleted its agents, so only the reload
-    /// that follows brings the project itself back.
+    /// A project removal with agents whose late write fails is partly applied and
+    /// stays so: the removal took the project and its agent out, the file still
+    /// lists the project, and the record keeps what was true when it ended.
     #[test]
-    fn a_project_removal_whose_late_write_fails_is_partly_applied() {
+    fn a_project_removal_with_agents_whose_late_write_fails_keeps_its_record() {
         let (mut engine, tmp) = engine_with_two_projects();
         let mut session = crate::engine::test_support::sample_session("s-removed", "p1", "gone");
         session.workspace.as_managed_mut().unwrap().worktree_path =
@@ -1318,9 +1297,13 @@ mod tests {
             crate::operations::OperationState::Partial,
             "{view:?}"
         );
+        assert!(view.removed.contains(&"p1".to_string()), "{view:?}");
+        assert!(view.removed.contains(&"s-removed".to_string()), "{view:?}");
         assert!(
-            view.message
-                .contains("comes back when dux reloads config.toml now"),
+            view.message.contains(
+                "config.toml still lists the project, so it comes back when dux reloads \
+                 config.toml now, and any agents the removal deleted stay deleted"
+            ),
             "{view:?}"
         );
         assert!(
@@ -1331,8 +1314,6 @@ mod tests {
             engine.projects.iter().any(|p| p.id == "p1"),
             "the reload brought the project back"
         );
-        assert!(!view.removed.contains(&"p1".to_string()), "{view:?}");
-        assert!(view.removed.contains(&"s-removed".to_string()), "{view:?}");
     }
 
     /// A project add whose late write fails while agents were created in it
@@ -1940,6 +1921,14 @@ mod tests {
         let (record, ended) = failed_late_removal(&mut engine, &tmp, "p1");
         let status = end_without_a_reload(&mut engine, ended);
         assert!(
+            status.message.contains(
+                "config.toml still lists the project, so it comes back when config.toml is next \
+                 reloaded, and any agents the removal deleted stay deleted; dux could not start \
+                 that reload now"
+            ),
+            "{status:?}"
+        );
+        assert!(
             status
                 .message
                 .contains(&format!("could not start that reload now {RELOAD_REFUSED}")),
@@ -1968,10 +1957,11 @@ mod tests {
         assert!(view.removed.contains(&"p1".to_string()), "{view:?}");
     }
 
-    /// A failed removal that deleted no agents lists the project removed until
-    /// the reload brings it back, and then reads failed: nothing changed.
+    /// A failed removal that deleted no agents keeps its record as it ended even
+    /// once the reload brings the project back: it still lists the project
+    /// removed, reads partly applied, and keeps its sentence.
     #[test]
-    fn a_project_removal_without_agents_reads_failed_once_the_project_is_back() {
+    fn a_project_removal_without_agents_keeps_its_record_once_the_project_is_back() {
         let (mut engine, tmp) = engine_with_two_projects();
         let (record, ended) = failed_late_removal(&mut engine, &tmp, "p2");
         let status = flatten(engine.process_worker_event(ended))
@@ -1981,9 +1971,20 @@ mod tests {
                 _ => None,
             })
             .expect("the save ends on a status");
-        assert!(!status.message.contains("without the agents"), "{status:?}");
-        let view = record_view(&engine, &record);
-        assert!(view.removed.contains(&"p2".to_string()), "{view:?}");
+        assert!(
+            status.message.contains(
+                "config.toml still lists the project, so it comes back when dux reloads \
+                 config.toml now, and any agents the removal deleted stay deleted"
+            ),
+            "{status:?}"
+        );
+        let ended = record_view(&engine, &record);
+        assert_eq!(
+            ended.state,
+            crate::operations::OperationState::Partial,
+            "{ended:?}"
+        );
+        assert!(ended.removed.contains(&"p2".to_string()), "{ended:?}");
         let ready = next_event(&engine, |e| matches!(e, WorkerEvent::ConfigReloadReady(_)));
         for reaction in flatten(engine.process_worker_event(ready)) {
             if let EventReaction::ApplyReloadedConfig(config) = reaction {
@@ -1991,13 +1992,7 @@ mod tests {
             }
         }
         assert!(engine.projects.iter().any(|p| p.id == "p2"));
-        let view = record_view(&engine, &record);
-        assert!(view.removed.is_empty(), "{view:?}");
-        assert_eq!(
-            view.state,
-            crate::operations::OperationState::Failed,
-            "{view:?}"
-        );
+        assert_eq!(record_view(&engine, &record), ended);
     }
 
     /// Adds a project through the wire with its write held; returns the record,

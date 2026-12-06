@@ -1001,37 +1001,6 @@ impl Operations {
         });
     }
 
-    /// The ids of the running records waiting on `key`.
-    pub(crate) fn awaiting_ids(&self, key: &str) -> Vec<String> {
-        self.with(|registry| {
-            registry
-                .records
-                .iter()
-                .filter(|(_, record)| {
-                    record.end.is_none() && record.awaiting.as_deref() == Some(key)
-                })
-                .map(|(id, _)| id.clone())
-                .collect()
-        })
-    }
-
-    /// Take `id` back out of what record `record` removed, after it ended: the
-    /// change removed it and then it came back. A partly applied record that
-    /// is left with nothing done reads failed.
-    pub(crate) fn retract_removed(&self, record: &str, id: &str) {
-        self.with(|registry| {
-            let Some(record) = registry.records.get_mut(record) else {
-                return;
-            };
-            record.notes.removed.retain(|removed| removed != id);
-            if let Some(end) = &mut record.end
-                && end.state == OperationState::Partial
-            {
-                end.state = record.notes.settle(StatusTone::Error);
-            }
-        });
-    }
-
     /// A final of `tone` landed under `key`: finish every record waiting on
     /// it, its state settled from the tone and the record's notes.
     pub fn finish_by_key(
