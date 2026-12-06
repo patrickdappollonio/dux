@@ -9096,33 +9096,39 @@ export function closeFirstLoad(): void {
   })
 }
 
-/** Persists instance title/favicon (reflected via bootstrap refetch); resolves to success. */
+/** A Preferences write: what dux took, or null once its refusal is told. */
+function preferenceWrite(write: Promise<Taken>, fallback: string): Promise<Taken | null> {
+  return write.then(
+    (taken) => {
+      tellUnrecorded(taken)
+      return taken
+    },
+    (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorText(e, fallback))
+      return null
+    },
+  )
+}
+
+/** Persists instance title/favicon (reflected via bootstrap refetch). */
 export function setInstanceIdentity(body: {
   title?: string
   favicon?: string
-}): Promise<boolean> {
-  return configApi
-    .setInstanceIdentity(body)
-    .then(() => true)
-    .catch((e) => {
-      notifyError(
-        errorText(e, "Could not rename this instance."),
-      )
-      return false
-    })
+}): Promise<Taken | null> {
+  return preferenceWrite(configApi.setInstanceIdentity(body), "Could not rename this instance.")
 }
 
-/** Persists `[ui]` and `[capabilities]` settings; resolves to success. */
+/** Persists `[ui]` and `[capabilities]` settings. */
 export function saveSettings(
   patch: Parameters<typeof configApi.patchSettings>[0],
-): Promise<boolean> {
-  return configApi
-    .patchSettings(patch)
-    .then(() => true)
-    .catch((e) => {
-      notifyError(errorText(e, "Could not save settings."))
-      return false
-    })
+): Promise<Taken | null> {
+  return preferenceWrite(configApi.patchSettings(patch), "Could not save settings.")
+}
+
+/** Flips the GitHub integration, whose write also drives dux's pull request sync. */
+export function toggleGithubIntegration(): Promise<Taken | null> {
+  return preferenceWrite(configApi.toggleGithubIntegration(), "Could not toggle GitHub integration.")
 }
 
 /** Recreates a managed agent's missing working copy and optionally restarts its running tabs. */

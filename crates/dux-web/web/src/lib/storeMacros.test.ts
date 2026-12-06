@@ -677,6 +677,48 @@ describe("a change dux took but has no record of", () => {
   })
 })
 
+describe("a Preferences write", () => {
+  const writes = [
+    ["the settings", "/api/v1/config/settings", (m: Awaited<ReturnType<typeof loadStore>>) => m.saveSettings({ ui: { copy_on_select: true } })],
+    ["the instance identity", "/api/v1/config/instance-identity", (m: Awaited<ReturnType<typeof loadStore>>) => m.setInstanceIdentity({ title: "prod dux" })],
+    ["the GitHub integration", "/api/v1/ui/toggle-github-integration", (m: Awaited<ReturnType<typeof loadStore>>) => m.toggleGithubIntegration()],
+  ] as const
+
+  it.each(writes)(
+    "tells a write of %s whose record already failed in one notice, which dux's status for it does not repeat",
+    async (_what, route, write) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url) =>
+        url.includes(route) ? Promise.resolve(writeRecord("failed", "The settings were not saved: disk full.")) : undefined
+      expect(await write(mod)).toBeNull()
+      expect(toast.error).toHaveBeenCalledTimes(1)
+      writeEnded(mod, "error", "The settings were not saved: disk full.")
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(writes)(
+    "shows dux's sentence once, as information, for a write of %s dux took with no record",
+    async (_what, route, write) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url) =>
+        url.includes(route)
+          ? Promise.resolve(
+              new Response(JSON.stringify({ message: "dux accepted the change." }), {
+                status: 202,
+                headers: { "content-type": "application/json" },
+              }),
+            )
+          : undefined
+      expect(await write(mod)).toEqual({ kind: "unrecorded", said: "dux accepted the change." })
+      expect(toast.info).toHaveBeenCalledTimes(1)
+      expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe("dux accepted the change.")
+    },
+  )
+})
+
 describe("Reload config", () => {
   it("tells a reload whose record already says it failed in one notice, which dux's status for it does not repeat", async () => {
     const mod = await loadStore()

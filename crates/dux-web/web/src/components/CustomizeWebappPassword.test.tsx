@@ -136,7 +136,7 @@ beforeEach(() => {
   refreshAuthStatus.mockClear()
   reportUnauthorized.mockClear()
   closeCustomizeWebapp.mockClear()
-  saveSettings.mockClear().mockResolvedValue(true)
+  saveSettings.mockClear().mockResolvedValue({ kind: "done" })
   notifySuccess.mockClear()
 })
 

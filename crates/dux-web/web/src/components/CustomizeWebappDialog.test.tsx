@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { ReactNode } from "react"
 
 import type { Bootstrap } from "@/lib/bootstrapApi"
+import type { Taken } from "@/lib/configApi"
 import type { DuxState } from "@/lib/store"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
@@ -166,13 +167,13 @@ beforeEach(() => {
   setAsidePreferencesDraft.mockClear()
   openConfigEditor.mockClear()
   openProvidersDialog.mockClear()
-  setInstanceIdentity.mockClear().mockResolvedValue(true)
+  setInstanceIdentity.mockClear().mockResolvedValue({ kind: "done" })
   closeCustomizeWebapp.mockClear()
-  saveSettings.mockClear().mockResolvedValue(true)
+  saveSettings.mockClear().mockResolvedValue({ kind: "done" })
   // The server holds what the page holds unless a test says otherwise.
   currentBootstrap.mockReset().mockImplementation(async () => mockState.bootstrap)
   setChangesPaneVisibility.mockClear().mockResolvedValue(true)
-  toggleGithubIntegration.mockClear().mockResolvedValue(undefined as never)
+  toggleGithubIntegration.mockClear().mockResolvedValue({ kind: "done" })
   setTailscaleMode.mockClear().mockResolvedValue({
     mode: "no",
     warning: false,
@@ -436,6 +437,23 @@ describe("CustomizeWebappDialog", () => {
     expect(notifyInfo).not.toHaveBeenCalled()
   })
 
+  // dux tells how a write it is still doing ends, in its own status.
+  it.each([
+    ["is still writing", { kind: "running" }],
+    ["took with no record to follow", { kind: "unrecorded", said: "dux accepted the change." }],
+  ] as const)("does not call saved a settings write dux %s, and closes as for a save dux took", async (_how, taken) => {
+    seed()
+    saveSettings.mockResolvedValueOnce(taken)
+    render(<CustomizeWebappDialog />)
+
+    fireEvent.click(field("Copy on select"))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
+    expect(notifySuccess).not.toHaveBeenCalled()
+    expect(notifyInfo).not.toHaveBeenCalled()
+  })
+
   // The terminal app reads this setting from the engine the save writes to.
   it("says a running terminal app applies a setting it reads live at once", async () => {
     seed()
@@ -485,9 +503,9 @@ describe("CustomizeWebappDialog", () => {
 
   it("disables the form while a save is in flight", async () => {
     seed()
-    let resolveWrite!: (v: boolean) => void
+    let resolveWrite!: (v: Taken | null) => void
     setInstanceIdentity.mockReturnValue(
-      new Promise<boolean>((r) => {
+      new Promise<Taken | null>((r) => {
         resolveWrite = r
       }),
     )
@@ -501,15 +519,15 @@ describe("CustomizeWebappDialog", () => {
     // Busy: it takes no press and keeps its focus, so it is not `disabled`.
     expect(saveButton.getAttribute("aria-disabled")).toBe("true")
     expect(screen.getByRole("button", { name: "Cancel" }).getAttribute("aria-disabled")).toBe("true")
-    resolveWrite(true)
+    resolveWrite({ kind: "done" })
     await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
   })
 
   it("offers Close while saving after five seconds, tells the save's late answer in a notice, and leaves the dialog opened since alone", async () => {
     seed()
-    let resolveWrite!: (v: boolean) => void
+    let resolveWrite!: (v: Taken | null) => void
     saveSettings.mockReturnValue(
-      new Promise<boolean>((r) => {
+      new Promise<Taken | null>((r) => {
         resolveWrite = r
       }),
     )
@@ -533,7 +551,7 @@ describe("CustomizeWebappDialog", () => {
       vi.useRealTimers()
     }
     closeCustomizeWebapp.mockClear()
-    await act(async () => resolveWrite(true))
+    await act(async () => resolveWrite({ kind: "done" }))
     await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
     expect(notifySuccess).toHaveBeenCalledWith(
       "Saved Copy on select. Every connected browser picks up the change now.",
@@ -557,7 +575,7 @@ describe("CustomizeWebappDialog", () => {
 
   it("stays open when a persist fails so the user can retry", async () => {
     seed()
-    setInstanceIdentity.mockResolvedValue(false)
+    setInstanceIdentity.mockResolvedValue(null)
     render(<CustomizeWebappDialog />)
 
     const input = field("Instance name") as HTMLInputElement
@@ -584,9 +602,9 @@ describe("CustomizeWebappDialog", () => {
 
   it("ignores Escape while a persist is in flight, then closes when it settles", async () => {
     seed()
-    let resolveWrite!: (v: boolean) => void
+    let resolveWrite!: (v: Taken | null) => void
     setInstanceIdentity.mockReturnValue(
-      new Promise<boolean>((r) => {
+      new Promise<Taken | null>((r) => {
         resolveWrite = r
       }),
     )
@@ -598,7 +616,7 @@ describe("CustomizeWebappDialog", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
     expect(closeCustomizeWebapp).not.toHaveBeenCalled()
 
-    resolveWrite(true)
+    resolveWrite({ kind: "done" })
     await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
   })
 
@@ -729,7 +747,7 @@ describe("CustomizeWebappDialog", () => {
 
   it("still says a number was brought into range when the save that brought it failed", async () => {
     seed()
-    saveSettings.mockResolvedValueOnce(false)
+    saveSettings.mockResolvedValueOnce(null)
     render(<CustomizeWebappDialog />)
 
     const input = field("Terminal font size") as HTMLInputElement
@@ -751,7 +769,7 @@ describe("CustomizeWebappDialog", () => {
 
   it("says a number was brought into range when it was saved and another row's write failed", async () => {
     seed()
-    setInstanceIdentity.mockResolvedValueOnce(false)
+    setInstanceIdentity.mockResolvedValueOnce(null)
     render(<CustomizeWebappDialog />)
 
     fireEvent.change(field("Terminal font size"), { target: { value: "3" } })
@@ -1672,6 +1690,33 @@ describe("CustomizeWebappDialog unsaved rows", () => {
     expect(toggleGithubIntegration).toHaveBeenCalledTimes(1)
     expect(saveSettings).toHaveBeenCalledTimes(1)
     expect(setTailscaleMode).toHaveBeenCalledTimes(2)
+  })
+
+  it("after a partial save does not call saved the rows dux is still writing, and a retry sends only the rest", async () => {
+    seed({ tailscale_mode: "auto" })
+    setTailscaleMode.mockRejectedValueOnce(new Error("refused"))
+    setInstanceIdentity.mockResolvedValueOnce({ kind: "running" })
+    render(<CustomizeWebappDialog />)
+    fireEvent.change(field("Terminal font size"), { target: { value: "16" } })
+    fireEvent.change(field("Instance name"), { target: { value: "prod dux" } })
+    const trigger = field("Bind your Tailscale address")
+    fireEvent.click(trigger)
+    await waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"))
+    const option = await screen.findByRole("option", { name: "No" })
+    fireEvent.pointerDown(option, { pointerType: "mouse" })
+    fireEvent.click(option)
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    const notice = await screen.findByText(/^Part of the save went through/)
+    expect(notice.textContent).toBe(
+      "Part of the save went through. Saved: Terminal font size. Still being written: Instance name. Not saved: Bind your Tailscale address, still marked unsaved; Save tries it again.",
+    )
+    expect(screen.getByText("1 unsaved change")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
+    expect(setInstanceIdentity).toHaveBeenCalledTimes(1)
+    expect(saveSettings).toHaveBeenCalledTimes(1)
   })
 })
 
