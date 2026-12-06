@@ -135,7 +135,7 @@ dux config <COMMAND>
 
 - [`dux config path`](#dux-config-path): Print the config file path.
 - [`dux config get`](#dux-config-get): Print one setting's value, for example `dux config get server.port`.
-- [`dux config set`](#dux-config-set): Change one setting, keeping the file's comments, and have a running dux reload, saying whether it worked (exit 1 if it refused or half applied, 6 if it gave no answer in time).
+- [`dux config set`](#dux-config-set): Change one setting, keeping the file's comments, and have a running dux reload, saying whether it worked (exit 1 if it refused or half applied, 3 if something was in the way, 6 if it is not known whether it reloaded).
 - [`dux config diff`](#dux-config-diff): Show settings that differ from defaults (summary; [env] and project details are summarized, never printed, so it is safe to paste into a bug report).
 - [`dux config reset`](#dux-config-reset): Remove config, logs and saved remotes (keeps agents and worktrees).
 - [`dux config regenerate`](#dux-config-regenerate): Preview a fresh default config (shows diff; [env] and other sensitive values are hidden unless you add `--show`).
@@ -167,7 +167,7 @@ dux config get [OPTIONS] <SETTING>
 
 ### `dux config set`
 
-Change one setting, keeping the file's comments, and have a running dux reload, saying whether it worked (exit 1 if it refused or half applied, 6 if it gave no answer in time).
+Change one setting, keeping the file's comments, and have a running dux reload, saying whether it worked (exit 1 if it refused or half applied, 3 if something was in the way, 6 if it is not known whether it reloaded).
 
 `dux config set server.auth.password` sets the web UI password: asked for twice without echo, with a strength meter. Never a command-line argument; add `--stdin` to pipe it in instead. env.\<NAME\> values are asked for the same way.
 
