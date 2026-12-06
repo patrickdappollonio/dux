@@ -1339,6 +1339,9 @@ pub struct WireCommandOutcome {
     /// `status`'s key, so the change is accepted but not yet saved.
     #[serde(skip)]
     pub still_writing: bool,
+    /// The key of the busy following that write, whose final ends the change's record.
+    #[serde(skip)]
+    pub still_writing_key: Option<String>,
 }
 
 impl WireCommandOutcome {
@@ -1505,6 +1508,18 @@ impl ProjectAddResult {
 
 /// The authoritative "added" status message from a `PersistProject::Add` reaction, or `None`
 /// for any other reaction. It is the engine's real outcome, dedup message included.
+/// What a project add answers: the busy of its `config.toml` write when that is
+/// still running, since the add is not saved until it ends; else the added line.
+pub(crate) fn added_project_status(reaction: &EventReaction) -> Option<WireStatus> {
+    wire_statuses_from_reaction(reaction)
+        .into_iter()
+        .find(|status| {
+            StatusTone::from_wire(&status.tone) == StatusTone::Busy && status.key.is_some()
+        })
+        .or_else(|| added_status_message(reaction).map(|message| WireStatus::new("info", message)))
+        .or_else(|| wire_status_from_reaction(reaction))
+}
+
 pub(crate) fn added_status_message(reaction: &EventReaction) -> Option<StatusText> {
     if let EventReaction::ProjectPersistenceOutcome(outcome) = reaction
         && let ProjectPersistenceView::Added { status_message, .. } = &outcome.view
@@ -2178,7 +2193,10 @@ impl Engine {
             WireCommand::SaveProviders { .. } => Some(StaleSet::Providers),
             _ => None,
         };
+        self.late_config_saves.begin_command();
         let mut outcome = self.apply_wire_inner(command)?;
+        outcome.still_writing_key = self.late_config_saves.command_left_writing();
+        outcome.still_writing = outcome.still_writing_key.is_some();
         if holds_until_final
             && let Some(reservation) = reservation
             && let Some(key) = outcome
@@ -2344,9 +2362,7 @@ impl Engine {
                 // Surface Added explicitly and relay rollback errors verbatim.
                 let core = self.wire_to_command(command)?;
                 let reaction = self.apply(core)?;
-                let status = added_status_message(&reaction)
-                    .map(|message| WireStatus::new("info", message))
-                    .or_else(|| wire_status_from_reaction(&reaction));
+                let status = added_project_status(&reaction);
                 Ok(WireDispatch::handled(
                     WireCommandOutcome::with_optional_status(status),
                 ))
@@ -2519,13 +2535,17 @@ impl Engine {
             }
             WireCommand::SetInstanceIdentity { title, favicon } => {
                 let status = self.set_instance_identity(title, favicon)?;
-                Ok(WireDispatch::handled(self.config_save_answer(Some(status))))
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    status,
+                )))
             }
             WireCommand::SetSettings(patch) => {
                 // `set_settings` decides its own status presence: a quiet
                 // accessory-bar-only patch succeeds with `None` (no toast).
                 let status = self.set_settings(patch)?;
-                Ok(WireDispatch::handled(self.config_save_answer(status)))
+                Ok(WireDispatch::handled(
+                    WireCommandOutcome::with_optional_status(status),
+                ))
             }
             WireCommand::SaveProviders {
                 providers,
@@ -2534,7 +2554,9 @@ impl Engine {
             } => {
                 let status =
                     self.save_providers_wire(&providers, default_provider, version.as_deref())?;
-                Ok(WireDispatch::handled(self.config_save_answer(Some(status))))
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    status,
+                )))
             }
             WireCommand::ToggleRandomizedPetNameDefault {} => {
                 let status = self.toggle_randomized_pet_name_default();
@@ -2584,7 +2606,9 @@ impl Engine {
             }
             WireCommand::ToggleGithubIntegration {} => {
                 let status = self.toggle_github_integration();
-                Ok(WireDispatch::handled(self.config_save_answer(Some(status))))
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    status,
+                )))
             }
             WireCommand::RecheckGithub {} => {
                 let update = self.request_gh_recheck();
@@ -2711,19 +2735,6 @@ impl Engine {
             crate::engine::WaitedSave::StillWriting(busy) => {
                 Ok(Some(WireStatus::from_update(&busy)))
             }
-        }
-    }
-
-    /// The answer to a command that waited for a `config.toml` save, marked
-    /// still writing when its status is the busy of a followed save.
-    fn config_save_answer(&self, status: Option<WireStatus>) -> WireCommandOutcome {
-        let still_writing = status
-            .as_ref()
-            .and_then(|status| status.key.as_deref())
-            .is_some_and(|key| self.late_config_saves.contains_key(key));
-        WireCommandOutcome {
-            still_writing,
-            ..WireCommandOutcome::with_optional_status(status)
         }
     }
 
@@ -3788,11 +3799,7 @@ impl Engine {
                     checked: Some(plain),
                 })?;
                 let reaction = self.apply(cmd)?;
-                let status = match added_status_message(&reaction) {
-                    Some(message) => Some(WireStatus::new("info", message)),
-                    None => wire_status_from_reaction(&reaction),
-                };
-                return Ok(status);
+                return Ok(added_project_status(&reaction));
             }
         };
         let path_str = validated.to_string_lossy().to_string();

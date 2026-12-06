@@ -5246,6 +5246,7 @@ impl Engine {
                 self.process_checkout_repository_read(&session_id, remote)
             }
             WorkerEvent::StatusOpCompleted { resolved } => resolved.into_reaction(),
+            WorkerEvent::ConfigSaveStalled { key } => self.stall_late_config_save(&key),
             WorkerEvent::ConfigSaveEnded { key, result } => {
                 self.finish_late_config_save(&key, &result)
             }

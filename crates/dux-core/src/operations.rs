@@ -114,6 +114,9 @@ pub enum OperationKind {
     /// Choosing how the sidebar sorts its rows.
     #[serde(rename = "sidebar.sort")]
     SidebarSort,
+    /// Changing a project's settings, followed while `config.toml` is still being written.
+    #[serde(rename = "project.set")]
+    ProjectSet,
 }
 
 impl OperationKind {
@@ -153,6 +156,7 @@ impl OperationKind {
             Self::ProjectMove => "moving a project",
             Self::TabMove => "moving a tab",
             Self::SidebarSort => "sorting the sidebar",
+            Self::ProjectSet => "changing a project's settings",
         }
     }
 }
@@ -1114,13 +1118,18 @@ struct Settle {
 /// The key a dispatched command's work is still running under, if it is: the
 /// create op it minted, or the key of the busy it answered with.
 fn running_key(outcome: &crate::wire::WireCommandOutcome) -> Option<String> {
-    outcome.created_op_id.clone().or_else(|| {
-        outcome
-            .status
-            .as_ref()
-            .filter(|status| StatusTone::from_wire(&status.tone) == StatusTone::Busy)
-            .and_then(|status| status.key.clone())
-    })
+    // A change whose `config.toml` write still runs is not saved until that write ends.
+    outcome
+        .created_op_id
+        .clone()
+        .or_else(|| outcome.still_writing_key.clone())
+        .or_else(|| {
+            outcome
+                .status
+                .as_ref()
+                .filter(|status| StatusTone::from_wire(&status.tone) == StatusTone::Busy)
+                .and_then(|status| status.key.clone())
+        })
 }
 
 /// What an agent delete did to the worktree and its branches, from the
@@ -1330,7 +1339,9 @@ impl crate::engine::Engine {
         let now = Instant::now();
         let before = IdSnapshot::of(self);
         self.operation_in_dispatch = Some(id.clone());
+        self.late_config_saves.begin_command();
         let result = self.apply(command);
+        let still_writing = self.late_config_saves.command_left_writing();
         self.operation_in_dispatch = None;
         // Held back again behind a reload this drain started: nothing has
         // happened yet, so the record waits for the drain that runs it.
@@ -1345,14 +1356,18 @@ impl crate::engine::Engine {
             Ok(reaction) => {
                 self.operations
                     .note(&id, &before.changes_to(&IdSnapshot::of(self)));
-                let mut status = crate::wire::added_status_message(reaction)
-                    .map(|message| crate::wire::WireStatus::new("info", message))
-                    .or_else(|| crate::wire::wire_status_from_reaction(reaction));
+                let mut status = if crate::wire::added_status_message(reaction).is_some() {
+                    crate::wire::added_project_status(reaction)
+                } else {
+                    crate::wire::wire_status_from_reaction(reaction)
+                };
                 let settled = crate::wire::settled_final_from_reaction(reaction, status.as_ref());
-                let running = status
-                    .as_ref()
-                    .filter(|s| StatusTone::from_wire(&s.tone) == StatusTone::Busy)
-                    .and_then(|s| s.key.clone());
+                let running = still_writing.or_else(|| {
+                    status
+                        .as_ref()
+                        .filter(|s| StatusTone::from_wire(&s.tone) == StatusTone::Busy)
+                        .and_then(|s| s.key.clone())
+                });
                 // The client already holds the id, so a key the run mints is
                 // waited on rather than taken as the id.
                 self.settle_operation(

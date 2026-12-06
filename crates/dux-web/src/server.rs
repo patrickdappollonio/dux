@@ -4002,9 +4002,10 @@ mod tests {
     }
 
     /// A field whose config.toml write is still running when the wait ends is
-    /// accepted with the sentence that says so, not failed, and is then written.
+    /// accepted, never as plain success: a program reads which field is still
+    /// being written, which were never tried, and the record that ends with it.
     #[tokio::test]
-    async fn project_patch_still_being_written_is_accepted_and_then_written() {
+    async fn project_patch_still_being_written_states_what_it_left_and_is_then_written() {
         let tmp = tempfile::tempdir().unwrap();
         let mut engine = seeded_engine(tmp.path());
         engine
@@ -4014,11 +4015,12 @@ mod tests {
         let mut reloads = handle.subscribe_config_reloads();
         let config = tmp.path().join("config.toml");
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let app = router(handle);
 
         let reply = patch_as_a_program(
-            router(handle),
+            app.clone(),
             "/api/v1/projects/p1",
-            r#"{"startup_command":"make"}"#,
+            r#"{"startup_command":"make","env":{"LATE_ENV":"1"}}"#,
         )
         .await;
         drop(held);
@@ -4028,21 +4030,47 @@ mod tests {
         assert!(
             message.starts_with(
                 "dux is still writing the startup command for project \"p1\" to config.toml"
-            ),
+            ) && message.ends_with("Not attempted: the environment."),
             "{message}"
         );
-        assert_eq!(Stated::read(&reply), None);
+        assert_eq!(
+            Stated::read(&reply),
+            Some(Stated {
+                failure: Failure::StillWriting,
+                field: Some("startup_command".to_string()),
+                done: Vec::new(),
+                not_tried: vec!["env".to_string()],
+            })
+        );
+        let operation = reply
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("the record to wait on")
+            .to_string();
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let _ = reloads.recv().await;
                 let text = std::fs::read_to_string(&config).unwrap_or_default();
                 if text.contains("startup_command = \"make\"") {
+                    assert!(!text.contains("LATE_ENV"), "{text}");
                     break;
                 }
             }
         })
         .await
         .expect("the late write lands and dux reloads it");
+        let record = app
+            .oneshot(
+                axum::http::Request::get(format!("/api/v1/operations/{operation}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(record.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(record["state"], "succeeded", "{record}");
     }
 
     /// A save the engine took and never answered is the browser's 503 with

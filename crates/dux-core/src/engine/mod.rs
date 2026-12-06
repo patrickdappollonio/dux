@@ -109,7 +109,10 @@ pub use in_flight::{
     BranchRenameDispatch, BranchRenamePlan, BranchRenameRejection, InFlightKey, InFlightSet,
     ProjectFolderAction, RenameExpectation,
 };
-pub use late_config_save::{LateConfigSave, LateSaveFollowUp, WaitedSave, still_writing_sentence};
+pub use late_config_save::{
+    LateConfigSave, LateConfigSaves, LateProjectChange, LateSaveFollowUp, ProjectChange,
+    WaitedSave, still_writing_sentence,
+};
 pub use lifecycle::{
     ClosedTabExit, DeferredWorktreeRemoval, DetachSessionOutcome, ForceDetachOutcome,
     GroupWorktreeRemoval, PendingDetach, PendingTabRestart, PrunedPty, PrunedPtyKind, PtyGone,
@@ -728,7 +731,7 @@ pub struct Engine {
     pub pending_web_project_saves: HashSet<String>,
     /// Config saves still being written after their caller stopped waiting, by
     /// the key of the busy that follows each.
-    pub late_config_saves: HashMap<String, LateConfigSave>,
+    pub late_config_saves: LateConfigSaves,
     /// Repository clones for either surface: each one's op waiting on its worker,
     /// and the git processes quitting dux stops.
     pub clones: crate::clone_project::Clones,
@@ -2643,11 +2646,13 @@ impl Engine {
     pub fn persist_projects_to_config(
         &mut self,
     ) -> Result<(), crate::config_queue::EagerSaveError> {
-        self.config.projects = self
+        let mut projects = self
             .projects
             .iter()
             .map(project_to_project_config)
             .collect();
+        self.keep_late_project_changes_out(&mut projects);
+        self.config.projects = projects;
         self.config_writer.save_eager(self.config.clone())
     }
 

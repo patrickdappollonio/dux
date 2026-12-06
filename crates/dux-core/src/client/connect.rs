@@ -400,7 +400,9 @@ impl Client {
         }
         if let Some(stated) = super::stated::Stated::read(reply) {
             let exit = match stated.failure {
-                super::stated::Failure::NoAnswer => Exit::Unknown,
+                super::stated::Failure::NoAnswer | super::stated::Failure::StillWriting => {
+                    Exit::Unknown
+                }
                 super::stated::Failure::Refused
                 | super::stated::Failure::HalfSaved
                 | super::stated::Failure::NotSent => Exit::Failed,

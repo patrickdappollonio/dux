@@ -340,7 +340,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         last_foreground_refresh: None,
         pending_web_checkout_ops: std::collections::HashMap::new(),
         pending_web_project_saves: std::collections::HashSet::new(),
-        late_config_saves: std::collections::HashMap::new(),
+        late_config_saves: dux_core::engine::LateConfigSaves::default(),
         pending_change_base_ops: std::collections::HashMap::new(),
         pending_web_add_project_ops: std::collections::HashMap::new(),
         pending_web_pr_lookup_ops: std::collections::HashMap::new(),

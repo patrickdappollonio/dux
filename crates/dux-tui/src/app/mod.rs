@@ -4908,7 +4908,7 @@ impl App {
             last_foreground_refresh: None,
             pending_web_checkout_ops: HashMap::new(),
             pending_web_project_saves: std::collections::HashSet::new(),
-            late_config_saves: std::collections::HashMap::new(),
+            late_config_saves: dux_core::engine::LateConfigSaves::default(),
             pending_change_base_ops: HashMap::new(),
             pending_web_add_project_ops: HashMap::new(),
             pending_web_pr_lookup_ops: HashMap::new(),
@@ -6414,19 +6414,21 @@ impl App {
     /// then route the save through `engine.config_writer.save_eager` so it joins the queue.
     pub(crate) fn update_config_projects_from_runtime(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
-        self.engine.config.projects = self
+        let mut projects = self
             .engine
             .projects
             .iter()
             .map(|project| runtime_project_to_config(project, &existing_projects))
             .collect();
+        self.engine.keep_late_project_changes_out(&mut projects);
+        self.engine.config.projects = projects;
     }
 
     /// Rebuild `config.projects` from the runtime projects, stripping `leading_branch` for
     /// portability, without writing to disk; the caller routes the save through the writer's queue.
     pub(crate) fn rebuild_config_projects(&mut self) {
         let existing_projects = self.engine.config.projects.clone();
-        let config_project_configs = self
+        let mut config_project_configs = self
             .engine
             .projects
             .iter()
@@ -6436,6 +6438,8 @@ impl App {
                 config
             })
             .collect::<Vec<_>>();
+        self.engine
+            .keep_late_project_changes_out(&mut config_project_configs);
         if self.engine.config.projects != config_project_configs {
             self.engine.config.projects = config_project_configs;
         }

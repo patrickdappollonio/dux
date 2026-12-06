@@ -714,7 +714,7 @@ impl Engine {
                 let busy = self.follow_config_save(
                     pending,
                     "the provider settings as they were before this save",
-                    crate::engine::LateSaveFollowUp::Reload,
+                    crate::engine::LateSaveFollowUp::PutBackProviders,
                 );
                 return Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \

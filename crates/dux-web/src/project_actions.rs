@@ -536,44 +536,65 @@ async fn patch_project(
             .save_project_setting(command, scope.clone())
             .await
         {
-            // A field saved to the database but not config.toml is this route's one 500;
-            // a program reads what came of it from the stated failure, not the status.
-            let (status, error, stated) = match failure {
-                ProjectSaveFailure::NotSaved(error) => {
-                    (StatusCode::BAD_REQUEST, error, Failure::Refused)
-                }
-                ProjectSaveFailure::HalfSaved(error) => {
-                    (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
-                }
-                // Accepted, not failed: the busy toast it raised gets the outcome.
-                ProjectSaveFailure::StillWriting(sentence) => {
-                    let message =
-                        with_the_other_fields(sentence, &settings[..index], &settings[index + 1..]);
-                    return (StatusCode::ACCEPTED, message).into_response();
-                }
-                ProjectSaveFailure::NoAnswer => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    project_no_answer_sentence(settings[index]),
-                    Failure::NoAnswer,
-                ),
-                ProjectSaveFailure::NotSent => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    project_no_answer_sentence(settings[index]),
-                    Failure::NotSent,
-                ),
-            };
-            let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
-            let stated = Stated {
-                failure: stated,
-                field: Some(fields[index].clone()),
-                done: fields[..index].to_vec(),
-                not_tried: fields[index + 1..].to_vec(),
-            };
-            return with_stated((status, message).into_response(), &stated);
+            return stopped_at(failure, index, &settings, &fields);
         }
     }
 
     StatusCode::OK.into_response()
+}
+
+/// The answer of a PATCH that stopped at field `index`, as words in `settings`
+/// and as body fields in `fields`. A field saved to the database but not
+/// config.toml is its one 500; a program reads what came of it from the stated
+/// failure, not the status.
+fn stopped_at(
+    failure: ProjectSaveFailure,
+    index: usize,
+    settings: &[&str],
+    fields: &[String],
+) -> Response {
+    let mut operation = None;
+    let (status, error, stated) = match failure {
+        ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error, Failure::Refused),
+        ProjectSaveFailure::HalfSaved(error) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
+        }
+        // Accepted, not failed: the busy toast it raised gets the outcome, and the
+        // record it names ends with it.
+        ProjectSaveFailure::StillWriting {
+            sentence,
+            operation: record,
+        } => {
+            operation = record;
+            (StatusCode::ACCEPTED, sentence, Failure::StillWriting)
+        }
+        ProjectSaveFailure::NoAnswer => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            project_no_answer_sentence(settings[index]),
+            Failure::NoAnswer,
+        ),
+        ProjectSaveFailure::NotSent => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            project_no_answer_sentence(settings[index]),
+            Failure::NotSent,
+        ),
+    };
+    let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
+    let stated = Stated {
+        failure: stated,
+        field: Some(fields[index].clone()),
+        done: fields[..index].to_vec(),
+        not_tried: fields[index + 1..].to_vec(),
+    };
+    let mut response = with_stated((status, message).into_response(), &stated);
+    if let Some(operation) = operation
+        && let Ok(value) = axum::http::HeaderValue::from_str(&operation)
+    {
+        response
+            .headers_mut()
+            .insert(dux_core::client::stated::OPERATION_HEADER, value);
+    }
+    response
 }
 
 /// A field's failure, followed by the fields the same PATCH saved before it

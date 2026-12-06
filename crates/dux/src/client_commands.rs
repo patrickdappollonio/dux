@@ -714,10 +714,14 @@ fn answer_on_dux(
     consent: output::Consent,
     plan: impl FnOnce(&connect::Client) -> Result<workspace::AnsweredChange, CliError>,
 ) -> Result<String, CliError> {
-    let (_, client) = running(selection)?;
+    let (paths, client) = running(selection)?;
     let planned = plan(&client)?;
     ask(&planned.question, client.target(), consent, Stdin::Free)?;
-    workspace::perform_answered(&client, &planned)
+    workspace::perform_answered(
+        &client,
+        &planned,
+        wait::wait_timeout(None, &paths.config_path),
+    )
 }
 
 /// [`answer_on_dux`] for a change another device may be driving.

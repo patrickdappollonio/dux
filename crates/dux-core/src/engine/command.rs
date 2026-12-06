@@ -1535,7 +1535,7 @@ impl Engine {
     fn apply_update_macros(&mut self, macros: crate::config::MacrosConfig) -> EventReaction {
         // A failed write is reported as a possibly stale file rather than
         // reverting the user's change.
-        self.config.macros = macros;
+        let previous = std::mem::replace(&mut self.config.macros, macros);
         let count = self.config.macros.entries.len();
         match self.save_config_waited(self.config.clone(), "the macros") {
             crate::engine::WaitedSave::Saved => {}
@@ -1544,7 +1544,9 @@ impl Engine {
                     "Macros updated this session, but saving to config failed: {e}"
                 )));
             }
+            // Memory takes them once the write lands, so no other save writes them first.
             crate::engine::WaitedSave::StillWriting(busy) => {
+                self.config.macros = previous;
                 return EventReaction::Status(busy);
             }
         }
@@ -1823,9 +1825,12 @@ impl Engine {
         if !was_real {
             return Ok(EventReaction::Status(removed_status));
         }
-        match self.persist_projects_to_config() {
-            Ok(()) => Ok(EventReaction::Status(removed_status)),
-            Err(crate::config_queue::EagerSaveError::NotSaved(error)) => Ok(EventReaction::Status(
+        match self.persist_project_change(
+            crate::engine::ProjectChange::Removed(project_id),
+            crate::status_text!["the removal of project ", q(project_name)],
+        ) {
+            crate::engine::WaitedSave::Saved => Ok(EventReaction::Status(removed_status)),
+            crate::engine::WaitedSave::NotSaved(error) => Ok(EventReaction::Status(
                 StatusUpdate::error(crate::status_text![
                     "Removed ",
                     q(project_name),
@@ -1836,17 +1841,10 @@ impl Engine {
                     )
                 ]),
             )),
-            Err(crate::config_queue::EagerSaveError::StillWriting(pending)) => {
-                let busy = self.follow_config_save(
-                    pending,
-                    crate::status_text!["the removal of project ", q(project_name)],
-                    crate::engine::LateSaveFollowUp::Reload,
-                );
-                Ok(EventReaction::Multi(vec![
-                    EventReaction::Status(removed_status),
-                    EventReaction::Status(busy),
-                ]))
-            }
+            crate::engine::WaitedSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
+                EventReaction::Status(removed_status),
+                EventReaction::Status(busy),
+            ])),
         }
     }
 
@@ -1948,27 +1946,23 @@ impl Engine {
         let project_id = project.id.clone();
         let previous_config_projects = self.config.projects.clone();
         self.projects.push(project.clone());
-        match self.persist_projects_to_config() {
-            Ok(()) => Ok(project_added_reaction(project, project_id, status_message)),
-            Err(crate::config_queue::EagerSaveError::NotSaved(error)) => Ok(self
-                .rollback_project_add(
-                    &project_id,
-                    previous_config_projects,
-                    &anyhow::anyhow!(error),
-                )),
-            // Kept: a reload after the write adopts it whichever way it ends,
-            // since a project only the database holds is written back to the file.
-            Err(crate::config_queue::EagerSaveError::StillWriting(pending)) => {
-                let busy = self.follow_config_save(
-                    pending,
-                    crate::status_text!["project ", q(project.name.clone())],
-                    crate::engine::LateSaveFollowUp::Reload,
-                );
-                Ok(EventReaction::Multi(vec![
-                    project_added_reaction(project, project_id, status_message),
-                    EventReaction::Status(busy),
-                ]))
+        match self.persist_project_change(
+            crate::engine::ProjectChange::Added(&project_id),
+            crate::status_text!["project ", q(project.name.clone())],
+        ) {
+            crate::engine::WaitedSave::Saved => {
+                Ok(project_added_reaction(project, project_id, status_message))
             }
+            crate::engine::WaitedSave::NotSaved(error) => Ok(self.rollback_project_add(
+                &project_id,
+                previous_config_projects,
+                &anyhow::anyhow!(error),
+            )),
+            // Kept for now; taken back out of the database if the write then fails.
+            crate::engine::WaitedSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
+                project_added_reaction(project, project_id, status_message),
+                EventReaction::Status(busy),
+            ])),
         }
     }
 

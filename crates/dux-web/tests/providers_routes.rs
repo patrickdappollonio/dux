@@ -627,6 +627,66 @@ async fn put_providers_edits_builtin_overrides_and_puts_back_shipped_values_surv
     }
 }
 
+/// A provider save whose config.toml write outlasts the wait answers 202 with
+/// the sentence, refuses a second save meanwhile, and is adopted once it lands.
+#[tokio::test]
+async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands() {
+    let h = harness_with(
+        "",
+        |_, _| {},
+        |engine| {
+            engine
+                .config_writer
+                .set_eager_wait(Duration::from_millis(50));
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .push(json!({"name": "aider", "settings": {"command": "sh"}}));
+    let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
+        .expect("hold the write lock");
+
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    assert!(
+        reply["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("dux is still writing the provider settings")),
+        "{reply}"
+    );
+    let (_, meanwhile) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(meanwhile["version"], initial["version"], "not adopted yet");
+    let (status, refused) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert!(
+        refused
+            .as_str()
+            .is_some_and(|m| m.contains("still being written")),
+        "{refused}"
+    );
+
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+            if after["providers"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|p| p["name"] == "aider"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the late save is adopted");
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(disk.contains("[providers.aider]"), "{disk}");
+}
+
 #[tokio::test]
 async fn put_providers_rejects_stale_version_with_409_changed_and_writes_nothing() {
     let h = harness_with("", |_, _| {}, |_| {});

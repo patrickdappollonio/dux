@@ -737,6 +737,11 @@ pub enum WorkerEvent {
         /// The final to show.
         resolved: crate::engine::ResolvedFinal,
     },
+    /// A followed config save's limit ran out with the write still running.
+    ConfigSaveStalled {
+        /// The key of the busy that follows it.
+        key: String,
+    },
     /// A config save followed after its caller stopped waiting has ended.
     ConfigSaveEnded {
         /// The key of the busy that follows it.

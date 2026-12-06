@@ -257,26 +257,45 @@ async fn remove_global_env_var(
 struct SetVersion {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// The sentence of a change still being written, which memory has not taken yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
 }
 
-/// Run a whole-set save: `200 {"version"}` with the version the set is at now, or
-/// [`config_refusal`]'s answer.
+/// A set's answer: `200 {"version"}`, or `202 {"version","message"}` while its
+/// `config.toml` write still runs, `version` then being the set's before the change.
+fn set_answer(outcome: dux_core::wire::WireCommandOutcome) -> Response {
+    if outcome.still_writing {
+        return (
+            StatusCode::ACCEPTED,
+            Json(SetVersion {
+                version: outcome.version,
+                message: outcome.status.map(|status| status.message),
+            }),
+        )
+            .into_response();
+    }
+    Json(SetVersion {
+        version: outcome.version,
+        message: None,
+    })
+    .into_response()
+}
+
+/// Run a whole-set save: [`set_answer`]'s answer, or [`config_refusal`]'s.
 async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
-        Ok(outcome) => Json(SetVersion {
-            version: outcome.version,
-        })
-        .into_response(),
+        Ok(outcome) => set_answer(outcome),
         Err(e) => config_refusal(e),
     }
 }
 
-/// Run a one-entry change. It finishes inside the call, so a followed change's
-/// record is already final when it answers.
+/// Run a one-entry change. A followed change's record ends with its
+/// `config.toml` write, which may outlast the call.
 async fn change_one_entry(
     state: &AppState,
     headers: &HeaderMap,
@@ -292,10 +311,7 @@ async fn change_one_entry(
         };
     }
     match state.engine.apply_wire_recorded(cmd, scope, kind).await {
-        Ok(outcome) => Json(SetVersion {
-            version: outcome.version,
-        })
-        .into_response(),
+        Ok(outcome) => set_answer(outcome),
         Err(e) => config_refusal(e),
     }
 }
@@ -1366,6 +1382,63 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         global_env_routes_change_one_variable(&app).await;
+    }
+
+    /// A change whose config.toml write outlasts the wait: followed (a macro),
+    /// its record settles on how the write ended, not on the busy; unfollowed (a
+    /// variable), a 202 with the sentence, never a plain 200.
+    #[tokio::test]
+    async fn a_macro_change_still_being_written_ends_its_record_with_the_write() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let config = engine.paths.config_path.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let (status, record) = answer(
+            &app,
+            json_req(
+                "PUT",
+                "/api/v1/macros/late?operation=1",
+                r#"{"text":"echo late","surface":"agent"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert_eq!(record["state"], "running", "{record}");
+        let id = record["id"].as_str().unwrap().to_string();
+        let (status, body) = answer(
+            &app,
+            json_req("PUT", "/api/v1/global-env/LATER", r#"{"value":"1"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("dux is still writing")),
+            "{body}"
+        );
+        drop(held);
+        let (status, record) = answer(
+            &app,
+            Request::get(format!("/api/v1/operations/{id}?wait_seconds=20"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(record["state"], "succeeded", "{record}");
+        assert!(
+            record["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("dux finished writing the macros"),
+            "{record}"
+        );
     }
 
     /// Set and remove one global variable through its per-entry routes, and check

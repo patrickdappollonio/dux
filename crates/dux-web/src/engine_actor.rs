@@ -962,8 +962,12 @@ pub(crate) enum ProjectSaveFailure {
     /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
     /// The session database holds the change and `config.toml` is still being
-    /// written; its outcome follows as a status.
-    StillWriting(String),
+    /// written; its outcome follows as a status, and ends the operation record
+    /// named, when there is one.
+    StillWriting {
+        sentence: String,
+        operation: Option<String>,
+    },
     /// The engine stopped answering after the request was sent, so nobody can say
     /// whether the change was saved.
     NoAnswer,
@@ -3070,35 +3074,41 @@ impl EngineService {
                 }
                 return;
             }
-            ProjectPersistenceView::Added { .. } => Ok(()),
-            _ => engine.persist_projects_to_config(),
-        };
-        let e = match config_written {
-            Ok(()) => {
-                if let Some(waiting) = waiting {
-                    let _ = waiting.reply.send(Ok(()));
-                }
-                return;
-            }
-            Err(dux_core::config_queue::EagerSaveError::NotSaved(e)) => e,
-            Err(dux_core::config_queue::EagerSaveError::StillWriting(pending)) => {
+            ProjectPersistenceView::Added { .. } => dux_core::engine::WaitedSave::Saved,
+            _ => {
                 let subject = match named {
                     Some((setting, project_name)) => {
                         dux_core::status_text!["the ", setting, " for project ", q(project_name)]
                     }
                     None => StatusText::plain("the project change"),
                 };
-                let busy = engine.follow_config_save(
-                    pending,
+                engine.persist_project_change(
+                    dux_core::engine::ProjectChange::of(&outcome.action),
                     subject,
-                    dux_core::engine::LateSaveFollowUp::Reload,
-                );
+                )
+            }
+        };
+        let e = match config_written {
+            dux_core::engine::WaitedSave::Saved => {
+                if let Some(waiting) = waiting {
+                    let _ = waiting.reply.send(Ok(()));
+                }
+                return;
+            }
+            dux_core::engine::WaitedSave::NotSaved(e) => e,
+            dux_core::engine::WaitedSave::StillWriting(busy) => {
                 let busy = WireStatus::from_update(&busy);
+                // A record under the busy's key ends with the write, for a client to wait on.
+                let operation = busy.key.clone();
+                if let Some(key) = &operation {
+                    engine.open_operation(key, dux_core::operations::OperationKind::ProjectSet);
+                }
                 let _ = self.status.send(busy.clone());
                 if let Some(waiting) = waiting {
-                    let _ = waiting
-                        .reply
-                        .send(Err(ProjectSaveFailure::StillWriting(busy.message)));
+                    let _ = waiting.reply.send(Err(ProjectSaveFailure::StillWriting {
+                        sentence: busy.message,
+                        operation,
+                    }));
                 }
                 return;
             }
