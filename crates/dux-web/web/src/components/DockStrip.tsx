@@ -16,6 +16,8 @@ import {
   useAgentChangeBlockById,
 } from "@/hooks/use-agent-active-elsewhere"
 import { useKeepCueClocks } from "@/hooks/use-keep-cue-clocks"
+import { usePendingPress } from "@/hooks/use-pending-press"
+import { ADDING_TAB_HINT } from "@/lib/agentTabs"
 import type { ComputerLayout, LayoutAction } from "@/lib/layoutModel"
 import { layoutControls } from "@/components/stackLayoutControls"
 import {
@@ -102,11 +104,18 @@ function DockControls({
   layout?: ComputerLayout
   onLayoutAction?: (action: LayoutAction) => void
 }) {
+  const { pending, press } = usePendingPress()
   return (
     <>
       <ExplainedWhenDisabled
-        disabled={block !== null}
-        hint={block === null ? "New terminal tab" : addToAgentBlockHint(block, device)}
+        disabled={block !== null || pending}
+        hint={
+          block !== null
+            ? addToAgentBlockHint(block, device)
+            : pending
+              ? ADDING_TAB_HINT
+              : "New terminal tab"
+        }
         // 2px more on a tablet keeps the +'s tap area off the last pill's ⋯,
         // whose own reaches 1px past its pill.
         className="md:pointer-coarse:ml-0.5"
@@ -115,7 +124,8 @@ function DockControls({
         <TabStripButton
           aria-label="New terminal tab"
           disabled={block !== null}
-          onClick={() => createTerminal(sessionId)}
+          loading={pending}
+          onClick={() => press(() => createTerminal(sessionId))}
         >
           <Plus className="size-4" />
         </TabStripButton>

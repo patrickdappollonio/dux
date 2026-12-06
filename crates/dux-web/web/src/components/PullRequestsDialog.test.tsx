@@ -255,6 +255,24 @@ describe("PullRequestsDialog rows", () => {
     })
   })
 
+  it("loads Show again until dux answers, and a second press sends nothing", async () => {
+    let answer: () => void = () => {}
+    vi.mocked(store.showPullRequest).mockReturnValueOnce(
+      new Promise<void>((resolve) => (answer = resolve)),
+    )
+    seed(session())
+    render(<PullRequestsDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /Hidden/ }))
+    const showAgain = screen.getByRole("button", { name: "Show again" })
+    fireEvent.click(showAgain)
+    fireEvent.click(showAgain)
+    expect(store.showPullRequest).toHaveBeenCalledTimes(1)
+    expect(showAgain.getAttribute("aria-busy")).toBe("true")
+
+    answer()
+    await vi.waitFor(() => expect(showAgain.getAttribute("aria-busy")).toBeNull())
+  })
+
   it("says a pull request the setting hides is hidden because it is finished, and offers no Show again for it", () => {
     seed(
       session({

@@ -115,6 +115,7 @@ export function AgentTabsStrip({
       trailing={
         <AddTabControls
           disabled={disabled}
+          adding={creating}
           newTabHint={newTabHint}
           providers={providers}
           configured={configured}
@@ -149,6 +150,7 @@ export function AgentTabsStrip({
 
 function AddTabControls({
   disabled,
+  adding,
   newTabHint,
   providers,
   configured,
@@ -156,6 +158,8 @@ function AddTabControls({
   sessionId,
 }: {
   disabled: boolean
+  /** A tab is being added: the + loads until dux answers. */
+  adding: boolean
   newTabHint: string
   providers: string[]
   configured: ConfiguredDropPaste
@@ -175,6 +179,7 @@ function AddTabControls({
           <TabStripButton
             aria-label="New agent tab"
             disabled={disabled}
+            loading={adding}
             onClick={() => addTab(sessionId)}
           >
             <Plus className="size-4" />

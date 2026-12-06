@@ -33,8 +33,9 @@ export function NotRunningCard({
   /** What starting it does. The resume docs link follows it. */
   details: ReactNode
   /** The words on the button are the caller's: "Start" starts the agent,
-   * "Start session" one of its tabs. */
-  start: { sessionId: string; onStart: () => void; label: string }
+   * "Start session" one of its tabs. Start loads until the promise `onStart`
+   * returns settles. */
+  start: { sessionId: string; onStart: () => Promise<unknown> | void; label: string }
   testId?: string
 }) {
   return (

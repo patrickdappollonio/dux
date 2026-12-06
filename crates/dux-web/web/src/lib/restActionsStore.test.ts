@@ -613,6 +613,17 @@ describe("store write actions surface REST errors as a toast", () => {
   })
 })
 
+describe("a button's change answers the button once dux answered", () => {
+  it("showPullRequest settles after dux's refusal is raised as a notice", async () => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 422
+    actionReason = "refused"
+    await mod.showPullRequest("s1", { host: "github.com", owner_repo: "o/r", number: 12 })
+    expect(alerts).toContainEqual({ tone: "error", text: "the server said no", id: undefined })
+  })
+})
+
 // What a confirm dialog's change answers the dialog: it went (done, or taken to
 // run on), its target is gone, or dux's own sentence for every other answer,
 // which is also raised as a notice for a person who has left the dialog.

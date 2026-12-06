@@ -382,6 +382,17 @@ describe("store companion-terminal lifecycle", () => {
     },
   )
 
+  it.each([
+    ["an agent's terminal", (m: StoreModule) => m.createTerminal("s1")],
+    ["a project terminal", (m: StoreModule) => m.createProjectTerminal("p1")],
+    ["a standalone terminal", (m: StoreModule) => m.createStandaloneTerminal()],
+  ] as const)("%s answers its button only once dux answered the create", async (_, create) => {
+    liveTerminals = [{ id: "t1" }, { id: "t9" }]
+    const mod = await loadStore()
+    await create(mod)
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ terminalId: "t9" })
+  })
+
   it("a project terminal whose shell ended before any document listed it is left like any ended terminal", async () => {
     liveTerminals = [{ id: "t1" }]
     const mod = await loadStore()

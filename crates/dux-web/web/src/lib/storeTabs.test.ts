@@ -885,6 +885,13 @@ describe("store agent-tab lifecycle", () => {
     expect(find((u) => u.includes("/tabs/"))).toBeUndefined()
   })
 
+  it("answers the Start button only once dux answered the start", async () => {
+    spineBody = spineWithExtraTab(false)
+    const mod = await loadStore()
+    await mod.startDormantTab("s1", "b2")
+    expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
+  })
+
   it("focuses a started tab immediately and latches it only once the server accepts", async () => {
     spineBody = spineWithExtraTab(false)
     const mod = await loadStore()

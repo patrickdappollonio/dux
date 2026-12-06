@@ -5,6 +5,7 @@ import {
   startAgentBlockHint,
   useAgentChangeBlockById,
 } from "@/hooks/use-agent-active-elsewhere"
+import { usePendingPress } from "@/hooks/use-pending-press"
 
 /** Where a Start sits, which sets its size and how it reaches a finger.
  * - `card`: the not-running card's own action, 40px under a finger.
@@ -19,7 +20,8 @@ const PLACE = {
 } as const
 
 /** Start button for a stopped agent or tab; disables with a `"hint"` or `"full"`
- * reason while another device drives the row. */
+ * reason while another device drives the row, and loads until the promise
+ * `onStart` returns settles. */
 export function StartAgentButton({
   sessionId,
   onStart,
@@ -29,7 +31,7 @@ export function StartAgentButton({
   children,
 }: {
   sessionId: string
-  onStart: () => void
+  onStart: () => Promise<unknown> | void
   reason?: "full" | "hint"
   place: StartPlace
   /** The accessible name, when the visible words alone would match another
@@ -39,6 +41,7 @@ export function StartAgentButton({
 }) {
   const block = useAgentChangeBlockById(sessionId)
   const device = useRowDriverLabel({ sessionId })
+  const { pending, press } = usePendingPress()
   const why =
     block === null
       ? null
@@ -57,7 +60,8 @@ export function StartAgentButton({
         touch={PLACE[place].touch}
         aria-label={label}
         disabled={why !== null}
-        onClick={onStart}
+        loading={pending}
+        onClick={() => press(onStart)}
       >
         {children}
       </ActionButton>

@@ -4363,9 +4363,9 @@ export function reconcileStackPart(sessionId: string, ptyId: string): void {
 }
 
 /** Starts a stopped agent's first tab and restores its remembered (or split) stack layout. */
-export function startStoppedAgent(sessionId: string, tabId: string): void {
+export function startStoppedAgent(sessionId: string, tabId: string): Promise<void> {
   setStackLayout(sessionId, layoutOnStart(readStackMemory(sessionId).layout))
-  startDormantTab(sessionId, tabId)
+  return startDormantTab(sessionId, tabId)
 }
 
 function dockNeighbour(
@@ -4417,9 +4417,9 @@ function showAgentAfterDock(spine: Spine, sessionId: string): void {
 }
 
 /** Spawns a companion terminal for a session and selects it immediately from the 201 response. */
-export function createTerminal(sessionId: string): void {
+export function createTerminal(sessionId: string): Promise<void> {
   const appliedAtStart = workspaceApplies
-  terminalsApi
+  return terminalsApi
     .create(sessionId)
     .then(async (created) => {
       const id = created.terminal_id
@@ -4444,8 +4444,8 @@ export function createTerminal(sessionId: string): void {
 }
 
 /** Spawns a project-owned terminal at the project root and selects it. */
-export function createProjectTerminal(projectId: string): void {
-  terminalsApi
+export function createProjectTerminal(projectId: string): Promise<void> {
+  return terminalsApi
     .createForProject(projectId)
     .then((created) => {
       noteCreatedRow(created)
@@ -4460,8 +4460,8 @@ export function createProjectTerminal(projectId: string): void {
 }
 
 /** Spawns a standalone terminal in the user's home directory and selects it. */
-export function createStandaloneTerminal(): void {
-  terminalsApi
+export function createStandaloneTerminal(): Promise<void> {
+  return terminalsApi
     .createStandalone()
     .then((created) => {
       noteCreatedRow(created)
@@ -4835,9 +4835,9 @@ export function makeTabFirst(sessionId: string, tabId: string): void {
 }
 
 /** Starts a dormant tab from its card, latching it started only after the server accepts. */
-export function startDormantTab(sessionId: string, tabId: string): void {
+export function startDormantTab(sessionId: string, tabId: string): Promise<void> {
   selectTab(sessionId, tabId)
-  tabsApi
+  return tabsApi
     .start(sessionId, tabId)
     .then(() => markTabStarted(tabId))
     .catch((e) =>
@@ -5315,10 +5315,13 @@ export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
     .catch(toastPullRequestRefusal("Could not hide the pull request."))
 }
 
-export function showPullRequest(sessionId: string, pr: PrKeyView): void {
-  sessionsApi
+export function showPullRequest(sessionId: string, pr: PrKeyView): Promise<void> {
+  return sessionsApi
     .showPullRequest(sessionId, pr)
-    .catch(toastPullRequestRefusal("Could not show the pull request again."))
+    .then(
+      () => {},
+      toastPullRequestRefusal("Could not show the pull request again."),
+    )
 }
 
 export function setPullRequestSort(

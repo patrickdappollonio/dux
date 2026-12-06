@@ -83,6 +83,7 @@ export function TerminalRowStrip({
           <TabStripButton
             aria-label="New terminal tab"
             disabled={disabled}
+            loading={adding}
             onClick={() => addTerminalRowTab(rowId, owner)}
           >
             <Plus className="size-4" />

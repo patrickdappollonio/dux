@@ -359,7 +359,7 @@ describe("TerminalArea terminal not-found route", () => {
     expect(screen.getByText(/Take over to add a tab or a terminal/)).toBeTruthy()
   })
 
-  it("opens a new terminal at the project's root, or a new standalone one", () => {
+  it("opens a new terminal at the project's root, or a new standalone one", async () => {
     const spine = dormantSpine()!
     spine.projects = [{ id: "p1", name: "Repo" }] as never
     mockState = makeState({
@@ -369,6 +369,8 @@ describe("TerminalArea terminal not-found route", () => {
     const { rerender } = render(<TerminalArea />)
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }))
     expect(createProjectTerminalMock).toHaveBeenCalledWith("p1")
+    // The first create's answer lands before the second press.
+    await act(async () => {})
 
     mockState = makeState({
       spine,
@@ -377,6 +379,29 @@ describe("TerminalArea terminal not-found route", () => {
     rerender(<TerminalArea />)
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }))
     expect(createStandaloneTerminalMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("loads New terminal until dux answers the create, and a double press makes one terminal", async () => {
+    mockState = makeState({
+      spine: dormantSpine(),
+      routeNotFound: {
+        kind: "terminal",
+        terminalId: "t9",
+        owner: { kind: "standalone" },
+      },
+    })
+    let answer: () => void = () => {}
+    createStandaloneTerminalMock.mockReset()
+    createStandaloneTerminalMock.mockReturnValueOnce(new Promise<void>((resolve) => (answer = resolve)))
+    render(<TerminalArea />)
+    const button = screen.getByRole("button", { name: "New terminal" })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(createStandaloneTerminalMock).toHaveBeenCalledTimes(1)
+    expect(button.getAttribute("aria-busy")).toBe("true")
+
+    answer()
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull())
   })
 
   it("offers no new terminal for an owner that is gone too", () => {
