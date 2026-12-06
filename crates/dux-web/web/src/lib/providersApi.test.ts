@@ -159,6 +159,32 @@ describe("providersApi.save", () => {
     expect((err as Error).message).toBe(sentence)
   })
 
+  it("says a save that outlived its deadline may have been made, not that the server was unreachable", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_path: string, init: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                reject(new DOMException("aborted", "AbortError"))
+              })
+            }),
+        ),
+      )
+      let error: unknown = null
+      void providersApi.save({ providers: [] }).catch((e: unknown) => {
+        error = e
+      })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/not known whether/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("throws a plain Error with the server sentence on 400", async () => {
     vi.stubGlobal(
       "fetch",

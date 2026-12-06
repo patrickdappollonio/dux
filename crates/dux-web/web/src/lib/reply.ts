@@ -585,6 +585,29 @@ export function bodyOr<T>(outcome: Outcome<T>, toError: (failed: Outcome<T>) => 
   throw toError(outcome)
 }
 
+/** As `bodyOr`, for a caller that reads the body as JSON: a taken reply whose
+ * body could not be read or parsed throws why. */
+export function jsonBodyOr<T>(outcome: Outcome<T>, toError: (failed: Outcome<T>) => Error): T {
+  const body = bodyOr(outcome, toError)
+  if (outcome.reply.bodyError !== null) throw outcome.reply.bodyError
+  return body
+}
+
+/** The sentence a JSON body states in its `message`, or null. */
+export function statedMessage(outcome: Outcome<unknown>): string | null {
+  const { body } = outcome
+  return isRecord(body) && typeof body.message === "string" ? body.message : null
+}
+
+/** The error an API module throws for a reply that did not succeed, when it has
+ * no error type of its own: the reply's sentence, and the rejection when no
+ * reply came. */
+export function plainError(outcome: Outcome<unknown>): Error {
+  return unansweredOutcome(outcome)
+    ? new Error(outcome.message, { cause: outcome.kind === "no-answer" ? outcome.cause : undefined })
+    : new Error(outcome.message)
+}
+
 /** True when no reply came back at all. */
 export function unansweredOutcome(outcome: Outcome<unknown>): boolean {
   return outcome.kind === "no-answer" && outcome.reply.status === 0
