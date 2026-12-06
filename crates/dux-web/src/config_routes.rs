@@ -39,8 +39,7 @@ use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{
-    DuxJson, DuxQuery, OperationQuery, error_outcome, operation_accepted, refusal,
-    scope_from_headers,
+    DuxJson, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
 };
 use crate::server::AppState;
 
@@ -560,10 +559,7 @@ async fn set_agent_sort(
         .apply_wire_asked(command, scope, OperationKind::SidebarSort)
         .await
     {
-        Ok(outcome) => match outcome.operation.as_deref() {
-            Some(record) => operation_accepted(record),
-            None => crate::answer::accepted_without_record(),
-        },
+        Ok(outcome) => accepted(outcome.operation.as_deref()),
         Err(e) => refusal(e),
     }
 }
@@ -1119,11 +1115,24 @@ mod tests {
             }
         };
 
-        let (status, _, body) = sort("/api/v1/ui/agent-sort?operation=1", "manual").await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        let record: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let (status, operation, stated, record) = accepted(
+            &app,
+            json_req(
+                "POST",
+                "/api/v1/ui/agent-sort?operation=1",
+                r#"{"sort":"manual"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert!(!stated, "{record}");
         assert_eq!(record["kind"], "sidebar.sort", "{record}");
         assert_eq!(record["state"], "succeeded", "{record}");
+        assert_eq!(
+            operation.as_deref(),
+            record["id"].as_str(),
+            "the record is named as every followed config change names it"
+        );
 
         for uri in ["/api/v1/ui/agent-sort?operation=1", "/api/v1/ui/agent-sort"] {
             let (status, stated, body) = sort(uri, "mystery").await;
@@ -1779,6 +1788,12 @@ mod tests {
             "{:?}",
             resp.headers()
         );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::client::stated::ACCEPTED_HEADER)
+                .map(|value| value.to_str().unwrap()),
+            Some(dux_core::client::stated::ACCEPTED_WITHOUT_RECORD)
+        );
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -1818,17 +1833,42 @@ mod tests {
                 r#"{"sort":"manual"}"#,
             ),
         ] {
-            let (status, operation, stated, answer) =
-                accepted(&app, json_req(method, uri, body)).await;
-            assert_eq!(status, StatusCode::ACCEPTED, "{uri}: {answer}");
-            assert!(!stated, "{uri}: {answer}");
-            assert_eq!(operation, None, "{uri}");
-            let message = answer["message"].as_str().unwrap();
-            assert!(
-                message.starts_with("dux accepted the change"),
-                "{uri}: {message}"
+            let resp = app
+                .clone()
+                .oneshot(json_req(method, uri, body))
+                .await
+                .unwrap();
+            let header = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .map(|value| value.to_str().unwrap().to_string())
+            };
+            assert_eq!(resp.status(), StatusCode::ACCEPTED, "{uri}");
+            assert_eq!(
+                header(dux_core::client::stated::ACCEPTED_HEADER).as_deref(),
+                Some(dux_core::client::stated::ACCEPTED_WITHOUT_RECORD),
+                "{uri}"
             );
-            assert!(message.contains("cannot say how"), "{uri}: {message}");
+            assert_eq!(header(dux_core::answer::REASON_HEADER), None, "{uri}");
+            assert_eq!(
+                header(dux_core::client::stated::FAILURE_HEADER),
+                None,
+                "{uri}"
+            );
+            assert_eq!(
+                header(dux_core::client::stated::OPERATION_HEADER),
+                None,
+                "{uri}"
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                answer,
+                serde_json::json!({ "message": crate::answer::ACCEPTED_WITHOUT_RECORD_SENTENCE }),
+                "{uri}"
+            );
         }
     }
 

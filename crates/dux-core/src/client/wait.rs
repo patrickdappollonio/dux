@@ -108,6 +108,10 @@ pub struct Refused {
     pub changed: bool,
     /// The reason the dux stated for the refusal, when it stated one.
     pub reason: Option<crate::answer::Reason>,
+    /// Whether the dux accepted the change but cannot say how it ends, because
+    /// its operation record cannot be found; the error is then
+    /// [`Exit::Unknown`] with the dux's sentence.
+    pub accepted: bool,
 }
 
 impl From<CliError> for Refused {
@@ -117,6 +121,7 @@ impl From<CliError> for Refused {
             operation: None,
             changed: false,
             reason: None,
+            accepted: false,
         }
     }
 }
@@ -182,16 +187,20 @@ impl Client {
                 error: self.refusal(&reply),
                 operation,
                 reason: super::stated::Answered::read(&reply).map(|answered| answered.reason),
+                accepted: false,
             });
         }
-        // A change dux accepted whose record it cannot find: dux's sentence
-        // says so, and how it ends is unknown.
-        if reply.header(super::stated::OPERATION_HEADER).is_none()
-            && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body)
-            && json.get("id").is_none()
-            && let Some(sentence) = json.get("message").and_then(serde_json::Value::as_str)
+        if reply.header(super::stated::ACCEPTED_HEADER)
+            == Some(super::stated::ACCEPTED_WITHOUT_RECORD)
         {
-            return Err(CliError::new(Exit::Unknown, sentence).into());
+            let sentence = serde_json::from_slice::<serde_json::Value>(&reply.body)
+                .ok()
+                .and_then(|json| json.get("message")?.as_str().map(str::to_string))
+                .unwrap_or_else(|| super::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string());
+            return Err(Refused {
+                accepted: true,
+                ..Refused::from(CliError::new(Exit::Unknown, sentence))
+            });
         }
         self.parse(&reply).map_err(|error| {
             CliError::new(
@@ -678,14 +687,24 @@ mod tests {
         assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
     }
 
+    /// The answer is known by its header alone: a 202 whose body is the same
+    /// without the header is a reply that could not be read.
     #[test]
     fn a_change_accepted_without_its_record_is_unknown_in_duxs_own_sentence() {
-        const SENTENCE: &str = "dux accepted the change, but cannot say how it ends.";
+        use crate::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
+        };
         let dir = private_dir();
         let socket = dir.path().join("dux.sock");
-        let _fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+        let body = serde_json::json!({ "message": ACCEPTED_WITHOUT_RECORD_SENTENCE }).to_string();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
-            _ => Reply::json(202, &format!(r#"{{"message":"{SENTENCE}"}}"#)),
+            "/api/v1/macros/late?operation=1" => Reply::with_headers(
+                202,
+                &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                &body,
+            ),
+            _ => Reply::json(202, &body),
         });
         let lock_path = dir.path().join("dux.lock");
         let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
@@ -703,7 +722,17 @@ mod tests {
             .change(Method::Put, "/api/v1/macros/late", None)
             .unwrap_err();
         assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
-        assert_eq!(error.message, SENTENCE);
+        assert_eq!(error.message, ACCEPTED_WITHOUT_RECORD_SENTENCE);
+
+        let unmarked = client
+            .change(Method::Put, "/api/v1/macros/other", None)
+            .unwrap_err();
+        assert_eq!(unmarked.exit, Exit::Unknown, "{}", unmarked.message);
+        assert!(
+            unmarked.message.contains("its answer could not be read"),
+            "{}",
+            unmarked.message
+        );
     }
 
     #[test]

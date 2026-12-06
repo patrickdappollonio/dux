@@ -18,6 +18,15 @@ pub const NOT_TRIED_HEADER: &str = "x-dux-not-tried";
 /// The operation record that ends with a write still running, read as
 /// `GET /api/v1/operations/{id}`.
 pub const OPERATION_HEADER: &str = "x-dux-operation";
+/// Set to [`ACCEPTED_WITHOUT_RECORD`] on a 202 for a change dux accepted
+/// whose operation record it cannot find, so how the change ends is unknown;
+/// the body's `message` is [`ACCEPTED_WITHOUT_RECORD_SENTENCE`].
+pub const ACCEPTED_HEADER: &str = "x-dux-accepted";
+/// The value of [`ACCEPTED_HEADER`].
+pub const ACCEPTED_WITHOUT_RECORD: &str = "without-record";
+/// The sentence of a change dux accepted whose operation record it cannot find.
+pub const ACCEPTED_WITHOUT_RECORD_SENTENCE: &str = "dux accepted the change, but could not find the operation record that follows it, so it \
+     cannot say how the change ends. Check what is set now before trying again.";
 
 /// What came of a change a dux could not wholly make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
