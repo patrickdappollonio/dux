@@ -176,6 +176,31 @@ describe("GlobalEnvDialog", () => {
     expect(store.closeGlobalEnv).not.toHaveBeenCalled()
   })
 
+  it("puts the caret back in the text when dux refuses a save the text had focus for", async () => {
+    const { rerender } = render(<GlobalEnvDialog />)
+    const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(text, { target: { value: "FOO=2" } })
+    text.focus()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    // A browser moves the focus of a control that turns disabled to the page
+    // and tells no one; jsdom keeps it there. Dropped before the save disables it.
+    const unheard = (event: Event) => event.stopImmediatePropagation()
+    for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+    text.blur()
+    for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+    mockState = { ...mockState, globalEnvSaving: true } as DuxState
+    rerender(<GlobalEnvDialog />)
+    expect(text.disabled).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+    mockState = {
+      ...mockState,
+      globalEnvSaving: false,
+      globalEnvRefusal: "dux could not write config.toml.",
+    } as DuxState
+    rerender(<GlobalEnvDialog />)
+    await waitFor(() => expect(document.activeElement).toBe(text))
+  })
+
   it("stays, with dux's reason and the edits and no question over them, when dux refuses a save Back was pressed during", async () => {
     const { rerender } = render(<GlobalEnvDialog />)
     const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement

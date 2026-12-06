@@ -1631,6 +1631,28 @@ describe("a busy modal", () => {
     }
   })
 
+  it("puts focus back in the modal when it is freed and the field that had it cannot take it", async () => {
+    const form = (busy: boolean, disabled: boolean) => (
+      <Modal kind="form" open busy={busy} onClose={() => {}} title="Sample" historyEntry={false} submit={save}>
+        <input aria-label="name" disabled={disabled} />
+      </Modal>
+    )
+    const view = render(form(false, false))
+    const field = screen.getByLabelText("name")
+    act(() => field.focus())
+    // A browser moves the focus of a control that turns disabled to the page
+    // and tells no one; jsdom keeps it there. Dropped before it is disabled.
+    const unheard = (event: Event) => event.stopImmediatePropagation()
+    for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+    field.blur()
+    for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+    view.rerender(form(true, true))
+    expect(document.activeElement).toBe(document.body)
+    view.rerender(form(false, true))
+    const popup = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!
+    await waitFor(() => expect(document.activeElement).toBe(popup))
+  })
+
   it("offers no way out while saving to a caller that does not tell the answer itself", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     try {

@@ -102,6 +102,24 @@ export function Modal(props: ModalProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, busy])
 
+  // A field a busy modal disables drops its focus to the page; once the modal
+  // is free and still open, focus goes back to that field, or to the modal.
+  const popup = useRef<HTMLDivElement | null>(null)
+  const busyBefore = useRef(busy)
+  useEffect(() => {
+    const freed = busyBefore.current && !busy
+    busyBefore.current = busy
+    if (!freed || !open) return
+    const now = document.activeElement
+    if (now !== null && now !== document.body) return
+    const field = editing.current
+    const back =
+      field !== null && field.isConnected && popup.current?.contains(field) && !field.matches(":disabled")
+        ? field
+        : popup.current
+    back?.focus({ preventScroll: true })
+  }, [busy, open])
+
   const presentation = modalPresentation(kind, phone)
   const frame = kind === "confirm" ? null : props
   const heldReason = rowReason ?? props.writeBlocked ?? null
@@ -135,6 +153,7 @@ export function Modal(props: ModalProps) {
         historyEntry={props.historyEntry !== false}
       >
         <DialogContent
+          ref={popup}
           cover={presentation === "cover"}
           data-kind={kind}
           data-presentation={presentation}

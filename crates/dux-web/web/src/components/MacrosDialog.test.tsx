@@ -172,6 +172,15 @@ async function back() {
   await settle()
 }
 
+// A browser moves the focus of a control that turns disabled to the page and
+// tells no one; jsdom keeps it there. Dropped before the save disables it.
+function dropFocusAsDisablingDoes(el: HTMLElement) {
+  const unheard = (event: Event) => event.stopImmediatePropagation()
+  for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+  el.blur()
+  for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+}
+
 // Lets base-ui's focus moves and close transitions land.
 async function settle() {
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
@@ -291,6 +300,23 @@ describe("MacrosDialog writes nothing before Save", () => {
     expect(text.disabled).toBe(false)
     expect(save().getAttribute("aria-busy")).toBeNull()
     expect(closeMacrosDialogMock).not.toHaveBeenCalled()
+  })
+
+  it("puts focus back on the field that had it when dux refuses the save", async () => {
+    seed(seedMacros)
+    const { rerender } = render(<MacrosDialog />)
+    await typeInto("Text", "review this twice")
+    const text = screen.getByRole("textbox", { name: "Text" })
+    text.focus()
+    await click(save())
+    dropFocusAsDisablingDoes(text)
+    mockState = { ...mockState, macrosSaving: true } as DuxState
+    rerender(<MacrosDialog />)
+    expect(text).toHaveProperty("disabled", true)
+    expect(document.activeElement).toBe(document.body)
+    mockState = { ...mockState, macrosSaving: false, macrosRefusal: "macros rejected" } as DuxState
+    rerender(<MacrosDialog />)
+    await waitFor(() => expect(document.activeElement).toBe(text))
   })
 
   it("stays, with dux's reason and the edits, when dux refuses a save Back was pressed during", async () => {
