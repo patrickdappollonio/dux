@@ -410,7 +410,7 @@ export function ButtonGallery() {
           menus and corners
         </h2>
         <p className="text-sm text-muted-foreground">
-          A button that opens a menu ends in a chevron. An icon-only button in a surface's corner keeps its square and
+          A button that opens a menu ends in a chevron, and in a spinner while an action from its menu works. An icon-only button in a surface's corner keeps its square and
           reaches a finger's 40px around it, shown here by its dashed press area.
         </p>
         <div className="mt-2 flex flex-wrap items-start gap-6">
@@ -430,6 +430,16 @@ export function ButtonGallery() {
                 render={
                   <ActionButton purpose="quiet" quietIn="controlStrip" size="xs" opensMenu>
                     UTF-8
+                  </ActionButton>
+                }
+              />
+              <Menu />
+            </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <ActionButton purpose="standard" size="lg" opensMenu="working">
+                    3 selected
                   </ActionButton>
                 }
               />

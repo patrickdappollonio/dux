@@ -2,7 +2,7 @@ import type { LucideIcon } from "lucide-react"
 import { X } from "lucide-react"
 import { type ComponentProps, type ReactNode, type Ref, useId } from "react"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton, type ButtonPurpose } from "@/components/ui/action-button"
 import { cn } from "@/lib/utils"
 
 // Shared notice surface (pane strip, app banner, or inline box) with fixed
@@ -55,11 +55,6 @@ const ROLE: Record<NoticeAnnounce, "alert" | "status" | "note"> = {
 
 const PLACEMENT: Record<NoticePlacement, string> = { "under-card-header": "-mt-4" }
 
-// 40px touch floor on coarse pointers (and narrow panes/dialogs); banner
-// buttons only border text and a gap, so fine pointers keep default height.
-const TOUCH_FLOOR = "max-md:min-h-10 pointer-coarse:min-h-10"
-const BANNER_TOUCH_FLOOR = "pointer-coarse:min-h-10"
-
 export interface NoticeAction {
   label: string
   onSelect: () => void
@@ -72,7 +67,10 @@ export interface NoticeAction {
   testId?: string
 }
 
-const LOOK = { default: "outline", quiet: "ghost", danger: "destructive" } as const
+const PURPOSE = { default: "standard", danger: "danger" } as const satisfies Record<
+  Exclude<NonNullable<NoticeAction["look"]>, "quiet">,
+  ButtonPurpose
+>
 
 export interface NoticeProps
   extends Omit<ComponentProps<"div">, "role" | "title" | "children" | "className" | "style"> {
@@ -118,22 +116,27 @@ export function Notice({
   const stacked = (!strip && !banner) || title != null
   const look = TONE[tone]
   const frame = emphasis === "strong" ? (look.strongFrame ?? look.frame) : look.frame
-  const buttons = actions?.map((a) => (
-    <Button
-      key={a.label}
-      ref={a.buttonRef}
-      size={strip || banner ? "sm" : "default"}
-      variant={LOOK[a.look ?? "default"]}
-      disabled={a.disabled}
-      autoFocus={a.autoFocus}
-      data-testid={a.testId}
-      onClick={a.onSelect}
-      className={banner ? BANNER_TOUCH_FLOOR : TOUCH_FLOOR}
-    >
-      {a.icon ? <a.icon /> : null}
-      {a.label}
-    </Button>
-  ))
+  const buttons = actions?.map((a) => {
+    const shared = {
+      ref: a.buttonRef,
+      size: strip || banner ? "sm" : "md",
+      icon: a.icon,
+      disabled: a.disabled,
+      autoFocus: a.autoFocus,
+      "data-testid": a.testId,
+      onClick: a.onSelect,
+    } as const
+    // A notice's actions sit together in its own row of controls.
+    return a.look === "quiet" ? (
+      <ActionButton key={a.label} {...shared} purpose="quiet" quietIn="controlStrip">
+        {a.label}
+      </ActionButton>
+    ) : (
+      <ActionButton key={a.label} {...shared} purpose={PURPOSE[a.look ?? "default"]}>
+        {a.label}
+      </ActionButton>
+    )
+  })
   const words = (
     <>
       {lead != null ? <strong className={cn("font-semibold", look.heading)}>{lead}</strong> : null}
@@ -195,17 +198,11 @@ export function Notice({
           {body}
           {buttons ? <div className="flex shrink-0 gap-2">{buttons}</div> : null}
           {onDismiss ? (
-            // Ghost and icon-only: the sentence is its only neighbour, so a
-            // stray tap lands on text; a finger still gets the 40px floor.
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-7 shrink-0 pointer-coarse:size-10"
-              aria-label="Dismiss this notice"
-              onClick={onDismiss}
-            >
-              <X />
-            </Button>
+            // Quiet and icon-only: the sentence is its only neighbour, so a
+            // stray tap lands on text; a finger still gets the touch floor.
+            <ActionButton purpose="quiet" size="sm" icon={X} iconOnly onClick={onDismiss}>
+              Dismiss this notice
+            </ActionButton>
           ) : null}
         </>
       ) : (

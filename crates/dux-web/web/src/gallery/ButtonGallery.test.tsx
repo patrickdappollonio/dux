@@ -198,7 +198,8 @@ describe("the button sample page", () => {
   it("draws a button that opens a menu and a corner button with its press area around it", () => {
     const { container } = render(<ButtonGallery />)
     const menus = within(container.querySelector("[data-opens-menu]") as HTMLElement).getAllByRole("button")
-    expect(menus).toHaveLength(2)
+    expect(menus).toHaveLength(3)
+    expect(menus.map((b) => b.getAttribute("aria-busy"))).toEqual([null, null, "true"])
     for (const button of menus) {
       expect(button.getAttribute("aria-haspopup")).toBe("menu")
       expect(button.lastElementChild?.getAttribute("data-icon")).toBe("inline-end")

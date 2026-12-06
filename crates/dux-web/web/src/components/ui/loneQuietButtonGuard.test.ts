@@ -61,7 +61,7 @@ function union(a: Set<string>, b: Set<string>): Set<string> {
 }
 
 /** Same-file `const` initializers by name, which is what lets the check follow a
- * variant or a Notice look chosen through a variable or a map. */
+ * variant chosen through a variable or a map. */
 function constInitializers(file: ts.SourceFile): Map<string, ts.Expression> {
   const found = new Map<string, ts.Expression>()
   const visit = (n: ts.Node) => {
@@ -144,25 +144,6 @@ function propertyName(name: ts.PropertyName): string {
   return name.getText()
 }
 
-function initializerWords(init: ts.Expression | undefined): string {
-  return init === undefined ? "" : expressionText(init).replace(/\s+/g, " ").trim()
-}
-
-function propertyInitializer(object: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined {
-  for (const p of object.properties) {
-    if (ts.isPropertyAssignment(p) && propertyName(p.name) === name) return p.initializer
-    if (ts.isShorthandPropertyAssignment(p) && propertyName(p.name) === name) return p.name
-  }
-  return undefined
-}
-
-function hasProperty(object: ts.ObjectLiteralExpression, name: string): boolean {
-  return object.properties.some(
-    (p) =>
-      (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && propertyName(p.name) === name,
-  )
-}
-
 function attrValues(
   open: ts.JsxOpeningLikeElement,
   name: string,
@@ -236,7 +217,7 @@ function renderHost(node: ts.Node): ts.JsxElement | null {
 }
 
 /** Every borderless `Button` use with words in `code`, in source order: a ghost
- * variant, literal or chosen, and a `Notice` action whose quiet look draws one. */
+ * variant, literal or chosen. */
 export function ghostButtonUses(code: string): GhostUse[] {
   const file = ts.createSourceFile("x.tsx", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   const consts = constInitializers(file)
@@ -248,21 +229,6 @@ export function ghostButtonUses(code: string): GhostUse[] {
       const words = own || (host === null ? "" : visibleWords(host.children))
       if (words !== "") {
         found.push({ line: file.getLineAndCharacterOfPosition(n.getStart()).line + 1, words })
-      }
-    }
-    if (ts.isObjectLiteralExpression(n)) {
-      const look = propertyInitializer(n, "look")
-      const label = propertyInitializer(n, "label")
-      if (
-        look !== undefined &&
-        label !== undefined &&
-        hasProperty(n, "onSelect") &&
-        valuesOf(look, consts).has("quiet")
-      ) {
-        const words = initializerWords(label)
-        if (words !== "") {
-          found.push({ line: file.getLineAndCharacterOfPosition(n.getStart()).line + 1, words })
-        }
       }
     }
     n.forEachChild(visit)
@@ -288,21 +254,6 @@ const ALLOWED: { file: string; words: string; reason: string }[] = [
     file: "components/MacroPopover.tsx",
     words: "{children}",
     reason: "icon-only in use, with the caller's child as the icon; it becomes an icon-only ActionButton",
-  },
-  {
-    file: "components/Notice.tsx",
-    words: "{a.label}",
-    reason: "the shared notice's action renderer; its quiet look maps to ghost, and the words come from each action's label",
-  },
-  {
-    file: "components/FileDiskBanner.tsx",
-    words: "Keep it open Keep mine",
-    reason: "the file disk strip's quiet dismiss; it becomes a quiet ActionButton in that notice",
-  },
-  {
-    file: "components/ProvidersDialog.tsx",
-    words: "Set edits aside",
-    reason: "the driven-refusal notice's quiet action; it becomes a quiet ActionButton in that notice",
   },
 ]
 
@@ -354,27 +305,6 @@ export function X() {
 }
 `
     expect(ghostButtonUses(source).map((use) => use.words)).toEqual(["Cancel", "Cancel", "Cancel"])
-  })
-
-  it("sees a Notice action whose quiet look draws the borderless button", () => {
-    const source = `
-const actions = [{ label: deleted ? "Keep it open" : "Keep mine", look: "quiet", onSelect }]
-export function X() {
-  return <Notice actions={actions} />
-}
-`
-    expect(ghostButtonUses(source)).toEqual([{ line: 2, words: "Keep it open Keep mine" }])
-  })
-
-  it("follows a Notice look chosen through a map too", () => {
-    const source = `
-const LOOK = { quiet: "quiet", plain: "default" } as const
-const kind = "quiet"
-export function X() {
-  return <Notice actions={[{ label: "Keep mine", look: LOOK[kind], onSelect }]} />
-}
-`
-    expect(ghostButtonUses(source).map((use) => use.words)).toEqual(["Keep mine"])
   })
 
   it("names the file and line of a new ghost button with words", () => {

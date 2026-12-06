@@ -536,6 +536,23 @@ describe("ActionButton", () => {
     expect(screen.getByRole("button", { name: "Plain" }).querySelector("svg")).toBeNull()
   })
 
+  it("puts a spinner in the chevron's place while its menu's action works, still pressable", () => {
+    const press = vi.fn()
+    render(
+      <ActionButton purpose="standard" opensMenu="working" onClick={press}>
+        3 selected
+      </ActionButton>,
+    )
+    const button = screen.getByRole("button", { name: "3 selected" }) as HTMLButtonElement
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    expect(button.disabled).toBe(false)
+    expect(button.lastElementChild?.getAttribute("data-icon")).toBe("inline-end")
+    expect(button.lastElementChild?.querySelector('[class*="animate-spin"]')).not.toBeNull()
+    expect(button.querySelector(".lucide-chevron-down")).toBeNull()
+    fireEvent.click(button)
+    expect(press).toHaveBeenCalledTimes(1)
+  })
+
   it("stretches across its cell at its own height and touch floor, its words centred", () => {
     render(
       <>

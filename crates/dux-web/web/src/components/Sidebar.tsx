@@ -9,7 +9,7 @@ import { AgentVitalsTooltip } from "@/components/AgentVitalsTooltip"
 import { ConnDot } from "@/components/ConnDot"
 import { FlatAgentList } from "@/components/FlatAgentList"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Sidebar,
   SidebarContent,
@@ -606,27 +606,28 @@ export function AppSidebar() {
                 </span>
               </div>
             </SidebarMenuButton>
-            <SidebarTrigger
-              ref={collapse}
-              onClick={
-                narrow
-                  ? (event) => (event.detail === 0 ? closeFromKeyboard() : closeFloat())
-                  : undefined
-              }
-              className="shrink-0 group-data-[collapsible=icon]:hidden"
-            />
+            <div className="shrink-0 group-data-[collapsible=icon]:hidden">
+              <SidebarTrigger
+                ref={collapse}
+                onClick={
+                  narrow
+                    ? (event) => (event.detail === 0 ? closeFromKeyboard() : closeFloat())
+                    : undefined
+                }
+              />
+            </div>
           </SidebarMenuItem>
           {/* Rail-only reopen trigger, since the logo row is too narrow while collapsed. */}
           <SidebarMenuItem className="hidden group-data-[collapsible=icon]:flex group-data-[collapsible=icon]:justify-center">
             <SidebarTrigger
               ref={railExpand}
-              aria-label="Expand sidebar"
+              label="Expand sidebar"
+              size="md"
               onClick={
                 narrow
                   ? (event) => (event.detail === 0 ? showFromKeyboard() : showFloat())
                   : undefined
               }
-              className="size-8"
             />
           </SidebarMenuItem>
         </SidebarMenu>
@@ -653,14 +654,12 @@ export function AppSidebar() {
       <SidebarFooter>
         <div className="flex flex-col items-stretch gap-2 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:justify-center">
           <LauncherCorner className="group-data-[collapsible=icon]:hidden" />
-          <Button
-            size="sm"
-            aria-label="New…"
-            onClick={openNewLauncher}
-            className="hidden size-8 flex-none p-0 pointer-coarse:size-10 group-data-[collapsible=icon]:flex"
-          >
-            <Plus />
-          </Button>
+          {/* Shown on the rail only, where the launcher corner is folded away. */}
+          <div className="hidden flex-none group-data-[collapsible=icon]:flex">
+            <ActionButton purpose="primary" icon={Plus} iconOnly onClick={openNewLauncher}>
+              New…
+            </ActionButton>
+          </div>
         </div>
       </SidebarFooter>
       <SidebarResizeHandle

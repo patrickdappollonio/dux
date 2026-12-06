@@ -17,7 +17,7 @@ afterEach(cleanup)
 const classesOf = (el: Element) => Array.from(el.classList)
 
 describe("touch sizes of the sidebar's own controls", () => {
-  it("lifts the collapse button to 40px under a coarse pointer and at phone width", () => {
+  it("lifts the collapse button to the family's touch floor under a coarse pointer and at phone width", () => {
     render(
       <SidebarProvider>
         <SidebarTrigger />
@@ -26,7 +26,7 @@ describe("touch sizes of the sidebar's own controls", () => {
     expect(
       classesOf(screen.getByRole("button", { name: "Toggle Sidebar" })),
       "the 28px collapse button is under the 40px floor on a touch tablet",
-    ).toEqual(expect.arrayContaining(["max-md:size-10", "pointer-coarse:size-10"]))
+    ).toEqual(expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11", "max-md:min-w-11", "pointer-coarse:min-w-11"]))
   })
 
   it("makes the rail's buttons 40px and centres their icon under a coarse pointer", () => {
@@ -108,7 +108,7 @@ describe("stopped agent band", () => {
 })
 
 describe("file disk banner", () => {
-  it("lifts every action to 40px at phone width and under a coarse pointer", () => {
+  it("lifts every action to the family's touch floor at phone width and under a coarse pointer", () => {
     render(
       <FileDiskBanner
         state="changed"
@@ -123,7 +123,7 @@ describe("file disk banner", () => {
       expect(
         classesOf(screen.getByRole("button", { name })),
         `${name} is 28px under a finger`,
-      ).toEqual(expect.arrayContaining(["max-md:min-h-10", "pointer-coarse:min-h-10"]))
+      ).toEqual(expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11"]))
     }
   })
 })

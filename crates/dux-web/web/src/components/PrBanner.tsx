@@ -1,10 +1,10 @@
 import { ChevronLeft, ChevronRight, GitPullRequest } from "lucide-react"
 
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
-import { BANNER_CONTROL_BOX, BANNER_STRIP_HEIGHT as STRIP_HEIGHT } from "@/components/ellipsisPlacements"
+import { BannerButton } from "@/components/BannerButton"
+import { BANNER_STRIP_HEIGHT as STRIP_HEIGHT } from "@/components/ellipsisPlacements"
 import { type FinishedPrsToggle, PrListMenuItems } from "@/components/PrListMenu"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
-import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,7 +48,6 @@ export function PrBanner({
     const key = prKeyOf(prs[stepPrIndex(prs.length, index, dir)])
     if (key) onCursor(key)
   }
-  const control = BANNER_CONTROL_BOX
   return (
     <div
       data-testid="pr-banner"
@@ -92,24 +91,8 @@ export function PrBanner({
             >
               {index + 1} of {prs.length}
             </span>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Previous pull request"
-              className={control}
-              onClick={() => step(-1)}
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Next pull request"
-              className={control}
-              onClick={() => step(1)}
-            >
-              <ChevronRight />
-            </Button>
+            <BannerButton icon={ChevronLeft} label="Previous pull request" onClick={() => step(-1)} />
+            <BannerButton icon={ChevronRight} label="Next pull request" onClick={() => step(1)} />
           </>
         ) : null}
         <DropdownMenu>

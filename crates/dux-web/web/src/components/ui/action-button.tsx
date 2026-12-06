@@ -215,8 +215,10 @@ type WordsBase = {
   iconOnly?: false
   icon?: ButtonIcon
   linkIn?: undefined
-  /** It opens a menu of choices, so it ends in a down chevron. */
-  opensMenu?: boolean
+  /** It opens a menu of choices, so it ends in a down chevron; `working` puts
+   * a spinner in the chevron's place while an action from that menu runs, the
+   * button still pressable so the menu stays reachable. */
+  opensMenu?: boolean | "working"
 } & Sizing
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
 type OtherWords = WordsBase & {
@@ -333,12 +335,18 @@ export function ActionButton(props: ActionButtonProps) {
       className={className}
       disabled={rest.disabled === true || loading === true}
       focusableWhenDisabled={rest.focusableWhenDisabled ?? (loading ? true : undefined)}
-      aria-busy={loading ? true : undefined}
+      aria-busy={loading || opensMenu === "working" ? true : undefined}
       aria-label={iconOnly ? children : rest["aria-label"]}
     >
       {lead}
       {iconOnly ? null : words(children, listRow ? "row" : width)}
-      {opensMenu ? <ChevronDown data-icon="inline-end" /> : null}
+      {opensMenu === "working" ? (
+        <span data-icon="inline-end" className="contents">
+          <Spinner kind="ring" size={SPINNER[size]} />
+        </span>
+      ) : opensMenu ? (
+        <ChevronDown data-icon="inline-end" />
+      ) : null}
     </Button>
   )
 }

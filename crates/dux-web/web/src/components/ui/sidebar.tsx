@@ -6,7 +6,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { SIDEBAR_RESIZING_NO_TRANSITION } from "@/lib/paneDivider"
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
+import { ActionButton, type ButtonSize } from "@/components/ui/action-button"
 import {
   Sheet,
   SheetContent,
@@ -274,29 +274,35 @@ function Sidebar({
   )
 }
 
+/** Folds or unfolds the sidebar: 28px beside the sidebar's title, or 32px as the rail's own button. */
 function SidebarTrigger({
-  className,
+  label = "Toggle Sidebar",
+  size = "sm",
   onClick,
-  ...props
-}: React.ComponentProps<typeof Button>) {
+  ref,
+}: {
+  label?: string
+  size?: Extract<ButtonSize, "sm" | "md">
+  onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void
+  ref?: React.Ref<HTMLButtonElement>
+}) {
   const { toggleSidebar } = useSidebar()
 
   return (
-    <Button
+    <ActionButton
+      ref={ref}
       data-sidebar="trigger"
-      data-slot="sidebar-trigger"
-      variant="ghost"
-      size="icon-sm"
-      className={cn("max-md:size-10 pointer-coarse:size-10", className)}
-      onClick={(event) => {
+      purpose="quiet"
+      size={size}
+      icon={PanelLeftIcon}
+      iconOnly
+      onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
         onClick?.(event)
         toggleSidebar()
       }}
-      {...props}
     >
-      <PanelLeftIcon />
-      <span className="sr-only">Toggle Sidebar</span>
-    </Button>
+      {label}
+    </ActionButton>
   )
 }
 

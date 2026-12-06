@@ -13,7 +13,6 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
-  ChevronDown,
   ChevronRight,
   FileCode2,
   GitCommitVertical,
@@ -51,7 +50,7 @@ import { RetryButton } from "@/components/ui/retry-button"
 import { SearchField } from "@/components/ui/search-field"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Card,
   CardAction,
@@ -150,8 +149,6 @@ const NO_RECAP: ChangedFilesRecap = {
   binaryCount: 0,
   diffExcludedCount: 0,
 }
-
-const SELECTION_CONTROL = "h-9 max-md:h-10 pointer-coarse:h-10"
 
 // Tailwind emits `pointer-coarse:` after `max-md:`, so the combined class is
 // needed to keep phones at 44px instead of dropping to 40px.
@@ -977,20 +974,11 @@ function BulkToolbar({
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <Button
-              variant="outline"
-              aria-busy={busy !== null}
-              className={cn(SELECTION_CONTROL, "min-w-0")}
-            />
+            <ActionButton purpose="standard" size="lg" opensMenu={busy !== null ? "working" : true}>
+              {`${groupDigits(ticked)} selected`}
+            </ActionButton>
           }
-        >
-          <span className="truncate">{groupDigits(ticked)} selected</span>
-          {busy !== null ? (
-            <Spinner kind="ring" size="md" />
-          ) : (
-            <ChevronDown />
-          )}
-        </DropdownMenuTrigger>
+        />
         <DropdownMenuContent align="start">
           <MenuReasonsHead reasons={[writeReason]} />
           {showStage ? (
@@ -1046,15 +1034,9 @@ function BulkToolbar({
         </DropdownMenuContent>
       </DropdownMenu>
       <SimpleTooltip content="Clear selection">
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label="Clear selection"
-          className="size-9 shrink-0 max-md:size-10 pointer-coarse:size-10"
-          onClick={onClear}
-        >
-          <X />
-        </Button>
+        <ActionButton purpose="standard" size="lg" icon={X} iconOnly onClick={onClear}>
+          Clear selection
+        </ActionButton>
       </SimpleTooltip>
     </div>
   )

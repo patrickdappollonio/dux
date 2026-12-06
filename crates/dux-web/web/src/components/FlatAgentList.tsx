@@ -16,7 +16,6 @@ import {
   ArrowDownWideNarrow,
   Bot,
   Check,
-  ChevronDown,
   ChevronRight,
   Folder,
   GitPullRequest,
@@ -51,7 +50,7 @@ import {
 } from "@/lib/quietTailChoice"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { SearchField } from "@/components/ui/search-field"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -871,8 +870,6 @@ function useQuietTailOpen({
 
 const SORT_KEYS: FlatSortKey[] = ["active", "updated", "created", "name", "manual"]
 
-const HEADER_CONTROL_SIZING = "h-7 max-md:min-h-10 pointer-coarse:min-h-10"
-
 function SortControl() {
   const agentSort = agentSortValue(useDux())
   // `name_desc` is omitted from the default choices and shown only while already active.
@@ -884,20 +881,17 @@ function SortControl() {
         {/* Static "Sort" label avoids wrapping or width jitter in a narrow sidebar. */}
         <DropdownMenuTrigger
           render={
-            <button
-              type="button"
-              className={cn(
-                "flex items-center gap-1.5 rounded-md border border-border/60 bg-input/30 px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-input/60 hover:text-foreground data-[popup-open]:border-border data-[popup-open]:bg-input/60 data-[popup-open]:text-foreground",
-                HEADER_CONTROL_SIZING,
-              )}
+            <ActionButton
+              purpose="standard"
+              size="sm"
+              icon={ArrowDownWideNarrow}
+              opensMenu
               aria-label="Sort agents"
-            />
+            >
+              Sort
+            </ActionButton>
           }
-        >
-          <ArrowDownWideNarrow className="size-3 shrink-0" />
-          <span className="text-foreground/90 @max-[15rem]/list-header:hidden">Sort</span>
-          <ChevronDown className="size-3 shrink-0 opacity-60" />
-        </DropdownMenuTrigger>
+        />
       </SimpleTooltip>
       <DropdownMenuContent align="end">
         {keys.map((key) => (
@@ -1159,19 +1153,18 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
             title="No agents yet"
             description="Pick a project and dux gives the agent its own worktree."
             actions={
-              <Button
-                variant="outline"
+              <ActionButton
+                purpose="standard"
                 size="sm"
-                className="max-md:min-h-11"
+                icon={emptyVerbIsAddProject ? SquarePlus : Plus}
                 onClick={
                   emptyVerbIsAddProject
                     ? openAddProject
                     : () => openNewAgentPicker("new")
                 }
               >
-                {emptyVerbIsAddProject ? <SquarePlus /> : <Plus />}
                 {emptyVerbIsAddProject ? "Add project" : "New agent"}
-              </Button>
+              </ActionButton>
             }
           />
         ) : nothingMatches ? (
