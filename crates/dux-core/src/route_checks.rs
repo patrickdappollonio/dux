@@ -69,11 +69,11 @@ pub struct AdoptChecked {
 /// # Errors
 ///
 /// The add's refusal: not an addable repository root, already a project, or
-/// no commits yet; [`crate::answer::Failed`] when git could not read its branch.
+/// no commits yet; [`crate::answer::Failed`] when git could not look at the
+/// folder or read its commit state or branch.
 pub fn check_add_project(path: &str, registered: &[String]) -> anyhow::Result<AddProjectChecked> {
-    let validated = crate::project_browser::validate_add_path(path, registered)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    if git::repo_commit_state(&validated) == git::CommitState::Unborn {
+    let validated = validated_for_add(path, registered)?;
+    if commit_state_for_add(&validated)? == git::CommitState::Unborn {
         anyhow::bail!(
             "\"{}\" has no commits yet, so it can't back a worktree. Create an initial commit first (the app offers to do this for you when adding the project).",
             validated.display()
@@ -104,21 +104,28 @@ fn plain_add_checked(validated: PathBuf) -> anyhow::Result<AddProjectChecked> {
 ///
 /// The add's refusal: not an addable repository root, already a project, no
 /// commits yet, or no default branch dux can name for certain;
-/// [`crate::answer::Failed`] when git could not read its branch.
+/// [`crate::answer::Failed`] when git could not look at the folder or read
+/// its commit state, branch or default branch.
 pub fn check_add_project_checkout_default(
     path: &str,
     registered: &[String],
 ) -> anyhow::Result<CheckoutDefaultChecked> {
-    let validated = crate::project_browser::validate_add_path(path, registered)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    if git::repo_commit_state(&validated) == git::CommitState::Unborn {
+    let validated = validated_for_add(path, registered)?;
+    if commit_state_for_add(&validated)? == git::CommitState::Unborn {
         anyhow::bail!(
             "\"{}\" has no commits yet, so there's no default branch to check out. Create an initial commit first.",
             validated.display()
         );
     }
     let branch = current_branch_for_add(&validated)?;
-    let default_branch = crate::wire::checkout_default_target(&validated, branch.as_deref())?;
+    let remote_default = git::remote_default_branch_checked(&validated).map_err(|error| {
+        check_failed(
+            "dux could not read the repository's default branch, so it did not add it",
+            &error,
+        )
+    })?;
+    let default_branch =
+        crate::wire::checkout_default_target(&validated, branch.as_deref(), remote_default)?;
     Ok(CheckoutDefaultChecked {
         validated,
         branch,
@@ -131,14 +138,13 @@ pub fn check_add_project_checkout_default(
 /// # Errors
 ///
 /// The add's refusal: not an addable repository root, or already a project;
-/// [`crate::answer::Failed`] when git cannot settle the commit state or read
-/// the branch.
+/// [`crate::answer::Failed`] when git could not look at the folder, settle
+/// the commit state or read the branch.
 pub fn check_add_project_create_initial_commit(
     path: &str,
     registered: &[String],
 ) -> anyhow::Result<InitialCommitChecked> {
-    let validated = crate::project_browser::validate_add_path(path, registered)
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let validated = validated_for_add(path, registered)?;
     // A commit may have landed since the client looked; only a still-Unborn repo
     // bootstraps.
     match git::repo_commit_state(&validated) {
@@ -195,6 +201,42 @@ pub fn check_adopt_worktree(
             branch_name: entry.branch_name,
         })
         .ok_or_else(|| not_adoptable(worktree_path, &project.name))
+}
+
+/// The repository root at `path`, validated against `registered` for an add.
+///
+/// # Errors
+///
+/// [`crate::answer::Failed`] when git could not look at the folder, the
+/// add's refusal when it looked and found no addable repository.
+fn validated_for_add(path: &str, registered: &[String]) -> anyhow::Result<PathBuf> {
+    let folder = crate::project_browser::canonical_or_original(Path::new(path.trim()));
+    if folder.exists() {
+        git::probe_git_repo(&folder).map_err(|error| {
+            check_failed(
+                &format!(
+                    "dux could not look at the folder \"{}\", so it did not add it",
+                    folder.display()
+                ),
+                &error,
+            )
+        })?;
+    }
+    crate::project_browser::validate_add_path(path, registered).map_err(|e| anyhow::anyhow!(e))
+}
+
+/// Whether the repository at `validated` has commits yet.
+///
+/// # Errors
+///
+/// [`crate::answer::Failed`] when git cannot tell.
+fn commit_state_for_add(validated: &Path) -> anyhow::Result<git::CommitState> {
+    git::repo_commit_state_checked(validated).map_err(|error| {
+        check_failed(
+            "dux could not read whether the repository has commits, so it did not add it",
+            &error,
+        )
+    })
 }
 
 /// The branch the repository at `validated` is on, `None` on a detached HEAD.

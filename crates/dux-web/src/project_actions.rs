@@ -1697,6 +1697,51 @@ mod tests {
         assert_eq!(projects.as_array().map(Vec::len), Some(0), "{projects}");
     }
 
+    /// An add of a repository whose folder dux cannot read is dux's failure,
+    /// saying it could not look at the folder and git's reason, never "not a
+    /// git repository", and adds nothing.
+    #[tokio::test]
+    async fn an_add_of_an_unreadable_repository_is_dux_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        std::fs::set_permissions(repo.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (_tmp, app) = router_no_auth();
+        let resp = app.clone().oneshot(post_add(&path)).await;
+        std::fs::set_permissions(repo.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let resp = resp.unwrap();
+        let status = resp.status();
+        let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+        let body = json_body(resp).await;
+        assert_eq!(
+            (status, reason),
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Some(axum::http::HeaderValue::from_static("failed"))
+            ),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("dux could not look at the folder")
+                && message.contains("Permission denied"),
+            "{body}"
+        );
+        let projects = json_body(
+            app.oneshot(
+                Request::get("/api/v1/projects")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(projects.as_array().map(Vec::len), Some(0), "{projects}");
+    }
+
     /// A keyed, followed plain add ends at dispatch. With finished records
     /// kept for no time and pruned all the while, the same add sent again
     /// answers that record, naming the project it made, and adds nothing.

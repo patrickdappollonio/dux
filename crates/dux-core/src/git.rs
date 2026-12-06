@@ -215,6 +215,35 @@ pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
         .map(std::string::ToString::to_string)
 }
 
+/// [`remote_default_branch`] for a check that must tell an absent
+/// `origin/HEAD` (`Ok(None)`) from a git that could not read it.
+///
+/// # Errors
+///
+/// When git cannot be run or fails, with git's own words.
+pub(crate) fn remote_default_branch_checked(repo_path: &Path) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args([
+            "for-each-ref",
+            "--format=%(symref)",
+            "refs/remotes/origin/HEAD",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .context("dux could not run git")?;
+    if !output.status.success() {
+        return Err(anyhow!(
+            "git for-each-ref failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(stdout_without_line_ends(&output.stdout)
+        .strip_prefix("refs/remotes/origin/")
+        .map(std::string::ToString::to_string))
+}
+
 /// Classifies a checked-out branch against `origin/HEAD`: `Known` when the
 /// default differs, `Heuristic` when it is unknown and the branch is not main/master.
 pub fn branch_warning_kind(path: &Path, branch: &str) -> Option<BranchWarningKind> {
@@ -248,6 +277,33 @@ pub fn is_git_repo(path: &Path) -> bool {
         ])
         .output()
         .is_ok_and(|out| out.status.success())
+}
+
+/// [`is_git_repo`] for a check that must tell a look that found no repository
+/// from a look git could not make.
+///
+/// # Errors
+///
+/// When git cannot be run, or stops for any reason other than finding no
+/// repository (the folder unreadable, for one), with git's own words.
+pub fn probe_git_repo(path: &Path) -> Result<bool> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--git-dir"])
+        // git's wording is matched below, so it must not be translated.
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .context("dux could not run git")?;
+    if out.status.success() {
+        return Ok(true);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("not a git repository") {
+        return Ok(false);
+    }
+    Err(anyhow!("{}", stderr.trim()))
 }
 
 /// Where a path sits relative to git repositories, classified precisely (unlike
@@ -570,6 +626,15 @@ pub enum CommitState {
 /// `Born`, 1 for `Unborn`, and anything else, a spawn error included, is
 /// `Indeterminate`. Prefer it over [`repo_has_commits`] for a hard decision.
 pub fn repo_commit_state(path: &Path) -> CommitState {
+    repo_commit_state_checked(path).unwrap_or(CommitState::Indeterminate)
+}
+
+/// [`repo_commit_state`] with git's own words in place of `Indeterminate`.
+///
+/// # Errors
+///
+/// When git cannot be run or fails, so the state is not known.
+pub fn repo_commit_state_checked(path: &Path) -> Result<CommitState> {
     let out = Command::new("git")
         .args([
             "-C",
@@ -580,14 +645,15 @@ pub fn repo_commit_state(path: &Path) -> CommitState {
             "HEAD",
         ])
         .stdin(Stdio::null())
-        .output();
-    match out {
-        Ok(o) => match o.status.code() {
-            Some(0) => CommitState::Born,
-            Some(1) => CommitState::Unborn,
-            _ => CommitState::Indeterminate,
-        },
-        Err(_) => CommitState::Indeterminate,
+        .output()
+        .context("dux could not run git")?;
+    match out.status.code() {
+        Some(0) => Ok(CommitState::Born),
+        Some(1) => Ok(CommitState::Unborn),
+        _ => Err(anyhow!(
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
 }
 

@@ -2183,7 +2183,7 @@ fn add_project_final(o: &crate::engine::WebAddProjectOutcome) -> crate::engine::
 }
 
 /// The default branch a check-out-and-add of the repository at `validated` switches to, with
-/// HEAD on `branch` (`None` when detached).
+/// HEAD on `branch` (`None` when detached) and `origin/HEAD` naming `remote_default`.
 ///
 /// # Errors
 ///
@@ -2192,18 +2192,18 @@ fn add_project_final(o: &crate::engine::WebAddProjectOutcome) -> crate::engine::
 pub(crate) fn checkout_default_target(
     validated: &Path,
     branch: Option<&str>,
+    remote_default: Option<String>,
 ) -> anyhow::Result<String> {
     Ok(match branch {
-        // On a normal HEAD: require a Known default (Heuristic is rejected).
-        Some(current) => match crate::git::branch_warning_kind(validated, current) {
-            Some(crate::worker::BranchWarningKind::Known { default_branch }) => default_branch,
+        // On a normal HEAD: require a known default other than the branch itself.
+        Some(current) => match remote_default {
+            Some(default_branch) if default_branch != current => default_branch,
             _ => anyhow::bail!(
                 "Cannot determine a default branch to check out for \"{}\". Switch branches in your terminal and retry.",
                 validated.display()
             ),
         },
-        // On a detached HEAD: try origin/HEAD directly before giving up.
-        None => match crate::git::remote_default_branch(validated) {
+        None => match remote_default {
             Some(default) => default,
             None => anyhow::bail!(
                 "HEAD is detached and no remote default branch (origin/HEAD) is \
