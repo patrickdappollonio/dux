@@ -772,10 +772,9 @@ pub(crate) enum WorktreesSub {
     /// Remove one of a project's worktrees that no agent has, with everything
     /// in its folder. Asks first, naming the project, the folder and the
     /// branch, and says what happens to the branch. With neither
-    /// --delete-branch nor --keep-branch, the branch is deleted only when dux
-    /// recorded that it created it, which it never has for a worktree no agent
-    /// has, so it is kept. A worktree an agent is using is refused: delete the
-    /// agent instead.
+    /// --delete-branch nor --keep-branch, the branch is kept, because the
+    /// worktree manager cannot tell who made the branch of a worktree no agent
+    /// has. A worktree an agent is using is refused: delete the agent instead.
     #[command(visible_alias = "remove")]
     Rm {
         /// A project's id or name; a name two projects share is refused with both ids.
@@ -798,7 +797,7 @@ pub(crate) enum WorktreesSub {
 #[derive(Subcommand, Debug)]
 pub(crate) enum LeftoversSub {
     /// List the folders a worktree removal left behind, with the branches each
-    /// keeps and whether dux can delete them.
+    /// keeps, who made them, and whether dux can delete them.
     #[command(visible_alias = "list")]
     Ls {
         /// A project's id or name; a name two projects share is refused with both ids.
@@ -807,9 +806,10 @@ pub(crate) enum LeftoversSub {
         list: ListFlags,
     },
     /// Delete one left-over folder, with everything in it. Asks first, naming
-    /// the folder and every branch it deletes; no branch is deleted unless
-    /// named. When dux declines (something uses the folder, or it is not one
-    /// dux left), its reason is printed and nothing is deleted.
+    /// the folder and every branch it deletes, and saying which of them dux
+    /// did not create; no branch is deleted unless asked for. When dux declines
+    /// (something uses the folder, or it is not one dux left), its reason is
+    /// printed and nothing is deleted.
     #[command(visible_alias = "remove")]
     Rm {
         /// A project's id or name; a name two projects share is refused with both ids.
@@ -817,14 +817,17 @@ pub(crate) enum LeftoversSub {
         /// The folder: its whole path, its name, or a branch it keeps, as
         /// `dux projects leftovers ls` lists them.
         folder: String,
-        /// Delete this branch the folder keeps too; repeat it for each one.
+        /// Delete this branch the folder keeps too, whoever made it; repeat it
+        /// for each one.
         #[arg(
             long = "delete-branch",
             value_name = "NAME",
             conflicts_with = "delete_branches"
         )]
         delete_branch: Vec<String>,
-        /// Delete every branch the folder keeps that dux can delete.
+        /// Delete every branch the folder keeps that dux created and can
+        /// delete. A branch dux did not create, or whose origin it does not
+        /// know, is kept unless named with --delete-branch.
         #[arg(long)]
         delete_branches: bool,
         #[command(flatten)]

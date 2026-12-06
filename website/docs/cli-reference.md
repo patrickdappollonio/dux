@@ -388,7 +388,7 @@ dux projects worktrees [OPTIONS] <COMMAND>
 ```
 
 - [`dux projects worktrees ls`](#dux-projects-worktrees-ls): List a project's worktrees.
-- [`dux projects worktrees rm`](#dux-projects-worktrees-rm): Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is deleted only when dux recorded that it created it, which it never has for a worktree no agent has, so it is kept. A worktree an agent is using is refused: delete the agent instead.
+- [`dux projects worktrees rm`](#dux-projects-worktrees-rm): Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has. A worktree an agent is using is refused: delete the agent instead.
 
 ### `dux projects worktrees ls`
 
@@ -413,7 +413,7 @@ dux projects worktrees ls [OPTIONS] <PROJECT>
 
 Also: `remove`
 
-Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is deleted only when dux recorded that it created it, which it never has for a worktree no agent has, so it is kept. A worktree an agent is using is refused: delete the agent instead.
+Remove one of a project's worktrees that no agent has, with everything in its folder. Asks first, naming the project, the folder and the branch, and says what happens to the branch. With neither `--delete-branch` nor `--keep-branch`, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has. A worktree an agent is using is refused: delete the agent instead.
 
 ```text
 dux projects worktrees rm [OPTIONS] <PROJECT> <WORKTREE>
@@ -438,14 +438,14 @@ The folders a worktree removal left behind.
 dux projects leftovers [OPTIONS] <COMMAND>
 ```
 
-- [`dux projects leftovers ls`](#dux-projects-leftovers-ls): List the folders a worktree removal left behind, with the branches each keeps and whether dux can delete them.
-- [`dux projects leftovers rm`](#dux-projects-leftovers-rm): Delete one left-over folder, with everything in it. Asks first, naming the folder and every branch it deletes; no branch is deleted unless named. When dux declines (something uses the folder, or it is not one dux left), its reason is printed and nothing is deleted.
+- [`dux projects leftovers ls`](#dux-projects-leftovers-ls): List the folders a worktree removal left behind, with the branches each keeps, who made them, and whether dux can delete them.
+- [`dux projects leftovers rm`](#dux-projects-leftovers-rm): Delete one left-over folder, with everything in it. Asks first, naming the folder and every branch it deletes, and saying which of them dux did not create; no branch is deleted unless asked for. When dux declines (something uses the folder, or it is not one dux left), its reason is printed and nothing is deleted.
 
 ### `dux projects leftovers ls`
 
 Also: `list`
 
-List the folders a worktree removal left behind, with the branches each keeps and whether dux can delete them.
+List the folders a worktree removal left behind, with the branches each keeps, who made them, and whether dux can delete them.
 
 ```text
 dux projects leftovers ls [OPTIONS] <PROJECT>
@@ -464,7 +464,7 @@ dux projects leftovers ls [OPTIONS] <PROJECT>
 
 Also: `remove`
 
-Delete one left-over folder, with everything in it. Asks first, naming the folder and every branch it deletes; no branch is deleted unless named. When dux declines (something uses the folder, or it is not one dux left), its reason is printed and nothing is deleted.
+Delete one left-over folder, with everything in it. Asks first, naming the folder and every branch it deletes, and saying which of them dux did not create; no branch is deleted unless asked for. When dux declines (something uses the folder, or it is not one dux left), its reason is printed and nothing is deleted.
 
 ```text
 dux projects leftovers rm [OPTIONS] <PROJECT> <FOLDER>
@@ -477,8 +477,8 @@ dux projects leftovers rm [OPTIONS] <PROJECT> <FOLDER>
 
 | Flag | Value | Description |
 |---|---|---|
-| `--delete-branch` | `<NAME>` | Delete this branch the folder keeps too; repeat it for each one. |
-| `--delete-branches` |  | Delete every branch the folder keeps that dux can delete. |
+| `--delete-branch` | `<NAME>` | Delete this branch the folder keeps too, whoever made it; repeat it for each one. |
+| `--delete-branches` |  | Delete every branch the folder keeps that dux created and can delete. A branch dux did not create, or whose origin it does not know, is kept unless named with `--delete-branch`. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 
 ### `dux projects env`

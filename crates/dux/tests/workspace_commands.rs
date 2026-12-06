@@ -927,7 +927,8 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
         asked.stderr().starts_with(&format!(
-            "Remove the worktree at {kept} of project hello and keep its branch feat-b"
+            "Remove the worktree at {kept} of project hello and keep its branch feat-b \
+             (--delete-branch deletes the branch too) on this machine's dux?"
         )),
         "{}",
         asked.stderr()
@@ -986,7 +987,8 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
 
 /// A worktree whose removal git could not finish leaves its folder behind:
 /// the removal's outcome is unknown, the folder is listed with the branch it
-/// keeps, and deleting it asks first, naming the folder and the branch.
+/// keeps, and deleting it asks first, naming the folder and the branch, which
+/// goes only when named, since nothing records who made it.
 fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let folder = worktree_left_by(root, "feat-d");
@@ -1009,10 +1011,12 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
         ],
         "",
     );
-    if unfinished.code() == 0 {
-        // Root empties a folder with no write permission: nothing is left over.
-        return;
-    }
+    assert_ne!(
+        unfinished.code(),
+        0,
+        "git emptied a folder with no write permission, which it does only for root, so \
+         nothing was left over: run this test as a user other than root"
+    );
     assert_eq!(unfinished.code(), 6, "{}", unfinished.stderr());
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755))
         .expect("make the folder writable again");
@@ -1020,7 +1024,10 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     let listed = ok(dux(root, &["projects", "leftovers", "ls", "hello"], "")).stdout();
     assert!(listed.contains(&folder), "{listed}");
     assert!(listed.contains("feat-d"), "{listed}");
+    // The worktree manager keeps no record of who made the branch.
+    assert!(listed.contains("not recorded"), "{listed}");
 
+    // Every deletable branch is every one dux created, so this one is kept.
     let asked = dux(
         root,
         &[
@@ -1036,24 +1043,33 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
         asked.stderr().starts_with(&format!(
-            "Delete the left-over folder at {folder} of project hello and its branch feat-d"
+            "Delete the left-over folder at {folder} of project hello, keeping feat-d, whose \
+             origin dux does not know (name it with --delete-branch to delete it too) on this \
+             machine's dux?"
         )),
         "{}",
         asked.stderr()
     );
-    let run = ok(dux(
-        root,
-        &[
-            "projects",
-            "leftovers",
-            "rm",
-            "hello",
-            &folder,
-            "--delete-branches",
-            "--yes",
-        ],
-        "",
-    ));
+    let named = [
+        "projects",
+        "leftovers",
+        "rm",
+        "hello",
+        folder.as_str(),
+        "--delete-branch",
+        "feat-d",
+    ];
+    let asked = dux(root, &named, "");
+    assert_eq!(asked.code(), 3, "{}", asked.stderr());
+    assert!(
+        asked.stderr().starts_with(&format!(
+            "Delete the left-over folder at {folder} of project hello and its branch feat-d, \
+             whose origin dux does not know on this machine's dux?"
+        )),
+        "{}",
+        asked.stderr()
+    );
+    let run = ok(dux(root, &[&named[..], &["--yes"]].concat(), ""));
     assert!(
         run.stdout()
             .starts_with(&format!("Deleted the left-over folder at {folder}")),
