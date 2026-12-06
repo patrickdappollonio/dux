@@ -1,7 +1,7 @@
 //! Shared helpers for the REST action routes: connection-scoped status, id
-//! length-bounding, awaiting an asynchronously created resource, and the create
-//! idempotency cache. A create answers `201` when the resource surfaces inside the
-//! await window, `422` when its operation fails first, and `202` with [`Accepted`].
+//! length-bounding, the answers a change dux accepted gets, and the create
+//! idempotency cache. A create answers `201` when its record ended succeeded at
+//! dispatch and `202` with that record otherwise; no route waits for it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use dux_core::operations::{OperationState, OperationView};
 use dux_core::statusline::StatusScope;
 use dux_core::wire::WireCommandOutcome;
 
@@ -26,24 +27,14 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// length-bounding convention used across the read routes).
 pub const MAX_ID_LEN: usize = 128;
 
-/// How long a created resource's id stays addressable under its `Idempotency-Key`, so
-/// a retry returns the same resource; short enough that a reused key does not collide.
+/// How long a create's or add's `Idempotency-Key` is remembered: held while
+/// a request under it is taken, then pointing at what it made, at the record
+/// it was answered with, or at an outcome not known (an answer lost after the
+/// engine took it). The engine keeps the record of every keyed create or add
+/// it took for at least this long from then, and longer when
+/// `operation_retention_seconds` after its end comes later, so a retry
+/// answers the first request; short enough that a reused key does not collide.
 pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(600);
-
-/// How long a create waits before replying `202` with the operation id; only a
-/// still-running create reaches the end, since a failure answers `422` at once.
-pub const CREATE_AWAIT_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Longer await window for the from-PR create, which does a `gh pr view` network
-/// round trip before the worktree and PTY work start.
-pub const FROM_PR_CREATE_AWAIT_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The `202` body: the keyed status op id, or `null` when the dispatch minted none.
-/// On the from-PR create it names the PR-lookup op, not the create.
-#[derive(serde::Serialize)]
-pub(crate) struct Accepted {
-    pub(crate) op_id: Option<String>,
-}
 
 /// The class of a live WebSocket connection; only an Events id may scope a REST
 /// status toast, and PTY-class ids are never disclosed to clients.
@@ -293,13 +284,19 @@ pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
     refusal(not_made(outcome))
 }
 
-/// Map a delete command's accepted, soft-refused, and hard-error outcomes.
-pub(crate) fn delete_wire_response(
-    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+/// The answer to a delete dispatched under its record: `204` when the record
+/// ended succeeded at dispatch and the client did not ask to follow it, else
+/// `202` with the record; a soft refusal or an engine error by its reason.
+pub(crate) fn delete_answer(
+    result: Result<Guarded, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
 ) -> Response {
     match result {
-        Ok(outcome) if outcome_is_error(&outcome) => error_outcome(outcome),
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(guarded) if outcome_is_error(&guarded.outcome) => error_outcome(guarded.outcome),
+        Ok(guarded) if operation.asked() => operation_accepted(&guarded.record),
+        Ok(guarded) => settled_or_accepted(guarded.record.as_ref(), |_| {
+            StatusCode::NO_CONTENT.into_response()
+        }),
         Err(failure) => refusal(failure),
     }
 }
@@ -318,43 +315,34 @@ impl OperationQuery {
     }
 }
 
-/// `202 Accepted`, a `Location` naming the record, and the record itself: the snapshot
-/// the engine handed back rather than a fresh read, so a record already retired still answers.
-pub(crate) fn operation_accepted(record: &dux_core::operations::OperationView) -> Response {
-    let location = format!("/api/v1/operations/{}", record.id);
-    (
-        StatusCode::ACCEPTED,
-        [(axum::http::header::LOCATION, location)],
-        axum::Json(record),
-    )
-        .into_response()
+/// `202` with the record of a change dux accepted ([`crate::answer::record`]):
+/// the snapshot the engine handed back rather than a fresh read, so a record
+/// already retired still answers. With no record,
+/// [`crate::answer::accepted_without_record`]: the record of a change dux
+/// accepted cannot be found.
+pub(crate) fn operation_accepted<'a>(record: impl Into<Option<&'a OperationView>>) -> Response {
+    match record.into() {
+        Some(record) => crate::answer::record(record),
+        None => crate::answer::accepted_without_record(),
+    }
 }
 
 /// [`operation_accepted`] from the record the engine left in an
 /// [`crate::engine_actor::OperationTicket`]'s slot.
-pub(crate) fn ticket_accepted(
-    record: &std::sync::OnceLock<dux_core::operations::OperationView>,
-) -> Response {
-    match record.get() {
-        Some(record) => operation_accepted(record),
-        None => refusal(crate::engine_actor::WireError::failed(
-            crate::engine_actor::MISSING_OPERATION_RECORD,
-        )),
-    }
+pub(crate) fn ticket_accepted(record: &std::sync::OnceLock<OperationView>) -> Response {
+    operation_accepted(record.get())
 }
 
-/// [`delete_wire_response`] for a delete followed as an operation: the same
-/// refusals, and the record in place of the bare `204`.
-pub(crate) fn delete_operation_response(
-    result: Result<
-        (WireCommandOutcome, dux_core::operations::OperationView),
-        crate::engine_actor::WireFailure,
-    >,
+/// What a change dux took under its record answers when the client did not
+/// ask to follow it: `done` when the record ended succeeded at dispatch, else
+/// `202` with the record, as [`operation_accepted`] answers it.
+pub(crate) fn settled_or_accepted(
+    record: Option<&OperationView>,
+    done: impl FnOnce(&OperationView) -> Response,
 ) -> Response {
-    match result {
-        Ok((outcome, _)) if outcome_is_error(&outcome) => error_outcome(outcome),
-        Ok((_, record)) => operation_accepted(&record),
-        Err(failure) => refusal(failure),
+    match record {
+        Some(record) if record.state == OperationState::Succeeded => done(record),
+        record => operation_accepted(record),
     }
 }
 
@@ -468,10 +456,7 @@ pub(crate) async fn followed_change(
     client: &crate::server::SocketClient,
 ) -> Response {
     match dispatch_guarded(state, command, headers, kind, operation, force, client).await {
-        Ok(Ok(guarded)) => match guarded.followed() {
-            Ok((_, record)) => operation_accepted(&record),
-            Err(missing) => refusal(missing),
-        },
+        Ok(Ok(guarded)) => operation_accepted(&guarded.record),
         Ok(Err(failure)) => refusal(failure),
         Err(refused) => refused.into_response(),
     }
@@ -502,6 +487,7 @@ async fn dispatch_under_guard(
             client.address(),
             std::time::Instant::now(),
         ),
+        keep_until: None,
     };
     match state
         .engine
@@ -522,26 +508,16 @@ async fn dispatch_under_guard(
 /// What [`dispatch_guarded`] hands back for a change it dispatched.
 pub(crate) struct Guarded {
     pub(crate) outcome: WireCommandOutcome,
-    /// The change's record, when the client asked to follow it.
-    pub(crate) record: Option<dux_core::operations::OperationView>,
+    /// The change's record when it was dispatched under one and the record can
+    /// be found.
+    pub(crate) record: Option<OperationView>,
 }
 
 impl Guarded {
-    /// The outcome with its record, as a followed change answers; a followed
-    /// change that came back without one is the engine's own failure.
-    pub(crate) fn followed(
-        self,
-    ) -> Result<
-        (WireCommandOutcome, dux_core::operations::OperationView),
-        crate::engine_actor::WireFailure,
-    > {
-        match self.record {
-            Some(record) => Ok((self.outcome, record)),
-            None => Err(crate::engine_actor::WireError::failed(
-                crate::engine_actor::MISSING_OPERATION_RECORD,
-            )
-            .into()),
-        }
+    /// The outcome with its record, as a followed change answers it through
+    /// [`operation_accepted`]: `None` when the record cannot be found.
+    pub(crate) fn followed(self) -> (WireCommandOutcome, Option<OperationView>) {
+        (self.outcome, self.record)
     }
 }
 
@@ -617,6 +593,19 @@ fn unreadable_body(rejection: &axum::extract::rejection::JsonRejection) -> crate
         );
     }
     unreadable_request(&rejection.body_text())
+}
+
+/// A JSON body [`DuxJson`] already read as a value, read as `T` by a route
+/// that looks at something else first; one that does not fit `T` is answered
+/// as [`DuxJson`] answers it.
+pub(crate) fn body_as<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, RouteRejection> {
+    serde_json::from_value(value).map_err(|error| {
+        unreadable_request(&error.to_string())
+            .into_response()
+            .into()
+    })
 }
 
 /// 400 `invalid` for a request body or query axum could not read, saying why.
@@ -702,57 +691,6 @@ pub fn id_within_bound(id: &str) -> bool {
     id.chars().count() <= MAX_ID_LEN
 }
 
-/// What a create's await settled on; three outcomes because `Option` would merge a
-/// still-running create with one that already failed.
-pub(crate) enum AwaitedCreate {
-    /// The resource surfaced; its id.
-    Resolved(String),
-    /// The dispatched operation finaled with an error before the resource
-    /// appeared, carrying the final's message.
-    Failed(String),
-    /// Neither happened inside the window.
-    Pending,
-}
-
-/// The error final `op_id` has already landed, if any; the status snapshot is a
-/// synchronous borrow, and a `busy` under the key means it is still running.
-fn failed_op_message(engine: &EngineHandle, op_id: Option<&str>) -> Option<String> {
-    let op_id = op_id?;
-    engine
-        .status_snapshot()
-        .into_iter()
-        .find(|status| status.key.as_deref() == Some(op_id) && status.tone == "error")
-        .map(|status| status.message)
-}
-
-/// The `422` reply for a create whose operation failed: the failure's own sentence,
-/// the same one the events socket carries.
-pub(crate) fn create_failed(message: String) -> Response {
-    (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
-}
-
-/// Poll until create op `op_id` resolves to its session id, that op fails, or the
-/// timeout elapses; the engine's `op_id -> session_id` record makes it race-free.
-pub(crate) async fn await_session_for_op(
-    engine: &EngineHandle,
-    op_id: String,
-    timeout: Duration,
-) -> AwaitedCreate {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(Some(id)) = engine.created_session_for_op(op_id.clone()).await {
-            return AwaitedCreate::Resolved(id);
-        }
-        if let Some(message) = failed_op_message(engine, Some(&op_id)) {
-            return AwaitedCreate::Failed(message);
-        }
-        if Instant::now() >= deadline {
-            return AwaitedCreate::Pending;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// `response`, which should be a `202`, stating that the change's
 /// `config.toml` write is still running and naming the record that ends with it.
 pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Response {
@@ -773,56 +711,6 @@ pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Respons
     response
 }
 
-/// Poll until a session id not in `pre` appears, `watch_op` fails, or the timeout
-/// elapses: the fallback for the from-PR create. It can race another concurrent create.
-pub(crate) async fn await_new_session(
-    engine: &EngineHandle,
-    pre: &std::collections::HashSet<String>,
-    watch_op: Option<&str>,
-    timeout: Duration,
-) -> AwaitedCreate {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(spine) = engine.spine().await
-            && let Some(found) = spine.sessions.iter().find(|s| !pre.contains(&s.id))
-        {
-            return AwaitedCreate::Resolved(found.id.clone());
-        }
-        if let Some(message) = failed_op_message(engine, watch_op) {
-            return AwaitedCreate::Failed(message);
-        }
-        if Instant::now() >= deadline {
-            return AwaitedCreate::Pending;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Like [`await_new_session`] but for projects: a direct add resolves synchronously,
-/// and the worker-backed adds are covered by the poll and `watch_op`.
-pub(crate) async fn await_new_project(
-    engine: &EngineHandle,
-    pre: &std::collections::HashSet<String>,
-    watch_op: Option<&str>,
-    timeout: Duration,
-) -> AwaitedCreate {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(spine) = engine.spine().await
-            && let Some(found) = spine.projects.iter().find(|p| !pre.contains(&p.id))
-        {
-            return AwaitedCreate::Resolved(found.id.clone());
-        }
-        if let Some(message) = failed_op_message(engine, watch_op) {
-            return AwaitedCreate::Failed(message);
-        }
-        if Instant::now() >= deadline {
-            return AwaitedCreate::Pending;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// A `u32` count or limit from the config as a `usize`, exactly: every target
 /// dux builds for has a `usize` at least 32 bits wide.
 pub(crate) fn usize_from_u32(n: u32) -> usize {
@@ -835,11 +723,114 @@ pub(crate) fn u64_from_usize(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Records `Idempotency-Key -> created resource id` for a TTL, so a retried create
-/// returns the same resource; expired entries are pruned lazily on read.
+/// What an `Idempotency-Key` points at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Remembered {
+    /// The id of the agent or project the create made when it was answered.
+    Made(String),
+    /// The id of the operation record the create was answered with, kept by
+    /// the engine for exactly as long as the key lives.
+    Record(String),
+}
+
+/// What the cache holds for a key: what a request under it was answered
+/// with, that a request under it is being taken now (the hold's token), or
+/// that one was taken and its outcome is not known under the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    Answered(Remembered),
+    Taking(u64),
+    Unknown,
+}
+
+/// What [`IdempotencyCache::claim`] found for a key.
+pub(crate) enum Claimed {
+    /// Nothing: this request takes the key until its [`KeyClaim`] drops.
+    Mine(KeyClaim),
+    /// What an earlier request under the key was answered with.
+    Answered(Remembered),
+    /// An earlier request under the key is being taken now.
+    Taking,
+    /// An earlier request under the key was taken and its outcome is not
+    /// known under the key.
+    Unknown,
+}
+
+/// A request's hold on its key. Dropped before the request is handed to the
+/// engine, it frees the key; dropped after, without recording what it was
+/// answered with, it leaves the key held with its outcome not known. It only
+/// ever changes its own hold.
+pub(crate) struct KeyClaim {
+    cache: Arc<IdempotencyCache>,
+    key: String,
+    token: u64,
+    dispatched: bool,
+}
+
+impl KeyClaim {
+    /// The request is being handed to the engine: from here on, dux may have
+    /// taken its work.
+    pub(crate) fn dispatching(&mut self) {
+        self.dispatched = true;
+    }
+
+    /// Free the key: dux did not take the work.
+    pub(crate) fn release(mut self) {
+        self.dispatched = false;
+    }
+
+    /// Record the id of what the create made, for [`IDEMPOTENCY_TTL`] from now.
+    pub(crate) fn record_made(self, id: String) {
+        self.answer(Remembered::Made(id), Instant::now() + IDEMPOTENCY_TTL);
+    }
+
+    /// Record the id of the operation record the create was answered with,
+    /// until `until`: the deadline the engine kept that record to from the
+    /// moment it opened, so the key never outlives the record.
+    pub(crate) fn record_operation(self, record: &str, until: Instant) {
+        self.answer(Remembered::Record(record.to_string()), until);
+    }
+
+    /// Put `remembered` in place of this request's hold, or in the key's
+    /// empty place when the hold ran out; never over another request's hold.
+    fn answer(&self, remembered: Remembered, until: Instant) {
+        let mut map = self.cache.lock();
+        let own_or_free = match map.get(&self.key) {
+            None => true,
+            Some((Held::Taking(token), _)) => *token == self.token,
+            Some((Held::Answered(_) | Held::Unknown, _)) => false,
+        };
+        if own_or_free {
+            map.insert(self.key.clone(), (Held::Answered(remembered), until));
+        }
+    }
+}
+
+impl Drop for KeyClaim {
+    fn drop(&mut self) {
+        let mut map = self.cache.lock();
+        let Some((held, _)) = map.get_mut(&self.key) else {
+            return;
+        };
+        if *held != Held::Taking(self.token) {
+            return;
+        }
+        if self.dispatched {
+            *held = Held::Unknown;
+        } else {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Records `Idempotency-Key -> ` what the create made or the record it was
+/// answered with, until a deadline, so a retried create answers the same one,
+/// and holds a key while a request under it is taken; expired entries are
+/// pruned lazily on read.
 #[derive(Default)]
 pub(crate) struct IdempotencyCache {
-    entries: Mutex<HashMap<String, (String, Instant)>>,
+    entries: Mutex<HashMap<String, (Held, Instant)>>,
+    next_token: std::sync::atomic::AtomicU64,
 }
 
 impl IdempotencyCache {
@@ -847,26 +838,79 @@ impl IdempotencyCache {
         Self::default()
     }
 
-    /// The recorded resource id for `key` while within the TTL; prunes expired
-    /// entries under the lock so one-shot keys cannot grow the map.
-    pub(crate) fn get(&self, key: &str) -> Option<String> {
-        let now = Instant::now();
-        let mut map = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.retain(|_, (_, at)| now.saturating_duration_since(*at) < IDEMPOTENCY_TTL);
-        map.get(key).map(|(id, _)| id.clone())
-    }
-
-    /// Record `key -> id` (stamped now). A second create with the same key within
-    /// the TTL replays this id.
-    pub(crate) fn record(&self, key: String, id: String) {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Held, Instant)>> {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, (id, Instant::now()));
     }
+
+    /// Take `key` for this request when nothing holds it, in the same step as
+    /// looking, so two requests sent at once under one key never both take it;
+    /// prunes expired entries under the lock so one-shot keys cannot grow the map.
+    pub(crate) fn claim(self: &Arc<Self>, key: &str) -> Claimed {
+        self.claim_at(key, Instant::now())
+    }
+
+    fn claim_at(self: &Arc<Self>, key: &str, now: Instant) -> Claimed {
+        let mut map = self.lock();
+        map.retain(|_, (_, until)| now < *until);
+        match map.get(key) {
+            Some((Held::Answered(remembered), _)) => Claimed::Answered(remembered.clone()),
+            Some((Held::Taking(_), _)) => Claimed::Taking,
+            Some((Held::Unknown, _)) => Claimed::Unknown,
+            None => {
+                let token = self
+                    .next_token
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                map.insert(
+                    key.to_string(),
+                    (Held::Taking(token), now + IDEMPOTENCY_TTL),
+                );
+                Claimed::Mine(KeyClaim {
+                    cache: Arc::clone(self),
+                    key: key.to_string(),
+                    token,
+                    dispatched: false,
+                })
+            }
+        }
+    }
+
+    /// Forget that `key` was answered with `remembered`, when what it points
+    /// at is gone, so the next [`Self::claim`] takes it; a no-op once the key
+    /// points elsewhere.
+    pub(crate) fn forget(&self, key: &str, remembered: &Remembered) {
+        let mut map = self.lock();
+        if map
+            .get(key)
+            .is_some_and(|(held, _)| matches!(held, Held::Answered(r) if r == remembered))
+        {
+            map.remove(key);
+        }
+    }
+}
+
+/// The answer to a request whose key an earlier request is still being taken
+/// under.
+pub(crate) fn key_still_taken() -> Response {
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::InTheWay,
+        "An earlier request with the same idempotency key is still being taken. Wait for its \
+         answer, then send this one again if you still need it.",
+    )
+    .into_response()
+}
+
+/// The answer to a request whose key an earlier request was taken under and
+/// lost its answer, or was cancelled, after dux took its work.
+pub(crate) fn key_outcome_unknown() -> Response {
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::InTheWay,
+        "An earlier request with the same idempotency key was taken, and its outcome is not \
+         known under this key. Look at your projects and agents to see whether it was made \
+         before you send it again.",
+    )
+    .into_response()
 }
 
 #[cfg(test)]
@@ -996,6 +1040,59 @@ mod tests {
         assert_eq!(typed.headers()[dux_core::answer::REASON_HEADER], "changed");
     }
 
+    /// A change dux accepted whose record cannot be found is accepted without
+    /// it, as the configuration routes answer it, never as dux's failure; one
+    /// whose record is there is accepted with it, named in `x-dux-operation`.
+    #[test]
+    fn an_accepted_change_answers_its_record_or_says_it_has_none() {
+        use dux_core::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, OPERATION_HEADER,
+        };
+        let followed = |record: Option<dux_core::operations::OperationView>| {
+            let (_, record) = Guarded {
+                outcome: WireCommandOutcome::default(),
+                record,
+            }
+            .followed();
+            operation_accepted(&record)
+        };
+        for missing in [ticket_accepted(&std::sync::OnceLock::new()), followed(None)] {
+            assert_eq!(missing.status(), StatusCode::ACCEPTED);
+            assert_eq!(missing.headers()[ACCEPTED_HEADER], ACCEPTED_WITHOUT_RECORD);
+            assert!(
+                missing
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .is_none()
+            );
+        }
+        let view = dux_core::operations::OperationView {
+            id: "op-3".to_string(),
+            kind: dux_core::operations::OperationKind::AgentDelete,
+            state: dux_core::operations::OperationState::Running,
+            message: String::new(),
+            segments: None,
+            created: Vec::new(),
+            removed: Vec::new(),
+            parts: Vec::new(),
+            reason: None,
+        };
+        let ticket = std::sync::OnceLock::new();
+        ticket.set(view.clone()).unwrap();
+        for found in [
+            ticket_accepted(&ticket),
+            followed(Some(view.clone())),
+            operation_accepted(&view),
+        ] {
+            assert_eq!(found.status(), StatusCode::ACCEPTED);
+            assert_eq!(found.headers()[OPERATION_HEADER], "op-3");
+            assert_eq!(
+                found.headers()[axum::http::header::LOCATION],
+                "/api/v1/operations/op-3"
+            );
+        }
+    }
+
     #[test]
     fn config_counts_and_sizes_convert_without_losing_their_top_values() {
         assert_eq!(usize_from_u32(u32::MAX), 4_294_967_295);
@@ -1042,97 +1139,6 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(name, value.parse().unwrap());
         h
-    }
-
-    /// Dispatch a project add whose worker refuses, and hand back the engine and
-    /// the key its error final landed under.
-    ///
-    /// The refusal is `create_initial_commit`'s staged-changes stop, which needs
-    /// no permission games and so behaves the same under root. The wait for the
-    /// final to reach the snapshot is what makes the assertions below about a
-    /// present final rather than an absent one.
-    async fn engine_with_a_failed_add() -> (dux_core::test_scratch::ScratchDir, EngineHandle, String)
-    {
-        let tmp = dux_core::test_scratch::ScratchDir::new();
-        let engine = crate::test_support::test_engine_handle(tmp.path());
-
-        let repo = tmp.path().join("staged-repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let run = |args: &[&str]| {
-            let out = dux_core::test_git::fixture_git()
-                .args(args)
-                .current_dir(&repo)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?} failed");
-        };
-        run(&["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join("staged.txt"), "x").unwrap();
-        run(&["add", "staged.txt"]);
-
-        let outcome = engine
-            .apply_wire_scoped(
-                dux_core::wire::WireCommand::AddProjectCreateInitialCommit {
-                    path: repo.to_string_lossy().into_owned(),
-                    name: String::new(),
-                    checked: None,
-                },
-                StatusScope::All,
-            )
-            .await
-            .expect("the add dispatches; the worker is what refuses");
-        let key = outcome
-            .status
-            .and_then(|s| s.key)
-            .expect("a worker-backed add mints a keyed op");
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while failed_op_message(&engine, Some(&key)).is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the add's error final never landed"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        (tmp, engine, key)
-    }
-
-    #[tokio::test]
-    async fn await_new_project_fails_on_its_own_ops_error_final() {
-        let (_tmp, engine, key) = engine_with_a_failed_add().await;
-        let pre = std::collections::HashSet::new();
-
-        let waited = await_new_project(&engine, &pre, Some(&key), Duration::from_secs(5)).await;
-
-        match waited {
-            AwaitedCreate::Failed(message) => assert!(
-                message.contains("staged changes"),
-                "the failure must carry the worker's own words, got {message:?}"
-            ),
-            _ => panic!("an error final under the watched key must end the wait"),
-        }
-    }
-
-    /// The discriminating half: the same engine, the same error final in the
-    /// snapshot, watched under a key that is not it. Nothing about somebody
-    /// else's failure may end this wait, so the route answers 202.
-    #[tokio::test]
-    async fn await_new_project_ignores_an_error_final_under_another_key() {
-        let (_tmp, engine, key) = engine_with_a_failed_add().await;
-        let pre = std::collections::HashSet::new();
-
-        let waited = await_new_project(
-            &engine,
-            &pre,
-            Some(&format!("{key}-not-this-one")),
-            Duration::from_millis(300),
-        )
-        .await;
-
-        assert!(
-            matches!(waited, AwaitedCreate::Pending),
-            "another operation's failure is not this create's answer"
-        );
     }
 
     #[test]
@@ -1420,10 +1426,58 @@ mod tests {
 
     #[test]
     fn idempotency_cache_replays_then_records() {
-        let cache = IdempotencyCache::new();
-        assert_eq!(cache.get("k"), None);
-        cache.record("k".to_string(), "s_1".to_string());
-        assert_eq!(cache.get("k"), Some("s_1".to_string()));
-        assert_eq!(cache.get("other"), None);
+        let cache = Arc::new(IdempotencyCache::new());
+        let Claimed::Mine(claim) = cache.claim("k") else {
+            panic!("a fresh key is taken");
+        };
+        assert!(matches!(cache.claim("k"), Claimed::Taking));
+        claim.record_made("s_1".to_string());
+        assert!(matches!(
+            cache.claim("k"),
+            Claimed::Answered(Remembered::Made(id)) if id == "s_1"
+        ));
+        let Claimed::Mine(other) = cache.claim("other") else {
+            panic!("another key is free");
+        };
+        drop(other);
+        assert!(matches!(cache.claim("other"), Claimed::Mine(_)));
+    }
+
+    /// A hold dropped once its request was handed to the engine leaves the
+    /// key taken with its outcome not known; one released for work dux did
+    /// not take frees the key.
+    #[test]
+    fn a_dispatched_hold_keeps_its_key_unless_released() {
+        let cache = Arc::new(IdempotencyCache::new());
+        let Claimed::Mine(mut lost) = cache.claim("lost") else {
+            panic!("a fresh key is taken");
+        };
+        lost.dispatching();
+        drop(lost);
+        assert!(matches!(cache.claim("lost"), Claimed::Unknown));
+        let Claimed::Mine(mut refused) = cache.claim("refused") else {
+            panic!("a fresh key is taken");
+        };
+        refused.dispatching();
+        refused.release();
+        assert!(matches!(cache.claim("refused"), Claimed::Mine(_)));
+    }
+
+    /// A request whose hold outlived the key's time and was pruned, once a
+    /// second request took the key, ends without freeing that second hold.
+    #[test]
+    fn a_hold_that_outlived_its_time_never_frees_the_next_requests_hold() {
+        let cache = Arc::new(IdempotencyCache::new());
+        let start = Instant::now();
+        let Claimed::Mine(first) = cache.claim_at("k", start) else {
+            panic!("a fresh key is taken");
+        };
+        let later = start + IDEMPOTENCY_TTL + Duration::from_secs(1);
+        let Claimed::Mine(second) = cache.claim_at("k", later) else {
+            panic!("a hold past its time frees the key");
+        };
+        drop(first);
+        assert!(matches!(cache.claim_at("k", later), Claimed::Taking));
+        drop(second);
     }
 }

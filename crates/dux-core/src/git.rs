@@ -215,6 +215,36 @@ pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
         .map(std::string::ToString::to_string)
 }
 
+/// [`remote_default_branch`] for a check that must tell an absent
+/// `origin/HEAD` (`Ok(None)`) from a git that could not read it. Like it, this
+/// names the branch `origin/HEAD` points at even when that branch is gone.
+///
+/// # Errors
+///
+/// When git cannot be run or fails, with git's own words.
+pub(crate) fn remote_default_branch_checked(repo_path: &Path) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .stdin(Stdio::null())
+        .output()
+        .context("dux could not run git")?;
+    // `--quiet` turns an absent or non-symbolic ref into a silent exit 1.
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(anyhow!(
+            "git symbolic-ref failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(stdout_without_line_ends(&output.stdout)
+        .strip_prefix("refs/remotes/origin/")
+        .map(std::string::ToString::to_string))
+}
+
 /// Classifies a checked-out branch against `origin/HEAD`: `Known` when the
 /// default differs, `Heuristic` when it is unknown and the branch is not main/master.
 pub fn branch_warning_kind(path: &Path, branch: &str) -> Option<BranchWarningKind> {
@@ -248,6 +278,43 @@ pub fn is_git_repo(path: &Path) -> bool {
         ])
         .output()
         .is_ok_and(|out| out.status.success())
+}
+
+/// [`is_git_repo`] for a check that must tell a look that found no repository
+/// from a look git could not make.
+///
+/// # Errors
+///
+/// When git cannot be run, or stops for any reason other than finding no
+/// repository (the folder unreadable, for one), with git's own words.
+pub fn probe_git_repo(path: &Path) -> Result<bool> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--git-dir"])
+        // git's wording is matched below, so it must not be translated.
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .context("dux could not run git")?;
+    if out.status.success() {
+        return Ok(true);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if found_no_repository(&stderr) {
+        return Ok(false);
+    }
+    Err(anyhow!("{}", stderr.trim()))
+}
+
+/// Whether git's verdict, the first line of `stderr` that `die()` wrote, is
+/// that it found no repository. Only the start of that line is read, so a path
+/// git repeats back after it cannot pass for the verdict.
+fn found_no_repository(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .find(|line| line.starts_with("fatal: "))
+        .is_some_and(|verdict| verdict.starts_with("fatal: not a git repository"))
 }
 
 /// Where a path sits relative to git repositories, classified precisely (unlike
@@ -570,6 +637,15 @@ pub enum CommitState {
 /// `Born`, 1 for `Unborn`, and anything else, a spawn error included, is
 /// `Indeterminate`. Prefer it over [`repo_has_commits`] for a hard decision.
 pub fn repo_commit_state(path: &Path) -> CommitState {
+    repo_commit_state_checked(path).unwrap_or(CommitState::Indeterminate)
+}
+
+/// [`repo_commit_state`] with git's own words in place of `Indeterminate`.
+///
+/// # Errors
+///
+/// When git cannot be run or fails, so the state is not known.
+pub fn repo_commit_state_checked(path: &Path) -> Result<CommitState> {
     let out = Command::new("git")
         .args([
             "-C",
@@ -580,14 +656,15 @@ pub fn repo_commit_state(path: &Path) -> CommitState {
             "HEAD",
         ])
         .stdin(Stdio::null())
-        .output();
-    match out {
-        Ok(o) => match o.status.code() {
-            Some(0) => CommitState::Born,
-            Some(1) => CommitState::Unborn,
-            _ => CommitState::Indeterminate,
-        },
-        Err(_) => CommitState::Indeterminate,
+        .output()
+        .context("dux could not run git")?;
+    match out.status.code() {
+        Some(0) => Ok(CommitState::Born),
+        Some(1) => Ok(CommitState::Unborn),
+        _ => Err(anyhow!(
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
 }
 
@@ -15916,6 +15993,25 @@ mod tests {
             init_repo(&missing).is_err(),
             "git init in a missing folder must surface an error"
         );
+    }
+
+    /// Only git's own verdict that it found no repository reads as one, never
+    /// those words inside a path git repeats back, wherever they stand.
+    #[test]
+    fn found_no_repository_reads_gits_verdict_not_a_path() {
+        assert!(found_no_repository(
+            "fatal: not a git repository (or any of the parent directories): .git\n"
+        ));
+        assert!(found_no_repository(
+            "warning: unable to access '/home/u/.config/git/attributes': Permission denied\n\
+             fatal: not a git repository (or any of the parent directories): .git\n"
+        ));
+        assert!(!found_no_repository(
+            "fatal: cannot change to '/tmp/not a git repository/x': Permission denied\n"
+        ));
+        assert!(!found_no_repository(
+            "fatal: cannot change to '/tmp/a\nfatal: not a git repository/x': Permission denied\n"
+        ));
     }
 
     // ── remote_default_branch tests ──────────────────────────────

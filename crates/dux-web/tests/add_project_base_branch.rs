@@ -288,6 +288,28 @@ async fn adding_with_the_checkout_branches_new_worktrees_from_the_default_branch
     );
 }
 
+/// `origin/HEAD` still names `main` after the remote's `main` is gone (a
+/// fetch that pruned it), and the box checks out the branch it names.
+#[tokio::test]
+async fn adding_with_the_checkout_uses_the_default_that_origin_head_names_when_its_branch_is_gone()
+{
+    let f = boot().await;
+    git(&f.repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(
+        git(&f.repo, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main"
+    );
+
+    let project_id = add_project(&f, Checkout::Default).await;
+
+    assert_eq!(
+        git(&f.repo, &["symbolic-ref", "--short", "HEAD"]),
+        "main",
+        "a ticked box checks out the branch origin/HEAD names"
+    );
+    assert_eq!(stored_base(&f, &project_id).as_deref(), Some("main"));
+}
+
 #[tokio::test]
 async fn checking_out_the_default_branch_later_moves_the_project_base_to_it() {
     let f = boot().await;
@@ -513,7 +535,17 @@ async fn changing_the_base_to_a_local_branch_switches_the_folder_and_new_worktre
 
     let mut ws = events_socket(&f).await;
     let resp = change_base(&f, &project_id, "develop").await;
-    assert!(resp.status().is_success(), "got {}", resp.status());
+    // The checkout runs on after the answer, so the change is accepted with
+    // the record that follows it.
+    assert_eq!(resp.status().as_u16(), 202);
+    let operation = resp
+        .headers()
+        .get("x-dux-operation")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let record: serde_json::Value = resp.json().await.expect("the record");
+    assert_eq!(record["kind"], "project.set_base", "{record}");
+    assert_eq!(record["id"].as_str(), operation.as_deref());
 
     let done = status_frame(&mut ws, "Checked out").await;
     assert_eq!(

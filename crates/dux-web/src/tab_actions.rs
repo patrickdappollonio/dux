@@ -167,10 +167,10 @@ async fn reorder_tabs(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation(command, scope, OperationKind::TabMove)
+            .apply_wire_asked(command, scope, OperationKind::TabMove)
             .await
         {
-            Ok((_, record)) => operation_accepted(&record),
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -251,11 +251,12 @@ async fn delete_tab(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
+    let result = result.map(|guarded| {
         if operation.asked() {
-            guarded.followed().map(|(outcome, op)| (outcome, Some(op)))
+            let (outcome, op) = guarded.followed();
+            (outcome, Some(op))
         } else {
-            Ok((guarded.outcome, None))
+            (guarded.outcome, None)
         }
     });
     match result {
@@ -329,13 +330,7 @@ async fn stop_tab(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
-        if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
-        } else {
-            Ok(None)
-        }
-    });
+    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
@@ -374,13 +369,7 @@ async fn make_tab_first(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
-        if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
-        } else {
-            Ok(None)
-        }
-    });
+    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),

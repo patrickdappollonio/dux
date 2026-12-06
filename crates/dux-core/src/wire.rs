@@ -1383,8 +1383,9 @@ pub struct WireCommandOutcome {
     /// The key of the busy following that write, whose final ends the change's record.
     #[serde(skip)]
     pub still_writing_key: Option<String>,
-    /// Why an agent create, an agent delete or a project removal whose `status`
-    /// is error-toned did not do what it asked; `None` for every other command.
+    /// Why an agent create, an agent delete, a project add or a project removal
+    /// whose `status` is error-toned did not do what it asked; `None` for every
+    /// other command.
     #[serde(skip)]
     pub not_made: Option<NotMade>,
 }
@@ -2182,7 +2183,7 @@ fn add_project_final(o: &crate::engine::WebAddProjectOutcome) -> crate::engine::
 }
 
 /// The default branch a check-out-and-add of the repository at `validated` switches to, with
-/// HEAD on `branch` (`None` when detached).
+/// HEAD on `branch` (`None` when detached) and `origin/HEAD` naming `remote_default`.
 ///
 /// # Errors
 ///
@@ -2191,18 +2192,18 @@ fn add_project_final(o: &crate::engine::WebAddProjectOutcome) -> crate::engine::
 pub(crate) fn checkout_default_target(
     validated: &Path,
     branch: Option<&str>,
+    remote_default: Option<String>,
 ) -> anyhow::Result<String> {
     Ok(match branch {
-        // On a normal HEAD: require a Known default (Heuristic is rejected).
-        Some(current) => match crate::git::branch_warning_kind(validated, current) {
-            Some(crate::worker::BranchWarningKind::Known { default_branch }) => default_branch,
+        // On a normal HEAD: require a known default other than the branch itself.
+        Some(current) => match remote_default {
+            Some(default_branch) if default_branch != current => default_branch,
             _ => anyhow::bail!(
                 "Cannot determine a default branch to check out for \"{}\". Switch branches in your terminal and retry.",
                 validated.display()
             ),
         },
-        // On a detached HEAD: try origin/HEAD directly before giving up.
-        None => match crate::git::remote_default_branch(validated) {
+        None => match remote_default {
             Some(default) => default,
             None => anyhow::bail!(
                 "HEAD is detached and no remote default branch (origin/HEAD) is \
@@ -2433,10 +2434,13 @@ impl Engine {
                 )
             }
             WireCommand::CheckoutProjectDefaultBranch { project_id } => {
+                self.declined = None;
                 let status = self.checkout_project_default_branch(&project_id)?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                let not_made = self.declined.take();
+                Ok(WireDispatch::handled(WireCommandOutcome {
+                    not_made,
+                    ..WireCommandOutcome::with_status(status)
+                }))
             }
             WireCommand::ChangeProjectBaseBranch { project_id, branch } => {
                 let update = self.change_project_base_branch(&project_id, &branch)?;
@@ -2501,11 +2505,14 @@ impl Engine {
                 // Add returns ProjectPersistenceOutcome rather than Status.
                 // Surface Added explicitly and relay rollback errors verbatim.
                 let core = self.wire_to_command(command)?;
+                self.declined = None;
                 let reaction = self.apply(core)?;
+                let not_made = self.declined.take();
                 let status = added_project_status(&reaction);
-                Ok(WireDispatch::handled(
-                    WireCommandOutcome::with_optional_status(status),
-                ))
+                Ok(WireDispatch::handled(WireCommandOutcome {
+                    not_made,
+                    ..WireCommandOutcome::with_optional_status(status)
+                }))
             }
             other => Ok(WireDispatch::Unhandled(other)),
         }
@@ -3821,6 +3828,7 @@ impl Engine {
             &project.name,
             crate::engine::ProjectFolderAction::CheckoutDefaultBranch,
         ) {
+            self.declined = Some(NotMade::InTheWay);
             return Ok(WireStatus::from_update(&refusal));
         }
 
@@ -4256,15 +4264,6 @@ impl Engine {
         pr: &crate::worker::ResolvedPullRequest,
         status_op_id: Option<&str>,
     ) -> WebFollowupStatuses {
-        let mut clear_keys = Vec::new();
-        if let Some(id) = status_op_id
-            && let Some(op) = self.pending_web_pr_lookup_ops.remove(id)
-        {
-            let resolved = op.resolve(&crate::engine::WebPrLookupOutcome::HandedOff);
-            if let EventReaction::ClearStatus(key) = resolved.into_reaction() {
-                clear_keys.push(key);
-            }
-        }
         let refusal = WireStatus::new(
             "error",
             crate::status_text![
@@ -4277,11 +4276,48 @@ impl Engine {
                 crate::git::AGENT_NAME_RULE
             ],
         );
+        let followup = self.keyed_to_pr_lookup(status_op_id, vec![refusal]);
         if let Some(lookup) = status_op_id {
-            self.finish_pr_lookup_operation(lookup, Some(&refusal));
+            self.finish_pr_lookup_operation(lookup, followup.statuses.first());
         }
+        followup
+    }
+
+    /// `statuses`, saying why a create from a pull request never started,
+    /// carried under the key of the lookup `status_op_id` and to the connection
+    /// that asked, as the lookup's own failure is; that lookup's busy is
+    /// replaced by the first unkeyed error among them, or cleared when there is
+    /// none. With no lookup pending they go as they are.
+    fn keyed_to_pr_lookup(
+        &mut self,
+        status_op_id: Option<&str>,
+        mut statuses: Vec<WireStatus>,
+    ) -> WebFollowupStatuses {
+        let Some(op) = status_op_id.and_then(|id| self.pending_web_pr_lookup_ops.remove(id)) else {
+            return WebFollowupStatuses {
+                statuses,
+                clear_keys: Vec::new(),
+            };
+        };
+        let failure = statuses
+            .iter_mut()
+            .find(|status| status.key.is_none() && status.tone == "error");
+        let clear_keys = match failure {
+            Some(failure) => {
+                failure.key = Some(op.id().to_string());
+                failure.scope = op.scope().clone();
+                Vec::new()
+            }
+            None => match op
+                .resolve(&crate::engine::WebPrLookupOutcome::HandedOff)
+                .into_reaction()
+            {
+                EventReaction::ClearStatus(key) => vec![key],
+                _ => Vec::new(),
+            },
+        };
         WebFollowupStatuses {
-            statuses: vec![refusal],
+            statuses,
             clear_keys,
         }
     }
@@ -4357,12 +4393,18 @@ impl Engine {
                 };
                 self.current_origin = crate::statusline::StatusScope::All;
                 // A record following the lookup follows the create it handed off
-                // to, or ends on the status saying why no create started.
-                if let Some(lookup) = status_op_id {
-                    match self.last_created_op_id.take() {
-                        Some(create) => self.operations.hand_off(lookup, &create),
-                        None => self.finish_pr_lookup_operation(lookup, statuses.first()),
+                // to, or ends on the status saying why no create started, which
+                // goes under the lookup's key to whoever asked.
+                if let Some(create) = self.last_created_op_id.take() {
+                    if let Some(lookup) = status_op_id {
+                        self.operations.hand_off(lookup, &create);
                     }
+                } else {
+                    let followup = self.keyed_to_pr_lookup(status_op_id.as_deref(), statuses);
+                    if let Some(lookup) = status_op_id {
+                        self.finish_pr_lookup_operation(lookup, followup.statuses.first());
+                    }
+                    return followup;
                 }
                 // Resolve the PR-lookup op to a clear so the `Resolving PR…` spinner is
                 // dismissed, not stranded, even when the create dispatch errors and opened no busy.
@@ -14009,6 +14051,31 @@ mod tests {
         assert_eq!(project.leading_branch.as_deref(), Some("trunk"));
     }
 
+    /// A plain add whose `config.toml` write fails is rolled back, and the
+    /// outcome says it was not made, so a route answers it as failed rather
+    /// than waiting for a project that will never appear.
+    #[test]
+    fn a_plain_add_rolled_back_is_not_made_as_failed() {
+        let (mut engine, tmp) = test_engine();
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        let outcome = engine
+            .apply_wire(WireCommand::AddProject {
+                path: "ignored".to_string(),
+                name: "Demo".to_string(),
+                checked: Some(crate::route_checks::AddProjectChecked {
+                    validated: tmp.path().join("repo"),
+                    branch: Some("main".to_string()),
+                    base: "main".to_string(),
+                }),
+            })
+            .expect("the add is applied and rolled back");
+        let status = outcome.status.expect("the rollback's status");
+        assert_eq!(status.tone, "error");
+        assert!(status.message.contains("was rolled back"), "{status:?}");
+        assert_eq!(outcome.not_made, Some(NotMade::Failed));
+        assert_eq!(engine.projects, []);
+    }
+
     /// A project registered through a symlinked spelling (a hand edit, a
     /// reload) is still the same folder: the engine refuses the add by the
     /// real location remembered when the project was loaded, not by spelling.
@@ -16430,6 +16497,70 @@ mod tests {
         assert_eq!(record.created, vec![created]);
     }
 
+    /// The record a from-PR create answered with follows the create the
+    /// lookup handed off to, so a create that fails after the hand-off ends
+    /// that record failed, with the create's own sentence.
+    #[test]
+    fn a_from_pr_create_that_fails_after_the_hand_off_ends_its_record_failed() {
+        // The origin has no head for pull request 42, so the create's fetch
+        // fails on the worker, after the lookup handed off to it.
+        let repo = init_repo_with_commit();
+        let origin = init_repo_with_commit();
+        let ok = crate::git::test_support::git_command()
+            .args(["remote", "add", "origin", &origin.path().to_string_lossy()])
+            .current_dir(repo.path())
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git remote add failed");
+        let (mut engine, _tmp) = test_engine();
+        let mut project = sample_project("p1", &repo.path().to_string_lossy());
+        project.path_missing = false;
+        engine.projects.push(project.clone());
+        let reaction = EventReaction::OpenNewAgentPromptForPr {
+            pr: Box::new(crate::worker::ResolvedPullRequest {
+                project,
+                host: "github.com".to_string(),
+                owner_repo: "octocat/Hello-World".to_string(),
+                number: 42,
+                title: "Fix bug".to_string(),
+                state: "OPEN".to_string(),
+                head_ref_name: "feature/pr-42".to_string(),
+                custom_name: Some("my-agent".to_string()),
+                review_copy: crate::worker::ReviewCopyConsent::default(),
+                ask_id: None,
+                project_remote: None,
+            }),
+            status_op_id: Some("op-lookup".to_string()),
+        };
+        let now = std::time::Instant::now();
+        engine.operations.open(
+            "op-lookup",
+            crate::operations::OperationKind::AgentCreate,
+            crate::operations::OperationPolicy {
+                unknown_after: std::time::Duration::from_secs(60),
+                retention: std::time::Duration::from_secs(60),
+            },
+            now,
+        );
+        engine.drive_pr_lookup_followup(&reaction);
+        assert!(
+            !engine.pending_create_ops.is_empty(),
+            "the lookup handed off to a create"
+        );
+        let record = |engine: &Engine| engine.operations.view("op-lookup", now).unwrap();
+        run_until_the_record_ends(&mut engine, &record);
+        let record = record(&engine);
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Failed,
+            "{}",
+            record.message
+        );
+        assert!(!record.message.is_empty(), "the create's own sentence");
+        assert!(record.created.is_empty(), "{:?}", record.created);
+    }
+
     /// A pull request whose own branch has gone its own way is not turned into
     /// a review copy nobody asked for: the create ends in a status that carries
     /// the question, which is what lets a browser put it to the user.
@@ -16673,6 +16804,67 @@ mod tests {
         let wire = serde_json::to_string(&error.segments).unwrap();
         assert!(!wire.contains('\u{202E}'), "{wire}");
         assert!(wire.contains("feattxt.exe"), "{wire}");
+    }
+
+    /// A create from a pull request that never starts, because the head branch
+    /// is no usable name or the create it hands off to is refused, says so under
+    /// the lookup's key and to the connection that asked, not to everyone.
+    #[test]
+    fn a_from_pr_create_that_never_starts_is_told_to_the_asker_under_its_key() {
+        use crate::statusline::StatusScope;
+
+        for head in ["feature/add colons: & spaces", "feature/head"] {
+            let repo = init_repo_with_commit();
+            let (mut engine, _tmp) = test_engine();
+            let mut project = sample_project("p1", &repo.path().to_string_lossy());
+            project.path_missing = false;
+            engine.projects.push(project.clone());
+            // A create already running refuses the hand-off of a usable name.
+            engine.mark_in_flight(crate::engine::InFlightKey::CreateAgent);
+            let op = crate::engine::status_op("Resolving PR...")
+                .resolve_in_handler(|o: &crate::engine::WebPrLookupOutcome| match o {
+                    crate::engine::WebPrLookupOutcome::HandedOff => crate::engine::Final::clear(),
+                    crate::engine::WebPrLookupOutcome::Failed { message } => {
+                        crate::engine::Final::error(message.clone())
+                    }
+                })
+                .with_scope(StatusScope::Connection("asker".to_string()));
+            let lookup = op.id().to_string();
+            engine.pending_web_pr_lookup_ops.insert(lookup.clone(), op);
+            let reaction = EventReaction::OpenNewAgentPromptForPr {
+                pr: Box::new(crate::worker::ResolvedPullRequest {
+                    project,
+                    host: "github.com".to_string(),
+                    owner_repo: "octocat/Hello-World".to_string(),
+                    number: 7,
+                    title: "Add feature".to_string(),
+                    state: "OPEN".to_string(),
+                    head_ref_name: head.to_string(),
+                    custom_name: None,
+                    review_copy: crate::worker::ReviewCopyConsent::default(),
+                    ask_id: None,
+                    project_remote: None,
+                }),
+                status_op_id: Some(lookup.clone()),
+            };
+            let followup = engine.drive_pr_lookup_followup(&reaction);
+            let error = followup
+                .statuses
+                .iter()
+                .find(|s| s.tone == "error")
+                .unwrap_or_else(|| panic!("{head}: a failure: {:?}", followup.statuses));
+            assert_eq!(error.key.as_deref(), Some(lookup.as_str()), "{head}");
+            assert_eq!(
+                error.scope,
+                StatusScope::Connection("asker".to_string()),
+                "{head}"
+            );
+            assert!(
+                !followup.clear_keys.contains(&lookup),
+                "{head}: the failure is not cleared away: {:?}",
+                followup.clear_keys
+            );
+        }
     }
 
     #[test]

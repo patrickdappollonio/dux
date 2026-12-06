@@ -92,6 +92,8 @@ pub(crate) struct Followed {
     /// The browser tab asking, exempt from its own attachments. `None` exempts
     /// nobody.
     pub(crate) requester: Option<String>,
+    /// Keep the record at least until then, from the moment it opens.
+    pub(crate) keep_until: Option<std::time::Instant>,
 }
 
 /// Why the engine refused or failed a dispatched change: its sentence and the
@@ -153,11 +155,6 @@ impl From<String> for WireError {
         }
     }
 }
-
-/// What a route says when a followed change came back without its record,
-/// which the engine sets before replying: something broke in between.
-pub const MISSING_OPERATION_RECORD: &str =
-    "the change was made, but its operation record did not come back with the reply";
 
 /// Everything the pull-request reference resolver reads from the engine.
 pub(crate) struct PullRequestResolutionInputs {
@@ -409,16 +406,14 @@ pub(crate) enum EngineRequest {
             )>,
         >,
     ),
-    /// Resolve the session id a create op produced, so its handler can poll for
-    /// that exact session. `None` while in flight or after the entry expires.
-    CreatedSessionForOp(String, oneshot::Sender<Option<String>>),
     /// Pin a pull request to a session from a raw typed reference; the reply
-    /// carries the op id, and the outcome rides the status stream.
+    /// carries the record that follows it, `None` when that record cannot be
+    /// found, and the outcome rides the status stream.
     AttachPullRequest(
         String,
         String,
         StatusScope,
-        oneshot::Sender<Result<OperationView, WireError>>,
+        oneshot::Sender<Result<Option<OperationView>, WireError>>,
     ),
     /// The branch list behind the Pull requests views: every branch the
     /// agent's worktree has been on, with its pull requests. Read-only.
@@ -965,7 +960,17 @@ pub(crate) fn passing_through(
 /// `handle` with every change the engine applies answered without its
 /// operation record, as when the record cannot be found.
 #[cfg(test)]
-pub(crate) fn answering_without_records(mut handle: EngineHandle) -> EngineHandle {
+pub(crate) fn answering_without_records(handle: EngineHandle) -> EngineHandle {
+    rewriting_outcomes(handle, |outcome| outcome.operation = None)
+}
+
+/// `handle` with every change the engine applies answered with its outcome
+/// passed through `rewrite` first, as the engine could have answered it.
+#[cfg(test)]
+pub(crate) fn rewriting_outcomes(
+    mut handle: EngineHandle,
+    rewrite: fn(&mut WireCommandOutcome),
+) -> EngineHandle {
     let engine = handle.req_tx.clone();
     let (tx, mut rx) = mpsc::channel(REQ_CHANNEL_CAPACITY);
     handle.req_tx = tx;
@@ -978,7 +983,7 @@ pub(crate) fn answering_without_records(mut handle: EngineHandle) -> EngineHandl
                     tokio::spawn(async move {
                         if let Ok(result) = answer.await {
                             let _ = reply.send(result.map(|mut outcome| {
-                                outcome.operation = None;
+                                rewrite(&mut outcome);
                                 outcome
                             }));
                         }
@@ -1049,6 +1054,8 @@ pub(crate) enum ProjectSaveFailure {
     /// named, when there is one.
     StillWriting {
         sentence: String,
+        /// The parts `sentence` was built from, when it names things.
+        segments: Option<Vec<dux_core::prose::ProseSegment>>,
         operation: Option<String>,
     },
     /// The engine stopped answering after the request was sent, so nobody can say
@@ -1454,25 +1461,9 @@ impl EngineHandle {
         rx.await.map_err(|_| ProjectSaveFailure::NoAnswer)?
     }
 
-    /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), followed as an operation
-    /// of `kind`: the outcome plus the record a client polls.
-    pub(crate) async fn apply_wire_operation(
-        &self,
-        command: WireCommand,
-        origin: StatusScope,
-        kind: OperationKind,
-    ) -> Result<(WireCommandOutcome, OperationView), WireFailure> {
-        let outcome = self.apply_wire_asked(command, origin, kind).await?;
-        let record = outcome
-            .operation
-            .clone()
-            .map(|record| *record)
-            .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))?;
-        Ok((outcome, record))
-    }
-
-    /// [`apply_wire_operation`](Self::apply_wire_operation) whose outcome carries
-    /// the record in `operation`, `None` when it cannot be found.
+    /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), followed as an
+    /// operation of `kind`: the outcome carries the record a client polls in
+    /// `operation`, `None` when it cannot be found.
     pub(crate) async fn apply_wire_asked(
         &self,
         command: WireCommand,
@@ -1488,6 +1479,33 @@ impl EngineHandle {
                 force_connected: false,
                 accepted_connected: None,
                 requester: None,
+                keep_until: None,
+            }),
+        )
+        .await
+    }
+
+    /// [`apply_wire_asked`](Self::apply_wire_asked) when `operation` asks to
+    /// follow the change, else [`apply_wire_recorded`](Self::apply_wire_recorded),
+    /// with the record kept at least until `keep_until` from the moment it opens.
+    pub(crate) async fn apply_wire_kept(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        kind: OperationKind,
+        operation: &crate::rest_common::OperationQuery,
+        keep_until: Option<std::time::Instant>,
+    ) -> Result<WireCommandOutcome, WireFailure> {
+        self.send_apply_wire(
+            command,
+            origin,
+            Some(Followed {
+                kind: Some(kind),
+                answered: operation.asked(),
+                force_connected: false,
+                accepted_connected: None,
+                requester: None,
+                keep_until,
             }),
         )
         .await
@@ -1510,6 +1528,7 @@ impl EngineHandle {
                 force_connected: false,
                 accepted_connected: None,
                 requester: None,
+                keep_until: None,
             }),
         )
         .await
@@ -2177,7 +2196,7 @@ impl EngineHandle {
         session_id: String,
         raw: String,
         scope: StatusScope,
-    ) -> Result<OperationView, WireFailure> {
+    ) -> Result<Option<OperationView>, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.ask(
             EngineRequest::AttachPullRequest(session_id, raw, scope, tx),
@@ -2193,17 +2212,6 @@ impl EngineHandle {
     ) -> Result<dux_core::viewmodel::PrBranchesView, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.ask(EngineRequest::PullRequestBranches(session_id, tx), rx)
-            .await
-    }
-
-    /// Resolve the session id produced by create op `op_id`. `None` while the create
-    /// is in flight or the entry has expired.
-    pub(crate) async fn created_session_for_op(
-        &self,
-        op_id: String,
-    ) -> Result<Option<String>, Unanswered> {
-        let (tx, rx) = oneshot::channel();
-        self.question(EngineRequest::CreatedSessionForOp(op_id, tx), rx)
             .await
     }
 
@@ -2619,7 +2627,6 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::Bootstrap(..)
         | EngineRequest::Providers(..)
         | EngineRequest::ResourceTargets(..)
-        | EngineRequest::CreatedSessionForOp(..)
 
         // Lookups: each arm is an `iter().find()` or a `HashMap::get` followed by a
         // clone, so read-only by construction.
@@ -3031,6 +3038,7 @@ impl EngineService {
                 if let Some(waiting) = waiting {
                     let _ = waiting.reply.send(Err(ProjectSaveFailure::StillWriting {
                         sentence: busy.message,
+                        segments: busy.segments,
                         operation,
                     }));
                 }
@@ -4393,7 +4401,6 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::Spine(..)
         | EngineRequest::SpineJson(..)
         | EngineRequest::Session(..)
-        | EngineRequest::CreatedSessionForOp(..)
         | EngineRequest::PullRequestBranches(..)
         | EngineRequest::NextChangesRev(..)
         | EngineRequest::EditorDefault(..)
@@ -4486,6 +4493,18 @@ fn handle_apply_wire_request(
         Some(Followed {
             kind: Some(kind),
             answered: true,
+            keep_until: Some(until),
+            ..
+        }) => engine.apply_wire_operation_kept(cmd, kind, until),
+        Some(Followed {
+            kind: Some(kind),
+            answered: false,
+            keep_until: Some(until),
+            ..
+        }) => engine.apply_wire_recorded_kept(cmd, kind, until),
+        Some(Followed {
+            kind: Some(kind),
+            answered: true,
             ..
         }) => engine.apply_wire_operation(cmd, kind),
         Some(Followed {
@@ -4529,7 +4548,8 @@ fn handle_apply_wire_request(
     let _ = reply.send(result);
 }
 
-/// The status of a create, delete or project removal the engine declined, when
+/// The status of a create, delete, project removal or project folder action the
+/// engine declined, when
 /// it is meant for the connection `asker` alone: the route answers that
 /// connection with the same sentence, so its stream is not told it again.
 /// `asker` is that connection only while it is still up.
@@ -4540,8 +4560,10 @@ fn answered_to_asker<'a>(
     let asker = asker?;
     outcome.not_made.as_ref()?;
     outcome.status.as_ref().filter(|status| {
-        StatusTone::from_wire(&status.tone) == StatusTone::Error
-            && matches!(&status.scope, StatusScope::Connection(id) if id == asker)
+        matches!(
+            StatusTone::from_wire(&status.tone),
+            StatusTone::Error | StatusTone::Warning
+        ) && matches!(&status.scope, StatusScope::Connection(id) if id == asker)
     })
 }
 
@@ -4550,7 +4572,7 @@ fn handle_attach_pull_request(
     session_id: &str,
     raw: &str,
     origin: StatusScope,
-    reply: oneshot::Sender<Result<OperationView, WireError>>,
+    reply: oneshot::Sender<Result<Option<OperationView>, WireError>>,
     status_tx: &mut StatusEmitter,
 ) {
     engine.current_origin = origin;
@@ -4566,10 +4588,7 @@ fn handle_attach_pull_request(
             {
                 let _ = status_tx.send(status);
             }
-            engine
-                .operations
-                .peek(&op_id, Instant::now())
-                .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))
+            Ok(engine.operations.peek(&op_id, Instant::now()))
         }
         Err(error) => Err(WireError::of(&error)),
     };
@@ -4979,9 +4998,6 @@ fn handle_request(
         EngineRequest::SpineJson(_) => unreachable!("SpineJson handled in the loop"),
         EngineRequest::Session(id, reply) => {
             answer(reply, session_with_terminals(engine, input_owners, &id));
-        }
-        EngineRequest::CreatedSessionForOp(op_id, reply) => {
-            answer(reply, engine.created_session_for_op(&op_id));
         }
         EngineRequest::NextChangesRev(session_id, reply) => {
             answer(reply, next_changes_rev(engine, &session_id));
@@ -5794,6 +5810,33 @@ mod tests {
     use crate::test_support::bootstrap_test_engine as bootstrap_engine;
     use dux_core::config::{DuxPaths, server_restart_settings_changed};
     use dux_core::statusline::FINAL_REPLAY_WINDOW;
+
+    /// A declined change's warning or error, meant for the connection that
+    /// asked, is the one its route answers with, so that connection's stream is
+    /// not told it again; a busy, a change that was made, and another
+    /// connection's status are shown as they are.
+    #[test]
+    fn the_asker_hears_a_declined_change_once() {
+        let outcome = |tone: &str, not_made: Option<dux_core::wire::NotMade>| {
+            let mut status = WireStatus::new(tone, "dux is already pulling.");
+            status.scope = StatusScope::Connection("c1".to_string());
+            WireCommandOutcome {
+                status: Some(status),
+                not_made,
+                ..WireCommandOutcome::default()
+            }
+        };
+        let in_the_way = Some(dux_core::wire::NotMade::InTheWay);
+        for tone in ["warning", "error"] {
+            assert!(
+                answered_to_asker(&outcome(tone, in_the_way.clone()), Some("c1")).is_some(),
+                "{tone}"
+            );
+            assert!(answered_to_asker(&outcome(tone, in_the_way.clone()), Some("c2")).is_none());
+            assert!(answered_to_asker(&outcome(tone, None), Some("c1")).is_none());
+        }
+        assert!(answered_to_asker(&outcome("busy", in_the_way), Some("c1")).is_none());
+    }
 
     /// An engine whose project `p1` (named `p1`) is in the database and in
     /// memory, its startup command already set to `make setup` in memory, as
@@ -10404,11 +10447,6 @@ mod tests {
             (
                 "Session",
                 EngineRequest::Session("s1".into(), dead_reply()),
-                false,
-            ),
-            (
-                "CreatedSessionForOp",
-                EngineRequest::CreatedSessionForOp("op1".into(), dead_reply()),
                 false,
             ),
             (

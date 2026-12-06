@@ -174,6 +174,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         declined: None,
         operations: crate::operations::Operations::default(),
         operation_in_dispatch: None,
+        worker_busy_key: None,
         attachments: crate::attachments::Attachments::default(),
         dispatch_policy: None,
         deferred_operations: Vec::new(),

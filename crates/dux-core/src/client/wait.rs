@@ -94,6 +94,19 @@ pub struct OperationRecord {
     /// What became of each piece of the change.
     #[serde(default)]
     pub parts: Vec<RecordPart>,
+    /// Why the change failed, when dux says more than its state does; a
+    /// reason this client does not know reads as none.
+    #[serde(default, deserialize_with = "reason_token")]
+    pub reason: Option<crate::answer::Reason>,
+}
+
+/// A record's `reason`, spelled as `x-dux-reason` spells it.
+fn reason_token<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::answer::Reason>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .as_deref()
+        .and_then(crate::answer::Reason::parse))
 }
 
 /// A change the dux refused, with the operation it named as in the way, when
@@ -284,6 +297,7 @@ impl Client {
             created: Vec::new(),
             removed: Vec::new(),
             parts: Vec::new(),
+            reason: None,
         };
         self.wait_loop(stand_in, Instant::now(), deadline, Whose::Other)
             .map(|_| ())

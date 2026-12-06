@@ -26,6 +26,12 @@ pub enum OperationKind {
     /// Switching a project's folder to another branch and making it the base.
     #[serde(rename = "project.set_base")]
     ProjectSetBase,
+    /// Pulling a project's folder from its remote.
+    #[serde(rename = "project.pull")]
+    ProjectPull,
+    /// Checking a project's folder out on its default branch.
+    #[serde(rename = "project.checkout_default")]
+    ProjectCheckoutDefault,
     /// Creating an agent.
     #[serde(rename = "agent.create")]
     AgentCreate,
@@ -128,6 +134,8 @@ impl OperationKind {
             Self::ProjectAdd => "adding a project",
             Self::ProjectRemove => "removing a project",
             Self::ProjectSetBase => "changing a project's base branch",
+            Self::ProjectPull => "pulling a project",
+            Self::ProjectCheckoutDefault => "checking out a project's default branch",
             Self::AgentCreate => "creating an agent",
             Self::AgentRename => "renaming an agent",
             Self::AgentDelete => "deleting an agent",
@@ -439,8 +447,9 @@ pub struct OperationView {
     pub kind: OperationKind,
     /// Where it stands.
     pub state: OperationState,
-    /// The final's sentence; empty while running, and for a change that ended
-    /// without one.
+    /// The final's sentence; while the change runs, or past its unknown
+    /// threshold, what it said meanwhile, else empty; empty too for a change
+    /// that ended without one.
     pub message: String,
     /// The parts `message` was built from, as the status stream carries them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -451,6 +460,10 @@ pub struct OperationView {
     pub removed: Vec<String>,
     /// What became of each piece of the change.
     pub parts: Vec<OperationPart>,
+    /// Why the change failed, when dux can say more than the state does: a
+    /// failure for something in the way can succeed when asked again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<crate::answer::Reason>,
 }
 
 /// The key a tab create or start waits on, finished by that tab's launch report.
@@ -505,6 +518,8 @@ struct End {
     state: OperationState,
     message: String,
     segments: Option<Vec<ProseSegment>>,
+    /// See [`OperationView::reason`].
+    reason: Option<crate::answer::Reason>,
     at: Instant,
 }
 
@@ -525,6 +540,13 @@ struct Record {
     /// The agent a delete is removing, as it looked when the delete started, so
     /// a client's list can show it as being removed after it leaves the workspace.
     removing: Option<Box<crate::viewmodel::SessionView>>,
+    /// Kept past its retention until then: a request sent again under the
+    /// same idempotency key answers from it.
+    kept_until: Option<Instant>,
+    /// What the record says while it runs, and the parts it was built from.
+    said: Option<(String, Option<Vec<ProseSegment>>)>,
+    /// What the record's end says after its own sentence.
+    closing: Option<String>,
 }
 
 impl Record {
@@ -535,14 +557,40 @@ impl Record {
         segments: Option<&[ProseSegment]>,
         now: Instant,
     ) {
-        self.end = Some(End {
+        let mut end = End {
             state,
             message: message.to_string(),
             segments: segments.map(<[ProseSegment]>::to_vec),
+            reason: None,
             at: now,
-        });
+        };
+        if let Some(closing) = &self.closing {
+            close_end(&mut end, self.said.as_ref(), closing);
+        }
+        self.end = Some(end);
         self.awaiting = None;
     }
+}
+
+/// `end` followed by `closing`, or, when `end` says nothing, by what the
+/// record said while it ran, which already carries the closing.
+fn close_end(end: &mut End, said: Option<&(String, Option<Vec<ProseSegment>>)>, closing: &str) {
+    if end.message.is_empty() {
+        if let Some((message, segments)) = said {
+            end.message.clone_from(message);
+            end.segments.clone_from(segments);
+        }
+        return;
+    }
+    if closing.is_empty() {
+        return;
+    }
+    end.message.push_str(closing);
+    end.segments = end.segments.take().map(|segments| {
+        crate::prose::Prose::from_segments(segments)
+            .text(closing)
+            .into_segments()
+    });
 }
 
 #[derive(Default)]
@@ -570,7 +618,10 @@ struct Registry {
 impl Registry {
     fn prune(&mut self, now: Instant) {
         self.records.retain(|_, record| match &record.end {
-            Some(end) => now.saturating_duration_since(end.at) < record.policy.retention,
+            Some(end) => {
+                now.saturating_duration_since(end.at) < record.policy.retention
+                    || record.kept_until.is_some_and(|until| now < until)
+            }
             None => true,
         });
     }
@@ -661,8 +712,47 @@ impl Operations {
                     end: None,
                     holds: Vec::new(),
                     removing: None,
+                    kept_until: None,
+                    said: None,
+                    closing: None,
                 },
             );
+        });
+    }
+
+    /// Have record `id`, while it runs, say `message`, built from `segments`
+    /// and ending with `closing`; its end says its own sentence followed by
+    /// `closing`, or `message` when its own says nothing. A record that has
+    /// already ended takes the closing now.
+    pub fn say_with_closing(
+        &self,
+        id: &str,
+        message: &str,
+        segments: Option<&[ProseSegment]>,
+        closing: &str,
+    ) {
+        self.with(|registry| {
+            let Some(record) = registry.records.get_mut(id) else {
+                return;
+            };
+            if record.closing.is_some() {
+                return;
+            }
+            record.said = Some((message.to_string(), segments.map(<[ProseSegment]>::to_vec)));
+            record.closing = Some(closing.to_string());
+            if let Some(end) = &mut record.end {
+                close_end(end, record.said.as_ref(), closing);
+            }
+        });
+    }
+
+    /// Keep record `id` until `until` even when its retention ends sooner, so
+    /// what points at it for that long finds it.
+    pub fn keep_until(&self, id: &str, until: Instant) {
+        self.with(|registry| {
+            if let Some(record) = registry.records.get_mut(id) {
+                record.kept_until = Some(record.kept_until.map_or(until, |kept| kept.max(until)));
+            }
         });
     }
 
@@ -938,21 +1028,20 @@ impl Operations {
         }
     }
 
-    /// The reload about to read the file could not start: its waiting records
-    /// fail with `message`, and a later reload never completes them.
+    /// The reload about to read the file could not start because something was
+    /// in the way: its waiting records fail with `message` for that reason, and
+    /// a later reload never completes them.
     pub(crate) fn fail_reload(&self, message: &str, now: Instant) {
-        let epoch = self.with(|registry| {
-            let epoch = registry.reload_epoch;
+        self.with(|registry| {
+            let key = reload_key(registry.reload_epoch);
             registry.reload_epoch += 1;
-            epoch
+            for record in registry.awaiting(&key) {
+                record.end_as(OperationState::Failed, message, None, now);
+                if let Some(end) = &mut record.end {
+                    end.reason = Some(crate::answer::Reason::InTheWay);
+                }
+            }
         });
-        self.finish_awaiting_as(
-            &reload_key(epoch),
-            OperationState::Failed,
-            message,
-            None,
-            now,
-        );
     }
 
     /// Every record waiting on `from` now waits on `to`: the work behind
@@ -1070,14 +1159,25 @@ impl Operations {
     pub fn peek(&self, id: &str, now: Instant) -> Option<OperationView> {
         self.with(|registry| {
             let record = registry.records.get(id)?;
-            let (state, message, segments) = match &record.end {
-                Some(end) => (end.state, end.message.clone(), end.segments.clone()),
-                None if now.saturating_duration_since(record.started)
-                    >= record.policy.unknown_after =>
+            let (state, message, segments, reason) = if let Some(end) = &record.end {
+                (
+                    end.state,
+                    end.message.clone(),
+                    end.segments.clone(),
+                    end.reason,
+                )
+            } else {
+                let state = if now.saturating_duration_since(record.started)
+                    >= record.policy.unknown_after
                 {
-                    (OperationState::Unknown, String::new(), None)
+                    OperationState::Unknown
+                } else {
+                    OperationState::Running
+                };
+                match &record.said {
+                    Some((message, segments)) => (state, message.clone(), segments.clone(), None),
+                    None => (state, String::new(), None, None),
                 }
-                None => (OperationState::Running, String::new(), None),
             };
             Some(OperationView {
                 id: id.to_string(),
@@ -1088,6 +1188,7 @@ impl Operations {
                 created: record.notes.created.clone(),
                 removed: record.notes.removed.clone(),
                 parts: record.notes.parts.clone(),
+                reason,
             })
         })
     }
@@ -1276,7 +1377,7 @@ impl crate::engine::Engine {
         command: crate::wire::WireCommand,
         kind: OperationKind,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
-        self.apply_wire_followed(command, kind, KeyStamp::Stamp)
+        self.apply_wire_followed(command, kind, KeyStamp::Stamp, None)
     }
 
     /// [`Self::apply_wire_operation`] for a change nobody asked to follow: the
@@ -1291,7 +1392,38 @@ impl crate::engine::Engine {
         command: crate::wire::WireCommand,
         kind: OperationKind,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
-        self.apply_wire_followed(command, kind, KeyStamp::Leave)
+        self.apply_wire_followed(command, kind, KeyStamp::Leave, None)
+    }
+
+    /// [`Self::apply_wire_operation`] with the record kept at least until
+    /// `until` from the moment it opens, so a request sent again under the same
+    /// idempotency key finds it however soon the change ends.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::apply_wire_operation`] does.
+    pub fn apply_wire_operation_kept(
+        &mut self,
+        command: crate::wire::WireCommand,
+        kind: OperationKind,
+        until: Instant,
+    ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
+        self.apply_wire_followed(command, kind, KeyStamp::Stamp, Some(until))
+    }
+
+    /// [`Self::apply_wire_recorded`] with the record kept as
+    /// [`Self::apply_wire_operation_kept`] keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::apply_wire_operation`] does.
+    pub fn apply_wire_recorded_kept(
+        &mut self,
+        command: crate::wire::WireCommand,
+        kind: OperationKind,
+        until: Instant,
+    ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
+        self.apply_wire_followed(command, kind, KeyStamp::Leave, Some(until))
     }
 
     fn apply_wire_followed(
@@ -1299,11 +1431,15 @@ impl crate::engine::Engine {
         command: crate::wire::WireCommand,
         kind: OperationKind,
         stamp: KeyStamp,
+        kept_until: Option<Instant>,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
         let stamp_key = stamp == KeyStamp::Stamp;
         let now = Instant::now();
         let provisional = mint_operation_id();
         self.open_operation(&provisional, kind);
+        if let Some(until) = kept_until {
+            self.operations.keep_until(&provisional, until);
+        }
         if let crate::wire::WireCommand::DeleteSession { session_id, .. } = &command
             && let Some(view) = self.session_view(session_id)
         {
@@ -1311,7 +1447,9 @@ impl crate::engine::Engine {
         }
         let before = IdSnapshot::of(self);
         self.operation_in_dispatch = Some(provisional.clone());
+        self.worker_busy_key = None;
         let result = self.apply_wire(command);
+        let worker_busy_key = self.worker_busy_key.take();
         self.operation_in_dispatch = None;
         let mut outcome = match result {
             Ok(outcome) => outcome,
@@ -1332,9 +1470,13 @@ impl crate::engine::Engine {
             self.operations
                 .note(&provisional, &before.changes_to(&IdSnapshot::of(self)));
             let settled = outcome.settled.clone();
+            // A change that answered with no status at all and set a command
+            // worker going is still running under the busy that worker posted.
+            let running = running_key(&outcome)
+                .or_else(|| worker_busy_key.filter(|_| outcome.status.is_none()));
             self.settle_operation(
                 &provisional,
-                running_key(&outcome),
+                running,
                 outcome.status.as_mut(),
                 settled.as_ref(),
                 Settle {
@@ -1603,6 +1745,39 @@ mod tests {
         assert_eq!(state_of(&ops, "r", t0), OperationState::Failed);
     }
 
+    /// A reload that could not start because the config writer was busy ends
+    /// failed for something in the way, not for the file, and says so to a
+    /// client; a reload that failed on the file carries no such reason.
+    #[test]
+    fn a_reload_that_could_not_start_ends_failed_for_something_in_the_way() {
+        let t0 = Instant::now();
+        let ops = Operations::default();
+        ops.open("r", OperationKind::ConfigReload, POLICY, t0);
+        ops.await_reload("r", crate::engine::ReloadSlot::Now);
+        ops.fail_reload("Config writer is busy; please retry.", t0);
+        let failed = ops.view("r", t0).unwrap();
+        assert_eq!(failed.state, OperationState::Failed);
+        assert_eq!(failed.reason, Some(crate::answer::Reason::InTheWay));
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap()["reason"],
+            "in-the-way"
+        );
+
+        let ops = Operations::default();
+        ops.open("r", OperationKind::ConfigReload, POLICY, t0);
+        ops.await_reload("r", crate::engine::ReloadSlot::Now);
+        ops.reload_closed();
+        ops.finish_reload(OperationState::Failed, "bad toml", t0);
+        let failed = ops.view("r", t0).unwrap();
+        assert_eq!(failed.reason, None);
+        assert!(
+            serde_json::to_value(&failed)
+                .unwrap()
+                .get("reason")
+                .is_none()
+        );
+    }
+
     #[test]
     fn a_keyed_final_finishes_the_record_waiting_on_it_with_its_sentence() {
         let ops = Operations::default();
@@ -1727,6 +1902,20 @@ mod tests {
 
         assert!(ops.view("op-1", t0 + Duration::from_secs(119)).is_some());
         assert!(ops.view("op-1", t0 + Duration::from_secs(120)).is_none());
+    }
+
+    /// A record somebody keeps until a moment outlives its retention until
+    /// then, and is forgotten after it like any other.
+    #[test]
+    fn a_kept_record_outlives_its_retention_until_the_moment_it_is_kept_for() {
+        let ops = Operations::default();
+        let t0 = Instant::now();
+        ops.open("op-1", OperationKind::AgentCreate, POLICY, t0);
+        ops.keep_until("op-1", t0 + Duration::from_secs(600));
+        ops.finish("op-1", StatusTone::Info, "Created.", None, t0);
+
+        assert!(ops.view("op-1", t0 + Duration::from_secs(599)).is_some());
+        assert!(ops.view("op-1", t0 + Duration::from_secs(600)).is_none());
     }
 
     #[test]

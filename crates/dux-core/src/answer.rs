@@ -160,6 +160,13 @@ impl Reason {
     }
 }
 
+/// A reason in a body is spelled as its [`Reason::token`].
+impl serde::Serialize for Reason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.token())
+    }
+}
+
 enum_with_all! {
 /// What kind of thing an [`Reason::Unknown`] or [`Reason::Changed`] answer is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

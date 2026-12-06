@@ -17,11 +17,11 @@
 //! the same shape as `GET /api/v1/sessions/:id`; the create's `201` does so only
 //! when the view is available and otherwise answers a minimal id-only body.
 //!
-//! A create whose operation fails before the session appears answers `422` with
-//! that failure's own message; `400` is a synchronous guard, `409` the in-flight
-//! guard, and a create still unresolved at the end of its window answers `202`
-//! with an operation id and no `Idempotency-Key`, so a retry under the same key
-//! dispatches a SECOND create.
+//! A create never waits for its worker: it answers `201` when its record ended
+//! succeeded at dispatch and `202` with that record otherwise, which ends naming
+//! the agent it made or saying why it failed. A refusal answers its reason. An
+//! `Idempotency-Key` maps to the record while the create runs, so a retry under
+//! the same key answers that record, and to the agent once one is made at dispatch.
 
 use axum::{
     Json, Router,
@@ -32,16 +32,15 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use dux_core::operations::OperationKind;
+use dux_core::operations::{OperationKind, OperationState};
 use dux_core::wire::WireCommand;
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
-    ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
-    delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
-    refusal, require_configured_provider, scope_from_headers, unknown_session,
+    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
+    dispatch_guarded_unrecorded, followed_change, id_within_bound, idempotency_key,
+    operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
+    unknown_session,
 };
 use crate::server::AppState;
 
@@ -260,46 +259,36 @@ impl CreateSessionBody {
     }
 }
 
-fn parse_create_session_body(raw: serde_json::Value) -> Result<CreateSessionBody, String> {
-    serde_json::from_value(raw).map_err(|error| format!("invalid create body: {error}"))
-}
-
+/// The answer to a create sent again under the key that `previous` was
+/// recorded under, or `None` when what it points at is gone.
 async fn replay_created_session(
     state: &AppState,
-    key: &str,
+    previous: crate::rest_common::Remembered,
     operation: &OperationQuery,
 ) -> Option<Response> {
-    let previous_id = state.idempotency.get(key)?;
-    // A followed create keeps its key under its operation: a retry answers that
-    // record, or, unfollowed, the agent it made once it is there.
-    if let Some(record) = state
-        .engine
-        .operations()
-        .view(&previous_id, std::time::Instant::now())
-    {
-        if operation.asked() {
-            return Some(operation_accepted(&record));
+    let made = match previous {
+        crate::rest_common::Remembered::Made(id) => id,
+        // A create not made at dispatch keeps its key under its record, kept
+        // for as long as the key: a retry answers that record while it runs or
+        // when the client follows it, and, unfollowed, the agent it made once
+        // it succeeded.
+        crate::rest_common::Remembered::Record(previous) => {
+            let record = state
+                .engine
+                .operations()
+                .view(&previous, std::time::Instant::now())?;
+            let made = record
+                .created
+                .first()
+                .filter(|_| !operation.asked() && record.state == OperationState::Succeeded)
+                .cloned();
+            let Some(created) = made else {
+                return Some(operation_accepted(&record));
+            };
+            created
         }
-        let Some(created) = record.created.first().cloned() else {
-            return Some(accepted(Accepted {
-                op_id: Some(record.id),
-            }));
-        };
-        let (session, terminals) = match state.engine.session(created).await {
-            Ok(found) => found?,
-            Err(unanswered) => return Some(unanswered.into_response()),
-        };
-        return Some(
-            (
-                StatusCode::OK,
-                Json(crate::workspace_routes::SessionWithTerminals::new(
-                    session, terminals,
-                )),
-            )
-                .into_response(),
-        );
-    }
-    let (session, terminals) = match state.engine.session(previous_id).await {
+    };
+    let (session, terminals) = match state.engine.session(made).await {
         Ok(found) => found?,
         Err(unanswered) => return Some(unanswered.into_response()),
     };
@@ -442,15 +431,12 @@ async fn checked_adopt_command(
             name,
             checked: Some(checked),
         }),
-        Ok(Err(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())
-            .into_response()
-            .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("worktree check failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Ok(Err(refused)) => Err(refusal(crate::engine_actor::WireError::of(&refused)).into()),
+        Err(e) => Err(
+            crate::answer::task_failed("check the worktree to adopt", &e)
+                .into_response()
+                .into(),
+        ),
     }
 }
 
@@ -462,20 +448,19 @@ async fn dispatch_create(
     command: WireCommand,
     headers: &HeaderMap,
     operation: &OperationQuery,
+    keep_until: Option<std::time::Instant>,
 ) -> Result<dux_core::wire::WireCommandOutcome, crate::engine_actor::WireFailure> {
     let scope = scope_from_headers(headers, &state.connections);
-    let outcome = if operation.asked() {
-        state
-            .engine
-            .apply_wire_operation(command, scope, OperationKind::AgentCreate)
-            .await
-            .map(|(outcome, _)| outcome)
-    } else {
-        state
-            .engine
-            .apply_wire_recorded(command, scope, OperationKind::AgentCreate)
-            .await
-    }?;
+    let outcome = state
+        .engine
+        .apply_wire_kept(
+            command,
+            scope,
+            OperationKind::AgentCreate,
+            operation,
+            keep_until,
+        )
+        .await?;
     if outcome_is_error(&outcome) {
         return Err(crate::rest_common::not_made(outcome).into());
     }
@@ -509,122 +494,85 @@ fn create_refusal(
 
 async fn create_session(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(raw): Json<serde_json::Value>,
+    DuxJson(body): DuxJson<CreateSessionBody>,
 ) -> Response {
-    // Parse the discriminated body ourselves so a malformed/unknown shape is a
-    // clean 400 (axum's typed `Json` rejection would be a 422).
-    let body = match parse_create_session_body(raw) {
-        Ok(body) => body,
-        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    // Idempotency replay: if this key already produced a session that still
+    // exists, return it without creating another; a key another request is
+    // being taken under now, or was taken under with its outcome lost, is in
+    // the way.
+    let key = idempotency_key(&headers);
+    let mut claim = match &key {
+        Some(key) => loop {
+            match state.idempotency.claim(key) {
+                crate::rest_common::Claimed::Mine(claim) => break Some(claim),
+                crate::rest_common::Claimed::Taking => {
+                    return crate::rest_common::key_still_taken();
+                }
+                crate::rest_common::Claimed::Unknown => {
+                    return crate::rest_common::key_outcome_unknown();
+                }
+                crate::rest_common::Claimed::Answered(previous) => {
+                    if let Some(response) =
+                        replay_created_session(&state, previous.clone(), &operation).await
+                    {
+                        return response;
+                    }
+                    state.idempotency.forget(key, &previous);
+                }
+            }
+        },
+        None => None,
     };
 
-    // Idempotency replay: if this key already produced a session that still
-    // exists, return it without creating another.
-    let key = idempotency_key(&headers);
-    if let Some(key) = &key
-        && let Some(response) = replay_created_session(&state, key, &operation).await
-    {
-        return response;
-    }
-
-    // The from-PR create resolves differently, below.
-    let from_pr = matches!(body, CreateSessionBody::FromPr { .. });
     let command = match checked_create_command(&state, body).await {
         Ok(command) => command,
         Err(response) => return response.into_response(),
     };
 
-    // Followed as an operation: the record answers at once, and its id is the
-    // create op (or, for a from-PR create, the lookup that hands off to it).
-    if operation.asked() {
-        return match dispatch_create(&state, command, &headers, &operation).await {
-            Ok(outcome) => match &outcome.operation {
-                Some(record) => {
-                    if let Some(key) = key {
-                        state.idempotency.record(key, record.id.clone());
-                    }
-                    operation_accepted(record)
-                }
-                None => refusal(crate::engine_actor::WireError::failed(
-                    crate::engine_actor::MISSING_OPERATION_RECORD,
-                )),
-            },
-            Err(failure) => create_refusal(failure, &operation),
-        };
+    // The record answers at once, and its id is the create op (or, for a
+    // from-PR create, the lookup that hands off to it and ends with the create).
+    let keep_until = key
+        .as_ref()
+        .map(|_| std::time::Instant::now() + crate::rest_common::IDEMPOTENCY_TTL);
+    if let Some(claim) = claim.as_mut() {
+        claim.dispatching();
     }
-
-    // The from-PR create mints its op later, inside the PR-lookup followup, so it
-    // has no synchronous id and falls back to the longer set-difference await.
-    let default_window = if from_pr {
-        FROM_PR_CREATE_AWAIT_TIMEOUT
-    } else {
-        CREATE_AWAIT_TIMEOUT
-    };
-
-    // Snapshot the existing session ids for the from-PR fallback await. The
-    // synchronous variants use the race-free op-id path instead and ignore this.
-    let pre: std::collections::HashSet<String> = match state.engine.spine().await {
-        Ok(spine) => spine.sessions.into_iter().map(|s| s.id).collect(),
-        Err(unanswered) => return unanswered.into_response(),
-    };
-
-    let outcome = match dispatch_create(&state, command, &headers, &operation).await {
+    // A refusal frees the key; a lost answer keeps it.
+    let outcome = match dispatch_create(&state, command, &headers, &operation, keep_until).await {
         Ok(outcome) => outcome,
-        Err(failure) => return create_refusal(failure, &operation),
+        Err(failure) => {
+            if let Some(claim) =
+                claim.filter(|_| !matches!(failure, crate::engine_actor::WireFailure::NoAnswer))
+            {
+                claim.release();
+            }
+            return create_refusal(failure, &operation);
+        }
     };
-
-    resolve_created_session(&state, outcome, default_window, &pre, key).await
-}
-
-/// Wait for the dispatched create to produce its session and answer with it.
-/// `new`, `fork` and `from_worktree` resolve through the op→session map; the
-/// from-PR op is minted later, so its set-difference scan waits instead. Either
-/// wait ends on an error final with a 422 and on timeout with a 202 carrying the
-/// operation id; a create that started no work at all fails.
-async fn resolve_created_session(
-    state: &AppState,
-    outcome: dux_core::wire::WireCommandOutcome,
-    default_window: std::time::Duration,
-    pre: &std::collections::HashSet<String>,
-    key: Option<String>,
-) -> Response {
-    if let Some(op_id) = outcome.created_op_id {
-        let window = state.create_await_timeout.unwrap_or(CREATE_AWAIT_TIMEOUT);
-        return match await_session_for_op(&state.engine, op_id.clone(), window).await {
-            AwaitedCreate::Resolved(id) => created_response(state, id, key).await,
-            AwaitedCreate::Failed(message) => create_failed(message),
-            AwaitedCreate::Pending => accepted(Accepted { op_id: Some(op_id) }),
-        };
+    let record = outcome.operation.as_deref();
+    let made = record
+        .filter(|record| !operation.asked() && record.state == OperationState::Succeeded)
+        .and_then(|record| record.created.first());
+    if let Some(id) = made {
+        return created_response(&state, id.clone(), claim).await;
     }
-
-    let Some(status) = outcome.status else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the create was accepted but started no work; nothing to wait for",
-        )
-            .into_response();
-    };
-
-    let window = state.create_await_timeout.unwrap_or(default_window);
-    match await_new_session(&state.engine, pre, status.key.as_deref(), window).await {
-        AwaitedCreate::Resolved(id) => created_response(state, id, key).await,
-        AwaitedCreate::Failed(message) => create_failed(message),
-        AwaitedCreate::Pending => accepted(Accepted { op_id: status.key }),
+    if let (Some(claim), Some(record), Some(until)) = (claim, record, keep_until) {
+        claim.record_operation(&record.id, until);
     }
-}
-
-/// The deferred create reply: `202 Accepted` plus the operation id to correlate on.
-fn accepted(body: Accepted) -> Response {
-    (StatusCode::ACCEPTED, Json(body)).into_response()
+    operation_accepted(record)
 }
 
 /// Build the `201` for a resolved session id: record the idempotency key, set
 /// `Location`, and return the session view when projectable, else the bare id.
-async fn created_response(state: &AppState, id: String, key: Option<String>) -> Response {
-    if let Some(key) = key {
-        state.idempotency.record(key, id.clone());
+async fn created_response(
+    state: &AppState,
+    id: String,
+    claim: Option<crate::rest_common::KeyClaim>,
+) -> Response {
+    if let Some(claim) = claim {
+        claim.record_made(id.clone());
     }
     let location = format!("/api/v1/sessions/{id}");
     let body = match state.engine.session(id.clone()).await {
@@ -981,9 +929,9 @@ struct DeleteBody {
 async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(q): Query<DeleteQuery>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(q): DuxQuery<DeleteQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     request: axum::extract::Request,
 ) -> Response {
@@ -1048,10 +996,7 @@ async fn delete_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    if operation.asked() {
-        return delete_operation_response(result.and_then(super::rest_common::Guarded::followed));
-    }
-    delete_wire_response(result.map(|guarded| guarded.outcome))
+    delete_answer(result, &operation)
 }
 
 // ── Patch (rename / provider / auto-reopen) ──────────────────────────────────
@@ -1335,13 +1280,7 @@ async fn reconnect_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    match result.and_then(|guarded| {
-        if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
-        } else {
-            Ok(None)
-        }
-    }) {
+    match result.map(|guarded| operation.asked().then(|| guarded.followed().1)) {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
         Err(e) => refusal(e),
@@ -1439,13 +1378,7 @@ async fn kill_session(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    let result = result.and_then(|guarded| {
-        if operation.asked() {
-            guarded.followed().map(|(_, op)| Some(op))
-        } else {
-            Ok(None)
-        }
-    });
+    let result = result.map(|guarded| operation.asked().then(|| guarded.followed().1));
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
@@ -1593,30 +1526,28 @@ struct AttachPullRequestBody {
 
 /// Attach a pull request to a session beside the ones it has; dispatch only, with
 /// the outcome riding the status stream and the next pushed workspace document.
+/// It answers `202` with its record whether or not `?operation=1` asks for it.
 async fn attach_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(_): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(raw): Json<serde_json::Value>,
+    DuxJson(raw): DuxJson<serde_json::Value>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // Existence first, before even reading the body: the dispatch checks the gh
-    // gate before its session lookup, which would turn an unknown id into a 400.
+    // Existence first, before the body is read as an attach: the dispatch
+    // checks the gh gate before its session lookup, which would turn an
+    // unknown id into a 400.
     match state.engine.session(id.clone()).await {
         Err(unanswered) => return unanswered.into_response(),
         Ok(None) => return unknown_session(),
         Ok(Some(_)) => {}
     }
-    // Parse the body ourselves so a malformed shape is a clean 400 (axum's
-    // typed `Json` rejection would be a 422), matching the create handler.
-    let body: AttachPullRequestBody = match serde_json::from_value(raw) {
-        Ok(b) => b,
-        Err(e) => {
-            return (StatusCode::BAD_REQUEST, format!("invalid attach body: {e}")).into_response();
-        }
+    let body: AttachPullRequestBody = match crate::rest_common::body_as(raw) {
+        Ok(body) => body,
+        Err(invalid) => return invalid.into_response(),
     };
     match state
         .engine
@@ -1627,12 +1558,9 @@ async fn attach_pull_request(
         )
         .await
     {
-        // The handler must not block on the `gh` lookup; the record, or the keyed
-        // op id it shares, is how a client learns how it ended.
-        Ok(record) if operation.asked() => operation_accepted(&record),
-        Ok(record) => accepted(Accepted {
-            op_id: Some(record.id),
-        }),
+        // The handler must not block on the `gh` lookup; the record, which
+        // shares the lookup's keyed op id, is how a client learns how it ended.
+        Ok(record) => operation_accepted(&record),
         Err(e) => refusal(e),
     }
 }
@@ -1652,12 +1580,8 @@ async fn change_pull_requests(
     }
     let scope = scope_from_headers(headers, &state.connections);
     if operation.asked() {
-        return match state
-            .engine
-            .apply_wire_operation(command, scope, kind)
-            .await
-        {
-            Ok((_, record)) => operation_accepted(&record),
+        return match state.engine.apply_wire_asked(command, scope, kind).await {
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -1892,10 +1816,10 @@ async fn apply_sidebar_order(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation(command, scope, OperationKind::SidebarMove)
+            .apply_wire_asked(command, scope, OperationKind::SidebarMove)
             .await
         {
-            Ok((_, record)) => operation_accepted(&record),
+            Ok(outcome) => operation_accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -2642,18 +2566,43 @@ mod tests {
             .unwrap()
     }
 
+    /// A create body of an unknown shape, or one that is not JSON, is an
+    /// invalid request, said in the envelope.
     #[tokio::test]
     async fn create_rejects_an_unknown_body_shape_as_bad_request() {
         let (_tmp, app) = router_no_auth();
-        let response = post_create(
-            &app,
-            serde_json::json!({ "kind": "mystery", "name": "agent" }),
-        )
-        .await;
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(String::from_utf8_lossy(&body).starts_with("invalid create body:"));
+        for sent in [
+            serde_json::json!({ "kind": "mystery", "name": "agent" }).to_string(),
+            "{not json".to_string(),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/sessions")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(sent.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let reason = response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .cloned();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{sent}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{sent}: {body}");
+        }
     }
 
     #[tokio::test]
@@ -2896,7 +2845,7 @@ mod tests {
     }
 
     /// An adopt of a folder that is no managed worktree is listed in the
-    /// route, and refused there with the engine's own sentence as a 400,
+    /// route, and refused there with the engine's own sentence as a 422,
     /// followed or not.
     #[tokio::test]
     async fn an_adopt_of_a_folder_that_is_no_managed_worktree_is_refused_at_once() {
@@ -2913,16 +2862,152 @@ mod tests {
                 }),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let status = response.status();
+            let reason = response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .cloned();
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Some(axum::http::HeaderValue::from_static("refused"))
+                ),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "refused", "{uri}: {body}");
             assert!(
-                String::from_utf8_lossy(&body).starts_with(
+                body["message"].as_str().unwrap_or_default().starts_with(
                     "Worktree \"/nowhere/at/all\" is not an adoptable managed worktree"
                 ),
-                "{uri}: {}",
-                String::from_utf8_lossy(&body)
+                "{uri}: {body}"
             );
         }
+    }
+
+    /// Two creates sent at once under the same key never both do the work:
+    /// the second is told the first is still being taken, or answers what the
+    /// first one made.
+    #[tokio::test]
+    async fn two_creates_at_once_under_one_key_create_once() {
+        let (_tmp, app, project_id) = router_with_project_and_branch("other");
+        let keyed = || {
+            Request::post("/api/v1/sessions")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "at-once-agent")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "kind": "new",
+                        "project_id": project_id,
+                        "name": "twin",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let (first, second) =
+            tokio::join!(app.clone().oneshot(keyed()), app.clone().oneshot(keyed()));
+        let first = first.unwrap();
+        let first_status = first.status();
+        let first_bytes = to_bytes(first.into_body(), usize::MAX).await.unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first_bytes).unwrap();
+        let second = second.unwrap();
+        let second_status = second.status();
+        let second_reason = second
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .cloned();
+        let second_bytes = to_bytes(second.into_body(), usize::MAX).await.unwrap();
+        let second: serde_json::Value = serde_json::from_slice(&second_bytes).unwrap();
+        assert!(
+            matches!(first_status, StatusCode::CREATED | StatusCode::ACCEPTED),
+            "{first_status} {first}"
+        );
+        let still_taken = second_status == StatusCode::CONFLICT
+            && second_reason == Some(axum::http::HeaderValue::from_static("in-the-way"))
+            && second["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("earlier request with the same idempotency key is still being taken");
+        let replayed = matches!(second_status, StatusCode::OK | StatusCode::ACCEPTED)
+            && first["id"].as_str().is_some_and(|id| !id.is_empty())
+            && second["id"] == first["id"];
+        assert!(still_taken || replayed, "{second_status} {second}");
+        if first_status == StatusCode::ACCEPTED {
+            let id = first["id"].as_str().unwrap();
+            for _ in 0..10 {
+                let record = app
+                    .clone()
+                    .oneshot(
+                        Request::get(format!("/api/v1/operations/{id}?wait_seconds=2"))
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let record = to_bytes(record.into_body(), usize::MAX).await.unwrap();
+                let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+                if record["state"] != "running" {
+                    break;
+                }
+            }
+        }
+        let listed = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/sessions")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let listed = to_bytes(listed.into_body(), usize::MAX).await.unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&listed).unwrap();
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+    }
+
+    /// An adopt whose check could not list the project's worktrees, because
+    /// the project's folder is gone, is dux's failure, not a refusal.
+    #[tokio::test]
+    async fn an_adopt_whose_worktree_listing_fails_is_dux_failure() {
+        let (tmp, app, project_id) = router_with_project_and_branch("other");
+        std::fs::remove_dir_all(tmp.path().join("repo")).unwrap();
+        let response = post_create(
+            &app,
+            serde_json::json!({
+                "kind": "from_worktree",
+                "project_id": project_id,
+                "worktree_path": tmp.path().join("repo-wt").to_string_lossy(),
+                "name": "adopted",
+            }),
+        )
+        .await;
+        let status = response.status();
+        let reason = response
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .cloned();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&body).unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+        assert_eq!(
+            (status, reason),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some(axum::http::HeaderValue::from_static("failed"))
+            ),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("dux could not list this project's worktrees"),
+            "{body}"
+        );
     }
 
     /// An unconfirmed create whose name matches an existing branch is
@@ -3058,6 +3143,15 @@ mod tests {
         id: &str,
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
     ) -> (TempDir, axum::Router) {
+        let (tmp, handle) = seeded_session_handle(id, prepare);
+        (tmp, crate::server::router(handle))
+    }
+
+    /// The engine handle [`router_with_seeded_session_prepared`] routes to.
+    fn seeded_session_handle(
+        id: &str,
+        prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
+    ) -> (TempDir, crate::engine_actor::EngineHandle) {
         let tmp = tempfile::tempdir().unwrap();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
@@ -3093,7 +3187,7 @@ mod tests {
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         prepare(&mut engine, tmp.path());
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        (tmp, crate::server::router(handle))
+        (tmp, handle)
     }
 
     async fn send_json(
@@ -3179,21 +3273,45 @@ mod tests {
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     }
 
-    /// A body without the `pr` field on a REAL session is a clean 400 (the
-    /// manual parse), never a 422 or a dispatch. On a ghost id the existence
-    /// check runs first, so even a malformed body gets the truthful 404.
+    /// A body without the `pr` field, or a query that cannot be read, on a
+    /// REAL session is an invalid request said in the envelope, never a 422 or
+    /// a dispatch. On a ghost id the existence check runs first, so even a
+    /// malformed body gets the truthful 404.
     #[tokio::test]
     async fn attach_pull_request_400_for_malformed_body() {
         let (_tmp, app) = router_with_seeded_session("s1");
-        let resp = send_json(
-            &app,
-            "POST",
-            "/api/v1/sessions/s1/pull-requests",
-            Some(serde_json::json!({ "reference": "#12" })),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        for (uri, body) in [
+            (
+                "/api/v1/sessions/s1/pull-requests",
+                serde_json::json!({ "reference": "#12" }),
+            ),
+            (
+                "/api/v1/sessions/s1/pull-requests?operation=yes",
+                serde_json::json!({ "pr": "#12" }),
+            ),
+        ] {
+            let resp = send_json(&app, "POST", uri, Some(body)).await;
+            let status = resp.status();
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{uri}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("dux could not read the request")),
+                "{uri}: {body}"
+            );
+        }
 
         let resp = send_json(
             &app,
@@ -3272,52 +3390,39 @@ mod tests {
         (tmp, crate::server::router(handle))
     }
 
-    /// The happy HTTP path: a PUT on a real session with gh available replies
-    /// `202 Accepted` immediately (no blocking on the lookup) with the keyed
-    /// status op id in the body, the codebase's documented deferred shape.
+    /// The happy HTTP path: a POST on a real session with gh available replies
+    /// `202 Accepted` immediately (no blocking on the lookup) with the attach's
+    /// own record, waiting on its lookup under the same id, followed or not.
     #[tokio::test]
-    async fn attach_pull_request_202_carries_the_op_id() {
-        let (_tmp, app) = router_with_seeded_session_and_gh("s1");
-        let resp = send_json(
-            &app,
-            "POST",
+    async fn attach_pull_request_answers_its_record() {
+        for uri in [
             "/api/v1/sessions/s1/pull-requests",
-            Some(serde_json::json!({ "pr": "#42" })),
-        )
-        .await;
-        let st = resp.status();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(
-            st,
-            StatusCode::ACCEPTED,
-            "body {}",
-            String::from_utf8_lossy(&bytes)
-        );
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let op_id = json["op_id"].as_str().expect("op_id in the 202 body");
-        assert!(op_id.starts_with("op-"), "got {op_id:?}");
-
-        // Followed, the answer is the attach's own record, waiting on its
-        // lookup under the same id.
-        let (_tmp, app) = router_with_seeded_session_and_gh("s1");
-        let resp = send_json(
-            &app,
-            "POST",
             "/api/v1/sessions/s1/pull-requests?operation=1",
-            Some(serde_json::json!({ "pr": "#42" })),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::ACCEPTED);
-        let location = resp.headers()[axum::http::header::LOCATION]
-            .to_str()
-            .unwrap()
-            .to_string();
-        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(record["kind"], "pr.attach");
-        let id = record["id"].as_str().expect("the record's id");
-        assert!(id.starts_with("op-"), "got {id:?}");
-        assert_eq!(location, format!("/api/v1/operations/{id}"));
+        ] {
+            let (_tmp, app) = router_with_seeded_session_and_gh("s1");
+            let resp = send_json(&app, "POST", uri, Some(serde_json::json!({ "pr": "#42" }))).await;
+            let status = resp.status();
+            let header = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .map(|value| value.to_str().unwrap().to_string())
+            };
+            let location = header("location");
+            let operation = header(dux_core::client::stated::OPERATION_HEADER);
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record["kind"], "pr.attach", "{uri}: {record}");
+            let id = record["id"].as_str().expect("the record's id");
+            assert!(id.starts_with("op-"), "got {id:?}");
+            assert_eq!(location, Some(format!("/api/v1/operations/{id}")), "{uri}");
+            assert_eq!(operation.as_deref(), Some(id), "{uri}");
+        }
     }
 
     /// With a real session but no usable gh (the test engine never probes gh,
@@ -3431,6 +3536,122 @@ mod tests {
             let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(record["kind"], kind, "{uri}");
             assert_eq!(record["state"], "succeeded", "{uri}: {record}");
+        }
+    }
+
+    /// A create whose record ended succeeded at dispatch answers `201` with
+    /// the agent it made and its `Location`, and the same request sent again
+    /// under its key answers that agent with `200`.
+    #[tokio::test]
+    async fn a_create_that_ended_at_once_answers_created_with_the_agent() {
+        let (tmp, handle) = seeded_session_handle("s1", |_, _| {});
+        let app =
+            crate::server::router(crate::engine_actor::rewriting_outcomes(handle, |outcome| {
+                if let Some(record) = outcome.operation.as_mut() {
+                    record.state = dux_core::operations::OperationState::Succeeded;
+                    record.created = vec!["s1".to_string()];
+                }
+            }));
+        let folder = tmp.path().join("plain");
+        std::fs::create_dir_all(&folder).unwrap();
+        let create = || {
+            Request::post("/api/v1/sessions")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "made-at-once")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "kind": "standalone", "folder": folder }).to_string(),
+                ))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(create()).await.unwrap();
+        let status = resp.status();
+        let location = resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .map(|value| value.to_str().unwrap().to_string());
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(location.as_deref(), Some("/api/v1/sessions/s1"));
+        assert_eq!(body["id"], "s1", "{body}");
+        assert_eq!(body["title"], "seeded", "the agent itself: {body}");
+
+        let resp = app.oneshot(create()).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], "s1", "{body}");
+    }
+
+    /// Every followed ordering and pull-request change whose record cannot be
+    /// found is accepted without it, never answered as dux's failure.
+    #[tokio::test]
+    async fn every_followed_change_without_its_record_is_accepted_without_it() {
+        let (_tmp, handle) = seeded_session_handle("s1", |engine, _| {
+            let mut found = dux_core::model::AgentPr::found(
+                &dux_core::model::PrInfo {
+                    number: 12,
+                    host: "github.com".to_string(),
+                    owner_repo: "o/r".to_string(),
+                    title: "Found".to_string(),
+                    ..Default::default()
+                },
+                chrono::Utc::now(),
+            );
+            found.attached = true;
+            engine
+                .session_store
+                .replace_agent_prs("s1", &[found], &dux_core::model::PrPrefs::default())
+                .unwrap();
+        });
+        let app = crate::server::router(crate::engine_actor::answering_without_records(handle));
+        let mut routes: Vec<(&str, String, serde_json::Value)> = vec![
+            (
+                "POST",
+                "/api/v1/sidebar/order".to_string(),
+                serde_json::json!({
+                    "expected_session_ids": ["s1"],
+                    "expected_terminal_ids": [],
+                    "expected_sort": "active",
+                    "session_ids": ["s1"],
+                    "terminal_ids": [],
+                    "placements": [],
+                    "sort": "manual",
+                }),
+            ),
+            (
+                "POST",
+                "/api/v1/projects/reorder".to_string(),
+                serde_json::json!({ "project_ids": [], "expected_project_ids": [] }),
+            ),
+            (
+                "POST",
+                "/api/v1/sessions/s1/tabs/reorder".to_string(),
+                serde_json::json!({ "tab_ids": ["s1-slot"], "expected_tab_ids": ["s1-slot"] }),
+            ),
+        ];
+        routes.extend(pull_request_change_routes("s1"));
+        for (method, uri, body) in routes {
+            let resp = send_json(&app, method, &format!("{uri}?operation=1"), Some(body)).await;
+            let status = resp.status();
+            let accepted = resp
+                .headers()
+                .get(dux_core::client::stated::ACCEPTED_HEADER)
+                .map(|value| value.to_str().unwrap().to_string());
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                (status, accepted.as_deref(), reason),
+                (
+                    StatusCode::ACCEPTED,
+                    Some(dux_core::client::stated::ACCEPTED_WITHOUT_RECORD),
+                    None
+                ),
+                "{method} {uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
         }
     }
 

@@ -100,6 +100,7 @@ impl Engine {
             // it live for heartbeats; this covers every keyed caller of the primitive.
             if let Some(key) = busy.key.clone() {
                 self.register_status_key(&key);
+                self.worker_busy_key = Some(key.clone());
                 busy_key = Some(key);
             }
             let _ = worker_tx.send(WorkerEvent::CommandWorkerStarted(busy));

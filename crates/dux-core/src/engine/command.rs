@@ -1703,6 +1703,7 @@ impl Engine {
         let in_flight_key = match &target {
             PullTarget::Project { project_name, .. } => {
                 if let Some(running) = self.project_folder_action(&repo_key) {
+                    self.declined = Some(crate::wire::NotMade::InTheWay);
                     return EventReaction::Status(StatusUpdate::warning(
                         crate::engine::project_folder_busy_message(project_name, running),
                     ));
@@ -2032,6 +2033,7 @@ impl Engine {
         self.projects.retain(|project| project.id != project_id);
         self.config.projects = previous_config_projects;
         if let Err(database_error) = self.session_store.delete_project(project_id) {
+            self.declined = Some(crate::wire::NotMade::HalfSaved);
             return EventReaction::Status(
                 StatusUpdate::error(format!(
                     "Project add failed and couldn't be cleaned up, it may reappear on restart. \
@@ -2040,6 +2042,7 @@ impl Engine {
                 .sticky(),
             );
         }
+        self.declined = Some(crate::wire::NotMade::Failed);
         EventReaction::Status(StatusUpdate::error(format!(
             "Project add failed and was rolled back; config.toml could not be updated: \
              {config_error:#}"

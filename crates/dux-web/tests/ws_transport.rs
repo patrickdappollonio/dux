@@ -399,20 +399,12 @@ async fn http_file_raw_serves_bytes_and_rejects_traversal() {
 /// `pull_before_creating_agent_by_default` is disabled because the test repo has
 /// no remote, so a pre-create pull would fail.
 async fn boot_for_create_agent() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
-    boot_for_create_agent_window(None, |_, _| {}).await
+    boot_for_create_agent_with(|_, _| {}).await
 }
 
-/// The create-await window the deferred-reply tests run in. Short only to keep
-/// them quick, never to make them pass: each of those tests drives a create that
-/// can never persist its resource, so the deferred branch is reached whatever the
-/// window is.
-const DEFERRED_WINDOW: Duration = Duration::from_millis(1);
-
-/// The same fixture with the create-await window overridden, so a test can reach
-/// a create's deferred `202` without sitting through the real window, plus one
-/// last chance to touch the engine before the actor thread owns it.
-async fn boot_for_create_agent_window(
-    create_await: Option<Duration>,
+/// The same fixture with one last chance to touch the engine before the
+/// actor thread owns it.
+async fn boot_for_create_agent_with(
     prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
 ) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -468,15 +460,7 @@ async fn boot_for_create_agent_window(
     engine.config.defaults.pull_before_creating_agent_by_default = false;
     prepare(&mut engine, tmp.path());
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
-    let app = match create_await {
-        Some(window) => dux_web::server::build_app(
-            handle,
-            axum::Router::new(),
-            dux_web::server::RouterParams::plain_http().with_create_await_timeout(window),
-        ),
-        None => router(handle),
-    };
-    let addr = serve_on_loopback(app).await;
+    let addr = serve_on_loopback(router(handle)).await;
     (addr, tmp)
 }
 
@@ -634,6 +618,22 @@ async fn followed(resp: reqwest::Response) -> String {
     let id = record["id"].as_str().expect("the record's id").to_string();
     assert_eq!(location, format!("/api/v1/operations/{id}"));
     id
+}
+
+/// Follow a create's `202` record until it succeeds, and read the agent it
+/// names as `GET /api/v1/sessions/{id}` serves it.
+async fn created_session(addr: SocketAddr, resp: reqwest::Response) -> serde_json::Value {
+    let record = operation_outcome(addr, &followed(resp).await).await;
+    assert_eq!(record["state"], "succeeded", "{record}");
+    let id = record["created"][0].as_str().expect("the created agent");
+    reqwest::Client::new()
+        .get(format!("http://{addr}/api/v1/sessions/{id}"))
+        .send()
+        .await
+        .expect("GET session")
+        .json()
+        .await
+        .expect("session json")
 }
 
 /// Read operation `id` in short waits until it has an outcome, the way a client
@@ -933,11 +933,9 @@ async fn a_half_done_delete_reports_a_sticky_error_to_the_watching_connection() 
         .send()
         .await
         .expect("DELETE session");
-    assert_eq!(
-        resp.status().as_u16(),
-        204,
-        "the delete is accepted; the failure arrives as a status"
-    );
+    // The removal runs on, so the delete is accepted with its record; the
+    // failure arrives as a status.
+    followed(resp).await;
 
     let seen = saw_status_tone(&mut ws_a, "error", Duration::from_secs(10)).await;
     let seen = seen.expect("the attached connection must receive the broadcast error");
@@ -1469,12 +1467,8 @@ async fn a_standalone_agent_runs_in_a_plain_folder_and_survives_delete_untouched
         .send()
         .await
         .expect("POST create");
-    assert_eq!(
-        resp.status().as_u16(),
-        201,
-        "a plain folder is the ordinary case for a standalone agent"
-    );
-    let body: serde_json::Value = resp.json().await.expect("created session json");
+    // A plain folder is the ordinary case for a standalone agent.
+    let body = created_session(addr, resp).await;
     let id = body["id"].as_str().expect("created session id").to_string();
 
     // THE WIRE SHAPE: a folder workspace, and NO git fields to be mistaken for
@@ -1565,8 +1559,7 @@ async fn a_second_standalone_agent_in_one_folder_is_refused_over_http() {
         .send()
         .await
         .expect("POST create");
-    assert_eq!(first.status().as_u16(), 201);
-    let id = first.json::<serde_json::Value>().await.expect("json")["id"]
+    let id = created_session(addr, first).await["id"]
         .as_str()
         .expect("id")
         .to_string();
@@ -1602,12 +1595,13 @@ async fn a_second_standalone_agent_in_one_folder_is_refused_over_http() {
     );
 }
 
-/// `POST /api/v1/sessions` (kind=new) creates a session and returns 201 + the new
-/// session object, and its status toasts are scoped to the originating connection
-/// (`X-Connection-Id`): the originating `/ws/events` sees the create status, a
-/// different connection does not.
+/// `POST /api/v1/sessions` (kind=new) answers at once with the record that
+/// follows the create on its worker, which ends naming the new agent, and its
+/// status toasts are scoped to the originating connection (`X-Connection-Id`):
+/// the originating `/ws/events` sees the create status, a different connection
+/// does not.
 #[tokio::test]
-async fn rest_create_session_returns_201_and_scopes_status() {
+async fn rest_create_session_answers_its_record_and_scopes_status() {
     let (addr, _tmp) = boot_for_create_agent().await;
     let (mut ws_a, id_a) = connect_events(addr).await;
     let (mut ws_b, _id_b) = connect_events(addr).await;
@@ -1620,18 +1614,25 @@ async fn rest_create_session_returns_201_and_scopes_status() {
         .send()
         .await
         .expect("POST create");
-    assert_eq!(resp.status().as_u16(), 201, "create must return 201");
-    assert_eq!(
-        resp.headers()
-            .get("location")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.starts_with("/api/v1/sessions/")),
-        Some(true),
-        "201 carries a Location header",
-    );
-    let body: serde_json::Value = resp.json().await.expect("created session json");
-    let new_id = body["id"].as_str().expect("created session id");
-    assert_ne!(new_id, "");
+    let operation = resp
+        .headers()
+        .get("x-dux-operation")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let op = followed(resp).await;
+    assert_eq!(operation.as_deref(), Some(op.as_str()));
+    let record = operation_outcome(addr, &op).await;
+    assert_eq!(record["kind"], "agent.create");
+    assert_eq!(record["state"], "succeeded", "{record}");
+    let new_id = record["created"][0].as_str().expect("the created agent");
+    let body: serde_json::Value = client
+        .get(format!("http://{addr}/api/v1/sessions/{new_id}"))
+        .send()
+        .await
+        .expect("GET session")
+        .json()
+        .await
+        .expect("session json");
     assert_eq!(body["workspace"]["kind"].as_str(), Some("managed"));
     assert_eq!(body["workspace"]["project_id"].as_str(), Some("p1"));
 
@@ -1684,6 +1685,7 @@ async fn rest_create_session_returns_201_and_scopes_status() {
 
     // A change sent by a client with no connection of its own, as the
     // command line is, raises its status for everybody watching.
+    // A delete that keeps the worktree ends at once, and answers 204.
     let resp = client
         .delete(format!("http://{addr}/api/v1/sessions/{new_id}"))
         .send()
@@ -1703,18 +1705,17 @@ async fn rest_create_session_returns_201_and_scopes_status() {
     }
 }
 
-/// The deferred create, end to end through a real server: a create still running
-/// when the handler stops waiting answers `202` with an operation id, and that
-/// create's FINAL arrives on the events socket under the same `key`. The tone is
-/// pinned on the same frame so the busy emitted during dispatch cannot satisfy
-/// the assertion; correlating the final is the whole reason the id is in the body.
+/// A create still running answers `202` with its record at once, a retry under
+/// the same `Idempotency-Key` answers that same record while it runs, and the
+/// create's FINAL arrives on the events socket under the record's id. The tone
+/// is pinned on the same frame so the busy emitted during dispatch cannot
+/// satisfy the assertion.
 ///
 /// The create is an ordinary, valid one parked on a FIFO its startup command
-/// reads, which runs before the session is announced: the wait can neither see a
-/// session nor a final for as long as the test holds the gate shut, so the
-/// deferred branch is reached on a real dependency rather than on timing.
+/// reads, which runs before the session is announced, so it is provably still
+/// running for as long as the test holds the gate shut.
 #[tokio::test]
-async fn rest_create_session_202_op_id_carries_the_creates_final() {
+async fn rest_create_session_running_answers_its_record_and_a_retry_the_same_one() {
     let gate = tempfile::tempdir().unwrap();
     let gate_path = gate.path().join("startup-gate");
     let made = std::process::Command::new("mkfifo")
@@ -1723,7 +1724,7 @@ async fn rest_create_session_202_op_id_carries_the_creates_final() {
         .expect("spawn mkfifo");
     assert!(made.success(), "mkfifo {} failed", gate_path.display());
 
-    let (addr, _tmp) = boot_for_create_agent_window(Some(DEFERRED_WINDOW), |engine, _| {
+    let (addr, _tmp) = boot_for_create_agent_with(|engine, _| {
         // Pin the shell so the gate command is interpreted identically
         // everywhere, rather than depending on the host's login shell.
         engine.config.startup_command_terminal.command = "sh".to_string();
@@ -1737,17 +1738,23 @@ async fn rest_create_session_202_op_id_carries_the_creates_final() {
     // so a socket opened afterwards could miss the operation entirely.
     let (mut ws, conn_id) = connect_events(addr).await;
 
-    let op_id = deferred_create(
-        addr,
-        &conn_id,
-        "/api/v1/sessions",
-        serde_json::json!({
-            "kind": "new",
-            "project_id": "p1",
-            "name": "deferred",
-        }),
-    )
-    .await;
+    let body = serde_json::json!({
+        "kind": "new",
+        "project_id": "p1",
+        "name": "deferred",
+    });
+    let started = std::time::Instant::now();
+    let op_id = running_create(addr, &conn_id, "/api/v1/sessions", Some("gated-1"), &body).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the create must answer at once, took {:?}",
+        started.elapsed()
+    );
+    let again = running_create(addr, &conn_id, "/api/v1/sessions", Some("gated-1"), &body).await;
+    assert_eq!(
+        again, op_id,
+        "a retry under the same key answers the same record"
+    );
 
     release_gate(gate_path).await;
     assert!(
@@ -1761,15 +1768,14 @@ async fn rest_create_session_202_op_id_carries_the_creates_final() {
     );
 }
 
-/// A create whose operation FAILS answers the failure rather than waiting out the
-/// window and shrugging: `422` with git's own words in the body, promptly.
+/// A create whose worker FAILS is answered at once with its record, and that
+/// record ends failed in git's own words; nothing waits for the failure.
 ///
 /// The agent name nests under an existing branch, which git refuses as a ref it
-/// cannot lock, so the create can never persist a session. The window is the real
-/// one, so the elapsed assertion measures the early answer rather than a fixture.
+/// cannot lock, so the create can never persist a session.
 #[tokio::test]
-async fn rest_create_session_422_when_the_create_fails() {
-    let (addr, tmp) = boot_for_create_agent_window(None, |_, _| {}).await;
+async fn rest_create_session_that_fails_answers_its_record_at_once() {
+    let (addr, tmp) = boot_for_create_agent_with(|_, _| {}).await;
     // A branch for the requested name to collide with, in the repo the fixture
     // registered as project `p1`.
     let ok = dux_core::test_git::fixture_git()
@@ -1780,9 +1786,9 @@ async fn rest_create_session_422_when_the_create_fails() {
         .success();
     assert!(ok, "creating the colliding branch failed");
 
-    let started = std::time::Instant::now();
-    let (status, body) = post_create(
+    let record = created_and_followed(
         addr,
+        None,
         "/api/v1/sessions",
         serde_json::json!({
             "kind": "new",
@@ -1791,25 +1797,23 @@ async fn rest_create_session_422_when_the_create_fails() {
         }),
     )
     .await;
-    let elapsed = started.elapsed();
-
-    assert_eq!(status, 422, "a failed create must not answer 202: {body}");
+    assert_eq!(record["kind"], "agent.create");
+    assert_eq!(record["state"], "failed", "{record}");
     assert!(
-        body.contains("blocked/child"),
-        "the 422 body must carry the failure's own message, got {body:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "the failure must answer promptly, took {elapsed:?}"
+        record["message"]
+            .as_str()
+            .unwrap()
+            .contains("blocked/child"),
+        "the record carries the failure's own message: {record}"
     );
 }
 
-/// The from-PR create names the PR-LOOKUP operation, so a lookup that fails is
-/// the failure this route can answer with. The repository has no remote, so the
-/// lookup cannot resolve and its error final is what stops the wait.
+/// The from-PR create answers at once with the record that follows its lookup
+/// and then the create the lookup hands off to. The repository has no remote,
+/// so the lookup cannot resolve and the record ends on its failure.
 #[tokio::test]
-async fn rest_create_session_from_pr_422_when_the_lookup_fails() {
-    let (addr, _tmp) = boot_for_create_agent_window(None, |engine, dir| {
+async fn rest_create_session_from_pr_answers_its_record_at_once() {
+    let (addr, _tmp) = boot_for_create_agent_with(|engine, dir| {
         // The gate the dispatch checks, preset so the POST cannot race the boot
         // probe; the probe itself is pointed at the stand-in gh, so enabling the
         // integration never runs a real gh.
@@ -1820,71 +1824,46 @@ async fn rest_create_session_from_pr_422_when_the_lookup_fails() {
     })
     .await;
 
-    let started = std::time::Instant::now();
-    let (status, body) = post_create(
-        addr,
-        "/api/v1/sessions",
-        serde_json::json!({
-            "kind": "from_pr",
-            "project_id": "p1",
-            "pr": "#42",
-            "name": "deferred-from-pr",
-        }),
-    )
-    .await;
-    let elapsed = started.elapsed();
-
-    assert_eq!(status, 422, "a failed lookup must not answer 202: {body}");
-    assert!(
-        body.contains("does not have a GitHub origin remote"),
-        "the 422 body must carry the lookup's own message, got {body:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "the failure must answer promptly, took {elapsed:?}"
-    );
-
-    // Followed as an operation, the same create answers its id at once and
+    // Unfollowed and followed alike, the create answers its record at once and
     // the record resolves to the lookup's failure.
-    let resp = reqwest::Client::new()
-        .post(format!("http://{addr}/api/v1/sessions?operation=1"))
-        .json(&serde_json::json!({
-            "kind": "from_pr",
-            "project_id": "p1",
-            "pr": "#42",
-            "name": "followed-from-pr",
-        }))
-        .send()
-        .await
-        .expect("POST create");
-    let op = followed(resp).await;
-    let record = operation_outcome(addr, &op).await;
-    assert_eq!(record["state"], "failed");
-    assert!(
-        record["message"]
-            .as_str()
-            .unwrap()
-            .contains("does not have a GitHub origin remote"),
-        "{record}"
-    );
+    for (path, name) in [
+        ("/api/v1/sessions", "unfollowed-from-pr"),
+        ("/api/v1/sessions?operation=1", "followed-from-pr"),
+    ] {
+        let record = created_and_followed(
+            addr,
+            None,
+            path,
+            serde_json::json!({
+                "kind": "from_pr",
+                "project_id": "p1",
+                "pr": "#42",
+                "name": name,
+            }),
+        )
+        .await;
+        assert_eq!(record["kind"], "agent.create", "{path}");
+        assert_eq!(record["state"], "failed", "{path}");
+        assert!(
+            record["message"]
+                .as_str()
+                .unwrap()
+                .contains("does not have a GitHub origin remote"),
+            "{path}: {record}"
+        );
+    }
 }
 
-/// A worker-backed add that FAILS answers `422` with the worker's message rather
-/// than a reasonless 202, AND that same failure reaches the posting connection
-/// on the events socket.
-///
-/// Both halves matter together: the browser suppresses the 422 toast precisely
-/// because the socket is carrying the failure, so a test that checked only the
-/// reply would let that premise rot silently and leave the failure invisible.
-/// The message is what is matched rather than the operation id, since the
-/// message is the thing that would otherwise appear twice.
+/// A worker-backed add that FAILS answers at once with its record, which ends
+/// on the worker's message, AND that same failure reaches the posting
+/// connection on the events socket.
 ///
 /// The folder is read-only, which the path validator accepts (a plain existing
 /// directory outside any repository) and the worker's `git init` then fails on,
 /// so no project is ever registered.
 #[tokio::test]
-async fn rest_add_project_422_when_the_add_fails() {
-    let (addr, _tmp) = boot_for_create_agent_window(None, |_, _| {}).await;
+async fn rest_add_project_that_fails_answers_its_record_at_once() {
+    let (addr, _tmp) = boot_for_create_agent_with(|_, _| {}).await;
     let folder = tempfile::tempdir().unwrap();
     if !make_unwritable(folder.path()) {
         // Running as root: CAP_DAC_OVERRIDE ignores the mode bits, `git init`
@@ -1895,108 +1874,98 @@ async fn rest_add_project_422_when_the_add_fails() {
     // and start flowing during the dispatch.
     let (mut ws, conn_id) = connect_events(addr).await;
 
-    let started = std::time::Instant::now();
-    let (status, body) = post_create_as(
-        addr,
-        Some(&conn_id),
-        "/api/v1/projects",
-        serde_json::json!({
-            "path": folder.path().to_string_lossy(),
-            "init_repo": true,
-        }),
-    )
-    .await;
-    let elapsed = started.elapsed();
+    let mut records = Vec::new();
+    for path in ["/api/v1/projects", "/api/v1/projects?operation=1"] {
+        records.push(
+            created_and_followed(
+                addr,
+                Some(&conn_id),
+                path,
+                serde_json::json!({
+                    "path": folder.path().to_string_lossy(),
+                    "init_repo": true,
+                }),
+            )
+            .await,
+        );
+    }
     let on_the_socket = saw_status_with(
         &mut ws,
         &["\"tone\":\"error\"", "init failed"],
         Duration::from_secs(8),
     )
     .await;
-    // Followed as an operation, the same add answers its id at once and the
-    // record ends on the worker's failure.
-    let resp = reqwest::Client::new()
-        .post(format!("http://{addr}/api/v1/projects?operation=1"))
-        .json(&serde_json::json!({
-            "path": folder.path().to_string_lossy(),
-            "init_repo": true,
-        }))
-        .send()
-        .await
-        .expect("POST add");
-    let op = followed(resp).await;
-    let record = operation_outcome(addr, &op).await;
     restore_writable(folder.path());
-    assert_eq!(record["state"], "failed");
-    assert!(
-        record["message"].as_str().unwrap().contains("init failed"),
-        "{record}"
-    );
-
-    assert_eq!(status, 422, "a failed add must not answer 202: {body}");
-    assert!(
-        body.contains("init failed"),
-        "the 422 body must carry the add's own message, got {body:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "the failure must answer promptly, took {elapsed:?}"
-    );
+    for record in records {
+        assert_eq!(record["kind"], "project.add");
+        assert_eq!(record["state"], "failed", "{record}");
+        assert!(
+            record["message"].as_str().unwrap().contains("init failed"),
+            "{record}"
+        );
+    }
     assert!(
         on_the_socket,
-        "the same failure must reach the posting connection, which is what lets the browser \
-         suppress the 422's toast"
+        "the same failure must reach the posting connection"
     );
 }
 
-/// POST a create and hand back its status code and body text, so a test can
-/// assert the failure reply without assuming a shape it may not have.
-async fn post_create(addr: SocketAddr, path: &str, body: serde_json::Value) -> (u16, String) {
-    post_create_as(addr, None, path, body).await
-}
-
-/// The same, attributed to a connection, so the statuses the operation raises
-/// are scoped to that socket and a test can watch them arrive there.
-async fn post_create_as(
+/// POST a create, attributed to a connection when `conn_id` names one, assert
+/// it answered `202` with its record at once, and read that record until it
+/// has an outcome.
+async fn created_and_followed(
     addr: SocketAddr,
     conn_id: Option<&str>,
     path: &str,
     body: serde_json::Value,
-) -> (u16, String) {
+) -> serde_json::Value {
     let mut request = reqwest::Client::new()
         .post(format!("http://{addr}{path}"))
         .json(&body);
     if let Some(conn_id) = conn_id {
         request = request.header("x-connection-id", conn_id);
     }
+    let started = std::time::Instant::now();
     let resp = request.send().await.expect("POST create");
-    let status = resp.status().as_u16();
-    (status, resp.text().await.unwrap_or_default())
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{path} must answer at once, took {:?}",
+        started.elapsed()
+    );
+    let op = followed(resp).await;
+    operation_outcome(addr, &op).await
 }
 
-/// POST a create that cannot finish inside the window, assert the deferred
-/// shape, and hand back the operation id it named: no `Location` (nothing is
-/// addressable yet) and an `op_id`.
-async fn deferred_create(
+/// POST a create that is still running when it answers, assert it answered
+/// `202` with its running record, named in `x-dux-operation` too, and hand
+/// back the record's id.
+async fn running_create(
     addr: SocketAddr,
     conn_id: &str,
     path: &str,
-    body: serde_json::Value,
+    key: Option<&str>,
+    body: &serde_json::Value,
 ) -> String {
-    let resp = reqwest::Client::new()
+    let mut request = reqwest::Client::new()
         .post(format!("http://{addr}{path}"))
         .header("x-connection-id", conn_id)
-        .json(&body)
-        .send()
-        .await
-        .expect("POST create");
+        .json(body);
+    if let Some(key) = key {
+        request = request.header("idempotency-key", key);
+    }
+    let resp = request.send().await.expect("POST create");
     let status = resp.status().as_u16();
+    let operation = resp
+        .headers()
+        .get("x-dux-operation")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let parsed: serde_json::Value = resp.json().await.expect("202 json body");
-    assert_eq!(status, 202, "the create must be deferred, got {parsed}");
-    parsed["op_id"]
-        .as_str()
-        .expect("op_id in the 202 body")
-        .to_string()
+    assert_eq!(status, 202, "the create is still running, got {parsed}");
+    assert_eq!(parsed["state"], "running", "{parsed}");
+    let id = parsed["id"].as_str().expect("the record's id").to_string();
+    assert_eq!(operation.as_deref(), Some(id.as_str()));
+    id
 }
 
 /// Take every write bit off `dir`, and report whether that actually made it
@@ -2036,9 +2005,9 @@ async fn rest_create_session_idempotency_replays_same_session() {
         .send()
         .await
         .expect("first create");
-    assert_eq!(first.status().as_u16(), 201);
-    let first_body: serde_json::Value = first.json().await.unwrap();
-    let id1 = first_body["id"].as_str().unwrap().to_string();
+    let first_record = operation_outcome(addr, &followed(first).await).await;
+    assert_eq!(first_record["state"], "succeeded", "{first_record}");
+    let id1 = first_record["created"][0].as_str().unwrap().to_string();
 
     let second = client
         .post(format!("http://{addr}/api/v1/sessions"))
@@ -2122,6 +2091,76 @@ async fn rest_create_session_idempotency_replays_same_session() {
             .count()
     });
     assert_eq!(count, 2, "the followed retries created nothing");
+}
+
+/// A create answered with its running record and sent again under the same
+/// key after that record would have been pruned answers the agent the first
+/// create made, and creates nothing.
+#[tokio::test]
+async fn rest_create_session_repeated_after_its_record_is_pruned_answers_the_agent() {
+    let (addr, _tmp) = boot_for_create_agent_with(|engine, _| {
+        engine.config.server.operation_retention_seconds = 0;
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let create = || {
+        client
+            .post(format!("http://{addr}/api/v1/sessions"))
+            .header("idempotency-key", "pruned-1")
+            .json(&serde_json::json!({"kind":"new","project_id":"p1","name":"pruned"}))
+            .send()
+    };
+    let op = followed(create().await.expect("first create")).await;
+    let mut ended = false;
+    for _ in 0..15 {
+        let resp = client
+            .get(format!(
+                "http://{addr}/api/v1/operations/{op}?wait_seconds=2"
+            ))
+            .send()
+            .await
+            .expect("GET operation");
+        if resp.status().as_u16() == 404 {
+            ended = true;
+            break;
+        }
+        let record: serde_json::Value = resp.json().await.expect("the record");
+        if record["state"] != "running" {
+            assert_eq!(record["state"], "succeeded", "{record}");
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "the create never ended");
+    let p1_sessions = || async {
+        let sessions: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/sessions"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        sessions.as_array().map_or_else(Vec::new, |all| {
+            all.iter()
+                .filter(|s| s["workspace"]["project_id"].as_str() == Some("p1"))
+                .map(|s| s["id"].clone())
+                .collect()
+        })
+    };
+    let made = p1_sessions().await;
+    assert_eq!(made.len(), 1, "{made:?}");
+
+    let again = create().await.expect("the repeated create");
+    let status = again.status().as_u16();
+    let body: serde_json::Value = again.json().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["id"], made[0], "{body}");
+    assert_eq!(
+        p1_sessions().await,
+        made,
+        "the repeated create made nothing"
+    );
 }
 
 /// Like `boot()`, but seeds TWO sessions (`s1`, `s2`) under `p1`, so the nested
@@ -4530,11 +4569,9 @@ async fn thin_reads_pin_the_exact_terminal_key_set() {
     assert!(session_keys.contains(&"workspace".to_string()));
 }
 
-/// `POST /api/v1/sessions` and its idempotent replay serve the same nested shape
-/// as the per-session read, terminal entries included. The replay always does;
-/// the create does so only when the session view is available, falling back to a
-/// minimal id-only body when it is not, which is why this test asserts it took
-/// the full branch before pinning anything there.
+/// The idempotent replay of `POST /api/v1/sessions` serves the same nested shape
+/// as the per-session read, terminal entries included, once the create its key
+/// followed has made its agent.
 ///
 /// The replay is taken AFTER the new session has acquired a terminal, which is
 /// the only way to see a terminal entry on that path at all: a session is created
@@ -4552,35 +4589,12 @@ async fn session_create_and_its_replay_pin_the_same_terminal_key_set() {
         .send()
         .await
         .expect("create");
-    assert_eq!(created.status().as_u16(), 201);
-    let created_body: serde_json::Value = created.json().await.unwrap();
-    let session_id = created_body["id"].as_str().expect("created id").to_string();
-    // The 201 has TWO shapes: this full session view, and a minimal id-only
-    // fallback for when that view is unavailable. This scenario always takes the
-    // full branch, so assert that it did and pin what is there. It still cannot
-    // pin a terminal ENTRY, because a session created a moment ago owns none;
-    // the entry shape comes from the replay below, which shares this branch's
-    // type.
-    let mut created_keys: Vec<&str> = created_body
-        .as_object()
-        .expect("201 object")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    created_keys.sort_unstable();
-    assert!(
-        created_keys.len() > 1,
-        "this scenario must take the full-view branch, not the id-only fallback: {created_keys:?}"
-    );
-    assert!(
-        created_keys.contains(&"terminals"),
-        "the 201 must carry a terminals array: {created_keys:?}"
-    );
-    assert_eq!(
-        created_body["terminals"].as_array().map(std::vec::Vec::len),
-        Some(0),
-        "a brand new session carries an empty terminals array, never a missing field"
-    );
+    let record = operation_outcome(addr, &followed(created).await).await;
+    assert_eq!(record["state"], "succeeded", "{record}");
+    let session_id = record["created"][0]
+        .as_str()
+        .expect("created id")
+        .to_string();
 
     let terminal_id = create_terminal_via_rest(addr, &session_id).await;
 
