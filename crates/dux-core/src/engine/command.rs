@@ -1401,11 +1401,14 @@ impl Engine {
         match self.save_config_waited(candidate.clone(), "the global environment variables") {
             crate::engine::WaitedSave::Saved => self.config.env = candidate.env,
             crate::engine::WaitedSave::NotSaved(e) => {
-                return EventReaction::Status(StatusUpdate::error(format!(
-                    "Couldn't save global environment variables: {e}"
+                self.declined = Some(crate::wire::NotMade::Failed);
+                return EventReaction::Status(StatusUpdate::error(not_saved_sentence(
+                    "The global environment variables were",
+                    &e,
                 )));
             }
             crate::engine::WaitedSave::InTheWay(refusal) => {
+                self.declined = Some(crate::wire::NotMade::InTheWay);
                 return EventReaction::Status(StatusUpdate::error(refusal.to_string()));
             }
             crate::engine::WaitedSave::StillWriting(busy) => {
@@ -1555,23 +1558,23 @@ impl Engine {
         }
     }
 
-    /// [`Command::UpdateMacros`]: put the new macros live and save them, keeping
-    /// them even when the write fails.
+    /// [`Command::UpdateMacros`]: save the new macros, which memory takes only
+    /// once they are written.
     fn apply_update_macros(&mut self, macros: crate::config::MacrosConfig) -> EventReaction {
-        // A failed write is reported as a possibly stale file rather than
-        // reverting the user's change.
         let count = macros.entries.len();
         let mut candidate = self.config.clone();
         candidate.macros = macros;
         match self.save_config_waited(candidate.clone(), "the macros") {
             crate::engine::WaitedSave::Saved => self.config.macros = candidate.macros,
             crate::engine::WaitedSave::NotSaved(e) => {
-                self.config.macros = candidate.macros;
-                return EventReaction::Status(StatusUpdate::error(format!(
-                    "Macros updated this session, but saving to config failed: {e}"
+                self.declined = Some(crate::wire::NotMade::Failed);
+                return EventReaction::Status(StatusUpdate::error(not_saved_sentence(
+                    "The macros were",
+                    &e,
                 )));
             }
             crate::engine::WaitedSave::InTheWay(refusal) => {
+                self.declined = Some(crate::wire::NotMade::InTheWay);
                 return EventReaction::Status(StatusUpdate::error(refusal.to_string()));
             }
             // Memory takes them once the write lands, so no other save writes them first.
@@ -2354,6 +2357,16 @@ fn saved_global_env_message(count: usize) -> String {
 /// The status line confirming a macro save, counting the macros written.
 fn saved_macros_message(count: usize) -> String {
     format!("Saved {}.", count_of(count, "macro"))
+}
+
+/// The status line of a save whose `config.toml` write failed: `what_were`
+/// (such as "The macros were") were not saved, `why` says why, and nothing changed.
+fn not_saved_sentence(what_were: &str, why: &str) -> String {
+    let why = why.trim_end_matches('.');
+    format!(
+        "{what_were} not saved: {why}. Nothing changed; check that config.toml can be \
+         written, then save again."
+    )
 }
 
 /// The refusal of a tab reorder for agent `session_id`, which the engine does not know.
@@ -4457,10 +4470,9 @@ mod tests {
     }
 
     #[test]
-    fn update_macros_keeps_macros_when_write_fails() {
-        // Keep-and-report: a failed write means the on-disk file can't be updated,
-        // but the new macros stay active for the session AND the existing config
-        // file is left intact (the atomic temp-file-then-rename primitive never
+    fn update_macros_leaves_memory_and_the_file_as_they_were_when_the_write_fails() {
+        // A failed write leaves memory as the file has it, and the existing
+        // config file intact (the atomic temp-file-then-rename primitive never
         // truncates or partially-writes the real file on failure).
         let (mut engine, _tmp) = test_engine();
 
@@ -4486,15 +4498,15 @@ mod tests {
             EventReaction::Status(update) => {
                 assert_eq!(update.tone, StatusTone::Error);
                 assert!(
-                    update.message.contains("Macros updated this session"),
+                    update.message.starts_with("The macros were not saved: "),
                     "got: {}",
                     update.message
                 );
             }
             _ => panic!("expected Error status reaction"),
         }
-        // Despite the failed write, the macros are still active in memory.
-        assert!(engine.config.macros.entries.contains_key("greet"));
+        assert!(!engine.config.macros.entries.contains_key("greet"));
+        assert_eq!(engine.declined, Some(crate::wire::NotMade::Failed));
 
         // The on-disk file is byte-for-byte the original (not truncated, emptied,
         // or partially overwritten) and still parses as valid config.

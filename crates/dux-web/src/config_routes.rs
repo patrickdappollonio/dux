@@ -38,7 +38,9 @@ use serde::{Deserialize, Serialize};
 use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
-use crate::rest_common::{OperationQuery, operation_accepted, refusal, scope_from_headers};
+use crate::rest_common::{
+    OperationQuery, error_outcome, operation_accepted, refusal, scope_from_headers,
+};
 use crate::server::AppState;
 
 /// The config-mutation routes.
@@ -292,6 +294,7 @@ async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand)
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(outcome) => set_answer(outcome),
         Err(e) => refusal(e),
     }
@@ -309,6 +312,7 @@ async fn change_one_entry(
     let scope = scope_from_headers(headers, &state.connections);
     if operation.asked() {
         return match state.engine.apply_wire_operation(cmd, scope, kind).await {
+            Ok((outcome, _)) if outcome.not_made.is_some() => error_outcome(outcome),
             Ok((outcome, record)) if outcome.still_writing => crate::rest_common::still_writing(
                 operation_accepted(&record),
                 outcome.still_writing_key.as_deref(),
@@ -318,6 +322,7 @@ async fn change_one_entry(
         };
     }
     match state.engine.apply_wire_recorded(cmd, scope, kind).await {
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(outcome) => set_answer(outcome),
         Err(e) => refusal(e),
     }
@@ -918,6 +923,7 @@ async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Re
                 .into_response(),
             outcome.still_writing_key.as_deref(),
         ),
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => refusal(e),
     }
@@ -1553,6 +1559,112 @@ mod tests {
                 .starts_with("dux finished writing the macros"),
             "{record}"
         );
+    }
+
+    /// A save of the macros, the global environment, one macro or one variable,
+    /// or a flip of the GitHub switch whose `config.toml` write failed is dux's
+    /// failure, answered so, followed or not; and memory holds what it held
+    /// before every one of them.
+    #[tokio::test]
+    async fn a_config_save_dux_could_not_write_is_its_failure_and_changes_nothing() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config
+            .env
+            .insert("KEEP".to_string(), "1".to_string());
+        engine.config.macros.entries.insert(
+            "kept".to_string(),
+            dux_core::config::MacroEntry {
+                text: "echo kept".to_string(),
+                surface: dux_core::config::MacroSurface::Agent,
+            },
+        );
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let before = bootstrap(&app).await;
+        for (method, uri, body, said) in [
+            (
+                "PUT",
+                "/api/v1/macros",
+                r#"{"entries":[{"name":"new","text":"echo new","surface":"agent"}]}"#,
+                "The macros were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/macros/new",
+                r#"{"text":"echo new","surface":"agent"}"#,
+                "The macros were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/macros/new?operation=1",
+                r#"{"text":"echo new","surface":"agent"}"#,
+                "The macros were not saved",
+            ),
+            (
+                "DELETE",
+                "/api/v1/macros/kept",
+                "",
+                "The macros were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"NEW":"1"}}"#,
+                "The global environment variables were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/global-env/NEW",
+                r#"{"value":"1"}"#,
+                "The global environment variables were not saved",
+            ),
+            (
+                "DELETE",
+                "/api/v1/global-env/KEEP?operation=1",
+                "",
+                "The global environment variables were not saved",
+            ),
+            (
+                "POST",
+                "/api/v1/ui/toggle-github-integration",
+                "",
+                "GitHub integration was not turned",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req(method, uri, body))
+                .await
+                .unwrap();
+            let status = resp.status();
+            let reason = resp
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .map(|value| value.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{method} {uri}: {text}"
+            );
+            assert_eq!(reason.as_deref(), Some("failed"), "{method} {uri}");
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "failed", "{method} {uri}");
+            assert!(
+                body["message"].as_str().unwrap().starts_with(said),
+                "{method} {uri}: {body}"
+            );
+        }
+        let after = bootstrap(&app).await;
+        for held in ["macros", "global_env", "github_integration"] {
+            assert_eq!(after[held], before[held], "{held}");
+        }
     }
 
     /// Set and remove one global variable through its per-entry routes, and check

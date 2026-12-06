@@ -7765,6 +7765,51 @@ mod tests {
         }
     }
 
+    /// A change the command line made whose `config.toml` write failed is
+    /// answered as not made, and its sentence still reaches the terminal UI's
+    /// status line.
+    #[test]
+    fn a_command_line_change_whose_write_failed_still_reaches_the_terminal_ui() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let mut emitter = emitter_with_nobody_watching();
+        emitter.keep_for_terminal_from_now();
+        let (reload_tx, _reloads) = broadcast::channel::<()>(4);
+        let mut disk_ahead = false;
+        let (reply, mut answer) = oneshot::channel();
+        handle_apply_wire_request(
+            &mut engine,
+            WireCommand::SetGlobalEnvVar {
+                name: "NEW".to_string(),
+                value: "1".to_string(),
+            },
+            reply,
+            WireOrigin {
+                scope: StatusScope::All,
+                operation: None,
+                asker: RowAsker::default(),
+            },
+            &mut emitter,
+            &reload_tx,
+            &mut disk_ahead,
+        );
+        let outcome = answer.try_recv().expect("answered").expect("not refused");
+        assert_eq!(
+            outcome.not_made,
+            Some(dux_core::wire::NotMade::Failed),
+            "{outcome:?}"
+        );
+        let kept = emitter.take_for_terminal();
+        assert!(
+            kept.iter().any(|status| status.tone == "error"
+                && status
+                    .message
+                    .starts_with("The global environment variables were not saved")),
+            "{kept:?}"
+        );
+    }
+
     #[test]
     fn a_named_status_keeps_its_segments_in_the_replay_snapshot_and_the_record_it_finishes() {
         let (mut e, snap) = make_emitter();

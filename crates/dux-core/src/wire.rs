@@ -2717,10 +2717,7 @@ impl Engine {
                 Ok(WireDispatch::handled(WireCommandOutcome::quiet()))
             }
             WireCommand::ToggleGithubIntegration {} => {
-                let status = self.toggle_github_integration()?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                Ok(WireDispatch::handled(self.toggle_github_integration()?))
             }
             WireCommand::RecheckGithub {} => {
                 let update = self.request_gh_recheck();
@@ -3182,7 +3179,7 @@ impl Engine {
     /// Flip `ui.github_integration` and persist it. Disabling clears cached statuses and disarms
     /// sync; enabling launches the `gh` host probe and nothing else, whose completion arms the
     /// work. The eager save runs first, so a failed write leaves nothing mutated.
-    fn toggle_github_integration(&mut self) -> anyhow::Result<WireStatus> {
+    fn toggle_github_integration(&mut self) -> anyhow::Result<WireCommandOutcome> {
         let next = !self.github_integration_enabled;
         let state = if next { "enabled" } else { "disabled" };
         // Persist a candidate config first; only mutate runtime state + PR sync
@@ -3192,17 +3189,27 @@ impl Engine {
         match self.save_config_waited(candidate, "the GitHub integration switch") {
             crate::engine::WaitedSave::Saved => {}
             crate::engine::WaitedSave::NotSaved(err) => {
-                let verb = if next { "enable" } else { "disable" };
-                return Ok(WireStatus::new(
-                    "error",
-                    format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
-                ));
+                let on = if next { "on" } else { "off" };
+                let err = err.trim_end_matches('.');
+                return Ok(WireCommandOutcome {
+                    not_made: Some(NotMade::Failed),
+                    ..WireCommandOutcome::with_status(WireStatus::new(
+                        "error",
+                        format!(
+                            "GitHub integration was not turned {on}: saving to config failed: \
+                             {err}. Nothing changed; check that config.toml can be written, \
+                             then try again."
+                        ),
+                    ))
+                });
             }
             crate::engine::WaitedSave::InTheWay(refusal) => {
                 return Err(BusyRefusal(refusal.to_string()).into());
             }
             crate::engine::WaitedSave::StillWriting(busy) => {
-                return Ok(WireStatus::from_update(&busy));
+                return Ok(WireCommandOutcome::with_status(WireStatus::from_update(
+                    &busy,
+                )));
             }
         }
         self.github_integration_enabled = next;
@@ -3220,10 +3227,10 @@ impl Engine {
         } else {
             "Background PR syncing stopped and cached statuses cleared. Turn it back on in Preferences."
         };
-        Ok(WireStatus::new(
+        Ok(WireCommandOutcome::with_status(WireStatus::new(
             "info",
             format!("GitHub integration {state}. {detail}"),
-        ))
+        )))
     }
 
     /// Force-kill one running agent's PTY without deleting its session or worktree: drop the
