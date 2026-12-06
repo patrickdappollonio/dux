@@ -827,16 +827,22 @@ fn reload_note(reload: &OwnReload) -> String {
 }
 
 /// `sentence` read as a clause inside another sentence: without its closing
-/// period, and starting in lowercase unless it opens with an acronym.
+/// period, and starting in lowercase unless its first word holds capitals of
+/// its own, as an acronym does.
 fn as_clause(sentence: &str) -> String {
-    let trimmed = sentence.trim().trim_end_matches('.');
-    let mut chars = trimmed.chars();
-    match (chars.next(), chars.next()) {
-        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => first
-            .to_lowercase()
-            .chain(trimmed[first.len_utf8()..].chars())
-            .collect(),
-        _ => trimmed.to_string(),
+    let trimmed = sentence.trim();
+    let body = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    let capitals = body
+        .chars()
+        .take_while(|c| !c.is_whitespace())
+        .filter(|c| c.is_uppercase())
+        .count();
+    let mut chars = body.chars();
+    match chars.next() {
+        Some(first) if first.is_uppercase() && capitals == 1 => {
+            first.to_lowercase().chain(chars).collect()
+        }
+        _ => body.to_string(),
     }
 }
 
@@ -2061,6 +2067,21 @@ mod tests {
             "{view:?}"
         );
         assert!(view.created.contains(&project_id), "{view:?}");
+    }
+
+    /// A reason read as a clause keeps an acronym or a capital inside its first
+    /// word, lowers an ordinary opening word, and gives up one closing period.
+    #[test]
+    fn as_clause_keeps_acronyms_and_drops_one_period() {
+        assert_eq!(super::as_clause("I/O error."), "I/O error");
+        assert_eq!(
+            super::as_clause("The config writer is busy."),
+            "the config writer is busy"
+        );
+        assert_eq!(
+            super::as_clause("The write stalled..."),
+            "the write stalled.."
+        );
     }
 
     /// A project add past its limit whose write then fails is taken back out:
