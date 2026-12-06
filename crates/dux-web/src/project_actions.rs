@@ -404,7 +404,7 @@ async fn remove_project(
         return unknown_project();
     }
     if let Err(response) = require_project(&state, &id).await {
-        return response;
+        return *response;
     }
     let command = if q.delete_worktrees {
         WireCommand::DeleteProject { project_id: id }
@@ -504,7 +504,7 @@ async fn patch_project(
         return unknown_project();
     }
     if let Err(response) = require_project(&state, &id).await {
-        return response;
+        return *response;
     }
     let scope = scope_from_headers(&headers, &state.connections);
 
@@ -744,7 +744,7 @@ async fn change_project_env_var(
         return unknown_project();
     }
     if let Err(response) = require_project(state, &id).await {
-        return response;
+        return *response;
     }
     let command = WireCommand::ChangeProjectEnv {
         project_id: id,
@@ -832,7 +832,7 @@ async fn pull_project(
         return unknown_project();
     }
     if let Err(response) = require_project(&state, &id).await {
-        return response;
+        return *response;
     }
     match state
         .engine
@@ -856,7 +856,7 @@ async fn checkout_default(
         return unknown_project();
     }
     if let Err(response) = require_project(&state, &id).await {
-        return response;
+        return *response;
     }
     match state
         .engine
@@ -908,7 +908,7 @@ async fn change_base_branch(
             .into_response();
     }
     if let Err(response) = require_project(&state, &id).await {
-        return response;
+        return *response;
     }
     let command = WireCommand::ChangeProjectBaseBranch {
         project_id: id,
@@ -940,11 +940,11 @@ async fn change_base_branch(
 
 /// Nothing when project `id` exists; else the 404 for an unknown project, or the
 /// 503 for an engine that could not say.
-async fn require_project(state: &AppState, id: &str) -> Result<(), Response> {
+async fn require_project(state: &AppState, id: &str) -> Result<(), Box<Response>> {
     match state.engine.spine().await {
         Ok(spine) if spine.projects.iter().any(|p| p.id == id) => Ok(()),
-        Ok(_) => Err(unknown_project()),
-        Err(unanswered) => Err(unanswered.into_response()),
+        Ok(_) => Err(Box::new(unknown_project())),
+        Err(unanswered) => Err(Box::new(unanswered.into_response())),
     }
 }
 

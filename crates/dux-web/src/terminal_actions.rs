@@ -208,7 +208,7 @@ async fn delete_standalone_terminal(
         return unknown_terminal();
     }
     if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Standalone).await {
-        return response;
+        return *response;
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -219,24 +219,24 @@ async fn terminal_at(
     state: &AppState,
     tid: &str,
     route: TerminalRoute<'_>,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     match state.engine.terminal_at_route(tid, route).await {
         Ok(true) => Ok(()),
-        Ok(false) => Err(unknown_terminal()),
-        Err(unanswered) => Err(unanswered.into_response()),
+        Ok(false) => Err(Box::new(unknown_terminal())),
+        Err(unanswered) => Err(Box::new(unanswered.into_response())),
     }
 }
 
 /// Nothing when terminal row `row` is open; else the 404 for an unknown row,
 /// or the 503 for an engine that could not say.
-async fn open_terminal_row(state: &AppState, row: &str) -> Result<(), Response> {
+async fn open_terminal_row(state: &AppState, row: &str) -> Result<(), Box<Response>> {
     if !id_within_bound(row) {
-        return Err(unknown_terminal_row());
+        return Err(Box::new(unknown_terminal_row()));
     }
     match state.engine.terminal_row_open(row.to_string()).await {
         Ok(true) => Ok(()),
-        Ok(false) => Err(unknown_terminal_row()),
-        Err(unanswered) => Err(unanswered.into_response()),
+        Ok(false) => Err(Box::new(unknown_terminal_row())),
+        Err(unanswered) => Err(Box::new(unanswered.into_response())),
     }
 }
 
@@ -259,7 +259,7 @@ async fn delete_terminal(
     // Route membership is decided by the owner's exhaustive `is_at_route`: an
     // unknown terminal or another owner's is a 404, never a cross-owner delete.
     if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Session(&id)).await {
-        return response;
+        return *response;
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -284,7 +284,7 @@ async fn delete_project_terminal(
     }
     // The same exhaustive `is_at_route`: a session-owned terminal is a 404 here.
     if let Err(response) = terminal_at(&state, &tid, TerminalRoute::Project(&id)).await {
-        return response;
+        return *response;
     }
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
@@ -357,7 +357,7 @@ async fn add_terminal_row_tab(
     Query(operation): Query<OperationQuery>,
 ) -> Response {
     if let Err(response) = open_terminal_row(&state, &row).await {
-        return response;
+        return *response;
     }
     let (ticket, followed) = terminal_ticket(&operation);
     match state
@@ -408,7 +408,7 @@ async fn reorder_terminal_row_tabs(
     Json(body): Json<ReorderTerminalsBody>,
 ) -> Response {
     if let Err(response) = open_terminal_row(&state, &row).await {
-        return response;
+        return *response;
     }
     match state
         .engine
@@ -450,7 +450,7 @@ async fn delete_terminal_row(
     headers: HeaderMap,
 ) -> Response {
     if let Err(response) = open_terminal_row(&state, &row).await {
-        return response;
+        return *response;
     }
     let command = WireCommand::DeleteTerminalRow { row_id: row };
     dispatch_close(&state, command, &headers, &operation, &force, &client).await

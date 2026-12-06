@@ -1754,7 +1754,10 @@ impl EngineHandle {
 
     /// The id of the row project or standalone terminal `terminal_id` is a tab of,
     /// `None` for an agent's terminal or an unknown id.
-    pub async fn terminal_row_of(&self, terminal_id: String) -> Result<Option<String>, Unanswered> {
+    pub(crate) async fn terminal_row_of(
+        &self,
+        terminal_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::TerminalRowOf(terminal_id, tx), rx)
             .await
@@ -1800,7 +1803,7 @@ impl EngineHandle {
 
     /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
     /// or is a session-slot tab.
-    pub async fn tab_session(&self, tab_id: String) -> Result<Option<String>, Unanswered> {
+    pub(crate) async fn tab_session(&self, tab_id: String) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::TabSession(tab_id, tx), rx)
             .await
@@ -1808,7 +1811,10 @@ impl EngineHandle {
 
     /// The id of `session_id`'s session-slot tab (its first tab), or `None` when the
     /// session is unknown.
-    pub async fn slot_tab_id(&self, session_id: String) -> Result<Option<String>, Unanswered> {
+    pub(crate) async fn slot_tab_id(
+        &self,
+        session_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::SlotTabId(session_id, tx), rx)
             .await
@@ -1816,13 +1822,17 @@ impl EngineHandle {
 
     /// Whether `tab_id` names `session_id`'s session-slot tab. An unknown session
     /// answers `false`: it has no slot tab to name.
-    pub async fn is_slot_tab(&self, session_id: String, tab_id: &str) -> Result<bool, Unanswered> {
+    pub(crate) async fn is_slot_tab(
+        &self,
+        session_id: String,
+        tab_id: &str,
+    ) -> Result<bool, Unanswered> {
         Ok(self.slot_tab_id(session_id).await?.as_deref() == Some(tab_id))
     }
 
     /// The create-agent branch preflight for `(project_id, name)`, which the create
     /// route uses to refuse an unconfirmed existing-branch attach with a 409.
-    pub async fn create_agent_branch_plan(
+    pub(crate) async fn create_agent_branch_plan(
         &self,
         project_id: String,
         name: String,
@@ -1837,7 +1847,7 @@ impl EngineHandle {
 
     /// Whether companion terminal `terminal_id` exists and is owned at `route`, so a
     /// nested route can refuse a terminal that belongs elsewhere.
-    pub async fn terminal_at_route(
+    pub(crate) async fn terminal_at_route(
         &self,
         terminal_id: &str,
         route: TerminalRoute<'_>,
@@ -1850,7 +1860,7 @@ impl EngineHandle {
 
     /// The owner (session or project) of companion terminal `terminal_id`, or `None`
     /// when the terminal is unknown, so a nested route can check its path owner.
-    pub async fn terminal_owner_of(
+    pub(crate) async fn terminal_owner_of(
         &self,
         terminal_id: String,
     ) -> Result<Option<TerminalOwner>, Unanswered> {
@@ -1861,7 +1871,7 @@ impl EngineHandle {
 
     /// A terminal's owner and the absolute directory it was spawned in, so a caller
     /// can check the owner against its route before serving from that root.
-    pub async fn terminal_root(
+    pub(crate) async fn terminal_root(
         &self,
         terminal_id: String,
     ) -> Result<Option<(TerminalOwner, std::path::PathBuf)>, Unanswered> {
@@ -1881,7 +1891,10 @@ impl EngineHandle {
 
     /// The runtime PTY key a pane's addressed id names. A route resolves the pane id
     /// here before asking anything else about it, so every later lookup agrees.
-    pub async fn pty_key_for_pane_id(&self, pane_id: String) -> Result<Option<String>, Unanswered> {
+    pub(crate) async fn pty_key_for_pane_id(
+        &self,
+        pane_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::PtyKeyForPaneId(pane_id, tx), rx)
             .await
@@ -1889,7 +1902,7 @@ impl EngineHandle {
 
     /// Resolve `pty_id` to a file-drop destination. `None` when the pty id is
     /// unknown.
-    pub async fn file_drop_destination(
+    pub(crate) async fn file_drop_destination(
         &self,
         pty_id: String,
     ) -> Result<Option<dux_core::file_drop::FileDropDestination>, Unanswered> {
@@ -1900,7 +1913,7 @@ impl EngineHandle {
 
     /// Resolve `pty_id` plus a root-relative directory to an editor file-tree drop
     /// destination: an agent's worktree, or a terminal's spawn directory.
-    pub async fn file_drop_tree_destination(
+    pub(crate) async fn file_drop_tree_destination(
         &self,
         pty_id: String,
         dir: String,
@@ -1912,7 +1925,7 @@ impl EngineHandle {
 
     /// The agent pane whose changed files a drop on `pty_id` could affect, as
     /// `(session id, worktree)`. `None` when no agent is behind the pane.
-    pub async fn file_drop_refresh_target(
+    pub(crate) async fn file_drop_refresh_target(
         &self,
         pty_id: String,
     ) -> Result<Option<(String, std::path::PathBuf)>, Unanswered> {
@@ -1982,7 +1995,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::SessionMissingDirectoryReason`].
-    pub async fn session_missing_directory_reason(
+    pub(crate) async fn session_missing_directory_reason(
         &self,
         session_id: String,
     ) -> Result<Option<String>, Unanswered> {
@@ -1995,7 +2008,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::StandaloneFolder`].
-    pub async fn standalone_folder(
+    pub(crate) async fn standalone_folder(
         &self,
         session_id: String,
     ) -> Result<StandaloneFolderAnswer, Unanswered> {
@@ -2005,7 +2018,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::NewFolderLookup`].
-    pub async fn new_folder_lookup(
+    pub(crate) async fn new_folder_lookup(
         &self,
         name: String,
     ) -> Result<dux_core::agent_job::NewFolderLookup, Unanswered> {
@@ -2015,7 +2028,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::RenamePushedProbe`].
-    pub async fn rename_pushed_probe(
+    pub(crate) async fn rename_pushed_probe(
         &self,
         session_id: String,
     ) -> Result<Option<(String, String)>, Unanswered> {
@@ -2025,7 +2038,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::SessionBranchDeleteInputs`].
-    pub async fn session_branch_delete_inputs(
+    pub(crate) async fn session_branch_delete_inputs(
         &self,
         session_id: String,
     ) -> Result<Option<dux_core::engine::BranchDeleteInputs>, Unanswered> {
@@ -2045,14 +2058,17 @@ impl EngineHandle {
 
     /// The repo-root path of project `project_id`, or `None` when the project is
     /// unknown.
-    pub async fn project_path(&self, project_id: String) -> Result<Option<String>, Unanswered> {
+    pub(crate) async fn project_path(
+        &self,
+        project_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::ProjectPath(project_id, tx), rx)
             .await
     }
 
     /// Snapshot the process trees the resource monitor should sample.
-    pub async fn resource_targets(
+    pub(crate) async fn resource_targets(
         &self,
     ) -> Result<Vec<dux_core::worker::ResourceTarget>, Unanswered> {
         let (tx, rx) = oneshot::channel();
@@ -2060,19 +2076,24 @@ impl EngineHandle {
     }
 
     /// The bootstrap projection for `GET /api/v1/bootstrap`.
-    pub async fn bootstrap(&self) -> Result<dux_core::viewmodel::BootstrapView, Unanswered> {
+    pub(crate) async fn bootstrap(&self) -> Result<dux_core::viewmodel::BootstrapView, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::Bootstrap(tx), rx).await
     }
 
     /// Snapshot the running providers list, shipped defaults, usage, and save
     /// version for `GET /api/v1/providers`.
-    pub async fn providers(&self) -> Result<dux_core::viewmodel::ProvidersView, Unanswered> {
+    pub(crate) async fn providers(&self) -> Result<dux_core::viewmodel::ProvidersView, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::Providers(tx), rx).await
     }
 
     /// The projects/sessions/sidebar spine for the thin per-resource reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`] when the question never reached the engine, or the
+    /// engine took it and never answered.
     pub async fn spine(&self) -> Result<dux_core::viewmodel::SpineView, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::Spine(tx), rx).await
@@ -2080,14 +2101,14 @@ impl EngineHandle {
 
     /// The pre-serialized workspace document for `GET /api/v1/workspace`, the same
     /// bytes the push frame carries.
-    pub async fn spine_json(&self) -> Result<String, Unanswered> {
+    pub(crate) async fn spine_json(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::SpineJson(tx), rx).await
     }
 
     /// The session with `id` and the terminals it owns, `None` for an unknown
     /// session id.
-    pub async fn session(
+    pub(crate) async fn session(
         &self,
         id: String,
     ) -> Result<
@@ -2129,7 +2150,7 @@ impl EngineHandle {
 
     /// Resolve the session id produced by create op `op_id`. `None` while the create
     /// is in flight or the entry has expired.
-    pub async fn created_session_for_op(
+    pub(crate) async fn created_session_for_op(
         &self,
         op_id: String,
     ) -> Result<Option<String>, Unanswered> {
@@ -2188,19 +2209,19 @@ impl EngineHandle {
 
     /// The configured preferred editor name for the "open in editor" action;
     /// empty when none is set, and the handler then falls back to the first detected.
-    pub async fn editor_default(&self) -> Result<String, Unanswered> {
+    pub(crate) async fn editor_default(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::EditorDefault(tx), rx).await
     }
 
     /// The directory the add-project picker should open at.
-    pub async fn browse_start_dir(&self) -> Result<String, Unanswered> {
+    pub(crate) async fn browse_start_dir(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(EngineRequest::BrowseStartDir(tx), rx).await
     }
 
     /// The snapshot the standalone picker's project shortcuts are built from.
-    pub async fn standalone_shortcut_inputs(
+    pub(crate) async fn standalone_shortcut_inputs(
         &self,
     ) -> Result<dux_core::standalone_shortcuts::ShortcutInputs, Unanswered> {
         let (tx, rx) = oneshot::channel();
@@ -2234,7 +2255,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::AdmitManagerRemoval`].
-    pub async fn admit_manager_removal(
+    pub(crate) async fn admit_manager_removal(
         &self,
         project_id: String,
         path: std::path::PathBuf,
@@ -2254,7 +2275,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::AdmitLeftoverRemoval`].
-    pub async fn admit_leftover_removal(
+    pub(crate) async fn admit_leftover_removal(
         &self,
         project_id: String,
         path: std::path::PathBuf,
@@ -2274,7 +2295,7 @@ impl EngineHandle {
     }
 
     /// See [`EngineRequest::DestructiveCheck`].
-    pub async fn destructive_check(
+    pub(crate) async fn destructive_check(
         &self,
         path: std::path::PathBuf,
     ) -> Result<dux_core::engine::DestructiveCheck, Unanswered> {
@@ -2320,7 +2341,7 @@ impl EngineHandle {
 
     /// A session's startup-command-log context: the dux paths and the session's
     /// owning project id. `None` when the session id is unknown.
-    pub async fn session_startup_log_context(
+    pub(crate) async fn session_startup_log_context(
         &self,
         session_id: String,
     ) -> Result<Option<(dux_core::config::DuxPaths, String)>, Unanswered> {
@@ -2331,7 +2352,7 @@ impl EngineHandle {
 
     /// A project's startup-command-log context: the dux paths, present only when the
     /// project id is known. `None` when the project id is unknown.
-    pub async fn project_startup_log_context(
+    pub(crate) async fn project_startup_log_context(
         &self,
         project_id: String,
     ) -> Result<Option<dux_core::config::DuxPaths>, Unanswered> {

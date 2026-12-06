@@ -4284,94 +4284,7 @@ mod tests {
             Pass::ForwardThenClose
         });
         assert!(closed.spine().await.is_ok(), "the one request it takes");
-        // The sentence of a never-answered request: a question's, or a change's.
-        let question = crate::answer::NO_ANSWER_TO_QUESTION_SENTENCE;
-        let change = crate::answer::NO_ANSWER_SENTENCE;
-        // (method, uri, body, sentence when never answered)
-        let cases: &[(&str, &str, &'static str, &str)] = &[
-            ("GET", "/api/v1/projects/p1/branches", "", question),
-            ("GET", "/api/v1/projects/worktree-counts", "", question),
-            (
-                "POST",
-                "/api/v1/pull-requests/resolve",
-                r#"{"reference":"owner/repo#1"}"#,
-                question,
-            ),
-            (
-                "POST",
-                "/api/v1/pull-requests/clone-destination",
-                r#"{"path":"/nowhere","host":"github.com","owner_repo":"owner/repo"}"#,
-                question,
-            ),
-            (
-                "GET",
-                "/api/v1/standalone-agent/project-shortcuts",
-                "",
-                question,
-            ),
-            (
-                "GET",
-                "/api/v1/standalone-agents/new-folder?name=fresh",
-                "",
-                question,
-            ),
-            ("GET", "/api/v1/config/raw", "", question),
-            (
-                "PUT",
-                "/api/v1/config/raw",
-                r#"{"content":"","token":"t"}"#,
-                change,
-            ),
-            ("POST", "/api/v1/first-load/dismiss", "", change),
-            // Sessions.
-            ("GET", "/api/v1/sessions/s1", "", question),
-            ("GET", "/api/v1/sessions/s1/branch-unpushed", "", question),
-            ("GET", "/api/v1/sessions/s1/changes", "", question),
-            ("GET", "/api/v1/sessions/s1/startup-logs", "", question),
-            // Tabs.
-            ("DELETE", "/api/v1/sessions/s1/tabs/s1-slot", "", question),
-            // Terminals.
-            ("DELETE", "/api/v1/sessions/s1/terminals/t9", "", question),
-            ("DELETE", "/api/v1/terminals/t9", "", question),
-            ("DELETE", "/api/v1/projects/p1/terminals/t9", "", question),
-            ("DELETE", "/api/v1/terminal-rows/trow-1", "", question),
-            // Projects.
-            ("DELETE", "/api/v1/projects/p1", "", question),
-            ("POST", "/api/v1/projects/p1/terminals", "", question),
-            // Git, and the discard that deletes.
-            (
-                "POST",
-                "/api/v1/sessions/s1/git/stage",
-                r#"{"path":"a.txt"}"#,
-                question,
-            ),
-            (
-                "POST",
-                "/api/v1/sessions/s1/git/discard",
-                r#"{"path":"a.txt"}"#,
-                question,
-            ),
-            // Files.
-            (
-                "POST",
-                "/api/v1/sessions/s1/files/read",
-                r#"{"path":"a.txt"}"#,
-                question,
-            ),
-            (
-                "POST",
-                "/api/v1/sessions/s1/files/delete",
-                r#"{"path":"a.txt"}"#,
-                question,
-            ),
-            (
-                "POST",
-                "/api/v1/terminals/t9/files/read",
-                r#"{"path":"a.txt"}"#,
-                question,
-            ),
-        ];
-        for &(method, uri, body, sentence) in cases {
+        for &(method, uri, body, sentence) in LOST_ENGINE_CASES {
             for (handle, reason) in [(&never_answers, "no-answer"), (&closed, "not-sent")] {
                 let reply = send_as_a_program(router(handle.clone()), method, uri, body).await;
                 let (_, json) = answered(&reply);
@@ -4399,6 +4312,98 @@ mod tests {
             }
         }
     }
+
+    /// The routes [`routes_answer_a_lost_engine_request_with_its_reason`] sends
+    /// to a lost engine, one or more of each family, as (method, uri, body, the
+    /// sentence of a request the engine took and never answered: a question's,
+    /// or a change's).
+    const LOST_ENGINE_CASES: &[(&str, &str, &str, &str)] = {
+        const QUESTION: &str = crate::answer::NO_ANSWER_TO_QUESTION_SENTENCE;
+        const CHANGE: &str = crate::answer::NO_ANSWER_SENTENCE;
+        &[
+            ("GET", "/api/v1/projects/p1/branches", "", QUESTION),
+            ("GET", "/api/v1/projects/worktree-counts", "", QUESTION),
+            (
+                "POST",
+                "/api/v1/pull-requests/resolve",
+                r#"{"reference":"owner/repo#1"}"#,
+                QUESTION,
+            ),
+            (
+                "POST",
+                "/api/v1/pull-requests/clone-destination",
+                r#"{"path":"/nowhere","host":"github.com","owner_repo":"owner/repo"}"#,
+                QUESTION,
+            ),
+            (
+                "GET",
+                "/api/v1/standalone-agent/project-shortcuts",
+                "",
+                QUESTION,
+            ),
+            (
+                "GET",
+                "/api/v1/standalone-agents/new-folder?name=fresh",
+                "",
+                QUESTION,
+            ),
+            ("GET", "/api/v1/config/raw", "", QUESTION),
+            (
+                "PUT",
+                "/api/v1/config/raw",
+                r#"{"content":"","token":"t"}"#,
+                CHANGE,
+            ),
+            ("POST", "/api/v1/first-load/dismiss", "", CHANGE),
+            // Sessions.
+            ("GET", "/api/v1/sessions/s1", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/branch-unpushed", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/changes", "", QUESTION),
+            ("GET", "/api/v1/sessions/s1/startup-logs", "", QUESTION),
+            // Tabs.
+            ("DELETE", "/api/v1/sessions/s1/tabs/s1-slot", "", QUESTION),
+            // Terminals.
+            ("DELETE", "/api/v1/sessions/s1/terminals/t9", "", QUESTION),
+            ("DELETE", "/api/v1/terminals/t9", "", QUESTION),
+            ("DELETE", "/api/v1/projects/p1/terminals/t9", "", QUESTION),
+            ("DELETE", "/api/v1/terminal-rows/trow-1", "", QUESTION),
+            // Projects.
+            ("DELETE", "/api/v1/projects/p1", "", QUESTION),
+            ("POST", "/api/v1/projects/p1/terminals", "", QUESTION),
+            // Git, and the discard that deletes.
+            (
+                "POST",
+                "/api/v1/sessions/s1/git/stage",
+                r#"{"path":"a.txt"}"#,
+                QUESTION,
+            ),
+            (
+                "POST",
+                "/api/v1/sessions/s1/git/discard",
+                r#"{"path":"a.txt"}"#,
+                QUESTION,
+            ),
+            // Files.
+            (
+                "POST",
+                "/api/v1/sessions/s1/files/read",
+                r#"{"path":"a.txt"}"#,
+                QUESTION,
+            ),
+            (
+                "POST",
+                "/api/v1/sessions/s1/files/delete",
+                r#"{"path":"a.txt"}"#,
+                QUESTION,
+            ),
+            (
+                "POST",
+                "/api/v1/terminals/t9/files/read",
+                r#"{"path":"a.txt"}"#,
+                QUESTION,
+            ),
+        ]
+    };
 
     /// The command line's own client, reading two live routes' answers, exits
     /// with the code the shared fixture gives their reasons.
