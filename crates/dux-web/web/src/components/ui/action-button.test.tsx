@@ -612,7 +612,7 @@ describe("ActionButton", () => {
 
   it("folds its words away on a phone, leaving its icon square and its words its name", () => {
     render(
-      <ActionButton purpose="standard" size="sm" icon={FolderOpen} iconOnlyOnPhone>
+      <ActionButton purpose="standard" size="sm" icon={FolderOpen} foldWords="phone">
         Fit width
       </ActionButton>,
     )

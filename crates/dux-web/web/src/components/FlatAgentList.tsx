@@ -878,13 +878,15 @@ function SortControl() {
   return (
     <DropdownMenu>
       <SimpleTooltip content={`Sorted by ${FLAT_SORT_LABELS[agentSort]}`}>
-        {/* Static "Sort" label avoids wrapping or width jitter in a narrow sidebar. */}
+        {/* Static "Sort" label avoids wrapping or width jitter in a narrow
+            sidebar, where it folds away so the header does not crowd. */}
         <DropdownMenuTrigger
           render={
             <ActionButton
               purpose="standard"
               size="sm"
               icon={ArrowDownWideNarrow}
+              foldWords="narrowListHeader"
               opensMenu
               aria-label="Sort agents"
             >

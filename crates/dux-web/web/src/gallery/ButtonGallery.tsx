@@ -469,7 +469,7 @@ export function ButtonGallery() {
               <ActionButton purpose="standard" size="sm" pressed={on}>
                 100%
               </ActionButton>
-              <ActionButton purpose="standard" size="sm" icon={Maximize2} iconOnlyOnPhone pressed={on}>
+              <ActionButton purpose="standard" size="sm" icon={Maximize2} foldWords="phone" pressed={on}>
                 Fit
               </ActionButton>
               <ActionButton purpose="quiet" icon={Minimize2} iconOnly pressed={on}>

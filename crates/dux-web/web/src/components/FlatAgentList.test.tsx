@@ -1518,6 +1518,19 @@ describe("FlatAgentList sort control", () => {
     expect(screen.queryByText("Recently updated")).toBeNull()
   })
 
+  // jsdom cannot evaluate a container query, so the fold is read from the
+  // word's own classes against the header's container, which it must name.
+  it("folds its word away in a narrow sidebar, leaving its icon and chevron", () => {
+    render(<FlatAgentList handlers={handlers} />)
+    const trigger = screen.getByRole("button", { name: "Sort agents" })
+    const word = screen.getByText("Sort")
+    const header = trigger.closest('[class*="@container/"]')
+    const container = /@container\/([\w-]+)/.exec(header?.className ?? "")?.[1]
+    expect(container, "the header names a container").toBeDefined()
+    expect(word.className.split(/\s+/)).toContain(`@max-[15rem]/${container}:sr-only`)
+    expect(trigger.querySelectorAll("svg")).toHaveLength(2)
+  })
+
   it("checkmarks the active mode in the menu", async () => {
     mockState = makeState("created")
     render(<FlatAgentList handlers={handlers} />)

@@ -400,7 +400,7 @@ export function ImageZoomViewer({
             purpose="standard"
             size="sm"
             icon={Shrink}
-            iconOnlyOnPhone
+            foldWords="phone"
             pressed={mode === "fit"}
             onClick={() => chooseMode("fit")}
           >
@@ -412,7 +412,7 @@ export function ImageZoomViewer({
             purpose="standard"
             size="sm"
             icon={MoveHorizontal}
-            iconOnlyOnPhone
+            foldWords="phone"
             pressed={mode === "width"}
             onClick={() => chooseMode("width")}
           >

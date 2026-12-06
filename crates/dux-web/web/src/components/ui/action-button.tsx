@@ -120,8 +120,11 @@ const WIDTH = {
   rowWrap: cn(ROW, "h-auto py-1 leading-tight whitespace-normal", AT_LEAST_FINGER),
 } as const satisfies Record<ButtonWidth, string>
 
-// With its words folded away on a phone, the icon sits in a finger's square.
-const FOLDED_ON_PHONE = "max-md:min-w-10 max-md:px-0"
+// Folded away on a phone, the words leave the icon in a finger's square.
+const FOLD = {
+  phone: { words: "max-md:sr-only", button: "max-md:min-w-10 max-md:px-0" },
+  narrowListHeader: { words: "@max-[15rem]/list-header:sr-only", button: "" },
+} as const satisfies Record<FoldWords, { words: string; button: string }>
 
 // A row's words are an item of their own, so a label too long can shrink.
 function words(children: string, width: ButtonWidth): ReactNode {
@@ -225,9 +228,12 @@ type Sizing =
  * button a toggle that says which it is and is filled while on; left out, the
  * button has no pressed state. */
 type Toggle = { pressed?: boolean }
-// On a phone the words fold away to the icon, which is then a square; a screen
-// reader still hears the words.
-type Folding = { iconOnlyOnPhone: true; icon: ButtonIcon } | { iconOnlyOnPhone?: false }
+/** Where the words fold away, leaving the icon; a screen reader still hears them.
+ * - `phone`: at a phone's width, where the icon is then a finger's square.
+ * - `narrowListHeader`: in a list's header narrower than 15rem, the header
+ *   naming itself `@container/list-header`. */
+export type FoldWords = "phone" | "narrowListHeader"
+type Folding = { foldWords: FoldWords; icon: ButtonIcon } | { foldWords?: undefined }
 type WordsBase = {
   iconOnly?: false
   icon?: ButtonIcon
@@ -265,7 +271,7 @@ type AddressWords = AnchorPassed & {
   loading?: undefined
   disabled?: boolean
   pressed?: undefined
-  iconOnlyOnPhone?: undefined
+  foldWords?: undefined
 }
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
@@ -274,7 +280,7 @@ type LinkBase = {
   icon?: ButtonIcon
   quietIn?: undefined
   pressed?: undefined
-  iconOnlyOnPhone?: undefined
+  foldWords?: undefined
 }
 // In a sentence a link is a plain anchor: no size of its own, and always its address.
 type LinkInText = AnchorPassed &
@@ -318,7 +324,7 @@ type IconOnly = {
   newTab?: undefined
   quietIn?: undefined
   linkIn?: undefined
-  iconOnlyOnPhone?: undefined
+  foldWords?: undefined
 } & Toggle
 
 type ButtonProps = (Passed & Shared & (QuietWords | OtherWords | IconOnly)) | AddressWords
@@ -342,7 +348,7 @@ export function ActionButton(props: ActionButtonProps) {
     listRow,
     opensMenu = false,
     pressed,
-    iconOnlyOnPhone = false,
+    foldWords,
     href: _href,
     newTab: _newTab,
     children,
@@ -355,7 +361,7 @@ export function ActionButton(props: ActionButtonProps) {
     look.className,
     WIDTH[listRow ? "row" : width],
     keepsFocus && KEEPS_FOCUS,
-    iconOnlyOnPhone && FOLDED_ON_PHONE,
+    foldWords && FOLD[foldWords].button,
   )
   return (
     <Button
@@ -372,8 +378,8 @@ export function ActionButton(props: ActionButtonProps) {
       aria-label={iconOnly ? children : rest["aria-label"]}
     >
       {lead}
-      {iconOnly ? null : iconOnlyOnPhone ? (
-        <span className="max-md:sr-only">{children}</span>
+      {iconOnly ? null : foldWords ? (
+        <span className={FOLD[foldWords].words}>{children}</span>
       ) : (
         words(children, listRow ? "row" : width)
       )}
