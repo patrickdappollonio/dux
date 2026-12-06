@@ -101,6 +101,13 @@ async function forceStates(page, cdp) {
 async function wholePage(browser, name, viewport) {
   const { page, cdp } = await open(browser, viewport)
   await forceStates(page, cdp)
+  if (!viewport.mobile) {
+    const cursor = await page.evaluate(() => {
+      const link = document.querySelector('[data-purpose="link"] [data-state="disabled"] a')
+      return link === null ? null : getComputedStyle(link).cursor
+    })
+    if (cursor !== "not-allowed") throw new Error(`the disabled link shows the ${cursor} pointer, not not-allowed`)
+  }
   await sleep(300)
   const size = await page.evaluate(() => ({
     width: document.documentElement.scrollWidth,

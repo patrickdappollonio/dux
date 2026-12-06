@@ -102,6 +102,9 @@ describe("ActionButton", () => {
     expect(link.getAttribute("href")).toBeNull()
     expect(link.getAttribute("tabindex")).toBe("-1")
     expect(tokens(link)).toContain("opacity-50")
+    expect(tokens(link), "the app's pointer rule is unlayered, so this one must win").toContain(
+      "cursor-not-allowed!",
+    )
     fireEvent.click(link)
     expect(press).not.toHaveBeenCalled()
     const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 })

@@ -165,7 +165,7 @@ function LinkAction({
       {children}
     </>
   )
-  const className = cn(look.className, disabled && "opacity-50 cursor-not-allowed")
+  const className = cn(look.className, disabled && "opacity-50 cursor-not-allowed!")
   const block = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault()
     event.stopPropagation()
