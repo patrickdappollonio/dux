@@ -1458,8 +1458,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     unsavedCount > 0
       ? "Save or cancel your unsaved changes first: config.toml does not have them yet."
       : null
-  // The topic rows' own height, and where their words start: the row's 1px
-  // border, 8px padding, 16px icon and 8px gap, less the button's 6px gap.
+  // The topic rows' own height, and the padding that starts the words where the
+  // rows' words start: the row's 8px padding and 8px gap, less the button's 6px gap.
   const railRow = { height: phone ? 48 : coarsePointer ? 40 : 32, indentRem: 0.625 }
   const openOtherDialogs = (
     <div className="flex flex-col gap-1">
