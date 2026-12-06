@@ -582,20 +582,25 @@ where
                     "The request body is larger than this route takes, so nothing was changed.",
                 ))
             }
-            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
+            Err(rejection) => Err(unreadable_request(&rejection.body_text(), true)),
         }
     }
 }
 
 /// 400 `invalid` for a request body or query axum could not read, saying why.
-fn unreadable_request(why: &str) -> crate::answer::Answer {
-    crate::answer::Answer::new(
-        dux_core::answer::Reason::Invalid,
+/// A body belongs to a change, so its sentence says nothing was changed; a
+/// query also serves plain reads, so its sentence does not.
+fn unreadable_request(why: &str, body: bool) -> crate::answer::Answer {
+    let why = why.trim_end_matches('.');
+    let message = if body {
         format!(
-            "dux could not read the request, so nothing was changed: {}.",
-            why.trim_end_matches('.')
-        ),
-    )
+            "dux could not read the request, so nothing was changed: {why}. Fix the request and \
+             send it again."
+        )
+    } else {
+        format!("dux could not read the request: {why}. Fix the request and send it again.")
+    };
+    crate::answer::Answer::new(dux_core::answer::Reason::Invalid, message)
 }
 
 /// A request's query; one that cannot be read is answered 400 `invalid`.
@@ -615,7 +620,7 @@ where
     ) -> Result<Self, Self::Rejection> {
         match axum::extract::Query::<T>::from_request_parts(parts, state).await {
             Ok(axum::extract::Query(value)) => Ok(Self(value)),
-            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
+            Err(rejection) => Err(unreadable_request(&rejection.body_text(), false)),
         }
     }
 }
@@ -944,6 +949,13 @@ mod tests {
             );
             let body: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(body["error"], "invalid", "{sent}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("nothing was changed"),
+                "{sent}: {body}"
+            );
         }
         let (status, reason, _) =
             send(post(json, format!(r#"{{"name":"{}"}}"#, "x".repeat(100)))).await;
@@ -956,12 +968,13 @@ mod tests {
         let (status, reason, body) = send(get("/query?count=3")).await;
         assert_eq!((status, reason, body.as_str()), (StatusCode::OK, None, "3"));
         for uri in ["/query?count=many", "/query"] {
-            let (status, reason, _) = send(get(uri)).await;
+            let (status, reason, body) = send(get(uri)).await;
             assert_eq!(
                 (status, reason.as_deref()),
                 (StatusCode::BAD_REQUEST, Some("invalid")),
                 "{uri}"
             );
+            assert!(!body.contains("nothing was changed"), "{uri}: {body}");
         }
     }
 
