@@ -4360,6 +4360,12 @@ mod tests {
             ("GET", "/api/v1/sessions/s1/branch-unpushed", "", QUESTION),
             ("GET", "/api/v1/sessions/s1/changes", "", QUESTION),
             ("GET", "/api/v1/sessions/s1/startup-logs", "", QUESTION),
+            (
+                "GET",
+                "/api/v1/sessions/s1/pull-requests/branches",
+                "",
+                QUESTION,
+            ),
             // Tabs.
             ("DELETE", "/api/v1/sessions/s1/tabs/s1-slot", "", QUESTION),
             // Terminals.
