@@ -110,6 +110,33 @@ describe("TerminalRowStrip", () => {
     expect(addTerminalRowTabMock).toHaveBeenCalledWith("trow-1", owner)
   })
 
+  it("loads the + while its add is out, and rests it once dux answered", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
+    let fail: (e: Error) => void = () => {}
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: unknown) =>
+        String(url).includes("/terminal-rows/")
+          ? new Promise((_, reject) => (fail = reject))
+          : Promise.reject(new Error("offline test")),
+      ),
+    )
+    addTerminalRowTabMock.mockImplementationOnce((rowId: string, to: typeof owner) =>
+      actual.addTerminalRowTab(rowId, to),
+    )
+    render(strip([tab("a", 0, 1)]))
+    const plus = screen.getByLabelText("New terminal tab")
+    fireEvent.click(plus)
+    await vi.waitFor(() => expect(plus.getAttribute("aria-busy")).toBe("true"))
+
+    fail(new Error("offline test"))
+    await vi.waitFor(() => expect(plus.getAttribute("aria-busy")).toBeNull())
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("offline test"))),
+    )
+  })
+
   it("turns the + off once the row holds as many tabs as an agent may", () => {
     render(strip([tab("a", 0, 2), tab("b", 1, 2)], "a", 2))
     expect(screen.getByLabelText("New terminal tab")).toHaveProperty("disabled", true)

@@ -405,6 +405,14 @@ function legacyReason(
   return null
 }
 
+/** The sentence of an answer that names no reason: its JSON body's `message`,
+ * or a plain-text body; a JSON body without one is data, never the sentence. */
+function olderSentence(reply: Reply, body: unknown): string {
+  if (isRecord(body) && typeof body.message === "string") return body.message
+  if (reply.text === "" || body !== undefined) return fallbackSentence(reply.status)
+  return reply.text
+}
+
 /** The kind an answer with no reason gets from its status alone. */
 function statusKind(status: number): FailureKind {
   if (status === 409 || status === 429) return "try-again"
@@ -415,7 +423,7 @@ function statusKind(status: number): FailureKind {
 
 function failedOutcome(reply: Reply, body: unknown, change: boolean): Outcome {
   const common = base(reply, body, false)
-  const sentence = reply.text === "" ? fallbackSentence(reply.status) : reply.text
+  const sentence = olderSentence(reply, body)
   const stated = header(reply, REASON_HEADER)
   if (isReason(stated)) {
     const subjectHeader = header(reply, SUBJECT_HEADER)

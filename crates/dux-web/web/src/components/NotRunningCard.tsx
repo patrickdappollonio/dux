@@ -33,8 +33,14 @@ export function NotRunningCard({
   /** What starting it does. The resume docs link follows it. */
   details: ReactNode
   /** The words on the button are the caller's: "Start" starts the agent,
-   * "Start session" one of its tabs. */
-  start: { sessionId: string; onStart: () => void; label: string }
+   * "Start session" one of its tabs. Start loads until the promise `onStart`
+   * returns settles. */
+  start: {
+    sessionId: string
+    tabId: string
+    onStart: () => Promise<unknown> | void
+    label: string
+  }
   testId?: string
 }) {
   return (
@@ -88,7 +94,12 @@ export function NotRunningCard({
           </div>
         </div>
         {/* Matches the take-over card's touch height. */}
-        <StartAgentButton sessionId={start.sessionId} onStart={start.onStart} place="card">
+        <StartAgentButton
+          sessionId={start.sessionId}
+          tabId={start.tabId}
+          onStart={start.onStart}
+          place="card"
+        >
           {start.label}
         </StartAgentButton>
       </div>

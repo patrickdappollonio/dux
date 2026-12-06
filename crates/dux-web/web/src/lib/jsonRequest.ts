@@ -1,11 +1,89 @@
-import { AttachedError, attachedBlockers } from "./attached"
-import { type Outcome, bodyOr, send, unansweredOutcome } from "./reply"
+import { type AttachedBlocker, AttachedError, attachedBlockers } from "./attached"
+import type { Prose } from "./prose"
+import {
+  type Outcome,
+  type Reason,
+  type Stopped,
+  type Subject,
+  type Unanswered,
+  bodyOr,
+  send,
+  statedMessage,
+  unansweredOutcome,
+} from "./reply"
+
+/** What the reader read from a reply that did not succeed. */
+export interface AnswerRead {
+  reason: Reason | Unanswered | null
+  subject: Subject | null
+  stopped: Stopped | null
+  /** dux's own sentence, with its names as chips when dux sent them, or the
+   * app's own for a request it could not send; null when the reply carried no
+   * sentence or no reply came. */
+  said: string | Prose | null
+  /** True when no answer says whether the change was made. */
+  unsure: boolean
+}
+
+/** What `outcome` says; `null` is a request that was never sent. */
+export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
+  if (outcome === null) {
+    return { reason: null, subject: null, stopped: null, said: null, unsure: false }
+  }
+  return {
+    reason: outcome.reason,
+    subject: outcome.subject,
+    stopped: outcome.stopped,
+    said: saidIn(outcome),
+    unsure: outcome.kind === "no-answer" && outcome.changed === "unknown",
+  }
+}
+
+function saidIn(outcome: Outcome<unknown>): string | Prose | null {
+  if (outcome.reply.status === 0) return null
+  const stated = statedMessage(outcome)
+  if (stated !== null) return outcome.message === stated ? outcome.prose : stated
+  // A plain-text body is the sentence; any other body is data, not words.
+  return outcome.reply.text !== "" && outcome.body === undefined ? outcome.prose : null
+}
+
+/** The error an API module throws for a reply that did not succeed. `status`
+ * is the HTTP status, or 0 when no reply came. */
+export class ReplyError extends Error {
+  readonly status: number
+  readonly reason: Reason | Unanswered | null
+  readonly subject: Subject | null
+  readonly stopped: Stopped | null
+  readonly said: string | Prose | null
+  readonly unsure: boolean
+
+  constructor(message: string, status: number, read: AnswerRead) {
+    super(message)
+    this.name = "ReplyError"
+    this.status = status
+    this.reason = read.reason
+    this.subject = read.subject
+    this.stopped = read.stopped
+    this.said = read.said
+    this.unsure = read.unsure
+  }
+}
+
+/** An `attached` refusal, with dux's sentence for it. */
+export class AttachedReplyError extends AttachedError {
+  readonly said: string | Prose | null
+
+  constructor(blockers: AttachedBlocker[], said: string | Prose | null) {
+    super(blockers)
+    this.said = said
+  }
+}
 
 type RequestErrorFactory = (
   message: string,
   status: number,
   responseText: string,
-  outcome: Outcome<unknown> | null,
+  read: AnswerRead,
 ) => Error
 
 interface JsonRequestOptions {
@@ -18,6 +96,10 @@ export interface RequestOptions {
   read?: boolean
 }
 
+// A request whose body could not be written was never sent, so nothing changed.
+const UNBUILT =
+  "This browser could not put the request together, so it was not sent and nothing changed. Reload the page, then try again."
+
 function serializeJsonBody(body: unknown): string | undefined {
   return body === undefined ? undefined : JSON.stringify(body)
 }
@@ -26,10 +108,11 @@ function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactor
   // Every guarded route refuses with the same `attached` body, read here once.
   if (outcome.reason === "attached") {
     const blockers = attachedBlockers(outcome.reply.status, outcome.body)
-    if (blockers !== null) return new AttachedError(blockers)
+    if (blockers !== null) return new AttachedReplyError(blockers, saidIn(outcome))
   }
-  if (unansweredOutcome(outcome)) return createError(outcome.message, 0, "", outcome)
-  return createError(outcome.message, outcome.reply.status, outcome.reply.text, outcome)
+  const read = answerRead(outcome)
+  if (unansweredOutcome(outcome)) return createError(outcome.message, 0, "", read)
+  return createError(outcome.message, outcome.reply.status, outcome.reply.text, read)
 }
 
 export function createJsonRequest(
@@ -54,7 +137,7 @@ export function createJsonRequest(
       try {
         payload = serializeJsonBody(body)
       } catch {
-        throw createError("Could not reach the server.", 0, "", null)
+        throw createError(UNBUILT, 0, "", { ...answerRead(null), said: UNBUILT })
       }
     } else {
       payload = serializeJsonBody(body)

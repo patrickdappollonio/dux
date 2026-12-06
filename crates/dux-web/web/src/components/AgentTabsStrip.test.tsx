@@ -347,6 +347,21 @@ describe("AgentTabsStrip on a row another device drives", () => {
   // A browser takes focus off a button the moment it is disabled, which jsdom
   // does not; the + here does it the browser's way, so the wrapper must take
   // the focus itself rather than leave it on the page body.
+  it("loads the + while an add is in flight and rests it once dux answered", () => {
+    mockState = { ...mockState, createTabInFlight: ["s1"] }
+    const { rerender } = render(
+      <AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />,
+    )
+    const plus = screen.getByLabelText("New agent tab")
+    expect(plus.getAttribute("aria-busy")).toBe("true")
+    expect(plus.querySelector(".animate-spin, .motion-safe\\:animate-spin")).not.toBeNull()
+
+    mockState = { ...mockState, createTabInFlight: [] }
+    rerender(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    expect(plus.getAttribute("aria-busy")).toBeNull()
+    expect(plus.querySelector(".motion-safe\\:animate-spin")).toBeNull()
+  })
+
   it("keeps the same + and chooser, and the focus on the control, while an add is in flight", () => {
     const { rerender } = render(
       <AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />,

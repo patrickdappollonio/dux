@@ -437,7 +437,7 @@ function ModalParts(
                 size="xl"
                 icon={ChevronLeft}
                 iconOnly
-                disabled={busy}
+                disabled={busy || back.disabled === true}
                 focusableWhenDisabled
                 onClick={back.onSelect}
               >
@@ -450,7 +450,7 @@ function ModalParts(
                 quietIn="toolbar"
                 icon={ChevronLeft}
                 aria-label={`Back to ${back.label}`}
-                disabled={busy}
+                disabled={busy || back.disabled === true}
                 focusableWhenDisabled
                 onClick={back.onSelect}
               >

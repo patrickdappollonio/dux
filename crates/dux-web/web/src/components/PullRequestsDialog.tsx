@@ -53,6 +53,7 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { usePendingPress } from "@/hooks/use-pending-press"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
@@ -617,9 +618,7 @@ function HiddenSection({ sessionId, hidden }: { sessionId: string; hidden: PrVie
                       Hidden because it is finished; Hide finished pull requests is on.
                     </span>
                   ) : key ? (
-                    <ActionButton purpose="standard" icon={Eye} onClick={() => showPullRequest(sessionId, key)}>
-                      Show again
-                    </ActionButton>
+                    <ShowAgainButton sessionId={sessionId} pr={key} />
                   ) : null}
                 </div>
               </li>
@@ -628,6 +627,20 @@ function HiddenSection({ sessionId, hidden }: { sessionId: string; hidden: PrVie
         </ScrollListRows>
       </CollapsibleContent>
     </Collapsible>
+  )
+}
+
+function ShowAgainButton({ sessionId, pr }: { sessionId: string; pr: PrKeyView }) {
+  const { pending, press } = usePendingPress(`${sessionId} ${keyId(pr)}`)
+  return (
+    <ActionButton
+      purpose="standard"
+      icon={Eye}
+      loading={pending}
+      onClick={() => press(() => showPullRequest(sessionId, pr))}
+    >
+      Show again
+    </ActionButton>
   )
 }
 

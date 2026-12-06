@@ -1,7 +1,8 @@
 import { AttachedSection } from "@/components/AttachedSection"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { InlineCode } from "@/components/ui/inline-code"
 import { closeTabConsequences, sessionAsShown } from "@/lib/agentTabs"
 import { DOCS_AGENT_TABS_CLOSING } from "@/lib/docs"
@@ -32,7 +33,7 @@ export function ConfirmCloseTabDialog() {
   )
 
   const isOpen = closeTabTarget !== null && tab !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
     isOpen,
     closeTabTarget && `${closeTabTarget.sessionId}/${closeTabTarget.tabId}`,
   )
@@ -89,7 +90,12 @@ export function ConfirmCloseTabDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+      {blockers?.length || refusal !== null ? (
+        <>
+          <AttachedSection blockers={blockers} />
+          <ConfirmRefusal refusal={refusal} />
+        </>
+      ) : null}
     </Modal>
   )
 }

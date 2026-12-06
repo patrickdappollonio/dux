@@ -9,22 +9,29 @@ import {
 import { useDux } from "@/lib/store"
 
 /** Configured provider picker; `labelled` shows a visible "Provider" label
- * instead of screen-reader-only text for dialogs whose title already names it. */
+ * instead of screen-reader-only text for dialogs whose title already names it.
+ * `disabled` is the picker's own: a fieldset does not stop its list opening. */
 export function ProviderSelect({
   provider,
   onChange,
   labelled = false,
+  disabled = false,
 }: {
   provider: string
   onChange: (provider: string) => void
   labelled?: boolean
+  disabled?: boolean
 }) {
   const providers = useDux().bootstrap?.available_providers ?? []
   const words = labelled ? { label: "Provider" } : { spokenName: "Provider" }
   return (
     <FormGroup layout="stacked" control="single" {...words}>
       {(field) => (
-        <Select value={provider} onValueChange={(value) => onChange(value ?? provider)}>
+        <Select
+          value={provider}
+          onValueChange={(value) => onChange(value ?? provider)}
+          disabled={disabled}
+        >
           <SelectTrigger {...field} className="w-full">
             <SelectValue />
           </SelectTrigger>

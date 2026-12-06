@@ -487,8 +487,8 @@ describe("store agent-tab lifecycle", () => {
           },
           terminals: [],
           tabs: [
-            { id: "t1", has_live_process: true },
-            { id: "t2", has_live_process: true },
+            { id: "t1", provider: "claude", has_live_process: true },
+            { id: "t2", provider: "claude", has_live_process: true },
           ],
         },
       ],
@@ -717,7 +717,7 @@ describe("store agent-tab lifecycle", () => {
             worktree_path: "",
           },
           terminals: [],
-          tabs: ids.map((id) => ({ id, has_live_process: true })),
+          tabs: ids.map((id) => ({ id, provider: "claude", has_live_process: true })),
         },
       ],
       sidebar: { groups: [] },
@@ -820,8 +820,8 @@ describe("store agent-tab lifecycle", () => {
           },
           terminals: [],
           tabs: [
-            { id: "t1", has_live_process: true },
-            { id: "t2", has_live_process: true },
+            { id: "t1", provider: "claude", has_live_process: true },
+            { id: "t2", provider: "claude", has_live_process: true },
           ],
         },
       ],
@@ -883,6 +883,13 @@ describe("store agent-tab lifecycle", () => {
     const ok = await mod.retargetTab("s1", "b2", "not-a-provider")
     expect(ok).toBe(false)
     expect(find((u) => u.includes("/tabs/"))).toBeUndefined()
+  })
+
+  it("answers the Start button only once dux answered the start", async () => {
+    spineBody = spineWithExtraTab(false)
+    const mod = await loadStore()
+    await mod.startDormantTab("s1", "b2")
+    expect(mod.getSnapshot().startedDormantTabs).toContain("b2")
   })
 
   it("focuses a started tab immediately and latches it only once the server accepts", async () => {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,7 +9,21 @@ import {
   within,
 } from "@testing-library/react"
 
-import type { DuxState } from "@/lib/store"
+import { ReplyError } from "@/lib/jsonRequest"
+import { chip } from "@/lib/prose"
+import type { ConfirmAnswer, DuxState } from "@/lib/store"
+import { deferred, walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
+
+const successes: string[] = []
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return {
+    ...actual,
+    notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
+      successes.push(actual.noticeText(args[0]))
+    },
+  }
+})
 
 // Mock the store module: `useDux` reads seeded state, and every action the
 // dialog can fire is a spy so the test asserts routing without booting the
@@ -32,6 +47,10 @@ vi.mock("@/lib/store", () => ({
     addProjectCreateInitialCommit(...a),
   initProject: (...a: unknown[]) => initProject(...a),
   closeAddProject: () => closeAddProject(),
+}))
+const mkdir = vi.fn()
+vi.mock("@/lib/browseApi", () => ({
+  browseApi: { mkdir: (...a: unknown[]) => mkdir(...a) },
 }))
 
 import { AddProjectDialog } from "@/components/AddProjectDialog"
@@ -68,7 +87,10 @@ const plainInspection = (path: string) => ({
 })
 
 afterEach(() => cleanup())
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  successes.length = 0
+})
 
 describe("AddProjectDialog picker", () => {
   it("keeps the footer disabled until an explicit selection exists", () => {
@@ -389,5 +411,146 @@ describe("AddProjectDialog non-default branch", () => {
       within(note()).getByText("feature", { selector: "code" }),
     ).toBeTruthy()
     expect(note().getAttribute("data-tone")).toBe("warning")
+  })
+})
+
+describe("AddProjectDialog waits for dux", () => {
+  const onMain = (path: string) => ({
+    path,
+    kind: "repo" as const,
+    repoRoot: null,
+    gitignoreCandidates: [],
+    currentBranch: "main",
+    warning: null,
+    hasCommits: true,
+    error: null,
+    loading: false,
+  })
+
+  it("loads Add project until dux answers, keeps dux's refusal and the name, and closes once dux took it", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const nameBox = screen.getByRole("textbox", { name: /Project name/ }) as HTMLInputElement
+    fireEvent.change(nameBox, { target: { value: "notes" } })
+    await walkConfirmAnswers({
+      confirm: "Add project",
+      send: addProject,
+      closed: closeAddProject,
+      kept: () => expect(nameBox.value).toBe("notes"),
+    })
+    expect(addProject).toHaveBeenLastCalledWith("/home/u/notes", "notes")
+  })
+
+  it("lets nothing change the folder while dux has the add, and confirms an add dux took after the person left", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const held = deferred<ConfirmAnswer>()
+    addProject.mockReturnValueOnce(held.promise)
+    fireEvent.click(screen.getByRole("button", { name: "Add project" }))
+    expect(addProject).toHaveBeenCalledTimes(1)
+
+    // A browser sends no press to a control that is unavailable.
+    const controls = [
+      screen.getByText("sub/").closest("button")!,
+      screen.getByText("Use this folder").closest("button")!,
+      screen.getByRole("button", { name: /new folder/i }),
+      screen.getByRole("textbox", { name: /Project name/ }),
+    ]
+    for (const control of controls) expect(control.matches(":disabled")).toBe(true)
+    expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+
+    mockState = { ...mockState, addProjectOpen: false }
+    rerender(<AddProjectDialog />)
+    await act(async () => held.resolve({ kind: "went", made: ["dux added the project ", chip("notes"), "."] }))
+    expect(successes).toEqual(["dux added the project notes."])
+  })
+
+  it("closes on dux's late answer that it added the project when the person changed nothing after the app stopped waiting", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    await walkLateMade({ confirm: "Add project", send: addProject, closed: closeAddProject })
+  })
+
+  it("stays as the person left it on dux's late answer that it added the project when they typed another name", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const nameBox = screen.getByRole("textbox", { name: /Project name/ }) as HTMLInputElement
+    await walkLateMade({
+      confirm: "Add project",
+      send: addProject,
+      closed: closeAddProject,
+      change: () => fireEvent.change(nameBox, { target: { value: "jottings" } }),
+    })
+    expect(nameBox.value).toBe("jottings")
+  })
+
+  it("leaves the checkout box as it was when it is pressed while dux has the add", () => {
+    seed({
+      projectPathInspection: {
+        ...onMain("/home/u/notes"),
+        currentBranch: "feature",
+        warning: { kind: "known" as const, default_branch: "main" },
+      } as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const box = screen.getByRole("checkbox", { name: /Check out main/ })
+    // Unticked, the add is a plain one, which waits for dux.
+    fireEvent.click(box)
+    addProject.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    fireEvent.click(screen.getByRole("button", { name: "Add Anyway" }))
+    expect(addProject).toHaveBeenCalledTimes(1)
+    fireEvent.click(box)
+    expect(box.getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("loads the new folder's Create until dux answers, and keeps dux's refusal and the name by the field", async () => {
+    let refuse: (e: unknown) => void = () => {}
+    mkdir.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))
+    seed()
+    render(<AddProjectDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /new folder/i }))
+    const input = screen.getByPlaceholderText("Folder name") as HTMLInputElement
+    fireEvent.change(input, { target: { value: "drafts" } })
+    const create = screen.getByRole("button", { name: "Create" })
+    fireEvent.click(create)
+    expect(create.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(create)
+    expect(mkdir).toHaveBeenCalledTimes(1)
+
+    const sentence = ["A folder named ", chip("drafts"), " is already there."]
+    await act(async () => {
+      refuse(
+        new ReplyError("A folder named drafts is already there.", 422, {
+          reason: "refused",
+          subject: null,
+          stopped: null,
+          said: sentence,
+          unsure: false,
+        }),
+      )
+    })
+    const said = await vi.waitFor(() => screen.getByRole("alert"))
+    expect(said.textContent).toBe("A folder named drafts is already there.")
+    expect(said.querySelector("code")?.textContent).toBe("drafts")
+    expect(input.value).toBe("drafts")
+    expect(create.getAttribute("aria-busy")).toBeNull()
   })
 })

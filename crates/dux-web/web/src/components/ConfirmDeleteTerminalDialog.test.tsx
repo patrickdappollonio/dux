@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { TerminalView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -14,6 +15,8 @@ vi.mock("@/lib/store", async (importOriginal) => {
     useDux: () => mockState,
     deleteTerminal: vi.fn(),
     deleteTerminalRow: vi.fn(),
+    closeDeleteTerminal: vi.fn(),
+    closeDeleteTerminalRow: vi.fn(),
   }
 })
 
@@ -24,6 +27,7 @@ const { ConfirmDeleteTerminalDialog, ConfirmDeleteTerminalRowDialog } = await im
   "./ConfirmDeleteTerminalDialog"
 )
 const store = await import("@/lib/store")
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 const { RowReasonContext } = await import("@/components/modal/rowReason")
 const { useRowChangeReason } = await import("@/hooks/use-agent-active-elsewhere")
 const { registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
@@ -118,17 +122,21 @@ describe("ConfirmDeleteTerminalDialog", () => {
   it("names who is attached when the close is refused, and closes over them only through the override", async () => {
     seedProjectTerminal(term({}))
     const deleteTerminal = vi.mocked(store.deleteTerminal)
-    deleteTerminal.mockResolvedValueOnce([
-      {
-        surface: "browser",
-        device: null,
-        address: "192.0.2.7",
-        verified: false,
-        driving: false,
-        target: { kind: "terminal", id: "term-1" },
-        key: "k1",
-      },
-    ])
+    deleteTerminal.mockResolvedValueOnce({
+      kind: "attached",
+      blockers: [
+        {
+          surface: "browser",
+          device: null,
+          address: "192.0.2.7",
+          verified: false,
+          driving: false,
+          target: { kind: "terminal", id: "term-1" },
+          key: "k1",
+        },
+      ],
+      message: "Somebody is attached.",
+    })
     render(<ConfirmDeleteTerminalDialog />)
 
     fireEvent.click(screen.getByRole("button", { name: "Close terminal" }))
@@ -140,9 +148,31 @@ describe("ConfirmDeleteTerminalDialog", () => {
       screen.getByText(/a browser at 192\.0\.2\.7 \(unverified\), lost its connection while in terminal/),
     ).toBeTruthy()
 
-    deleteTerminal.mockResolvedValueOnce(null)
+    deleteTerminal.mockResolvedValueOnce({ kind: "went" })
     fireEvent.click(override)
     expect(deleteTerminal).toHaveBeenLastCalledWith("term-1", ["k1"])
+  })
+
+  it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {
+    seed(term({}))
+    const send = vi.mocked(store.deleteTerminal)
+    send.mockClear()
+    const closed = vi.mocked(store.closeDeleteTerminal)
+    closed.mockClear()
+    render(<ConfirmDeleteTerminalDialog />)
+    await walkConfirmAnswers({ confirm: "Close terminal", send, closed })
+  })
+
+  // `deleteTerminal` finds the terminal's owner in the store's own workspace,
+  // so its answer to a gone terminal is shown in `restActionsStore.test.ts`.
+  it("closes when the answer is that the terminal no longer exists", async () => {
+    seed(term({}))
+    const closed = vi.mocked(store.closeDeleteTerminal)
+    closed.mockClear()
+    render(<ConfirmDeleteTerminalDialog />)
+    vi.mocked(store.deleteTerminal).mockResolvedValueOnce({ kind: "gone", message: null })
+    fireEvent.click(screen.getByRole("button", { name: "Close terminal" }))
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled())
   })
 
   // Closing changes the terminal's row, so the dialog cannot be confirmed over
@@ -196,10 +226,35 @@ describe("ConfirmDeleteTerminalRowDialog", () => {
   it("closes the whole row with one request on confirm", () => {
     seedRow("trow-1", [null, null])
     vi.mocked(store.deleteTerminalRow).mockClear()
-    vi.mocked(store.deleteTerminalRow).mockResolvedValueOnce(null)
+    vi.mocked(store.deleteTerminalRow).mockResolvedValueOnce({ kind: "went" })
     render(<ConfirmDeleteTerminalRowDialog />)
     fireEvent.click(screen.getByRole("button", { name: "Close 2 tabs" }))
     expect(vi.mocked(store.deleteTerminalRow)).toHaveBeenCalledWith("trow-1", null)
+  })
+
+  it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {
+    seedRow("trow-1", [null, null])
+    const send = vi.mocked(store.deleteTerminalRow)
+    send.mockClear()
+    const closed = vi.mocked(store.closeDeleteTerminalRow)
+    closed.mockClear()
+    render(<ConfirmDeleteTerminalRowDialog />)
+    await walkConfirmAnswers({ confirm: "Close 2 tabs", send, closed })
+  })
+
+  it("closes when dux answers that the row no longer exists", async () => {
+    seedRow("trow-1", [null, null])
+    const closed = vi.mocked(store.closeDeleteTerminalRow)
+    closed.mockClear()
+    render(<ConfirmDeleteTerminalRowDialog />)
+    await expectClosesWhenGone({
+      confirm: "Close 2 tabs",
+      send: vi.mocked(store.deleteTerminalRow),
+      real: actual.deleteTerminalRow,
+      route: "/api/v1/terminal-rows/trow-1",
+      subject: "terminal-row",
+      closed,
+    })
   })
 
   it("keeps its words right as the row's tab count drops to one while it is open", () => {

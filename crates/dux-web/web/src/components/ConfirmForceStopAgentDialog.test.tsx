@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView, SessionView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
 const closeForceStopAgent = vi.fn()
 // Both arguments, because the FORCE flag is the whole difference between this
@@ -33,6 +34,7 @@ installBootStubs()
 const { ConfirmForceStopAgentDialog } = await import(
   "./ConfirmForceStopAgentDialog"
 )
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 
 function tab(over: Partial<AgentTabView> & { id: string }): AgentTabView {
   return {
@@ -120,15 +122,20 @@ describe("ConfirmForceStopAgentDialog", () => {
       forceStopAgentTarget: "s1",
       spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
     } as Partial<DuxState>)
-    killSessionPty.mockResolvedValueOnce([{
-        surface: "browser",
-        device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
-        address: "10.0.0.7",
-        verified: false,
-        driving: false,
-        target: { kind: "tab", id: "s1-slot", agent: "s1" },
-        key: "k1",
-      }])
+    killSessionPty.mockResolvedValueOnce({
+      kind: "attached",
+      blockers: [
+        {
+          surface: "browser",
+          device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
+          address: "10.0.0.7",
+          verified: false,
+          driving: false,
+          target: { kind: "tab", id: "s1-slot", agent: "s1" },
+          key: "k1",
+        },
+      ],
+    })
     render(<ConfirmForceStopAgentDialog />)
 
     fireEvent.click(await screen.findByText("Force stop"))
@@ -139,7 +146,7 @@ describe("ConfirmForceStopAgentDialog", () => {
     expect(screen.getByText("Firefox on Linux").tagName).toBe("CODE")
     expect(closeForceStopAgent).not.toHaveBeenCalled()
 
-    killSessionPty.mockResolvedValueOnce(null)
+    killSessionPty.mockResolvedValueOnce({ kind: "went" })
     fireEvent.click(override)
     expect(killSessionPty).toHaveBeenLastCalledWith("s1", true, ["k1"])
     await vi.waitFor(() => expect(closeForceStopAgent).toHaveBeenCalled())
@@ -160,15 +167,20 @@ describe("ConfirmForceStopAgentDialog", () => {
     const button = screen.getByRole("button", { name: "Force stop" })
     expect(button.getAttribute("aria-busy")).toBe("true")
 
-    answer([{
-        surface: "browser",
-        device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
-        address: "10.0.0.7",
-        verified: true,
-        driving: true,
-        target: { kind: "tab", id: "s1-slot", agent: "s1" },
-        key: "k1",
-      }])
+    answer({
+      kind: "attached",
+      blockers: [
+        {
+          surface: "browser",
+          device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
+          address: "10.0.0.7",
+          verified: true,
+          driving: true,
+          target: { kind: "tab", id: "s1-slot", agent: "s1" },
+          key: "k1",
+        },
+      ],
+    })
     await waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull())
     expect(button.hasAttribute("disabled")).toBe(true)
     fireEvent.click(button.parentElement!)
@@ -179,6 +191,31 @@ describe("ConfirmForceStopAgentDialog", () => {
         )
       ).length,
     ).toBeGreaterThan(0)
+  })
+
+  it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {
+    seed({
+      forceStopAgentTarget: "s1",
+      spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
+    } as Partial<DuxState>)
+    render(<ConfirmForceStopAgentDialog />)
+    await walkConfirmAnswers({ confirm: "Force stop", send: killSessionPty, closed: closeForceStopAgent })
+  })
+
+  it("closes when dux answers that the agent no longer exists", async () => {
+    seed({
+      forceStopAgentTarget: "s1",
+      spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
+    } as Partial<DuxState>)
+    render(<ConfirmForceStopAgentDialog />)
+    await expectClosesWhenGone({
+      confirm: "Force stop",
+      send: killSessionPty,
+      real: actual.killSessionPty,
+      route: "/api/v1/sessions/s1/kill",
+      subject: "session",
+      closed: closeForceStopAgent,
+    })
   })
 
   it("cancels without stopping, and Cancel is the default focus", async () => {

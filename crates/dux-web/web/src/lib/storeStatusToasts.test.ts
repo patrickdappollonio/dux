@@ -691,6 +691,7 @@ describe("a create that asks for a review copy", () => {
     mod.setCreateAgentPrInput("#42")
     mod.setCreateAgentDraft("my-review")
     mod.submitNameDialog("my-review")
+    // The form closes once the create is sent.
     expect(mod.getSnapshot().createAgentTarget).toBeNull()
 
     const [first] = createBodies()
@@ -780,7 +781,9 @@ describe("a create that asks for a review copy", () => {
       message: "Could not rename.",
       scope: { connection: "c1" },
     })
+    expect(mod.getSnapshot().createAgentReviewCopy).toBeNull()
     mod.eventsSocket.onEvent(refusal(createBodies()[0].ask_id))
     expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "pr", projectId: "p1" })
+    expect(mod.getSnapshot().createAgentReviewCopy).not.toBeNull()
   })
 })

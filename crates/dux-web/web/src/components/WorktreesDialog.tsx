@@ -19,6 +19,8 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu"
 import { AgentNameInput } from "@/components/AgentNameFields"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { FormGroup } from "@/components/ui/form-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
@@ -453,6 +455,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     return sessionLabel(session)
   }
 
+  const wait = useConfirmWait(open, projectId, JSON.stringify([selected, name]))
   const empty = name.trim() === ""
   const invalidNonEmpty = !empty && !isValidAgentName(name)
   const disabled = !selected || empty || invalidNonEmpty
@@ -469,10 +472,12 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     if (name.trim() === "") setName(sanitizeAgentName(pathTail(entry.worktree_path)))
   }
 
-  function handleAttach() {
-    if (disabled || !selected) return
-    attachWorktree(projectId, selected, name.trim())
-    closeAttachWorktree()
+  async function handleAttach() {
+    if (disabled || !selected || wait.pending) return
+    const path = selected
+    if (await wait.confirm(() => attachWorktree(projectId, path, name.trim()))) {
+      closeAttachWorktree()
+    }
   }
 
   function handleBack() {
@@ -498,10 +503,14 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
       submit={{
         label: "Create agent",
         tone: "primary",
-        onSelect: handleAttach,
+        onSelect: () => void handleAttach(),
+        busy: wait.pending,
         disabledReason: refusal,
       }}
     >
+      {/* While dux has the adopt, nothing changes what it was asked for; the
+        * way out stays. */}
+      <fieldset disabled={wait.pending} className="contents">
       <ScrollArea className="h-64 shrink-0 rounded-md border max-md:h-auto max-md:min-h-40 max-md:flex-1">
         <ScrollList scroll="enclosing">
           {attachWorktreeLoading ? (
@@ -651,7 +660,7 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                 field={field}
                 value={name}
                 onChange={(raw) => setName(sanitizeAgentName(raw))}
-                onSubmit={handleAttach}
+                onSubmit={() => void handleAttach()}
                 placeholder="Display name"
                 generating={false}
                 autoFocus
@@ -660,6 +669,8 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
           </FormGroup>
         </div>
       ) : null}
+      </fieldset>
+      <ConfirmRefusal refusal={wait.refusal} />
 
     </Modal>
   )

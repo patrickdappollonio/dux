@@ -8,7 +8,20 @@ import {
   screen,
 } from "@testing-library/react"
 
-import type { DuxState } from "@/lib/store"
+import { chip as nameChip } from "@/lib/prose"
+import type { ConfirmAnswer, DuxState } from "@/lib/store"
+import { deferred, walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
+
+const successes: string[] = []
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return {
+    ...actual,
+    notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
+      successes.push(actual.noticeText(args[0]))
+    },
+  }
+})
 import type { ProjectShortcutListView } from "@/lib/types"
 
 // The store is mocked: `useDux` reads seeded state and the actions are spies,
@@ -20,8 +33,10 @@ let browseLands = true
 const browseDir = vi.fn((path: string) =>
   Promise.resolve(browseLands ? path : null),
 )
-const createStandaloneAgent = vi.fn()
-const createStandaloneAgentInNewFolder = vi.fn()
+// dux takes each create unless a test holds or refuses it.
+const went = (): Promise<ConfirmAnswer> => Promise.resolve({ kind: "went" })
+const createStandaloneAgent = vi.fn(went)
+const createStandaloneAgentInNewFolder = vi.fn(went)
 const closeStandaloneAgentPicker = vi.fn()
 vi.mock("@/lib/store", () => ({
   useDux: () => mockState,
@@ -98,6 +113,7 @@ const shortcutRows = () =>
 afterEach(() => cleanup())
 beforeEach(() => {
   vi.clearAllMocks()
+  successes.length = 0
   browseLands = true
   takenNames = []
   recordedAgents = {}
@@ -378,7 +394,7 @@ describe("StandaloneAgentDialog name step", () => {
     )
     fireEvent.click(createButton())
     expect(createStandaloneAgentInNewFolder).toHaveBeenCalledWith("brave-otter", "codex")
-    expect(closeStandaloneAgentPicker).toHaveBeenCalled()
+    await vi.waitFor(() => expect(closeStandaloneAgentPicker).toHaveBeenCalled())
   })
 
   it("sends no provider when the app has none to start from, leaving it to the server", async () => {
@@ -500,5 +516,181 @@ describe("StandaloneAgentDialog name step", () => {
     expect(shortcutRows()).toHaveLength(2)
     fireEvent.click(screen.getByRole("button", { name: /New standalone agent/ }))
     expect(nameField().value).toBe("kept-name")
+  })
+
+  it("loads Create agent until dux answers, keeps dux's refusal and the name, and closes once dux took it", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    await walkConfirmAnswers({
+      confirm: "Create agent",
+      send: createStandaloneAgentInNewFolder,
+      closed: closeStandaloneAgentPicker,
+      kept: () => expect(nameField().value).toBe("brave-otter"),
+    })
+  })
+})
+
+// While dux has the create, the dialog stays on what was sent; the way out stays,
+// and a create dux took after the person left is confirmed in a notice.
+describe("StandaloneAgentDialog while dux has the create", () => {
+  const MADE = ["dux created the agent ", nameChip("brave-otter"), "."]
+  // Let the generated name and the folder answers land.
+  async function settle() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+  }
+
+  async function leaveAndTake(rerender: (ui: React.ReactElement) => void, held: ReturnType<typeof deferred<ConfirmAnswer>>) {
+    expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(false)
+    mockState = { ...mockState, standaloneAgentPickerOpen: false }
+    rerender(<StandaloneAgentDialog />)
+    await act(async () => held.resolve({ kind: "went", made: MADE }))
+    expect(successes).toEqual(["dux created the agent brave-otter."])
+  }
+
+  it("keeps the name step", async () => {
+    seed(SHORTCUTS)
+    const { rerender } = render(<StandaloneAgentDialog />)
+    await settle()
+    const held = deferred<ConfirmAnswer>()
+    createStandaloneAgentInNewFolder.mockReturnValueOnce(held.promise)
+    fireEvent.click(createButton())
+    // A browser sends no press to a control that is unavailable.
+    expect(
+      screen.getByRole("button", { name: "Use an existing folder or project…" }).matches(":disabled"),
+    ).toBe(true)
+    expect(screen.getByRole("textbox", { name: "Agent name" }).matches(":disabled")).toBe(true)
+    await leaveAndTake(rerender, held)
+  })
+
+  it("keeps the folder step and its folder", async () => {
+    seed(SHORTCUTS)
+    const { rerender } = renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    const held = deferred<ConfirmAnswer>()
+    createStandaloneAgent.mockReturnValueOnce(held.promise)
+    fireEvent.click(createButton())
+    fireEvent.click(screen.getByRole("button", { name: /New standalone agent/ }))
+    expect(screen.getByRole("heading", { name: "Use an existing folder or project" })).toBeTruthy()
+    for (const row of shortcutRows()) expect(row.matches(":disabled")).toBe(true)
+    await leaveAndTake(rerender, held)
+  })
+
+  it("leaves the pet-name box and the name as they were when the box is pressed", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    createStandaloneAgentInNewFolder.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    fireEvent.click(createButton())
+    const box = screen.getByRole("checkbox", { name: "Use randomized pet name" })
+    fireEvent.click(box)
+    expect(box.getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("brave-otter")
+  })
+
+  it.each([
+    ["the name step", async () => {
+      render(<StandaloneAgentDialog />)
+      await settle()
+      createStandaloneAgentInNewFolder.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    }],
+    ["the folder step", async () => {
+      renderOnFolderStep()
+      await pick(shortcutRows()[0])
+      createStandaloneAgent.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    }],
+  ] as const)("opens no provider list on %s, by pointer or by keyboard, while dux has the create", async (_, show) => {
+    seed(SHORTCUTS)
+    await show()
+    fireEvent.click(createButton())
+    const select = screen.getByRole("combobox", { name: "Provider" })
+    fireEvent.pointerDown(select, { pointerType: "mouse" })
+    fireEvent.mouseDown(select)
+    fireEvent.click(select)
+    fireEvent.keyDown(select, { key: "ArrowDown" })
+    fireEvent.keyDown(select, { key: "Enter" })
+    fireEvent.keyDown(select, { key: " " })
+    await act(async () => {})
+    expect(screen.queryAllByRole("option")).toEqual([])
+    expect(select.textContent).toContain("codex")
+  })
+
+  it("closes on dux's late answer that it made the agent when the person changed nothing after the app stopped waiting", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgentInNewFolder,
+      closed: closeStandaloneAgentPicker,
+    })
+  })
+
+  it("stays as the person left it on dux's late answer that it made the agent when they typed another name", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" })
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgentInNewFolder,
+      closed: closeStandaloneAgentPicker,
+      change: () => fireEvent.change(name, { target: { value: "calm-heron" } }),
+    })
+    expect(name.value).toBe("calm-heron")
+  })
+
+  it("closes the folder step on dux's late answer that it made the agent when the person changed nothing after the app stopped waiting", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+    })
+  })
+
+  it("keeps the folder step as the person left it on dux's late answer that it made the agent when they typed a name", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+      change: () =>
+        fireEvent.change(screen.getByRole("textbox", { name: "Agent name" }), {
+          target: { value: "site-helper" },
+        }),
+    })
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("site-helper")
+  })
+
+  it("draws the folder step's Back as unavailable", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    const back = screen.getByRole("button", { name: /New standalone agent/ })
+    expect(back.getAttribute("aria-disabled")).not.toBe("true")
+    createStandaloneAgent.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    fireEvent.click(createButton())
+    expect(back.getAttribute("aria-disabled")).toBe("true")
+  })
+})
+
+describe("StandaloneAgentDialog existing-folder step", () => {
+  it("loads Create agent until dux answers, keeps dux's refusal and the folder, and closes once dux took it", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkConfirmAnswers({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+      kept: () => expect(createStandaloneAgent).toHaveBeenLastCalledWith("/home/u/code/site", "", "codex"),
+    })
   })
 })

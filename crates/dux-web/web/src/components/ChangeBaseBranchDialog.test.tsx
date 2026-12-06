@@ -11,6 +11,7 @@ import {
 
 import type { DuxState } from "@/lib/store"
 import { holdCloseAnimations } from "@/test/closeAnimation"
+import { goneAnswer } from "@/test/duxAnswer"
 import type { Spine } from "@/lib/types"
 
 // Journeys through "Change base branch…" with the REAL store and dialog: only
@@ -34,6 +35,9 @@ let hold: Promise<void> = Promise.resolve()
 // When set, each listing request takes the next of these in turn instead,
 // each answering whenever its own `hold` settles.
 let queued: { hold: Promise<void>; body: unknown }[] = []
+// What each base-branch change answers in turn, when it settles; left empty,
+// a change answers 204.
+let baseBranchAnswers: Promise<Response>[] = []
 
 function installStubs() {
   const mem = new Map<string, string>()
@@ -61,6 +65,8 @@ function installStubs() {
             : JSON.stringify(listing.body)
         return new Response(text, { status: listing.status })
       }
+      const answer = String(url).endsWith("/base-branch") ? baseBranchAnswers.shift() : undefined
+      if (answer) return answer
       return new Response(null, { status: 204 })
     }),
   )
@@ -131,6 +137,7 @@ beforeEach(() => {
   calls = []
   hold = Promise.resolve()
   queued = []
+  baseBranchAnswers = []
   listing = { status: 200, body: BRANCHES }
   seedSpine()
 })
@@ -266,8 +273,47 @@ describe("ChangeBaseBranchDialog", () => {
         body: JSON.stringify({ branch: "release" }),
       }),
     )
-    expect(screen.queryByTestId("branch-row")).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId("branch-row")).toBeNull())
     expect(screen.queryByText(/This switches the source checkout for/)).toBeNull()
+  })
+
+  // Through the real store and client: the confirm loads until dux answers; a
+  // refusal leaves both dialogs up with dux's sentence in the confirm, and the
+  // change dux takes to run on closes both.
+  it("waits for dux's answer and keeps its refusal in the confirm", async () => {
+    let refuse: (reply: Response) => void = () => {}
+    baseBranchAnswers = [
+      new Promise((resolve) => (refuse = resolve)),
+      Promise.resolve(new Response(null, { status: 202 })),
+    ]
+    await openFor()
+    fireEvent.click(branchRow("release"))
+    const confirm = await screen.findByRole("button", { name: "Change base branch" })
+    fireEvent.click(confirm)
+    await waitFor(() => expect(confirm.getAttribute("aria-busy")).toBe("true"))
+    fireEvent.click(confirm)
+    refuse(
+      new Response(
+        JSON.stringify({ error: "refused", message: "The project folder has uncommitted changes." }),
+        { status: 422, headers: { "x-dux-reason": "refused" } },
+      ),
+    )
+    expect(await screen.findByText("The project folder has uncommitted changes.")).toBeTruthy()
+    expect(screen.getAllByTestId("branch-row")).toHaveLength(4)
+    expect(confirm.getAttribute("aria-busy")).toBeNull()
+
+    fireEvent.click(confirm)
+    await waitFor(() => expect(screen.queryByTestId("branch-row")).toBeNull())
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(2)
+  })
+
+  it("closes when dux answers that the project no longer exists", async () => {
+    baseBranchAnswers = [Promise.resolve(goneAnswer("project"))]
+    await openFor()
+    fireEvent.click(branchRow("release"))
+    fireEvent.click(await screen.findByRole("button", { name: "Change base branch" }))
+    await waitFor(() => expect(screen.queryByTestId("branch-row")).toBeNull())
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
   })
 
   it("returns to the list when the confirmation is cancelled", async () => {

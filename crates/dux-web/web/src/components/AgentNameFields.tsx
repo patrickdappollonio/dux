@@ -90,17 +90,20 @@ export function AgentNameInput({
 interface RandomizeNameCheckboxProps {
   checked: boolean
   onToggle: () => void
+  disabled?: boolean
 }
 
 export function RandomizeNameCheckbox({
   checked,
   onToggle,
+  disabled,
 }: RandomizeNameCheckboxProps) {
   return (
     <CheckboxRow
       id="randomize-agent-name"
       checked={checked}
       onCheckedChange={onToggle}
+      disabled={disabled}
     >
       Use randomized pet name
     </CheckboxRow>

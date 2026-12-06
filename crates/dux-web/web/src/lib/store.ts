@@ -29,6 +29,8 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
+import { AttachedReplyError, ReplyError } from "./jsonRequest"
+import { REASON_KINDS, type Subject } from "./reply"
 import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
@@ -110,6 +112,7 @@ import {
 import { formatRegularCount } from "./formatRegularCount"
 import {
   chip,
+  endProse,
   type Prose,
   type ProseName,
   type ProseSegment,
@@ -168,6 +171,7 @@ import {
   slotTabIdOf,
   slotTabTargetId,
   tabAfterClose,
+  tabProseLabel,
 } from "./agentTabs"
 import {
   activateTab as editorActivateTabPure,
@@ -213,6 +217,7 @@ import {
   spineListsTerminal,
   terminalRowTabs,
   terminalsForOwner,
+  terminalTitle,
 } from "./terminals"
 import {
   layoutOnStart,
@@ -619,6 +624,8 @@ export interface DuxState {
   pendingPrReference: string | null
   createAgentPrResolving: boolean
   createAgentSubmitting: boolean
+  // Why dux did not make the agent the open form asked for, in its words.
+  createAgentRefusal: Notice | null
   // Client-side validation error for the PR reference input.
   createAgentPrError: string | null
   // Generation of the active PR resolve request, used to drop stale replies.
@@ -924,6 +931,7 @@ let state: DuxState = {
   pendingPrReference: null,
   createAgentPrResolving: false,
   createAgentSubmitting: false,
+  createAgentRefusal: null,
   createAgentPrError: null,
   createAgentReviewCopy: null,
   createAgentPrRequestId: null,
@@ -4363,9 +4371,9 @@ export function reconcileStackPart(sessionId: string, ptyId: string): void {
 }
 
 /** Starts a stopped agent's first tab and restores its remembered (or split) stack layout. */
-export function startStoppedAgent(sessionId: string, tabId: string): void {
+export function startStoppedAgent(sessionId: string, tabId: string): Promise<void> {
   setStackLayout(sessionId, layoutOnStart(readStackMemory(sessionId).layout))
-  startDormantTab(sessionId, tabId)
+  return startDormantTab(sessionId, tabId)
 }
 
 function dockNeighbour(
@@ -4417,9 +4425,9 @@ function showAgentAfterDock(spine: Spine, sessionId: string): void {
 }
 
 /** Spawns a companion terminal for a session and selects it immediately from the 201 response. */
-export function createTerminal(sessionId: string): void {
+export function createTerminal(sessionId: string): Promise<void> {
   const appliedAtStart = workspaceApplies
-  terminalsApi
+  return terminalsApi
     .create(sessionId)
     .then(async (created) => {
       const id = created.terminal_id
@@ -4444,8 +4452,8 @@ export function createTerminal(sessionId: string): void {
 }
 
 /** Spawns a project-owned terminal at the project root and selects it. */
-export function createProjectTerminal(projectId: string): void {
-  terminalsApi
+export function createProjectTerminal(projectId: string): Promise<void> {
+  return terminalsApi
     .createForProject(projectId)
     .then((created) => {
       noteCreatedRow(created)
@@ -4460,8 +4468,8 @@ export function createProjectTerminal(projectId: string): void {
 }
 
 /** Spawns a standalone terminal in the user's home directory and selects it. */
-export function createStandaloneTerminal(): void {
-  terminalsApi
+export function createStandaloneTerminal(): Promise<void> {
+  return terminalsApi
     .createStandalone()
     .then((created) => {
       noteCreatedRow(created)
@@ -4561,10 +4569,10 @@ export function closeDeleteTerminalRow(): void {
 export function deleteTerminalRow(
   rowId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  return guardedChange(terminalsApi.removeRow(rowId, accepted), (e) =>
-    notifyError(errorText(e, "Could not close the terminal.")),
-  )
+): Promise<ConfirmAnswer> {
+  return confirmedChange(terminalsApi.removeRow(rowId, accepted), "close the terminal", {
+    "terminal-row": terminalRowNamed(rowId),
+  })
 }
 
 /** Returns the last shown tab in `terminalId`'s row if still live, else `terminalId`. */
@@ -4617,14 +4625,15 @@ function terminalDeleteRequest(
 export function deleteTerminal(
   terminalId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
+): Promise<ConfirmAnswer> {
   const owner = findTerminalOwner(terminalId)
-  if (owner === undefined) return Promise.resolve(null)
-  return guardedChange(terminalDeleteRequest(owner, terminalId, accepted), (e) =>
-    notifyError(
-      errorText(e, "Could not close the terminal."),
-    ),
-  )
+  if (owner === undefined) return Promise.resolve({ kind: "gone", message: null })
+  // A terminal whose owner is gone is gone with it.
+  return confirmedChange(terminalDeleteRequest(owner, terminalId, accepted), "close the terminal", {
+    terminal: terminalNamed(terminalId),
+    ...(owner.kind === "session" ? { session: agentNamed(owner.sessionId) } : {}),
+    ...(owner.kind === "project" ? { project: projectNamed(owner.projectId) } : {}),
+  })
 }
 
 // --- Agent tabs ---
@@ -4694,10 +4703,11 @@ export function stopTab(
   sessionId: string,
   tabId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  return guardedChange(tabsApi.stop(sessionId, tabId, accepted), (e) =>
-    notifyError(errorText(e, "Could not stop the tab.")),
-  )
+): Promise<ConfirmAnswer> {
+  return confirmedChange(tabsApi.stop(sessionId, tabId, accepted), "stop the tab", {
+    tab: tabNamed(sessionId, tabId),
+    session: agentNamed(sessionId),
+  })
 }
 
 /** Opens the polite detach confirmation (graceful shutdown; agent remains listed as Detached). */
@@ -4731,7 +4741,7 @@ export function closeTab(
   sessionId: string,
   tabId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
+): Promise<ConfirmAnswer> {
   // Capture the neighbour from the strip as shown before the DELETE changes it.
   const listed = state.spine?.sessions.find((s) => s.id === sessionId)
   const neighbour = tabAfterClose(
@@ -4776,9 +4786,10 @@ export function closeTab(
       const landing = neighbour ?? slotTabIdFor(sessionId)
       fallBackTo(() => selectTab(sessionId, landing, { urlMode: "replace" }))
     })
-  return guardedChange(closing, (e) =>
-    notifyError(errorText(e, "Could not close the tab.")),
-  )
+  return confirmedChange(closing, "close the tab", {
+    tab: tabNamed(sessionId, tabId),
+    session: agentNamed(sessionId),
+  })
 }
 
 /** Optimistically reorders a session's tab strip (`orderedIds` must be a complete permutation). */
@@ -4842,9 +4853,9 @@ export function makeTabFirst(sessionId: string, tabId: string): void {
 }
 
 /** Starts a dormant tab from its card, latching it started only after the server accepts. */
-export function startDormantTab(sessionId: string, tabId: string): void {
+export function startDormantTab(sessionId: string, tabId: string): Promise<void> {
   selectTab(sessionId, tabId)
-  tabsApi
+  return tabsApi
     .start(sessionId, tabId)
     .then(() => markTabStarted(tabId))
     .catch((e) =>
@@ -4879,13 +4890,20 @@ export function closeDiscard(): void {
 }
 
 /** Discards working-tree changes for `row` (re-validated server-side) and confirms with a toast. */
-export function discardFile(sessionId: string, row: ChangedFileView): void {
-  git
-    .discard(sessionId, row.path, discardConfirmation(row))
-    .then((went) =>
-      notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
-    )
-    .catch((e) => notifyError(errorText(e, "discard failed")))
+export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
+  return confirmedChange(
+    git
+      .discard(sessionId, row.path, discardConfirmation(row))
+      .then((went) =>
+        notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
+      ),
+    row.kind === undefined ? "discard the changes" : "delete the folder",
+    {
+      session: agentNamed(sessionId),
+      file: prose`The file ${chip(row.path)}`,
+      folder: prose`The folder ${chip(row.path)}`,
+    },
+  )
 }
 
 export function openCommit(sessionId: string): void {
@@ -5194,13 +5212,7 @@ export function deleteSession(
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(
     sessionsApi.remove(sessionId, deleteWorktree, branches, accepted, deleteFolder),
-    (e) => {
-      // 409 refusals already surface over `/ws/events`; avoid duplicating the toast.
-      if (e instanceof SessionsApiError && e.status === 409) return
-      notifyError(
-        errorText(e, "Could not delete the session."),
-      )
-    },
+    (e) => notifyError(errorNotice(e, "Could not delete the session.")),
   )
 }
 
@@ -5282,18 +5294,26 @@ export function setAttachPullRequestDraft(raw: string): void {
   setState({ attachPullRequestDraft: raw })
 }
 
-/** Submits the deferred attach-PR PUT and closes; async progress and results ride the status stream. */
-export function submitAttachPullRequest(): void {
-  const id = state.attachPullRequestTarget
-  if (!id) return
-  const pr = state.attachPullRequestDraft.trim()
-  if (!pr) return
-  closeAttachPullRequest()
-  sessionsApi.attachPullRequest(id, pr).catch((e) => {
-    notifyError(
-      errorText(e, "Could not attach the pull request."),
-    )
-  })
+/** Asks dux to attach `pr` to the agent; the lookup runs on and its end rides
+ * the status stream. */
+export function attachPullRequest(sessionId: string, pr: string): Promise<ConfirmAnswer> {
+  const agent = agentNamed(sessionId)
+  const attaching = prose`the pull request ${chip(pr)} to ${lowerFirst(agent)}`
+  return outwaited(
+    confirmedChange(sessionsApi.attachPullRequest(sessionId, pr), "attach the pull request", {
+      session: agent,
+    }),
+    (seconds) =>
+      prose`The server has not answered the request to attach ${attaching} after ${seconds} seconds. It may already be attached, so look at the agent's pull requests before attaching it again.`,
+    prose`dux is attaching ${attaching}.`,
+  )
+}
+
+/** A name built to open a sentence ("The agent `x`"), set inside one. */
+function lowerFirst(named: Prose): Prose {
+  const [first, ...rest] = named
+  if (typeof first !== "string") return named
+  return [first.charAt(0).toLowerCase() + first.slice(1), ...rest]
 }
 
 export function openPullRequests(sessionId: string): void {
@@ -5320,10 +5340,13 @@ export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
     .catch(toastPullRequestRefusal("Could not hide the pull request."))
 }
 
-export function showPullRequest(sessionId: string, pr: PrKeyView): void {
-  sessionsApi
+export function showPullRequest(sessionId: string, pr: PrKeyView): Promise<void> {
+  return sessionsApi
     .showPullRequest(sessionId, pr)
-    .catch(toastPullRequestRefusal("Could not show the pull request again."))
+    .then(
+      () => {},
+      toastPullRequestRefusal("Could not show the pull request again."),
+    )
 }
 
 export function setPullRequestSort(
@@ -5424,19 +5447,14 @@ export function reconnectSession(
   sessionId: string,
   force: boolean,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  let went = true
-  const answer = guardedChange(
+): Promise<ConfirmAnswer> {
+  const answer = confirmedChange(
     sessionsApi.reconnect(sessionId, force, accepted),
-    (e) => {
-      went = false
-      notifyError(
-        errorText(e, "Could not reconnect the session."),
-      )
-    },
-  ).then((blockers) => {
-    if (blockers === null && went) setState({ terminalEpoch: state.terminalEpoch + 1 })
-    return blockers
+    force ? "recreate the agent's session" : "reconnect the agent",
+    { session: agentNamed(sessionId) },
+  ).then((answered) => {
+    if (answered.kind === "went") setState({ terminalEpoch: state.terminalEpoch + 1 })
+    return answered
   })
   const reconnectTarget = {
     kind: "agent" as const,
@@ -5736,27 +5754,32 @@ export function closeStandaloneAgentPicker(): void {
 }
 
 /** Creates a standalone agent in `folder` and arms create-focus for it. */
-export function createStandaloneAgent(folder: string, name: string, provider?: string): void {
+export function createStandaloneAgent(
+  folder: string,
+  name: string,
+  provider?: string,
+): Promise<ConfirmAnswer> {
   armCreateFocus({ kind: "standalone" })
-  void sessionsApi
-    .create({ kind: "standalone", folder, name, provider })
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not create the standalone agent."),
-      ),
-    )
+  return createdChange(
+    sessionsApi.create({ kind: "standalone", folder, name, provider }),
+    agentMaking(name),
+    "create the standalone agent",
+    {},
+  )
 }
 
 /** Creates a standalone agent in a new server-created folder named after the agent. */
-export function createStandaloneAgentInNewFolder(name: string, provider?: string): void {
+export function createStandaloneAgentInNewFolder(
+  name: string,
+  provider?: string,
+): Promise<ConfirmAnswer> {
   armCreateFocus({ kind: "standalone" })
-  void sessionsApi
-    .create({ kind: "standalone_new_folder", name, provider })
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not create the standalone agent."),
-      ),
-    )
+  return createdChange(
+    sessionsApi.create({ kind: "standalone_new_folder", name, provider }),
+    agentMaking(name),
+    "create the standalone agent",
+    {},
+  )
 }
 
 export function openAddProject(): void {
@@ -6080,6 +6103,12 @@ function errorText(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : fallback
 }
 
+/** As `errorText`, with the names dux sent as chips. */
+function errorNotice(e: unknown, fallback: string): Notice {
+  if ((e instanceof ReplyError || e instanceof AttachedReplyError) && e.said !== null) return e.said
+  return errorText(e, fallback)
+}
+
 // Re-checks the destination before posting; if folder/review-copy state changed, pauses for confirmation.
 function submitCloneProjectForPullRequest(form: CloneProjectForm, pr: CloneProjectPr): void {
   if (!pressCanGoAhead(form, pr)) return
@@ -6180,7 +6209,10 @@ function postCloneProject(
       if (registered !== null) pendingPrClones.delete(registered)
       if (cloneFocusFor(request)) setState({ pendingCreateFocus: null })
       const current = cloneFormFor(openId)
-      if (!current) return
+      if (!current) {
+        notifyError(errorNotice(e, "Could not start the clone."))
+        return
+      }
       setState({
         cloneProject: {
           ...current,
@@ -6259,10 +6291,29 @@ export function inspectProjectPath(path: string): void {
     })
 }
 
-export function addProject(path: string, name: string): void {
-  projectsApi
-    .create({ path, name })
-    .catch(toastAddProjectError)
+export function addProject(path: string, name: string): Promise<ConfirmAnswer> {
+  return createdChange(
+    projectsApi.create({ path, name }),
+    { thing: projectToAdd(path, name), verb: "add", done: "added", doing: "adding" },
+    "add the project",
+    {},
+  )
+}
+
+function projectToAdd(path: string, name: string): Prose {
+  return name.trim() === ""
+    ? prose`the project from ${chip(path)}`
+    : prose`the project ${chip(name.trim())}`
+}
+
+/** Raises what an add that closed its dialog at once came to; a refusal that
+ * says nothing is told in a full sentence rather than as its status. */
+function toastAddProjectError(e: unknown): void {
+  if (e instanceof ReplyError && e.said === null && !e.unsure && !neverSent(e)) {
+    notifyError(confirmSentence(e, "add the project"))
+    return
+  }
+  notifyError(errorNotice(e, "Could not add the project."))
 }
 
 /** Checks out the repository's default branch server-side and registers the project. */
@@ -6374,12 +6425,10 @@ export function closeCheckoutDefaultBranch(): void {
   setState({ checkoutDefaultBranchTarget: null })
 }
 
-export function checkoutDefaultBranch(projectId: string): void {
-  projectsApi
-    .checkoutDefault(projectId)
-    .catch((e) =>
-      notifyError(errorText(e, "checkout failed"))
-    )
+export function checkoutDefaultBranch(projectId: string): Promise<ConfirmAnswer> {
+  return confirmedChange(projectsApi.checkoutDefault(projectId), "check out the default branch", {
+    project: projectNamed(projectId),
+  })
 }
 
 // Bumped on every open/close so stale branch-listing replies from earlier opens are ignored.
@@ -6428,14 +6477,12 @@ export function closeChangeBaseBranch(): void {
   })
 }
 
-export function changeBaseBranch(projectId: string, branch: string): void {
-  projectsApi
-    .changeBaseBranch(projectId, branch)
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not change the base branch."),
-      ),
-    )
+export function changeBaseBranch(projectId: string, branch: string): Promise<ConfirmAnswer> {
+  return confirmedChange(
+    projectsApi.changeBaseBranch(projectId, branch),
+    "change the base branch",
+    { project: projectNamed(projectId) },
+  )
 }
 
 export function openProjects(): void {
@@ -6581,11 +6628,19 @@ export function attachWorktree(
   projectId: string,
   worktreePath: string,
   name: string,
-): void {
+): Promise<ConfirmAnswer> {
   armCreateFocus({ kind: "project", projectId })
-  sessionsApi
-    .create({ kind: "from_worktree", project_id: projectId, worktree_path: worktreePath, name })
-    .catch((e) => toastCreateError(e, "Could not attach the worktree."))
+  return createdChange(
+    sessionsApi.create({
+      kind: "from_worktree",
+      project_id: projectId,
+      worktree_path: worktreePath,
+      name,
+    }),
+    agentMaking(name),
+    "create the agent",
+    { project: projectNamed(projectId) },
+  )
 }
 
 export function openCreateAgent(projectId: string): void {
@@ -6638,6 +6693,7 @@ function openNameDialog(target: CreateAgentTarget): void {
       target.kind === "pr" ? (state.pendingPrReference ?? "") : "",
     createAgentPrResolving: false,
     createAgentSubmitting: false,
+    createAgentRefusal: null,
     createAgentPrError: null,
     createAgentPrRequestId: null,
     pendingPrReference: null,
@@ -6655,6 +6711,7 @@ export function closeCreateAgent(): void {
     createAgentPrInput: "",
     createAgentPrResolving: false,
     createAgentSubmitting: false,
+    createAgentRefusal: null,
     createAgentPrError: null,
     createAgentReviewCopy: null,
     createAgentPrRequestId: null,
@@ -6716,45 +6773,16 @@ export function toggleCreateAgentRandomize(): void {
   }
 }
 
-// Suppresses the reasonless HTTP codes whose error message is already delivered
-// over `/ws/events`: a create that failed after it started, or whose outcome the
-// engine reported. An answer naming `refused` is a refusal before anything
-// started, which nothing reports on the stream.
-function toastUnlessOnTheStatusStream(
-  e: unknown,
-  answer: { status: number; reason: string | null } | null,
-  suppressed: readonly number[],
-  fallback: string,
-): void {
-  if (onTheStatusStream(answer, suppressed)) return
-  notifyError(errorText(e, fallback))
-}
-
-function onTheStatusStream(
-  answer: { status: number; reason: string | null } | null,
-  suppressed: readonly number[],
-): boolean {
-  return answer !== null && answer.reason !== "refused" && suppressed.includes(answer.status)
-}
-
-function toastCreateError(e: unknown, fallback: string): void {
-  const answer = e instanceof SessionsApiError ? e : null
-  toastUnlessOnTheStatusStream(e, answer, [409, 422], fallback)
-}
-
-function toastAddProjectError(e: unknown): void {
-  const answer = e instanceof ProjectsApiError ? e : null
-  toastUnlessOnTheStatusStream(e, answer, [422], "Could not add the project.")
-}
-
 /** Creates a new agent in `projectId` (blank name auto-generates); prompts if the branch already exists. */
 export function createAgent(
   projectId: string,
   name: string,
   copyUncommittedChanges?: boolean,
   useExistingBranch?: boolean,
-): void {
-  sessionsApi
+): Promise<ConfirmAnswer> {
+  const project = projectNamed(projectId)
+  const making = agentMaking(name)
+  const answer = sessionsApi
     .create({
       kind: "new",
       project_id: projectId,
@@ -6762,30 +6790,176 @@ export function createAgent(
       copy_uncommitted_changes: copyUncommittedChanges,
       use_existing_branch: useExistingBranch,
     })
-    .catch((e) => {
-      const conflict = existingBranchConflict(e)
-      if (conflict) {
-        setState({
-          existingBranchTarget: {
-            projectId,
-            name,
-            copyChanges: copyUncommittedChanges,
-            location: conflict.location,
-          },
-        })
-        return
-      }
-      toastCreateError(e, "Could not create the agent.")
-    })
+    .then(
+      (body): ConfirmAnswer => tookIt(body, making),
+      (e: unknown): ConfirmAnswer => {
+        const conflict = existingBranchConflict(e)
+        if (conflict) {
+          setState({
+            existingBranchTarget: {
+              projectId,
+              name,
+              copyChanges: copyUncommittedChanges,
+              location: conflict.location,
+            },
+          })
+          return { kind: "refused", message: confirmSentence(e, "create the agent"), notice: null }
+        }
+        return createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
+      },
+    )
+  return outwaited(answer, makingUnanswered(making))
 }
 
-/** Confirms attaching to an existing branch and retries agent creation with `use_existing_branch: true`. */
-export function confirmCreateWithExistingBranch(): void {
+function agentToCreate(name: string): Prose {
+  return name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
+}
+
+/** What a create's failed request came to, for the dialog that asked for it:
+ * the dialog's target gone, not known whether `made` was `done` (it may be in
+ * the list, and dux's sentence says why when it gave one), or dux's sentence
+ * for a create it did not make. */
+function createAnswer(
+  e: unknown,
+  made: Prose,
+  done: string,
+  what: string,
+  targets: GoneTargets,
+): ConfirmAnswer {
+  const gone = goneTarget(e, targets)
+  if (gone !== null) return { kind: "gone", message: goneSentence(gone) }
+  if (mayHaveBeenMade(e)) {
+    const said = e instanceof ReplyError ? saidSentence(e.said) : null
+    return {
+      kind: "refused",
+      message:
+        said === null
+          ? prose`It is not known whether ${made} was ${done}, because no answer from dux says so. Look in the list before trying again.`
+          : prose`It is not known whether ${made} was ${done}. ${said} Look in the list before trying again.`,
+      notice: "warning",
+    }
+  }
+  return { kind: "refused", message: confirmSentence(e, what), notice: "error" }
+}
+
+// Longer than any sentence dux sends: a body past it is a page or a dump.
+const SERVER_REASON_MAX_CHARS = 300
+
+/** dux's sentence set in one of the app's: a plain one gets a capital (dux's
+ * own name keeps its spelling), and every one ends with one full stop. Null
+ * for a plain body that is a proxy's HTML page or a dump rather than a sentence. */
+function saidSentence(said: string | Prose | null): string | Prose | null {
+  if (said === null) return null
+  if (typeof said !== "string") {
+    const ended = endProse(said)
+    return ended.length === 0 ? null : ended
+  }
+  const text = said.trim()
+  if (text === "") return null
+  if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+  const opened = text.startsWith("dux") ? text : text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(opened) ? opened : `${opened}.`
+}
+
+/** What a create makes, and its verb in the forms its sentences need. */
+interface Making {
+  /** "the agent `x`" */
+  thing: Prose
+  /** "create" */
+  verb: string
+  /** "created" */
+  done: string
+  /** "creating" */
+  doing: string
+}
+
+function agentMaking(name: string): Making {
+  return { thing: agentToCreate(name), verb: "create", done: "created", doing: "creating" }
+}
+
+/** Sends a create and answers the dialog that asked for it; a create dux took
+ * says what dux did ("dux created the agent `x`", or "dux is creating" it when
+ * the create runs on), for a person who left the dialog first. */
+function createdChange(
+  request: Promise<unknown>,
+  making: Making,
+  what: string,
+  targets: GoneTargets,
+): Promise<ConfirmAnswer> {
+  const answer = request.then(
+    (body): ConfirmAnswer => tookIt(body, making),
+    (e: unknown) => createAnswer(e, making.thing, making.done, what, targets),
+  )
+  return outwaited(answer, makingUnanswered(making))
+}
+
+/** A create dux took, saying what dux did: a 201 holds what dux made; a 202
+ * holds the operation that makes it. */
+function tookIt(body: unknown, { thing, done, doing }: Making): ConfirmAnswer {
+  return {
+    kind: "went",
+    made:
+      typeof body === "object" && body !== null && "id" in body
+        ? prose`dux ${done} ${thing}.`
+        : prose`dux is ${doing} ${thing}.`,
+  }
+}
+
+/** The notice for a create the app stopped waiting for after `seconds`. */
+function makingUnanswered(making: Making): (seconds: string) => Prose {
+  return (seconds) =>
+    prose`The server has not answered the request to ${making.verb} ${making.thing} after ${seconds} seconds. It may still appear in the list, so look there before ${making.doing} it again.`
+}
+
+let createWaits = 0
+
+/** `answer`, unless the app's wait for a new agent passes first: then the
+ * dialog is freed (`unanswered`), the notice `unanswered` words is raised,
+ * and the late answer takes that notice's place, as `went` when dux took a
+ * request whose answer names nothing it made. A wait of 0 waits for ever. */
+function outwaited(
+  answer: Promise<ConfirmAnswer>,
+  unanswered: (seconds: string) => Prose,
+  went?: Prose,
+): Promise<ConfirmAnswer> {
+  const wait = newAgentRequestTimeoutMs()
+  if (wait <= 0) return answer
+  const id = `create-wait:#${String(++createWaits)}`
+  return new Promise((resolve) => {
+    let late = false
+    const deadline = setTimeout(() => {
+      late = true
+      notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
+      resolve({ kind: "unanswered", later: answer })
+    }, wait)
+    void answer.then((answered) => {
+      clearTimeout(deadline)
+      if (!late) resolve(answered)
+      else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
+        notifySuccess(went, { id })
+      } else raiseCreateAnswer(answered, id)
+    })
+  })
+}
+
+/** Confirms attaching to an existing branch and retries agent creation with
+ * `use_existing_branch: true`; the New agent form under the prompt closes once
+ * dux takes the create, unless the person changed it or another form took its
+ * place meanwhile. */
+export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> {
   const target = state.existingBranchTarget
-  if (!target) return
-  setState({ existingBranchTarget: null })
-  if (state.createAgentTarget?.kind === "new") closeCreateAgent()
-  createAgent(target.projectId, target.name, target.copyChanges, true)
+  if (!target) return { kind: "gone", message: null }
+  const form = state.createAgentTarget
+  const sent = createFormHolds()
+  const closeForm = (answer: ConfirmAnswer): ConfirmAnswer => {
+    if (answer.kind === "went" && form?.kind === "new" && createFormStillHolds(sent)) {
+      closeCreateAgent()
+    }
+    return answer
+  }
+  const answer = await createAgent(target.projectId, target.name, target.copyChanges, true)
+  if (answer.kind === "unanswered") return { kind: "unanswered", later: answer.later.then(closeForm) }
+  return closeForm(answer)
 }
 
 // Identity token for the active followed create; cleared on answer or request-timeout expiry.
@@ -6853,11 +7027,13 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
           return
         }
         if (stillOpen()) closeCreateAgent()
-        toastCreateError(e, "Could not create the agent.")
+        notifyError(errorNotice(e, "Could not create the agent."))
       },
     )
 }
 
+/** Says what a create the form stopped waiting for came to, in place of the
+ * warning under `id` that it had not answered. */
 function toastForgottenCreateAnswer(
   name: string,
   e: unknown,
@@ -6871,34 +7047,24 @@ function toastForgottenCreateAnswer(
     )
     return
   }
-  const answer = e instanceof SessionsApiError ? e : null
-  const status = answer?.status
-  // The status stream says these itself, so the superseded timeout warning only goes.
-  if (onTheStatusStream(answer, [409, 422])) {
-    dismissNotification(id)
-    return
-  }
-  const lower = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
-  // Only 4xx/AttachedError proves the agent was not created; network/5xx leaves creation uncertain.
-  const refused =
-    e instanceof AttachedError || (status !== undefined && status >= 400 && status < 500)
-  if (!refused) {
-    const reason = status !== undefined && status >= 500 ? serverReason(e) : null
-    if (reason !== null && status !== undefined) {
+  const lower = agentToCreate(name)
+  if (createLeftUnknown(e)) {
+    const said = e instanceof SessionsApiError && e.body === null ? plainSentence(e.said) : null
+    if (said !== null && e instanceof ReplyError) {
       notifyWarning(
-        prose`The server answered the request to create ${lower} with an error (HTTP ${String(status)}): ${reason} Look in the list before creating it again.`,
+        prose`The server answered the request to create ${lower} with an error (HTTP ${String(e.status)}): ${said} Look in the list before creating it again.`,
         { id },
       )
       return
     }
     const why =
-      status === 0
-        ? "The server could not be reached."
-        : status !== undefined
-          ? `The server answered with an error (HTTP ${String(status)}).`
-          : e instanceof Error && e.message !== ""
-            ? e.message
-            : "No answer came back."
+      e instanceof ReplyError
+        ? noReplyCame(e)
+          ? "The server could not be reached."
+          : `The server answered with an error (HTTP ${String(e.status)}).`
+        : e instanceof Error && e.message !== ""
+          ? e.message
+          : "No answer came back."
     notifyWarning(
       prose`It is not known whether ${lower} was created. ${why} The agent may still appear in the list, so look there before creating it again.`,
       { id },
@@ -6906,20 +7072,42 @@ function toastForgottenCreateAnswer(
     return
   }
   const agent = name === "" ? prose`The agent` : prose`The agent ${chip(name)}`
-  const reason = e instanceof Error && e.message !== "" ? e.message : "The server refused it."
-  notifyError(prose`${agent} was not created. ${reason}`, { id })
+  notifyError(prose`${agent} was not created. ${errorNotice(e, "The server refused it.")}`, { id })
 }
 
-// Cap plain-text error snippets to filter out HTML/proxy error pages.
-const SERVER_REASON_MAX_CHARS = 300
+function noReplyCame(e: ReplyError): boolean {
+  return e.reason === "network" || e.reason === "timeout" || e.reason === "aborted"
+}
 
-function serverReason(e: unknown): string | null {
-  if (!(e instanceof SessionsApiError) || e.body !== null) return null
-  const text = e.message.trim()
-  if (text === "" || text === `request failed (${String(e.status)})`) return null
-  if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+/** True when what dux answered a create leaves it unknown whether the thing
+ * was made: no answer, or an answer whose reason reads as a failure or as dux
+ * not answering (at capacity among them). */
+function createLeftUnknown(e: unknown): boolean {
+  if (!(e instanceof ReplyError) || e.unsure) return mayHaveBeenMade(e)
+  if (e.reason === null || !Object.hasOwn(REASON_KINDS, e.reason)) return false
+  const kind = REASON_KINDS[e.reason as keyof typeof REASON_KINDS]
+  return kind === "failed" || kind === "no-answer"
+}
+
+/** A plain-text answer set as a sentence: a capital and a full stop. Null for
+ * a body that is a proxy's HTML page or a dump rather than a sentence. */
+function plainSentence(said: string | Prose | null): string | null {
+  if (typeof said !== "string") return null
+  const text = said.trim()
+  if (text === "" || text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
   const sentence = text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`
+}
+
+/** Raises what a create came to as a notice, under `id` when it replaces one. */
+function raiseCreateAnswer(answer: ConfirmAnswer, id?: string): void {
+  const raise = (tone: typeof notifyError, message: Notice) =>
+    id === undefined ? tone(message) : tone(message, { id })
+  if (answer.kind === "went" && answer.made !== undefined) raise(notifySuccess, answer.made)
+  if (answer.kind === "gone" && answer.message !== null) raise(notifyWarning, answer.message)
+  if (answer.kind === "attached") raise(notifyWarning, answer.message)
+  if (answer.kind === "refused" && answer.notice === "warning") raise(notifyWarning, answer.message)
+  if (answer.kind === "refused" && answer.notice === "error") raise(notifyError, answer.message)
 }
 
 export function closeExistingBranch(): void {
@@ -6986,13 +7174,19 @@ export function dismissNewAgentPicker(): void {
   })
 }
 
-export function forkAgent(sessionId: string, name: string): void {
-  sessionsApi
-    .create({ kind: "fork", session_id: sessionId, name })
-    .catch((e) => toastCreateError(e, "Could not fork the session."))
+export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswer> {
+  return createdChange(
+    sessionsApi.create({ kind: "fork", session_id: sessionId, name }),
+    agentMaking(name),
+    "fork the agent",
+    { session: agentNamed(sessionId) },
+  )
 }
 
-/** Creates an agent from a PR reference; registers an `ask_id` so async review-copy prompts reopen the dialog. */
+/** Creates an agent from a PR reference; registers an `ask_id` so async
+ * review-copy prompts reopen the dialog. The form does not wait for it: dux
+ * answers it only once the pull request is looked up, and its own failure
+ * arrives on the status stream. */
 export function createAgentFromPr(
   projectId: string,
   pr: string,
@@ -7023,9 +7217,9 @@ export function createAgentFromPr(
     .then((created) => {
       if (!("op_id" in created)) settle()
     })
-    .catch((e) => {
+    .catch((e: unknown) => {
       settle()
-      toastCreateError(e, "Could not create the agent from the PR.")
+      notifyError(errorNotice(e, "Could not create the agent from the PR."))
     })
 }
 
@@ -7158,6 +7352,8 @@ function askReviewCopy(event: EventsServerMessage): boolean {
     createAgentNamePending: false,
     createAgentPrInput: pending.pr,
     createAgentPrResolving: false,
+    createAgentSubmitting: false,
+    createAgentRefusal: null,
     createAgentPrError: null,
     createAgentPrRequestId: null,
     createAgentReviewCopy: {
@@ -7272,11 +7468,10 @@ export function submitNameDialog(name: string): void {
       ? workspaceProjectId(forkSource.workspace)
       : null
     if (projectId) armCreateFocus({ kind: "project", projectId })
-    forkAgent(target.sessionId, name)
+    waitForFormCreate(() => forkAgent(target.sessionId, name))
   } else if (target.projectId === null) {
     // Keep dialog open until reference resolution picks a project or offers a clone.
-    submitPrReferenceFirst(state.createAgentPrInput.trim(), name)
-    return
+    if (!state.createAgentPrResolving) submitPrReferenceFirst(state.createAgentPrInput.trim(), name)
   } else {
     const ask = state.createAgentReviewCopy
     if (ask && !ask.agreed) return
@@ -7287,8 +7482,62 @@ export function submitNameDialog(name: string): void {
       name,
       ask ? ask.warned : null,
     )
+    closeCreateAgent()
   }
-  closeCreateAgent()
+}
+
+/** Keeps the open New agent form loading until dux answers the create `send`
+ * makes: it closes when dux took the create or its target is gone, and keeps
+ * dux's sentence otherwise. An answer for a form the person left is raised as
+ * a notice. */
+function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
+  if (state.createAgentSubmitting) return
+  const form = state.createAgentTarget
+  const sent = createFormHolds()
+  setState({ createAgentSubmitting: true, createAgentRefusal: null })
+  void send().then((answer) => {
+    if (state.createAgentTarget !== form) {
+      raiseCreateAnswer(answer)
+      return
+    }
+    switch (answer.kind) {
+      case "went":
+        closeCreateAgent()
+        return
+      case "gone":
+        raiseCreateAnswer(answer)
+        closeCreateAgent()
+        return
+      case "attached":
+      case "refused":
+        setState({ createAgentSubmitting: false, createAgentRefusal: answer.message })
+        return
+      case "unanswered":
+        setState({ createAgentSubmitting: false })
+        // A late create dux took closes the form still holding what was sent,
+        // so a second press cannot make it twice.
+        void answer.later.then((late) => {
+          if (late.kind === "went" && createFormStillHolds(sent)) closeCreateAgent()
+        })
+        return
+    }
+  })
+}
+
+/** What the New agent form holds, as the person opened, chose and typed it. */
+function createFormHolds(): readonly unknown[] {
+  return [
+    state.createAgentTarget,
+    state.createAgentDraft,
+    state.createAgentRandomize,
+    state.createAgentCopyChanges,
+    state.createAgentPrInput,
+  ]
+}
+
+function createFormStillHolds(held: readonly unknown[]): boolean {
+  const now = createFormHolds()
+  return held.every((value, i) => value === now[i])
 }
 
 /** Optimistically reorders all agents (`orderedIds` must be a complete permutation); rolls back on error. */
@@ -8773,10 +9022,121 @@ export function killSessionPty(
   sessionId: string,
   force = false,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  return guardedChange(sessionsApi.kill(sessionId, force, accepted), (e) =>
-    notifyError(errorText(e, "Could not kill the agent.")),
+): Promise<ConfirmAnswer> {
+  return confirmedChange(
+    sessionsApi.kill(sessionId, force, accepted),
+    force ? "force stop the agent" : "detach the agent",
+    { session: agentNamed(sessionId) },
   )
+}
+
+/** What a confirmed change came to, for the dialog that asked for it: `went`
+ * when dux did it or took it to run on, `gone` when dux no longer knows what
+ * the dialog is about, `attached` when it names who it would cut off, and
+ * `refused` for every other answer. `message` is dux's sentence, or the app's
+ * own when dux gave none; a `gone` one is raised as a notice, and is null when
+ * the app found the target gone before asking. `notice` is how to raise a
+ * refusal for a person who left the dialog before the answer came, or null
+ * when the answer opened a prompt of its own. A create's `made` says what dux
+ * did, raised as a notice for a person who left the dialog first; `unanswered`
+ * is a request the app stopped waiting for, whose notice is already raised,
+ * and `later` is dux's answer when it comes, which raises its own notice. */
+export type ConfirmAnswer =
+  | { kind: "went"; made?: Notice }
+  | { kind: "unanswered"; later: Promise<ConfirmAnswer> }
+  | { kind: "gone"; message: Notice | null }
+  | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
+  | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }
+
+/** The things a dialog's change is about, each by the subject dux names when
+ * it no longer knows it, named as the start of a sentence ("The tab `Claude`")
+ * from the workspace as it is when the request is sent: by the time dux says
+ * a thing is gone, the workspace it pushed has usually dropped it. */
+type GoneTargets = Partial<Record<Subject, Prose>>
+
+/** `what` is the change as a verb phrase ("stop the tab"). */
+function confirmedChange(
+  request: Promise<unknown>,
+  what: string,
+  targets: GoneTargets,
+): Promise<ConfirmAnswer> {
+  return request.then(
+    (): ConfirmAnswer => ({ kind: "went" }),
+    (e: unknown): ConfirmAnswer => {
+      if (e instanceof AttachedError) {
+        return { kind: "attached", blockers: e.blockers, message: confirmSentence(e, what) }
+      }
+      const gone = goneTarget(e, targets)
+      if (gone !== null) return { kind: "gone", message: goneSentence(gone) }
+      return {
+        kind: "refused",
+        message: confirmSentence(e, what),
+        notice: mayHaveBeenMade(e) ? "warning" : "error",
+      }
+    },
+  )
+}
+
+/** The target dux answered it no longer knows, or null. */
+function goneTarget(e: unknown, targets: GoneTargets): Prose | null {
+  if (!(e instanceof ReplyError) || e.reason !== "unknown" || e.subject === null) return null
+  return targets[e.subject] ?? null
+}
+
+function goneSentence(target: Prose): Prose {
+  return prose`${target} no longer exists, so nothing was done.`
+}
+
+function agentNamed(sessionId: string): Prose {
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  return session ? prose`The agent ${chip(sessionLabel(session))}` : prose`The agent`
+}
+
+function projectNamed(projectId: string): Prose {
+  const project = state.spine?.projects.find((p) => p.id === projectId)
+  return project ? prose`The project ${chip(project.name)}` : prose`The project`
+}
+
+function tabNamed(sessionId: string, tabId: string): Prose {
+  const tabs = state.spine?.sessions.find((s) => s.id === sessionId)?.tabs ?? []
+  const label = tabProseLabel(tabs, tabId)
+  return label === undefined ? prose`The tab` : prose`The tab ${chip(label)}`
+}
+
+function terminalNamed(terminalId: string): Prose {
+  const terminals = state.spine?.terminals ?? []
+  const terminal = terminals.find((t) => t.id === terminalId)
+  return terminal
+    ? prose`The terminal ${chip(terminalTitle(terminal, terminals))}`
+    : prose`The terminal`
+}
+
+function terminalRowNamed(rowId: string): Prose {
+  const first = state.spine?.terminals.find((t) => t.row?.id === rowId)
+  return first === undefined ? prose`The terminal` : terminalNamed(first.id)
+}
+
+/** True when the request never reached dux, or reached it and was refused at
+ * the sign-in gate: either way nothing changed, and the error says why. */
+function neverSent(e: unknown): e is Error {
+  return isAuthInterruption(e)
+}
+
+// A rejection that is no reply error, and was not stopped before dux, was never answered.
+function mayHaveBeenMade(e: unknown): boolean {
+  if (e instanceof ReplyError) return e.unsure
+  return !(e instanceof AttachedError) && !neverSent(e)
+}
+
+/** dux's sentence for a change it did not make, or a full sentence of the
+ * app's own that says what was not done and what to do next. */
+function confirmSentence(e: unknown, what: string): Notice {
+  if (e instanceof AttachedReplyError && e.said !== null) return e.said
+  if (e instanceof AttachedError) return e.message
+  if (e instanceof ReplyError && e.said !== null) return e.said
+  if (neverSent(e)) return e.message
+  if (!mayHaveBeenMade(e)) return `dux did not ${what} and did not say why. Try again.`
+  return `dux did not answer, so it is not known whether it could ${what}. Look before trying again.`
 }
 
 // Resolves attached blockers on `AttachedError`, or null after invoking `onError` on any other error.

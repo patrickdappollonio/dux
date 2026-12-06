@@ -187,6 +187,22 @@ describe("the no-password banner", () => {
     )
   })
 
+  it("loads Don't show again until dux answers the write", async () => {
+    let fail: (e: Error) => void = () => {}
+    postDismissNoAuthWarning.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    phase = { kind: "open", status: status({ no_auth_warning: true }) }
+    renderGate()
+    const never = screen.getByRole("button", { name: "Don't show again" })
+    fireEvent.click(never)
+    expect(never.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(never)
+    expect(postDismissNoAuthWarning).toHaveBeenCalledTimes(1)
+
+    await act(async () => fail(new Error("could not write config.toml")))
+    expect(never.getAttribute("aria-busy")).toBeNull()
+    expect(notifyError).toHaveBeenCalledWith("could not write config.toml")
+  })
+
   it("keeps the banner and says why when the write fails", async () => {
     postDismissNoAuthWarning.mockRejectedValueOnce(new Error("could not write config.toml"))
     phase = { kind: "open", status: status({ no_auth_warning: true }) }

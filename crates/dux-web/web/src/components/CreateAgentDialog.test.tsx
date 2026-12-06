@@ -55,6 +55,7 @@ function seed(target: CreateAgentTarget, overrides: Partial<DuxState> = {}) {
     createAgentPrInput: "",
     createAgentPrResolving: false,
     createAgentPrError: null,
+    createAgentRefusal: null,
     createAgentReviewCopy: null,
     spine: { projects: [project], sessions: [session] },
     ...overrides,

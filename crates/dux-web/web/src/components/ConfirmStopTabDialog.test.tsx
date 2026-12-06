@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -20,6 +21,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
 installBootStubs()
 const { ConfirmStopTabDialog } = await import("./ConfirmStopTabDialog")
 const store = await import("@/lib/store")
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 const closeStopTab = vi.mocked(store.closeStopTab)
 const stopTab = vi.mocked(store.stopTab)
 
@@ -66,17 +68,21 @@ describe("ConfirmStopTabDialog", () => {
   // Refused while somebody else is attached, it stays open naming them and
   // stops only through Stop tab anyway, which goes ahead over them.
   it("names the tab and the agent as chips, keeps the tab, and Stop stops it, over who is attached only once they are named", async () => {
-    stopTab.mockResolvedValueOnce([
-      {
-        surface: "browser",
-        device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
-        address: "10.0.0.7",
-        verified: false,
-        driving: false,
-        target: { kind: "tab", id: "b2", agent: "s1" },
-        key: "k1",
-      },
-    ])
+    stopTab.mockResolvedValueOnce({
+      kind: "attached",
+      blockers: [
+        {
+          surface: "browser",
+          device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
+          address: "10.0.0.7",
+          verified: false,
+          driving: false,
+          target: { kind: "tab", id: "b2", agent: "s1" },
+          key: "k1",
+        },
+      ],
+      message: "Somebody is attached.",
+    })
     seed("b2", [
       tab({ id: "s1", provider: "claude" }),
       tab({ id: "b2", provider: "codex" }),
@@ -96,10 +102,29 @@ describe("ConfirmStopTabDialog", () => {
     expect(screen.getByText("Firefox on Linux").tagName).toBe("CODE")
     expect(closeStopTab).not.toHaveBeenCalled()
 
-    stopTab.mockResolvedValueOnce(null)
+    stopTab.mockResolvedValueOnce({ kind: "went" })
     fireEvent.click(override)
     expect(stopTab).toHaveBeenLastCalledWith("s1", "b2", ["k1"])
     await vi.waitFor(() => expect(closeStopTab).toHaveBeenCalled())
+  })
+
+  it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {
+    seed("b2", [tab({ id: "s1" }), tab({ id: "b2", provider: "codex" })])
+    render(<ConfirmStopTabDialog />)
+    await walkConfirmAnswers({ confirm: "Stop tab", send: stopTab, closed: closeStopTab })
+  })
+
+  it("closes when dux answers that the tab no longer exists", async () => {
+    seed("b2", [tab({ id: "s1" }), tab({ id: "b2", provider: "codex" })])
+    render(<ConfirmStopTabDialog />)
+    await expectClosesWhenGone({
+      confirm: "Stop tab",
+      send: stopTab,
+      real: actual.stopTab,
+      route: "/api/v1/sessions/s1/tabs/b2/stop",
+      subject: "tab",
+      closed: closeStopTab,
+    })
   })
 
   it("warns the agent detaches when this is its last running tab", () => {

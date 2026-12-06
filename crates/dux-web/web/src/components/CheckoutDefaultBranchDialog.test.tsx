@@ -16,8 +16,16 @@ vi.mock("@/lib/store", () => ({
 }))
 
 import { CheckoutDefaultBranchDialog } from "@/components/CheckoutDefaultBranchDialog"
+import { installBootStubs } from "@/test/bootStubs"
+import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
-afterEach(() => cleanup())
+installBootStubs()
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
+
+afterEach(() => {
+  cleanup()
+  installBootStubs()
+})
 
 function openFor(projectId: string) {
   mockState = {
@@ -56,14 +64,36 @@ describe("CheckoutDefaultBranchDialog", () => {
       vi.mocked(closeCheckoutDefaultBranch).mockClear()
     })
 
-    it("checks out the project it was opened for and closes", () => {
+    it("checks out the project it was opened for and closes once dux took it", async () => {
+      vi.mocked(checkoutDefaultBranch).mockResolvedValueOnce({ kind: "went" })
       openFor("p1")
       fireEvent.click(
         screen.getByRole("button", { name: "Check out default branch" }),
       )
       expect(checkoutDefaultBranch).toHaveBeenCalledTimes(1)
       expect(checkoutDefaultBranch).toHaveBeenCalledWith("p1")
-      expect(closeCheckoutDefaultBranch).toHaveBeenCalled()
+      await vi.waitFor(() => expect(closeCheckoutDefaultBranch).toHaveBeenCalled())
+    })
+
+    it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {
+      openFor("p1")
+      await walkConfirmAnswers({
+        confirm: "Check out default branch",
+        send: vi.mocked(checkoutDefaultBranch),
+        closed: vi.mocked(closeCheckoutDefaultBranch),
+      })
+    })
+
+    it("closes when dux answers that the project no longer exists", async () => {
+      openFor("p1")
+      await expectClosesWhenGone({
+        confirm: "Check out default branch",
+        send: vi.mocked(checkoutDefaultBranch),
+        real: actual.checkoutDefaultBranch,
+        route: "/api/v1/projects/p1/checkout-default",
+        subject: "project",
+        closed: vi.mocked(closeCheckoutDefaultBranch),
+      })
     })
 
     it("opens on Cancel, closes on it and checks nothing out", async () => {

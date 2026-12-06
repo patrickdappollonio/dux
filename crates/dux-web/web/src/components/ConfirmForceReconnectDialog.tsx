@@ -1,7 +1,8 @@
 import { AttachedSection } from "@/components/AttachedSection"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
   closeForceReconnect,
@@ -17,7 +18,7 @@ export function ConfirmForceReconnectDialog() {
     ? spine?.sessions.find((s) => s.id === forceReconnectTarget)
     : undefined
   const isOpen = forceReconnectTarget !== null && session !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
     isOpen,
     forceReconnectTarget,
   )
@@ -52,7 +53,12 @@ export function ConfirmForceReconnectDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+      {blockers?.length || refusal !== null ? (
+        <>
+          <AttachedSection blockers={blockers} />
+          <ConfirmRefusal refusal={refusal} />
+        </>
+      ) : null}
     </Modal>
   )
 }

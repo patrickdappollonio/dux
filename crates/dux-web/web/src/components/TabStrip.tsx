@@ -12,6 +12,7 @@ import {
 } from "react"
 
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
+import { Spinner } from "@/components/Spinner"
 import { purposeLook } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu } from "@/components/ui/dropdown-menu"
@@ -113,14 +114,30 @@ const STRIP_BUTTON =
 const AS_THE_STRIP =
   "border-0 transition-colors active:not-aria-[haspopup]:translate-y-0 aria-expanded:bg-transparent aria-expanded:text-muted-foreground data-[popup-open]:bg-transparent data-[popup-open]:text-muted-foreground aria-expanded:hover:bg-background aria-expanded:hover:text-foreground data-[popup-open]:hover:bg-background data-[popup-open]:hover:text-foreground focus-visible:ring-0 focus-visible:[outline-style:auto]"
 
-/** Trailing icon button for a `TabStrip`: its + and its arrows. */
-export function TabStripButton(
-  props: Omit<ComponentProps<typeof Button>, "className" | "style" | "variant" | "size" | "toggle">,
-) {
+/** Trailing icon button for a `TabStrip`: its + and its arrows. `loading` puts
+ * the family's spinner in place of its icon, takes no press, and says busy to
+ * a screen reader. */
+export function TabStripButton({
+  loading = false,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "className" | "style" | "variant" | "size" | "toggle"> & {
+  loading?: boolean
+}) {
   // The family's purpose and size; the strip owns the box and tone its
   // controls share.
   const look = purposeLook("quiet", "xs", true)
-  return <Button {...props} variant={look.variant} size={look.size} className={cn(STRIP_BUTTON, AS_THE_STRIP)} />
+  return (
+    <Button
+      {...props}
+      disabled={props.disabled === true || loading}
+      aria-busy={loading || undefined}
+      variant={look.variant}
+      size={look.size}
+      className={cn(STRIP_BUTTON, AS_THE_STRIP)}
+    >
+      {loading ? <Spinner kind="ring" size="md" /> : props.children}
+    </Button>
+  )
 }
 
 /** Wrapper hit-area classes for a disabled `TabStripButton` on tablets,

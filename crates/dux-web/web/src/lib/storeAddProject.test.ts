@@ -14,11 +14,15 @@ import { FakeWebSocket } from "@/test/fakeWebSocket"
 // set/clear lifecycle, that inspections fire only on explicit selection (never
 // as a side effect of browsing), and which refusals the add toasts.
 
-const { notifyErrorMock } = vi.hoisted(() => ({ notifyErrorMock: vi.fn() }))
+const { notifyErrorMock, notifyWarningMock } = vi.hoisted(() => ({
+  notifyErrorMock: vi.fn(),
+  notifyWarningMock: vi.fn(),
+}))
 
 vi.mock("./notify", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./notify")>()),
   notifyError: notifyErrorMock,
+  notifyWarning: notifyWarningMock,
 }))
 
 interface Deferred {
@@ -52,6 +56,8 @@ let pendingBrowse: Deferred[] = []
 let inspectedPaths: string[] = []
 let createBodies: unknown[] = []
 let createRefusal: { status: number; text: string; reason?: string } | null = null
+// The add never reaches the server.
+let createUnreached = false
 
 function refusalResponse(status: number, text: string, reason: string | null = null) {
   return {
@@ -83,6 +89,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   if (u.endsWith("/api/v1/projects") && init?.method === "POST") {
     createBodies.push(JSON.parse(String(init.body)))
+    if (createUnreached) throw new TypeError("Failed to fetch")
     if (createRefusal) {
       return refusalResponse(
         createRefusal.status,
@@ -100,7 +107,9 @@ beforeEach(() => {
   inspectedPaths = []
   createBodies = []
   createRefusal = null
+  createUnreached = false
   notifyErrorMock.mockClear()
+  notifyWarningMock.mockClear()
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
@@ -163,7 +172,8 @@ describe("add-project slice", () => {
     ])
   })
 
-  it("does not toast a 422, whose message the status stream already carries", async () => {
+  // An answer is the request's to show: the status stream does not repeat it.
+  it("toasts a reasonless 422 once itself", async () => {
     createRefusal = {
       status: 422,
       text: "Initialized the repository, but couldn't create the initial commit.",
@@ -172,10 +182,13 @@ describe("add-project slice", () => {
     mod.initProject("/home/u/plain", "My Folder")
     await tick()
     await tick()
-    expect(notifyErrorMock).not.toHaveBeenCalled()
+    expect(notifyErrorMock).toHaveBeenCalledTimes(1)
+    expect(notifyErrorMock).toHaveBeenCalledWith(
+      "Initialized the repository, but couldn't create the initial commit.",
+    )
   })
 
-  it("toasts once a 422 the server refused before it started, which no status reports", async () => {
+  it("toasts once a 422 the server refused before it started", async () => {
     createRefusal = { status: 422, text: "That folder is already a project.", reason: "refused" }
     const mod = await loadStore()
     mod.initProject("/home/u/plain", "My Folder")
@@ -183,6 +196,39 @@ describe("add-project slice", () => {
     await tick()
     expect(notifyErrorMock).toHaveBeenCalledTimes(1)
     expect(notifyErrorMock).toHaveBeenCalledWith("That folder is already a project.")
+  })
+
+  // An add that changes the folder first closes its dialog at once, and says
+  // what came of it in the words it always did.
+  it.each([
+    ["a fetch that never reached the server", null, "Could not reach the server."],
+    [
+      "a plain error",
+      { status: 500, text: "the change was made, but its operation record did not come back" },
+      "the change was made, but its operation record did not come back",
+    ],
+  ] as const)("toasts %s as the error it always was", async (_, refusal, said) => {
+    if (refusal === null) createUnreached = true
+    else createRefusal = refusal
+    const mod = await loadStore()
+    mod.initProject("/home/u/plain", "My Folder")
+    await tick()
+    await tick()
+    expect(notifyErrorMock.mock.calls).toEqual([[said]])
+    expect(notifyWarningMock).not.toHaveBeenCalled()
+  })
+
+  // Before the dialogs waited, this answer was left to the status stream and shown nowhere.
+  it("toasts a reasonless 422 with no sentence once, saying in a full sentence that dux did not add the project and did not say why", async () => {
+    createRefusal = { status: 422, text: "" }
+    const mod = await loadStore()
+    mod.initProject("/home/u/plain", "My Folder")
+    await tick()
+    await tick()
+    expect(notifyErrorMock.mock.calls).toEqual([
+      ["dux did not add the project and did not say why. Try again."],
+    ])
+    expect(notifyWarningMock).not.toHaveBeenCalled()
   })
 
   it("toasts every other add refusal", async () => {

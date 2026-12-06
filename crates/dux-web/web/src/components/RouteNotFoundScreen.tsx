@@ -10,6 +10,7 @@ import {
   useAgentChangeBlock,
   useRowDriverLabel,
 } from "@/hooks/use-agent-active-elsewhere"
+import { usePendingPress } from "@/hooks/use-pending-press"
 import { assertNever } from "@/lib/assertNever"
 import {
   createProjectTerminal,
@@ -50,6 +51,7 @@ function TerminalNotFound({
   const device = useRowDriverLabel(agent === undefined ? null : { sessionId: agent.id })
   const blocked = block !== null
   const reasonId = useId()
+  const { pending, press } = usePendingPress(`${terminalId} ${ownerPressKey(owner)}`)
   return (
     <EmptyState
       size="page"
@@ -71,8 +73,9 @@ function TerminalNotFound({
               purpose="primary"
               icon={SquareTerminal}
               disabled={blocked}
+              loading={pending}
               aria-describedby={blocked ? reasonId : undefined}
-              onClick={newTerminal}
+              onClick={() => press(newTerminal)}
             >
               {owner.kind === "session" ? "New terminal tab" : "New terminal"}
             </ActionButton>
@@ -103,8 +106,16 @@ function ownerExists(
   })
 }
 
-function newTerminalFor(owner: TerminalOwnerRef): () => void {
-  return matchOwner<() => void>(owner, {
+function ownerPressKey(owner: TerminalOwnerRef): string {
+  return matchOwner(owner, {
+    session: ({ sessionId }) => `session:${sessionId}`,
+    project: ({ projectId }) => `project:${projectId}`,
+    standalone: () => "standalone",
+  })
+}
+
+function newTerminalFor(owner: TerminalOwnerRef): () => Promise<void> {
+  return matchOwner<() => Promise<void>>(owner, {
     session: ({ sessionId }) => () => createTerminal(sessionId),
     project: ({ projectId }) => () => createProjectTerminal(projectId),
     standalone: () => () => createStandaloneTerminal(),

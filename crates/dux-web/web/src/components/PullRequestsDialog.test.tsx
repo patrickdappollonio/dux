@@ -255,6 +255,50 @@ describe("PullRequestsDialog rows", () => {
     })
   })
 
+  it("loads Show again until dux answers, and a second press sends nothing", async () => {
+    let answer: () => void = () => {}
+    vi.mocked(store.showPullRequest).mockReturnValueOnce(
+      new Promise<void>((resolve) => (answer = resolve)),
+    )
+    seed(session())
+    render(<PullRequestsDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /Hidden/ }))
+    const showAgain = screen.getByRole("button", { name: "Show again" })
+    fireEvent.click(showAgain)
+    fireEvent.click(showAgain)
+    expect(store.showPullRequest).toHaveBeenCalledTimes(1)
+    expect(showAgain.getAttribute("aria-busy")).toBe("true")
+
+    answer()
+    await vi.waitFor(() => expect(showAgain.getAttribute("aria-busy")).toBeNull())
+  })
+
+  it("keeps Show again's wait with the pull request it was pressed for", async () => {
+    let answer: () => void = () => {}
+    vi.mocked(store.showPullRequest).mockReturnValueOnce(
+      new Promise<void>((resolve) => (answer = resolve)),
+    )
+    seed(session())
+    const { rerender } = render(<PullRequestsDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /Hidden/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Show again" }))
+    expect(screen.getByRole("button", { name: "Show again" }).getAttribute("aria-busy")).toBe("true")
+
+    // The repository was renamed: the same row now names another pull request.
+    const renamed = { ...hidden, owner_repo: "acme/api-v2" }
+    seed(session({ prs_hidden: [renamed], pr_revision: 2 }))
+    rerender(<PullRequestsDialog />)
+    const showAgain = screen.getByRole("button", { name: "Show again" })
+    expect(showAgain.getAttribute("aria-busy")).toBeNull()
+    fireEvent.click(showAgain)
+    expect(store.showPullRequest).toHaveBeenLastCalledWith("s1", {
+      host: "github.com",
+      owner_repo: "acme/api-v2",
+      number: 402,
+    })
+    answer()
+  })
+
   it("says a pull request the setting hides is hidden because it is finished, and offers no Show again for it", () => {
     seed(
       session({

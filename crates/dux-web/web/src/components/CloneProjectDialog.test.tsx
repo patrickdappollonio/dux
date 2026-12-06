@@ -78,6 +78,18 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   return reply(200, "{}")
 })
 
+const errors: string[] = []
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return {
+    ...actual,
+    notifyError: (...args: Parameters<typeof actual.notifyError>) => {
+      errors.push(actual.noticeText(args[0]))
+      actual.notifyError(...args)
+    },
+  }
+})
+
 let store: typeof import("@/lib/store")
 let CloneProjectDialog: typeof import("./CloneProjectDialog").CloneProjectDialog
 
@@ -101,6 +113,7 @@ beforeEach(() => {
   browseReplies = []
   destinationReplies = []
   checked = []
+  errors.length = 0
 })
 
 afterEach(() => {
@@ -214,6 +227,18 @@ describe("CloneProjectDialog", () => {
 
     third.release(reply(202, JSON.stringify({ op_id: "op-c" })))
     await waitFor(() => expect(store.getSnapshot().cloneProject).toBeNull())
+  })
+
+  it("says a refusal in a notice, in the same words, when the person left the dialog", async () => {
+    const refusal = held()
+    projectReplies = [refusal.promise]
+    await open()
+    type(address(), "https://github.com/owner/repo.git")
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }))
+    await waitFor(() => expect(posted).toHaveLength(1))
+    store.closeCloneProject()
+    refusal.release(reply(400, "The destination folder /home/u/repo is not empty."))
+    await waitFor(() => expect(errors).toEqual(["The destination folder /home/u/repo is not empty."]))
   })
 
   it("fills the name from the pet-name box and sends the choice", async () => {

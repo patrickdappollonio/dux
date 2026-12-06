@@ -151,8 +151,9 @@ interface ModalBase {
 export type ModalRow = { sessionId: string } | { terminalId: string }
 
 interface ModalFrame {
-  /** The way back to the step before this one. */
-  back?: { label: string; onSelect: () => void }
+  /** The way back to the step before this one; `disabled` draws it unavailable
+   * while the step must not be left. */
+  back?: { label: string; onSelect: () => void; disabled?: boolean }
   /** The Back button's element, for a caller that puts focus on it. */
   backRef?: Ref<HTMLButtonElement>
   /** Names the step on screen; a change of step is focused as an open is. */

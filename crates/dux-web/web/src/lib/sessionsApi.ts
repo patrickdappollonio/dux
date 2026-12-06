@@ -2,8 +2,7 @@
 // so server operation status routes back to this client.
 
 import { forceConnectedQuery } from "./attached"
-import { createJsonRequest } from "./jsonRequest"
-import type { Reason, Unanswered } from "./reply"
+import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
 import type {
@@ -15,25 +14,15 @@ import type {
   StartupLogsList,
 } from "./types"
 
-// Failed sessions REST call: `status` is 0 on transport failure, `body`
-// holds any parsed JSON payload (e.g. the existing-branch 409), and `reason`
-// is the reason the reply was read as.
-export class SessionsApiError extends Error {
-  readonly status: number
+// Failed sessions REST call: `body` holds any parsed JSON payload (e.g. the
+// existing-branch 409).
+export class SessionsApiError extends ReplyError {
   readonly body: unknown
-  readonly reason: Reason | Unanswered | null
 
-  constructor(
-    message: string,
-    status: number,
-    body: unknown = null,
-    reason: Reason | Unanswered | null = null,
-  ) {
-    super(message)
+  constructor(message: string, status: number, body: unknown, read: AnswerRead) {
+    super(message, status, read)
     this.name = "SessionsApiError"
-    this.status = status
     this.body = body
-    this.reason = reason
   }
 }
 
@@ -130,13 +119,8 @@ function parseJsonOrNull(text: string): unknown {
 const sessionUrl = (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`
 
 const request = createJsonRequest(
-  (message, status, responseText, outcome) =>
-    new SessionsApiError(
-      message,
-      status,
-      parseJsonOrNull(responseText),
-      outcome?.reason ?? null,
-    ),
+  (message, status, responseText, read) =>
+    new SessionsApiError(message, status, parseJsonOrNull(responseText), read),
 )
 
 // Server resolution of a typed PR reference; `repository` omits the host

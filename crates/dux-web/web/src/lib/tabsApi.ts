@@ -1,16 +1,12 @@
 // REST client for provider-tab lifecycle (PTY bytes use the dedicated socket).
 
 import { forceConnectedQuery } from "./attached"
-import { createJsonRequest } from "./jsonRequest"
+import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
 
-// `status` is the HTTP status, or 0 for a network/transport failure.
-export class TabsApiError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
+export class TabsApiError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead) {
+    super(message, status, read)
     this.name = "TabsApiError"
-    this.status = status
   }
 }
 
@@ -32,7 +28,7 @@ export interface ReorderedTabs {
 }
 
 const request = createJsonRequest(
-  (message, status) => new TabsApiError(message, status),
+  (message, status, _responseText, read) => new TabsApiError(message, status, read),
   { mapSerializationErrors: true },
 )
 

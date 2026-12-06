@@ -1,7 +1,8 @@
 import { AttachedSection } from "@/components/AttachedSection"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import {
   closeDeleteTerminal,
   closeDeleteTerminalRow,
@@ -23,7 +24,7 @@ export function ConfirmDeleteTerminalDialog() {
       : undefined
 
   const isOpen = deleteTerminalTarget !== null && terminal !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
     isOpen,
     deleteTerminalTarget,
   )
@@ -49,6 +50,7 @@ export function ConfirmDeleteTerminalDialog() {
         </p>
       ) : null}
       {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+      <ConfirmRefusal refusal={refusal} />
     </>
   )
   return (
@@ -68,7 +70,7 @@ export function ConfirmDeleteTerminalDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {foreground || blockers?.length ? body : null}
+      {foreground || blockers?.length || refusal !== null ? body : null}
     </Modal>
   )
 }
@@ -81,7 +83,7 @@ export function ConfirmDeleteTerminalRowDialog() {
       : terminalRowTabs(spine.terminals, deleteTerminalRowTarget)
   const named = tabs[0]
   const isOpen = deleteTerminalRowTarget !== null && named !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
     isOpen,
     deleteTerminalRowTarget,
   )
@@ -115,7 +117,7 @@ export function ConfirmDeleteTerminalRowDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {running.length > 0 || blockers?.length ? (
+      {running.length > 0 || blockers?.length || refusal !== null ? (
         <>
           {running.map(({ id, tab, foreground }) => (
             <p key={id} className="text-sm text-destructive">
@@ -123,6 +125,7 @@ export function ConfirmDeleteTerminalRowDialog() {
             </p>
           ))}
           {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+          <ConfirmRefusal refusal={refusal} />
         </>
       ) : null}
     </Modal>

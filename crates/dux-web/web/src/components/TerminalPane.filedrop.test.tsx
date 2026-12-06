@@ -1090,6 +1090,7 @@ describe("when a file cannot be pasted", () => {
       new FileDropApiError(
         "That file is over the 1024 byte limit for a dropped file.",
         413,
+        "too-large",
       ),
     )
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)
@@ -1110,6 +1111,7 @@ describe("when a file cannot be pasted", () => {
       new FileDropApiError(
         "The server is already handling as many dropped files as it allows at once. Try the drop again shortly.",
         503,
+        "at-capacity",
       ),
     )
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)

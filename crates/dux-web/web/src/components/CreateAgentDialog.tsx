@@ -5,6 +5,7 @@ import {
 } from "@/components/AgentNameFields"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { CheckboxRow } from "@/components/CheckboxRow"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { FormGroup, type FieldWiring } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
@@ -40,6 +41,7 @@ export function CreateAgentDialog() {
   const createAgentPrInput = useHeldWhileClosed(open, live.createAgentPrInput)
   const createAgentPrResolving = useHeldWhileClosed(open, live.createAgentPrResolving)
   const createAgentSubmitting = useHeldWhileClosed(open, live.createAgentSubmitting)
+  const createAgentRefusal = useHeldWhileClosed(open, live.createAgentRefusal)
   const createAgentPrError = useHeldWhileClosed(open, live.createAgentPrError)
   const createAgentReviewCopy = useHeldWhileClosed(open, live.createAgentReviewCopy)
   const spine = useHeldWhileClosed(open, live.spine)
@@ -51,6 +53,10 @@ export function CreateAgentDialog() {
     createAgentPrResolving,
     createAgentReviewCopy !== null && !createAgentReviewCopy.agreed,
   )
+
+  // While dux has a fork, nothing changes what it was asked for; the way out
+  // stays. A fieldset does not reach the checkboxes, so they are told too.
+  const held = createAgentSubmitting && dialog.kind === "fork"
 
   function handleSubmit() {
     if (form.submitDisabled) return
@@ -81,24 +87,27 @@ export function CreateAgentDialog() {
         disabledReason: form.submitRefusal,
       }}
     >
-      <PrReferenceFields
-        dialog={dialog}
-        value={createAgentPrInput}
-        error={createAgentPrError}
-        onSubmit={handleSubmit}
-      />
-      <BranchNameField
-        dialog={dialog}
-        value={createAgentDraft}
-        invalid={form.invalidName}
-        generating={createAgentNamePending}
-        onSubmit={handleSubmit}
-      />
-      <AgentOptions
-        showCopyChanges={dialog.showCopyChanges}
-        randomize={createAgentRandomize}
-        copyChanges={createAgentCopyChanges}
-      />
+      <fieldset disabled={held} className="contents">
+        <PrReferenceFields
+          dialog={dialog}
+          value={createAgentPrInput}
+          error={createAgentPrError}
+          onSubmit={handleSubmit}
+        />
+        <BranchNameField
+          dialog={dialog}
+          value={createAgentDraft}
+          invalid={form.invalidName}
+          generating={createAgentNamePending}
+          onSubmit={handleSubmit}
+        />
+        <AgentOptions
+          showCopyChanges={dialog.showCopyChanges}
+          randomize={createAgentRandomize}
+          copyChanges={createAgentCopyChanges}
+          held={held}
+        />
+      </fieldset>
       {createAgentReviewCopy && (
         <ReviewCopyQuestion
           warning={createAgentReviewCopy.warning}
@@ -106,6 +115,7 @@ export function CreateAgentDialog() {
           onAgreedChange={setCreateAgentReviewCopyAgreed}
         />
       )}
+      <ConfirmRefusal refusal={createAgentRefusal} />
     </Modal>
   )
 }
@@ -218,24 +228,28 @@ interface AgentOptionsProps {
   showCopyChanges: boolean
   randomize: boolean
   copyChanges: boolean
+  held: boolean
 }
 
 function AgentOptions({
   showCopyChanges,
   randomize,
   copyChanges,
+  held,
 }: AgentOptionsProps) {
   return (
     <>
       <RandomizeNameCheckbox
         checked={randomize}
         onToggle={toggleCreateAgentRandomize}
+        disabled={held}
       />
       {showCopyChanges && (
         <CheckboxRow
           id="copy-uncommitted-changes"
           checked={copyChanges}
           onCheckedChange={toggleCreateAgentCopyChanges}
+          disabled={held}
         >
           Copy uncommitted changes from the project checkout
         </CheckboxRow>

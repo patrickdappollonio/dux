@@ -45,6 +45,7 @@ export function DormantTabSurface({
             }
             start={{
               sessionId,
+              tabId,
               onStart: () => startDormantTab(sessionId, tabId),
               label: "Start session",
             }}

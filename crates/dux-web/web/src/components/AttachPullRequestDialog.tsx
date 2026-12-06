@@ -1,16 +1,18 @@
 import { useId } from "react"
 
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup, HelpLine } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import { sessionPrs } from "@/lib/pr"
 import {
+  attachPullRequest,
   closeAttachPullRequest,
   setAttachPullRequestDraft,
-  submitAttachPullRequest,
   useDux,
 } from "@/lib/store"
 
@@ -26,10 +28,17 @@ export function AttachPullRequestDialog() {
   const countId = useId()
   const count = session ? sessionPrs(session).length : 0
   const empty = attachPullRequestDraft.trim() === ""
+  const { pending, refusal, confirm } = useConfirmWait(
+    open,
+    attachPullRequestTarget,
+    attachPullRequestDraft,
+  )
 
-  function handleSubmit() {
-    if (empty) return
-    submitAttachPullRequest()
+  async function handleSubmit() {
+    const sessionId = attachPullRequestTarget
+    if (empty || pending || sessionId === null) return
+    const pr = attachPullRequestDraft.trim()
+    if (await confirm(() => attachPullRequest(sessionId, pr))) closeAttachPullRequest()
   }
 
   return (
@@ -48,7 +57,8 @@ export function AttachPullRequestDialog() {
       submit={{
         label: "Attach",
         tone: "primary",
-        onSelect: handleSubmit,
+        onSelect: () => void handleSubmit(),
+        busy: pending,
         disabledReason: empty ? "Enter the pull request first." : null,
       }}
     >
@@ -68,13 +78,15 @@ export function AttachPullRequestDialog() {
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault()
-                handleSubmit()
+                void handleSubmit()
               }
             }}
             placeholder="PR URL, #123, or 123"
+            disabled={pending}
           />
         )}
       </FormGroup>
+      <ConfirmRefusal refusal={refusal} />
     </Modal>
   )
 }

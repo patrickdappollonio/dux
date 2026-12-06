@@ -31,6 +31,29 @@ describe("NotRunningCard", () => {
     expect(onStart).toHaveBeenCalledOnce()
   })
 
+  it("loads Start until dux answers the start, and a second press starts nothing", async () => {
+    let answer: () => void = () => {}
+    const onStart = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)))
+    render(
+      <NotRunningCard
+        icon="small"
+        title="claude isn’t running."
+        details="Start picks up its last conversation."
+        start={{ sessionId: "s1", onStart, label: "Start" }}
+      />,
+    )
+    const start = screen.getByRole("button", { name: "Start" })
+    fireEvent.click(start)
+    expect(start.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(start)
+    expect(onStart).toHaveBeenCalledOnce()
+
+    answer()
+    await vi.waitFor(() => expect(start.getAttribute("aria-busy")).toBeNull())
+    fireEvent.click(start)
+    expect(onStart).toHaveBeenCalledTimes(2)
+  })
+
   // Output a run never left is no section at all, not an empty box under a label.
   it("draws the output section only when there are lines to show", () => {
     const props = {

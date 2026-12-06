@@ -138,9 +138,9 @@ export function ActionButtonTypeContract() {
       <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} className="rounded-full" />
       {/* @ts-expect-error nor a style */}
       <IconButtonGroup actions={[{ label: "Close", icon: X, onClick: () => {} }]} style={{ borderRadius: 999 }} />
-      <StartAgentButton sessionId="s" onStart={() => {}} place="band">Start</StartAgentButton>
+      <StartAgentButton sessionId="s" tabId="t" onStart={() => {}} place="band">Start</StartAgentButton>
       {/* @ts-expect-error a Start says where it sits, never a class */}
-      <StartAgentButton sessionId="s" onStart={() => {}} place="band" className="h-7">Start</StartAgentButton>
+      <StartAgentButton sessionId="s" tabId="t" onStart={() => {}} place="band" className="h-7">Start</StartAgentButton>
     </>
   )
 }

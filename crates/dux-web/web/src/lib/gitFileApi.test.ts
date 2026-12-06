@@ -412,6 +412,22 @@ describe("discardMany", () => {
   })
 })
 
+describe("a git request the network dropped", () => {
+  it.each([
+    ["stage", () => git.stage("s1", "a.txt")],
+    ["commit", () => git.commit("s1", "msg")],
+  ] as const)("%s says so in a full sentence, not the network's own words", async (_, request) => {
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    const error = await request().catch((e: unknown) => e)
+    expect(error).toMatchObject({
+      status: 0,
+      unsure: true,
+      message:
+        "The connection to dux dropped before it answered, so it is not known whether the change was made. Look at the changes before trying again.",
+    })
+  })
+})
+
 describe("the git client's deadlines", () => {
   function hangUntilAborted() {
     fetchMock.mockImplementationOnce(

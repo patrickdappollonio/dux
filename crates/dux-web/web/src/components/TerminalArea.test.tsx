@@ -379,6 +379,29 @@ describe("TerminalArea terminal not-found route", () => {
     expect(createStandaloneTerminalMock).toHaveBeenCalledTimes(1)
   })
 
+  it("loads New terminal until dux answers the create, and a double press makes one terminal", async () => {
+    mockState = makeState({
+      spine: dormantSpine(),
+      routeNotFound: {
+        kind: "terminal",
+        terminalId: "t9",
+        owner: { kind: "standalone" },
+      },
+    })
+    let answer: () => void = () => {}
+    createStandaloneTerminalMock.mockReset()
+    createStandaloneTerminalMock.mockReturnValueOnce(new Promise<void>((resolve) => (answer = resolve)))
+    render(<TerminalArea />)
+    const button = screen.getByRole("button", { name: "New terminal" })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(createStandaloneTerminalMock).toHaveBeenCalledTimes(1)
+    expect(button.getAttribute("aria-busy")).toBe("true")
+
+    answer()
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull())
+  })
+
   it("offers no new terminal for an owner that is gone too", () => {
     mockState = makeState({
       spine: dormantSpine(),

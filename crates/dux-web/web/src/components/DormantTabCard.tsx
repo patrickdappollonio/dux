@@ -41,6 +41,7 @@ export function DormantTabCard({
       }
       start={{
         sessionId,
+        tabId,
         onStart: () => startDormantTab(sessionId, tabId),
         label: "Start session",
       }}

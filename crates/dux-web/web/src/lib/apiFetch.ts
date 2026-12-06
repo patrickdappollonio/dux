@@ -28,14 +28,28 @@ export class AuthInterruptedError extends Error {
     reason: "not_sent" | "refused",
     refusal: "signed_out" | "blocked" | "broken" | null = null,
   ) {
-    super(
-      reason === "not_sent"
-        ? "This was not sent: this browser is signed out of dux. Sign in again, then retry."
-        : "dux refused this because this browser's session ended, so nothing was done. Sign in again, then retry.",
-    )
+    super(gateSentence(reason, refusal))
     this.name = "AuthInterruptedError"
     this.reason = reason
     this.refusal = refusal
+  }
+}
+
+function gateSentence(
+  reason: "not_sent" | "refused",
+  refusal: "signed_out" | "blocked" | "broken" | null,
+): string {
+  if (reason === "not_sent") {
+    return "This was not sent: this browser is signed out of dux. Sign in again, then retry."
+  }
+  switch (refusal) {
+    case "blocked":
+      return "dux refused this because it blocks the address this browser connects from, so nothing was done. Whoever runs dux can remove the block, then retry."
+    case "broken":
+      return "dux refused this because its sign-in is misconfigured, so nothing was done. Whoever runs dux can fix the sign-in settings, then retry."
+    case "signed_out":
+    case null:
+      return "dux refused this because this browser's session ended, so nothing was done. Sign in again, then retry."
   }
 }
 

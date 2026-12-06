@@ -1,16 +1,12 @@
 // REST client for terminal lifecycle (PTY bytes use the dedicated socket).
 
 import { forceConnectedQuery } from "./attached"
-import { createJsonRequest } from "./jsonRequest"
+import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
 
-// `status` is the HTTP status, or 0 for a network/transport failure.
-export class TerminalsApiError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
+export class TerminalsApiError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead) {
+    super(message, status, read)
     this.name = "TerminalsApiError"
-    this.status = status
   }
 }
 
@@ -22,7 +18,7 @@ export interface CreatedTerminal {
 }
 
 const request = createJsonRequest(
-  (message, status) => new TerminalsApiError(message, status),
+  (message, status, _responseText, read) => new TerminalsApiError(message, status, read),
   { mapSerializationErrors: true },
 )
 

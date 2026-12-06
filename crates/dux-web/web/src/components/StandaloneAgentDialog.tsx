@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { FolderOpen } from "lucide-react"
 
 import { AgentNameInput, RandomizeNameCheckbox } from "@/components/AgentNameFields"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
 import { Modal, type ModalButtonAction, useModalLifetime } from "@/components/modal"
 import { ProjectShortcutList } from "@/components/ProjectShortcutList"
@@ -50,11 +52,15 @@ function newFolderBlocker(name: string, taken: FolderTaken | null): string | Pro
   return null
 }
 
+type CreateWait = Pick<ReturnType<typeof useConfirmWait>, "pending" | "refusal" | "confirm">
+
 interface StepParts {
   title: string
   description: string
   submit: ModalButtonAction
   body: ReactNode
+  /** What the step's create is about, as the person chose and typed it. */
+  draft: string
 }
 
 // Name step for creating a standalone agent in a new dux-managed folder;
@@ -63,6 +69,7 @@ function useNewFolderStep(
   onUseExisting: () => void,
   provider: string | undefined,
   onProvider: (provider: string) => void,
+  wait: CreateWait,
 ): StepParts {
   const randomizeByDefault = useDux().bootstrap?.randomize_agent_names_by_default ?? false
   // Snapshotted on open so later config updates do not flip the checkbox mid-flow.
@@ -164,20 +171,23 @@ function useNewFolderStep(
         ? renderProse(prose`${folderTakenWords(taken)} Pick another name.`)
         : null
 
-  function handleCreate() {
-    if (blocker !== null || generating) return
-    createStandaloneAgentInNewFolder(name, provider)
-    closeStandaloneAgentPicker()
+  async function handleCreate() {
+    if (blocker !== null || generating || wait.pending) return
+    if (await wait.confirm(() => createStandaloneAgentInNewFolder(name, provider))) {
+      closeStandaloneAgentPicker()
+    }
   }
 
   return {
+    draft: JSON.stringify([name, randomize, provider]),
     title: "New standalone agent",
     description:
       "Give the agent a name and dux creates a folder for it to run in: no project, no branch, no worktree.",
     submit: {
       label: "Create agent",
       tone: "primary",
-      onSelect: handleCreate,
+      onSelect: () => void handleCreate(),
+      busy: wait.pending,
       disabledReason: generating ? "dux is still picking a name for the agent." : blocker,
     },
     body: (
@@ -200,14 +210,20 @@ function useNewFolderStep(
               field={field}
               value={name}
               onChange={editName}
-              onSubmit={handleCreate}
+              onSubmit={() => void handleCreate()}
               generating={generating}
               autoFocus={false}
             />
           )}
         </FormGroup>
-        <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} />
-        <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
+        <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} disabled={wait.pending} />
+        <ProviderSelect
+          labelled
+          provider={provider ?? ""}
+          onChange={onProvider}
+          disabled={wait.pending}
+        />
+        <ConfirmRefusal refusal={wait.refusal} />
         {/* It leads to another step of the dialog, alone under the form. */}
         <div className="self-start">
           <ActionButton purpose="link" linkIn="standalone" icon={FolderOpen} onClick={onUseExisting}>
@@ -228,6 +244,7 @@ function newAgentFolderLabel(rootLabel: string | null, name: string | null): str
 function useExistingFolderStep(
   provider: string | undefined,
   onProvider: (provider: string) => void,
+  wait: CreateWait,
 ): StepParts {
   const { browsePath, browseEntries, browseLoading, standaloneProjectShortcuts, spine } =
     useDux()
@@ -264,9 +281,9 @@ function useExistingFolderStep(
   }, [selected, shortcutsShown, reducedMotion])
   const invalidName = name !== "" && !isValidAgentName(name)
 
-  function handleCreate() {
-    if (!selected || invalidName) return
-    createStandaloneAgent(selected, name, provider)
+  async function handleCreate() {
+    if (!selected || invalidName || wait.pending) return
+    if (!(await wait.confirm(() => createStandaloneAgent(selected, name, provider)))) return
     setSelected(null)
     setPickedProject(null)
     setName("")
@@ -285,13 +302,15 @@ function useExistingFolderStep(
   }
 
   return {
+    draft: JSON.stringify([selected, name, provider]),
     title: "Use an existing folder or project",
     description:
       "Pick any folder and a standalone agent runs there directly: no branch, no worktree, and dux never creates, moves or removes the folder.",
     submit: {
       label: "Create agent",
       tone: "primary",
-      onSelect: handleCreate,
+      onSelect: () => void handleCreate(),
+      busy: wait.pending,
       disabledReason: !selected
         ? "Choose a folder for the agent to run in first."
         : invalidName
@@ -364,14 +383,20 @@ function useExistingFolderStep(
                 field={field}
                 value={name}
                 onChange={(raw) => setName(sanitizeAgentName(raw))}
-                onSubmit={handleCreate}
+                onSubmit={() => void handleCreate()}
                 placeholder="Agent name (optional)"
                 generating={false}
                 autoFocus={false}
               />
             )}
           </FormGroup>
-          <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
+          <ProviderSelect
+            labelled
+            provider={provider ?? ""}
+            onChange={onProvider}
+            disabled={wait.pending}
+          />
+          <ConfirmRefusal refusal={wait.refusal} />
         </div>
       ) : null}
       </>
@@ -388,9 +413,14 @@ function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () 
   const defaultProvider = useDux().bootstrap?.global_default_provider
   const [picked, setProvider] = useState<string | null>(null)
   const provider = picked ?? defaultProvider
-  const named = useNewFolderStep(() => setStep("folder"), provider, setProvider)
-  const existing = useExistingFolderStep(provider, setProvider)
+  // The shown step's draft, which the steps below work out after the wait.
+  const [draft, setDraft] = useState("")
+  // One wait per step: a create pressed on one step is not the other's to show.
+  const wait = useConfirmWait(open, step, draft)
+  const named = useNewFolderStep(() => setStep("folder"), provider, setProvider, wait)
+  const existing = useExistingFolderStep(provider, setProvider, wait)
   const shown = step === "name" ? named : existing
+  if (shown.draft !== draft) setDraft(shown.draft)
   return (
     <Modal
       kind="form"
@@ -403,14 +433,25 @@ function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () 
       height={step === "name" ? "content" : "h680"}
       back={
         step === "folder"
-          ? { label: "New standalone agent", onSelect: () => setStep("name") }
+          ? {
+              label: "New standalone agent",
+              // The step is what the create dux has is about.
+              onSelect: () => {
+                if (!wait.pending) setStep("name")
+              },
+              disabled: wait.pending,
+            }
           : undefined
       }
       title={shown.title}
       description={shown.description}
       submit={shown.submit}
     >
-      {shown.body}
+      {/* While dux has the create, nothing changes what it was asked for;
+        * the way out stays. */}
+      <fieldset disabled={wait.pending} className="contents">
+        {shown.body}
+      </fieldset>
     </Modal>
   )
 }

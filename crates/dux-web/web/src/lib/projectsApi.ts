@@ -1,6 +1,5 @@
 import { forceConnectedQuery } from "./attached"
-import { createJsonRequest } from "./jsonRequest"
-import type { Reason, Unanswered } from "./reply"
+import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   AcceptedOperation,
@@ -16,17 +15,10 @@ import type {
   StartupLogsList,
 } from "./types"
 
-/** `status` is the HTTP status code, or `0` on a transport failure with no
- * response; `reason` is the reason the reply was read as. */
-export class ProjectsApiError extends Error {
-  readonly status: number
-  readonly reason: Reason | Unanswered | null
-
-  constructor(message: string, status: number, reason: Reason | Unanswered | null = null) {
-    super(message)
+export class ProjectsApiError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead) {
+    super(message, status, read)
     this.name = "ProjectsApiError"
-    this.status = status
-    this.reason = reason
   }
 }
 
@@ -43,8 +35,7 @@ export interface PatchProjectBody {
 const projectUrl = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`
 
 const request = createJsonRequest(
-  (message, status, _responseText, outcome) =>
-    new ProjectsApiError(message, status, outcome?.reason ?? null),
+  (message, status, _responseText, read) => new ProjectsApiError(message, status, read),
 )
 
 export const projectsApi = {

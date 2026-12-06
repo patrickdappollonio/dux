@@ -1,5 +1,7 @@
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import {
   closeExistingBranch,
   confirmCreateWithExistingBranch,
@@ -13,6 +15,14 @@ export function ConfirmUseExistingBranchDialog() {
     existingBranchTarget?.location === "remote"
       ? "on the remote (origin)"
       : "locally"
+  const { pending, refusal, confirm } = useConfirmWait(
+    existingBranchTarget !== null,
+    existingBranchTarget && `${existingBranchTarget.projectId}/${existingBranchTarget.name}`,
+  )
+
+  async function handleConfirm() {
+    if (await confirm(() => confirmCreateWithExistingBranch())) closeExistingBranch()
+  }
 
   return (
     <Modal
@@ -39,8 +49,11 @@ export function ConfirmUseExistingBranchDialog() {
       confirm={{
         label: "Attach to branch",
         tone: "primary",
-        onSelect: confirmCreateWithExistingBranch,
+        busy: pending,
+        onSelect: () => void handleConfirm(),
       }}
-    />
+    >
+      {refusal !== null ? <ConfirmRefusal refusal={refusal} /> : null}
+    </Modal>
   )
 }

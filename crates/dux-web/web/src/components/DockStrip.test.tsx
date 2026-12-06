@@ -152,6 +152,48 @@ describe("DockStrip", () => {
     expect(createTerminalMock).toHaveBeenCalledWith("s1")
   })
 
+  it("keeps a waiting + with the agent it was pressed for", async () => {
+    let answer: () => void = () => {}
+    createTerminalMock.mockReturnValueOnce(new Promise<void>((resolve) => (answer = resolve)))
+    const at = (sessionId: string) => (
+      <DockStrip sessionId={sessionId} terminals={[terminal("t1", 1)]} activeTerminal="t1" />
+    )
+    const { rerender } = render(at("s1"))
+    fireEvent.click(screen.getByLabelText("New terminal tab"))
+    expect(screen.getByLabelText("New terminal tab").getAttribute("aria-busy")).toBe("true")
+
+    rerender(at("s2"))
+    const plus = screen.getByLabelText("New terminal tab")
+    expect(plus.getAttribute("aria-busy")).toBeNull()
+    createTerminalMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(plus)
+    expect(createTerminalMock).toHaveBeenLastCalledWith("s2")
+
+    rerender(at("s1"))
+    expect(screen.getByLabelText("New terminal tab").getAttribute("aria-busy")).toBe("true")
+    answer()
+    await vi.waitFor(() =>
+      expect(screen.getByLabelText("New terminal tab").getAttribute("aria-busy")).toBeNull(),
+    )
+  })
+
+  it("loads its + until dux answers the create, and a double press makes one terminal", async () => {
+    let answer: () => void = () => {}
+    createTerminalMock.mockReturnValueOnce(new Promise<void>((resolve) => (answer = resolve)))
+    render(strip([terminal("t1", 1)]))
+    const plus = screen.getByLabelText("New terminal tab")
+    fireEvent.click(plus)
+    fireEvent.click(plus)
+    expect(createTerminalMock).toHaveBeenCalledTimes(1)
+    expect(plus.getAttribute("aria-busy")).toBe("true")
+
+    answer()
+    await vi.waitFor(() => expect(plus.getAttribute("aria-busy")).toBeNull())
+    createTerminalMock.mockResolvedValueOnce(undefined)
+    fireEvent.click(plus)
+    expect(createTerminalMock).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ["split", ["Hide terminals", "Maximize terminal"]],
     ["agent", ["Show terminals"]],
