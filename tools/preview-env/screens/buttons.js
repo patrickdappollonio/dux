@@ -146,6 +146,34 @@ async function wholePage(browser, name, viewport) {
       return out
     })
     if (wrong.length > 0) throw new Error(`these controls show the wrong pointer:\n${wrong.join("\n")}`)
+  } else {
+    // A button whose words fold away on a phone shows its icon in its middle,
+    // at every size: each sample's icon centre against its button's.
+    const folded = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-fold]")].map((cell) => {
+        const button = cell.querySelector("button")
+        const icon = button?.querySelector("svg")
+        if (!button || !icon) return { size: cell.getAttribute("data-fold"), missing: true }
+        const b = button.getBoundingClientRect()
+        const i = icon.getBoundingClientRect()
+        return {
+          size: cell.getAttribute("data-fold"),
+          dx: i.left + i.width / 2 - (b.left + b.width / 2),
+          dy: i.top + i.height / 2 - (b.top + b.height / 2),
+          width: b.width,
+        }
+      }),
+    )
+    if (folded.length !== 5) throw new Error(`the page should hold a folding button at each of five sizes; it holds ${folded.length}`)
+    const off = folded.filter((f) => f.missing || Math.abs(f.dx) > 0.5 || Math.abs(f.dy) > 0.5)
+    if (off.length > 0) {
+      throw new Error(
+        `on a phone these folded buttons do not show their icon in their middle:\n${off
+          .map((f) => (f.missing ? `${f.size}: no button or icon` : `${f.size}: ${f.dx.toFixed(1)}px across, ${f.dy.toFixed(1)}px down, ${f.width}px wide`))
+          .join("\n")}`,
+      )
+    }
+    console.log(`folded icons centred: ${folded.map((f) => `${f.size} ${f.dx.toFixed(2)}/${f.dy.toFixed(2)}`).join(", ")}`)
   }
   await sleep(300)
   const size = await page.evaluate(() => ({

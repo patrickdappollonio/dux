@@ -467,7 +467,8 @@ export function ButtonGallery() {
         </h2>
         <p className="text-sm text-muted-foreground">
           A toggle stays pressed while it is on, filled, and says so to a screen reader; off, it keeps its purpose's
-          look. Words that fold leave only the icon on a phone, the words still its name.
+          look. Words that fold leave only the icon on a phone, in the middle of the button, the words still its name;
+          the second line folds at every size.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-6">
           {[true, false].map((on) => (
@@ -480,6 +481,15 @@ export function ButtonGallery() {
               </ActionButton>
               <ActionButton purpose="quiet" icon={Minimize2} iconOnly pressed={on}>
                 Restore the split
+              </ActionButton>
+            </div>
+          ))}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-6">
+          {BUTTON_SIZES.map((size) => (
+            <div key={size} data-fold={size}>
+              <ActionButton purpose="standard" size={size} icon={Maximize2} foldWords="phone">
+                Fit
               </ActionButton>
             </div>
           ))}

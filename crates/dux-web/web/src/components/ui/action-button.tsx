@@ -121,9 +121,14 @@ const WIDTH = {
   shrink: "min-w-0 shrink",
 } as const satisfies Record<ButtonWidth, string>
 
-// Folded away on a phone, the words leave the icon in a finger's square.
+// Folded away on a phone, the words leave the icon in the middle of a finger's
+// square: the padding a size keeps beside an icon goes too.
 const FOLD = {
-  phone: { words: "max-md:sr-only", button: "max-md:min-w-10 max-md:px-0" },
+  phone: {
+    words: "max-md:sr-only",
+    button:
+      "max-md:min-w-10 max-md:px-0 max-md:has-data-[icon=inline-start]:pl-0 max-md:has-data-[icon=inline-end]:pr-0",
+  },
   narrowListHeader: { words: "@max-[15rem]/list-header:sr-only", button: "" },
 } as const satisfies Record<FoldWords, { words: string; button: string }>
 
