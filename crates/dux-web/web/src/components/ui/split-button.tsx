@@ -59,7 +59,7 @@ export function SplitButton({
         disabled={disabled}
         onClick={onClick}
       >
-        {Icon ? <Icon /> : null}
+        {Icon ? <Icon data-icon="inline-start" /> : null}
         {children}
       </Button>
       <ButtonGroupSeparator className={cn(purpose === "primary" && "bg-primary-foreground/20")} />

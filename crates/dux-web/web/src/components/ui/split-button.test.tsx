@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { FolderOpen, Plus } from "lucide-react"
 
-import { BUTTON_SIZES } from "@/components/ui/action-button"
+import { ActionButton, BUTTON_SIZES } from "@/components/ui/action-button"
 import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { SplitButton, type SplitButtonPurpose } from "@/components/ui/split-button"
 
@@ -108,6 +108,37 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
     await settle()
     expect(main).not.toHaveBeenCalled()
     expect(screen.queryByRole("menu")).toBeNull()
+  })
+
+  it("gives its main half the same space before a leading icon as an ActionButton", () => {
+    for (const size of BUTTON_SIZES) {
+      render(
+        <ActionButton purpose={purpose} size={size} icon={Plus}>
+          New agent…
+        </ActionButton>,
+      )
+      const action = screen.getByRole("button", { name: "New agent…" })
+      const actionIcon = action.querySelector("svg")?.getAttribute("data-icon")
+      cleanup()
+      render(
+        <SplitButton
+          purpose={purpose}
+          size={size}
+          icon={Plus}
+          onClick={() => {}}
+          menuLabel="More"
+          menu={<DropdownMenuContent />}
+        >
+          New agent…
+        </SplitButton>,
+      )
+      const main = screen.getByRole("button", { name: "New agent…" })
+      const mainIcon = main.querySelector("svg")?.getAttribute("data-icon")
+      expect(mainIcon, size).toBe(actionIcon)
+      expect(mainIcon, size).toBe("inline-start")
+      expect(main.className.split(/\s+/).sort(), size).toEqual(action.className.split(/\s+/).sort())
+      cleanup()
+    }
   })
 
   it("keeps both halves in one group, at every size, at the touch floor", () => {
