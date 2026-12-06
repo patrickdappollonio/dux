@@ -210,11 +210,16 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
         if (size === "xl") {
           // 40px everywhere: a finger's size already.
           expect(tokens, size).toContain("h-10")
-          expect(tokens.filter((t) => t.startsWith("max-md:") || t.startsWith("pointer-coarse:")), size).toEqual([])
+          const touch = tokens.filter((t) => t.startsWith("max-md:") || t.startsWith("pointer-coarse:"))
+          expect(touch, size).toEqual(half === more ? ["max-md:w-10", "pointer-coarse:w-10"] : [])
           continue
         }
         expect(tokens, size).toContain("max-md:min-h-10")
         expect(tokens, size).toContain("pointer-coarse:min-h-10")
+        if (half === more) {
+          expect(tokens, size).toContain("max-md:w-10")
+          expect(tokens, size).toContain("pointer-coarse:w-10")
+        }
       }
       cleanup()
     }

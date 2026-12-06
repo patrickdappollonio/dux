@@ -58,10 +58,8 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
       const src = read(file)
       for (const [narrow, coarse] of [
         ["max-md:min-h-10", "pointer-coarse:min-h-10"],
-        ["max-md:min-h-11", "pointer-coarse:min-h-11"],
         ["max-md:h-10", "pointer-coarse:h-10"],
         ["max-md:size-10", "pointer-coarse:size-10"],
-        ["max-md:size-11", "pointer-coarse:size-11"],
         ["max-md:after:block", "pointer-coarse:after:block"],
       ]) {
         for (const cls of classStringsWith(src, narrow)) {
@@ -91,43 +89,64 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
 })
 
 // A control's touch size is 40px: a 44px one (an 11-unit or 44px size) is
-// written only on a row, a bar or a proportion, each named here by a text its
-// line holds and why it is not a control's touch floor.
+// written only on a row, a bar or a proportion. Each is named here by a text
+// that holds its 44px class and occurs `times` times in its file (once unless
+// the file repeats the same row), with why it is not a control's touch floor.
+// The text is taken out of the line before the line is read again, so a 44px
+// class written beside it, in any other control, is still caught.
 const ELEVEN = /(?<![\w-])(?:[\w-]+:|\[[^\]\s]*\]:)*(?:size|h|w|min-h|min-w)-(?:11|\[44px\]|\[2\.75rem\])(?![\w-])/
 
-const NOT_A_CONTROL_FLOOR: { file: string; contains: string; why: string }[] = [
-  { file: "components/FlatAgentList.tsx", contains: "touch-manipulation items-start", why: "a list row: an agent" },
-  { file: "components/FolderBrowseList.tsx", contains: "flex min-h-11 items-center gap-2", why: "list rows: folders to pick or open" },
-  { file: "components/ProjectShortcutList.tsx", contains: "enabled:hover:bg-accent", why: "a list row: a project to pick" },
-  { file: "components/LanguagePickerList.tsx", contains: "data-selected:bg-muted", why: "a list row: a language to pick" },
-  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11", why: "list rows: worktrees" },
+interface Exception {
+  file: string
+  contains: string
+  why: string
+  times?: number
+}
+
+const NOT_A_CONTROL_FLOOR: Exception[] = [
+  { file: "components/FlatAgentList.tsx", contains: "items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-11", why: "a list row: an agent" },
+  { file: "components/FolderBrowseList.tsx", contains: "flex min-h-11 items-center gap-2 border-l-2 border-primary/60", why: "a list row: the folder to open" },
+  { file: "components/FolderBrowseList.tsx", contains: "flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent", why: "list rows: the parent and the folders to pick or open", times: 2 },
+  { file: "components/ProjectShortcutList.tsx", contains: "disabled:opacity-50 max-md:min-h-11 pointer-coarse:min-h-11", why: "a list row: a project to pick" },
+  { file: "components/LanguagePickerList.tsx", contains: "relative flex min-h-11 cursor-pointer items-center gap-2 rounded-sm", why: "a list row: a language to pick" },
+  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 hover:bg-accent/60", why: "a list row: a folder whose worktrees are gone" },
+  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 w-full items-center gap-1 pr-1 md:pointer-coarse:min-h-10", why: "a list row: a worktree" },
+  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 min-w-0 flex-1 items-center gap-x-2.5", why: "a list row's body: the worktree to pick" },
+  { file: "components/WorktreesDialog.tsx", contains: "flex min-h-11 cursor-not-allowed items-center gap-x-2.5", why: "list rows: worktrees that cannot be picked", times: 3 },
   { file: "components/AppMenuSheet.tsx", contains: "flex min-h-11 w-full items-center gap-3 px-4", why: "a menu's item: a row of the phone's app menu sheet" },
-  { file: "components/ui/dropdown-menu.tsx", contains: "MENU_ITEM_TOUCH_HEIGHT_CLASS", why: "a menu's items" },
-  { file: "components/ui/context-menu.tsx", contains: "MENU_ITEM_TOUCH_HEIGHT_CLASS", why: "a context menu's items" },
-  { file: "components/ui/select.tsx", contains: "MENU_ITEM_TOUCH_HEIGHT_CLASS", why: "a select's options" },
-  { file: "components/ui/command.tsx", contains: "MENU_ITEM_TOUCH_HEIGHT_CLASS", why: "a command list's items" },
-  { file: "components/ChangedFiles.tsx", contains: "const TOUCH_MIN_HEIGHT", why: "a tree's section heading row" },
-  { file: "components/ChangedFiles.tsx", contains: "self-stretch rounded border border-transparent", why: "a tree row's body: the folder's name, which opens and closes it" },
-  { file: "components/ChangedFiles.tsx", contains: "group flex items-center gap-2 rounded pr-1", why: "a tree row: a changed file or folder" },
-  { file: "components/ChangedFiles.tsx", contains: "flex items-center gap-2 rounded px-1 py-1 text-sm", why: "a tree row: a folder whose contents could not be read" },
-  { file: "components/MobileShell.tsx", contains: "<header data-toast-clear", why: "the phone's top bar, which holds 40px controls" },
+  { file: "components/ui/dropdown-menu.tsx", contains: "group/dropdown-menu-item relative flex min-h-11", why: "a menu's items" },
+  { file: "components/ui/dropdown-menu.tsx", contains: "`flex min-h-11 cursor-default items-center gap-1.5 rounded-md px-1.5 py-1", why: "a menu's submenu trigger" },
+  { file: "components/ui/dropdown-menu.tsx", contains: "`relative flex min-h-11 cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5", why: "a menu's checkbox and radio items", times: 2 },
+  { file: "components/ui/context-menu.tsx", contains: "group/context-menu-item relative flex min-h-11", why: "a context menu's items" },
+  { file: "components/ui/context-menu.tsx", contains: "`flex min-h-11 cursor-default items-center gap-1.5 rounded-md px-1.5 py-1", why: "a context menu's submenu trigger" },
+  { file: "components/ui/context-menu.tsx", contains: "`relative flex min-h-11 cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5", why: "a context menu's checkbox and radio items", times: 2 },
+  { file: "components/ui/select.tsx", contains: "`relative flex min-h-11 w-full cursor-default", why: "a select's options" },
+  { file: "components/ui/command.tsx", contains: "group/command-item relative flex min-h-11", why: "a command list's items" },
+  { file: "components/ChangedFiles.tsx", contains: 'const TOUCH_MIN_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-10 max-md:pointer-coarse:min-h-11"', why: "a tree's section heading row" },
+  { file: "components/ChangedFiles.tsx", contains: "py-1 hover:bg-muted max-md:min-h-11", why: "a tree row: a changed file or folder" },
+  { file: "components/ChangedFiles.tsx", contains: "px-1 py-1 text-sm max-md:min-h-11", why: "a tree row: a folder whose contents could not be read" },
+  { file: "components/MobileShell.tsx", contains: '<header data-toast-clear className="flex h-11 shrink-0', why: "the phone's top bar, which holds 40px controls", times: 2 },
   { file: "components/StoppedAgentParts.tsx", contains: "flex min-h-9 pointer-coarse:min-h-11 shrink-0", why: "a band across the pane, which holds 40px controls" },
-  { file: "components/ui/split-button.tsx", contains: "const ARROW_WIDTH", why: "an xl arrow is one step wider than its 40px height on every device: a proportion, not a touch floor" },
+  { file: "components/ui/split-button.tsx", contains: 'xl: "w-11"', why: "an xl arrow is one step wider than its 40px height on a computer: a proportion, not a touch floor" },
 ]
 
-function elevens(files: Record<string, string>, exceptions: typeof NOT_A_CONTROL_FLOOR) {
-  const used = new Set<number>()
+function elevens(files: Record<string, string>, exceptions: Exception[]) {
   const unexplained: string[] = []
+  const wrongCount: string[] = []
   for (const [file, source] of Object.entries(files)) {
-    source.split("\n").forEach((line, i) => {
-      if (!ELEVEN.test(line)) return
-      const at = exceptions.findIndex((e) => e.file === file && line.includes(e.contains))
-      if (at < 0) unexplained.push(`${file}:${i + 1}: ${line.trim().slice(0, 160)}`)
-      else used.add(at)
+    let left = source
+    for (const e of exceptions.filter((x) => x.file === file)) {
+      const times = e.times ?? 1
+      const found = source.split(e.contains).length - 1
+      if (found !== times) wrongCount.push(`${file}: ${e.contains} (${found} places, named for ${times})`)
+      left = left.split(e.contains).join(" ".repeat(e.contains.length))
+    }
+    left.split("\n").forEach((line, i) => {
+      if (ELEVEN.test(line)) unexplained.push(`${file}:${i + 1}: ${source.split("\n")[i]!.trim().slice(0, 160)}`)
     })
   }
-  const stale = exceptions.filter((_, i) => !used.has(i)).map((e) => `${e.file}: ${e.contains}`)
-  return { unexplained, stale }
+  const absent = exceptions.filter((e) => !(e.file in files)).map((e) => `${e.file}: ${e.contains}`)
+  return { unexplained, wrongCount: [...wrongCount, ...absent] }
 }
 
 describe("no control takes a 44px touch floor", () => {
@@ -136,9 +155,9 @@ describe("no control takes a 44px touch floor", () => {
     const files = Object.fromEntries(
       sourceFilesUnder(srcDir).map((p) => [relative(srcDir, p), readFileSync(p, "utf8")]),
     )
-    const { unexplained, stale } = elevens(files, NOT_A_CONTROL_FLOOR)
+    const { unexplained, wrongCount } = elevens(files, NOT_A_CONTROL_FLOOR)
     expect(unexplained, "a control's touch size is 40px (10 units); a row or a bar is named here with why").toEqual([])
-    expect(stale, "a named exception is gone: remove its entry").toEqual([])
+    expect(wrongCount, "a named exception matches other than the places it names: make its text match exactly them").toEqual([])
   })
 
   it("sees a 44px size behind any variant, and not a 40px one", () => {
@@ -148,6 +167,21 @@ describe("no control takes a 44px touch floor", () => {
     for (const cls of ["max-md:size-10", "w-110", "gap-11x", "pl-11"]) {
       expect(elevens({ "components/X.tsx": `className="${cls}"` }, []).unexplained, cls).toEqual([])
     }
+  })
+
+  it("still catches a control written on the same line as a named row", () => {
+    const row = "flex min-h-11 items-center"
+    const named = [{ file: "components/X.tsx", contains: row, why: "a list row" }]
+    const beside = `<div className="${row}"><button className="flex min-h-11 pointer-coarse:min-h-11" /></div>`
+    expect(elevens({ "components/X.tsx": `<div className="${row}" />` }, named)).toEqual({ unexplained: [], wrongCount: [] })
+    expect(elevens({ "components/X.tsx": beside }, named).unexplained).toHaveLength(1)
+  })
+
+  it("rejects a name that matches more or fewer places than it says", () => {
+    const named = [{ file: "components/X.tsx", contains: "flex min-h-11", why: "a list row" }]
+    const twice = "flex min-h-11 a\nflex min-h-11 b"
+    expect(elevens({ "components/X.tsx": twice }, named).wrongCount).toHaveLength(1)
+    expect(elevens({ "components/X.tsx": "min-h-10" }, named).wrongCount).toHaveLength(1)
   })
 })
 
