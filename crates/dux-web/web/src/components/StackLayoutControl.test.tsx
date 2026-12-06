@@ -61,9 +61,9 @@ describe("StackLayoutControl", () => {
       expect(button.closest('[role="group"]'), layout).toBe(group)
     }
     expect(group.querySelectorAll('[data-slot="button-group-separator"]'), layout).toHaveLength(labels.length - 1)
-    expect(tokens(control)).not.toContain("rounded-full")
     // An outlined button's fill is translucent, and a terminal's text runs under the control.
-    expect(tokens(group)).toContain("dux-pill-surface")
+    expect(tokens(group)).toContain("dux-over-content-surface")
+    expect(tokens(group)).not.toContain("rounded-full")
   })
 
   it("runs each half's own layout action", () => {

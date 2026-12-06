@@ -96,6 +96,20 @@ describe("IconButtonGroup", () => {
     expect(tokens(button)).not.toContain("rounded-full")
   })
 
+  // The backing over content is the group's own shape, and each half is
+  // squared by the group; none of them may be the floating set's full round.
+  it.each([1, 2])("stays squared over content with %i action(s): neither the backing nor a half is fully rounded", (count) => {
+    const first = { label: "One", icon: ChevronDown, onClick: () => {} }
+    const second = { label: "Two", icon: Maximize2, onClick: () => {} }
+    render(<IconButtonGroup actions={count === 1 ? [first] : [first, second]} overContent />)
+    const group = screen.getByRole("group")
+    const round = (el: Element) => tokens(el).filter((t) => /^rounded-(?:full|4xl)$/.test(t) || /^rounded-\[\d{3,}px\]$/.test(t))
+    expect(round(group)).toEqual([])
+    expect(tokens(group)).toContain("rounded-lg")
+    for (const half of screen.getAllByRole("button")) expect(round(half)).toEqual([])
+    expect(tokens(group)).not.toContain("dux-pill-surface")
+  })
+
   it("takes no press on an unavailable half while the other still runs", () => {
     const hide = vi.fn()
     const maximize = vi.fn()

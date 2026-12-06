@@ -70,7 +70,7 @@ function AgentStateDot({ session }: { session: SessionView }) {
   if (!attention && !working) return null
   const label = attention ? "Needs attention" : "The agent is working"
   return (
-    <span className="dux-pill-surface flex size-4 items-center justify-center rounded-full border shadow-lg">
+    <span className="dux-over-content-surface flex size-4 items-center justify-center rounded-full border shadow-lg">
       <SimpleTooltip content={label}>
         <span role="img" aria-label={label} className="inline-flex">
           <WorkingGlyph

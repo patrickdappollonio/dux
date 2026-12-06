@@ -383,6 +383,12 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   background-color: var(--dux-flap-fill, var(--dux-flap-bg));
 }
 
+/* The layout control's opaque backing over a terminal's text: the same tone as
+   the floating pill's surface, without the pill's flight variable. */
+.dux-over-content-surface {
+  background-color: var(--dux-flap-bg);
+}
+
 /* Collapsed margin-right (-4px) absorbs the two 1px borders and 2px row gap;
    border width stays fixed because browsers snap border transitions to device pixels. */
 .dux-pill-grip {

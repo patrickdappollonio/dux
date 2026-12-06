@@ -26,7 +26,7 @@ export interface IconButtonGroupProps {
 
 // The halves share the outlined icon button's look; an outlined button's dark
 // fill is translucent, so the backing is what makes it opaque over content.
-const OVER_CONTENT = "dux-pill-surface rounded-lg shadow-lg"
+const OVER_CONTENT = "dux-over-content-surface rounded-lg shadow-lg"
 
 /** Icon actions side by side in one outlined shape, each half its own button with its own tooltip. */
 export function IconButtonGroup({ actions, size = "md", overContent = false }: IconButtonGroupProps) {
