@@ -289,14 +289,14 @@ pub fn not_sent() -> Answer {
 
 /// 500: the blocking task that does `what` (a phrase that follows "dux could
 /// not", such as "read the file") panicked or was cancelled. The task's own
-/// text goes to dux.log, never into the sentence.
+/// text goes to dux's log, never into the sentence.
 pub fn task_failed(what: &str, error: &tokio::task::JoinError) -> Answer {
     dux_core::logger::error(&format!("could not {what}: its task stopped: {error}"));
     Answer::new(
         Reason::Failed,
         format!(
             "dux could not {what} because its background work stopped unexpectedly. Try again; \
-             if it keeps happening, dux.log has the details."
+             if it keeps happening, dux's log has the details."
         ),
     )
 }
@@ -331,7 +331,7 @@ pub fn from_io(error: &std::io::Error, subject: Subject, doing: &str) -> Answer 
         ),
         _ => {
             dux_core::logger::error(&format!("could not {doing}: {error} ({:?})", error.kind()));
-            Answer::new(Reason::Failed, sentence("dux.log has the details."))
+            Answer::new(Reason::Failed, sentence("dux's log has the details."))
         }
     }
 }
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(
             body["message"],
             "dux could not read the file because its background work stopped unexpectedly. Try \
-             again; if it keeps happening, dux.log has the details."
+             again; if it keeps happening, dux's log has the details."
         );
 
         for (kind, status, reason, subject) in [
@@ -604,7 +604,7 @@ mod tests {
             (
                 std::io::Error::from_raw_os_error(13),
                 500,
-                "dux could not write the file: permission denied. dux.log has the details.",
+                "dux could not write the file: permission denied. dux's log has the details.",
             ),
             (
                 std::io::Error::from_raw_os_error(2),
@@ -641,7 +641,7 @@ mod tests {
             let message = body["message"].as_str().unwrap();
             assert!(
                 message.starts_with("dux could not read the file: ")
-                    && message.ends_with(". dux.log has the details."),
+                    && message.ends_with(". dux's log has the details."),
                 "{message}"
             );
             assert!(
@@ -658,7 +658,32 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             body["message"],
-            "dux could not read the file: timed out. dux.log has the details."
+            "dux could not read the file: timed out. dux's log has the details."
+        );
+    }
+
+    /// The sentence sends a person to dux's log, so the log holds the detail.
+    #[test]
+    fn a_sentence_that_points_to_the_log_has_its_detail_written_there() {
+        let error = std::io::Error::new(ErrorKind::TimedOut, "timed out");
+        let (_, lines) =
+            dux_core::logger::capture_for_test(|| from_io(&error, Subject::File, "read the file"));
+        assert_eq!(
+            lines,
+            ["ERROR could not read the file: timed out (TimedOut)"]
+        );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let panicked =
+            runtime.block_on(async { tokio::spawn(async { panic!("boom") }).await.unwrap_err() });
+        let (_, lines) =
+            dux_core::logger::capture_for_test(|| task_failed("read the file", &panicked));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("ERROR could not read the file: its task stopped: "),
+            "{lines:?}"
         );
     }
 

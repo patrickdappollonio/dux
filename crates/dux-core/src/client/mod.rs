@@ -142,8 +142,11 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("| `3` |"))
             .expect("the exit code table has a row for 3");
-        let said = row.trim().trim_end_matches('|').trim().trim_end_matches('.');
+        let said = row
+            .trim()
+            .trim_end_matches('|')
+            .trim()
+            .trim_end_matches('.');
         assert_eq!(said.to_lowercase(), Exit::Refused.meaning().to_lowercase());
     }
-
 }
