@@ -1,4 +1,5 @@
 import { AttachedSection } from "@/components/AttachedSection"
+import { ErrorLine } from "@/components/ErrorLine"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
@@ -23,7 +24,7 @@ export function ConfirmDeleteTerminalDialog() {
       : undefined
 
   const isOpen = deleteTerminalTarget !== null && terminal !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirmChange } = useAttachedOverride(
     isOpen,
     deleteTerminalTarget,
   )
@@ -37,7 +38,7 @@ export function ConfirmDeleteTerminalDialog() {
   async function handleConfirm() {
     if (!deleteTerminalTarget) return
     const target = deleteTerminalTarget
-    const done = await confirm((accepted) => deleteTerminal(target, accepted))
+    const done = await confirmChange((accepted) => deleteTerminal(target, accepted))
     if (done) closeDeleteTerminal()
   }
 
@@ -49,6 +50,7 @@ export function ConfirmDeleteTerminalDialog() {
         </p>
       ) : null}
       {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+      <ErrorLine announce="silent">{refusal}</ErrorLine>
     </>
   )
   return (
@@ -68,7 +70,7 @@ export function ConfirmDeleteTerminalDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {foreground || blockers?.length ? body : null}
+      {foreground || blockers?.length || refusal !== null ? body : null}
     </Modal>
   )
 }
@@ -81,7 +83,7 @@ export function ConfirmDeleteTerminalRowDialog() {
       : terminalRowTabs(spine.terminals, deleteTerminalRowTarget)
   const named = tabs[0]
   const isOpen = deleteTerminalRowTarget !== null && named !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirmChange } = useAttachedOverride(
     isOpen,
     deleteTerminalRowTarget,
   )
@@ -94,7 +96,7 @@ export function ConfirmDeleteTerminalRowDialog() {
   async function handleConfirm() {
     if (!deleteTerminalRowTarget) return
     const target = deleteTerminalRowTarget
-    const done = await confirm((accepted) => deleteTerminalRow(target, accepted))
+    const done = await confirmChange((accepted) => deleteTerminalRow(target, accepted))
     if (done) closeDeleteTerminalRow()
   }
 
@@ -115,7 +117,7 @@ export function ConfirmDeleteTerminalRowDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {running.length > 0 || blockers?.length ? (
+      {running.length > 0 || blockers?.length || refusal !== null ? (
         <>
           {running.map(({ id, tab, foreground }) => (
             <p key={id} className="text-sm text-destructive">
@@ -123,6 +125,7 @@ export function ConfirmDeleteTerminalRowDialog() {
             </p>
           ))}
           {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+          <ErrorLine announce="silent">{refusal}</ErrorLine>
         </>
       ) : null}
     </Modal>

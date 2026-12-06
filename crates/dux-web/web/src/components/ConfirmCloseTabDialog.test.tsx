@@ -297,6 +297,54 @@ describe("ConfirmCloseTabDialog", () => {
     ])
   })
 
+  // Through the real store and client: the button loads until dux answers, a
+  // refusal leaves the dialog open with dux's own sentence, and the next press
+  // that dux takes closes it.
+  it("waits for dux's answer and stays open with its sentence when the close is refused", async () => {
+    seed("s1", [tab({ id: "s1", provider: "claude" })])
+    let answer: (reply: unknown) => void = () => {}
+    const replies: Promise<unknown>[] = [
+      new Promise((resolve) => (answer = resolve)),
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ detached: true }),
+        headers: { get: () => null },
+      }),
+    ]
+    const closeRoute = "/api/v1/sessions/s1/tabs/s1"
+    const fetchMock = vi.fn(async (input: unknown) => {
+      if (!String(input).startsWith(closeRoute)) throw new Error("offline test")
+      return replies.shift()
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    render(<ConfirmCloseTabDialog />)
+
+    const button = screen.getByRole("button", { name: "Close tab" })
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"))
+    fireEvent.click(button)
+    answer({
+      ok: false,
+      status: 423,
+      text: async () => "Firefox on Linux is driving fix-auth right now.",
+      headers: { get: (name: string) => (name === "x-dux-reason" ? "driven" : null) },
+    })
+    expect(
+      await screen.findByText("Firefox on Linux is driving fix-auth right now.", undefined, {
+        timeout: 5000,
+      }),
+    ).toBeTruthy()
+    expect(closeCloseTab).not.toHaveBeenCalled()
+    expect(button.getAttribute("aria-busy")).toBeNull()
+
+    fireEvent.click(button)
+    await vi.waitFor(() => expect(closeCloseTab).toHaveBeenCalled(), { timeout: 5000 })
+    expect(
+      fetchMock.mock.calls.filter((call) => String(call[0]).startsWith(closeRoute)),
+    ).toHaveLength(2)
+  })
+
   it("links to the docs, safely, in a new tab", () => {
     seed("s1", [tab({ id: "s1", provider: "claude" })])
     render(<ConfirmCloseTabDialog />)

@@ -13,6 +13,7 @@ import type { Bootstrap } from "@/lib/bootstrapApi"
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView, SessionView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
 const closeStopAgent = vi.fn()
 const killSessionPty = vi.fn()
@@ -150,15 +151,20 @@ describe("ConfirmDetachAgentDialog", () => {
       stopAgentTarget: "s1",
       spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
     } as Partial<DuxState>)
-    killSessionPty.mockResolvedValueOnce([{
-        surface: "browser",
-        device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
-        address: "10.0.0.7",
-        verified: false,
-        driving: false,
-        target: { kind: "tab", id: "s1-slot", agent: "s1" },
-        key: "k1",
-      }])
+    killSessionPty.mockResolvedValueOnce({
+      kind: "attached",
+      blockers: [
+        {
+          surface: "browser",
+          device: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
+          address: "10.0.0.7",
+          verified: false,
+          driving: false,
+          target: { kind: "tab", id: "s1-slot", agent: "s1" },
+          key: "k1",
+        },
+      ],
+    })
     render(<ConfirmDetachAgentDialog />)
 
     fireEvent.click(await screen.findByText("Detach"))
@@ -167,10 +173,56 @@ describe("ConfirmDetachAgentDialog", () => {
     expect(screen.getByText("Firefox on Linux").tagName).toBe("CODE")
     expect(closeStopAgent).not.toHaveBeenCalled()
 
-    killSessionPty.mockResolvedValueOnce(null)
+    killSessionPty.mockResolvedValueOnce({ kind: "went" })
     fireEvent.click(override)
     expect(killSessionPty).toHaveBeenLastCalledWith("s1", false, ["k1"])
     await vi.waitFor(() => expect(closeStopAgent).toHaveBeenCalled())
+  })
+
+  it("loads while dux answers, stays open with dux's sentence when refused, and closes once it went", async () => {
+    seed({
+      stopAgentTarget: "s1",
+      spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
+    } as Partial<DuxState>)
+    render(<ConfirmDetachAgentDialog />)
+    await walkConfirmAnswers({ confirm: "Detach", send: killSessionPty, closed: closeStopAgent })
+  })
+
+  it("closes when dux answers that the agent no longer exists", async () => {
+    seed({
+      stopAgentTarget: "s1",
+      spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
+    } as Partial<DuxState>)
+    render(<ConfirmDetachAgentDialog />)
+    await expectClosesWhenGone({ confirm: "Detach", send: killSessionPty, closed: closeStopAgent })
+  })
+
+  // The override's press waits and is refused the same way as the first.
+  it("keeps the attached step's sentence on screen when going ahead over them is refused", async () => {
+    seed({
+      stopAgentTarget: "s1",
+      spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
+    } as Partial<DuxState>)
+    killSessionPty.mockResolvedValueOnce({
+      kind: "attached",
+      blockers: [
+        {
+          surface: "browser",
+          device: null,
+          address: null,
+          verified: false,
+          driving: false,
+          target: { kind: "tab", id: "s1-slot", agent: "s1" },
+          key: "k1",
+        },
+      ],
+    })
+    render(<ConfirmDetachAgentDialog />)
+    fireEvent.click(await screen.findByRole("button", { name: "Detach" }))
+    await screen.findByRole("button", { name: "Detach anyway" })
+    killSessionPty.mockClear()
+    await walkConfirmAnswers({ confirm: "Detach anyway", send: killSessionPty, closed: closeStopAgent })
+    expect(killSessionPty).toHaveBeenLastCalledWith("s1", false, ["k1"])
   })
 
   it("cancels without detaching, and Cancel is the default focus", async () => {

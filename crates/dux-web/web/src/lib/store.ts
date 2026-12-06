@@ -4561,10 +4561,8 @@ export function closeDeleteTerminalRow(): void {
 export function deleteTerminalRow(
   rowId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  return guardedChange(terminalsApi.removeRow(rowId, accepted), (e) =>
-    notifyError(errorText(e, "Could not close the terminal.")),
-  )
+): Promise<ConfirmAnswer> {
+  return confirmedChange(terminalsApi.removeRow(rowId, accepted), "Could not close the terminal.")
 }
 
 /** Returns the last shown tab in `terminalId`'s row if still live, else `terminalId`. */
@@ -4617,13 +4615,12 @@ function terminalDeleteRequest(
 export function deleteTerminal(
   terminalId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
+): Promise<ConfirmAnswer> {
   const owner = findTerminalOwner(terminalId)
-  if (owner === undefined) return Promise.resolve(null)
-  return guardedChange(terminalDeleteRequest(owner, terminalId, accepted), (e) =>
-    notifyError(
-      errorText(e, "Could not close the terminal."),
-    ),
+  if (owner === undefined) return Promise.resolve({ kind: "gone" })
+  return confirmedChange(
+    terminalDeleteRequest(owner, terminalId, accepted),
+    "Could not close the terminal.",
   )
 }
 
@@ -4694,10 +4691,8 @@ export function stopTab(
   sessionId: string,
   tabId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  return guardedChange(tabsApi.stop(sessionId, tabId, accepted), (e) =>
-    notifyError(errorText(e, "Could not stop the tab.")),
-  )
+): Promise<ConfirmAnswer> {
+  return confirmedChange(tabsApi.stop(sessionId, tabId, accepted), "Could not stop the tab.")
 }
 
 /** Opens the polite detach confirmation (graceful shutdown; agent remains listed as Detached). */
@@ -4731,7 +4726,7 @@ export function closeTab(
   sessionId: string,
   tabId: string,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
+): Promise<ConfirmAnswer> {
   // Capture the neighbour from the strip as shown before the DELETE changes it.
   const listed = state.spine?.sessions.find((s) => s.id === sessionId)
   const neighbour = tabAfterClose(
@@ -4776,9 +4771,7 @@ export function closeTab(
       const landing = neighbour ?? slotTabIdFor(sessionId)
       fallBackTo(() => selectTab(sessionId, landing, { urlMode: "replace" }))
     })
-  return guardedChange(closing, (e) =>
-    notifyError(errorText(e, "Could not close the tab.")),
-  )
+  return confirmedChange(closing, "Could not close the tab.")
 }
 
 /** Optimistically reorders a session's tab strip (`orderedIds` must be a complete permutation). */
@@ -5424,19 +5417,13 @@ export function reconnectSession(
   sessionId: string,
   force: boolean,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  let went = true
-  const answer = guardedChange(
+): Promise<ConfirmAnswer> {
+  const answer = confirmedChange(
     sessionsApi.reconnect(sessionId, force, accepted),
-    (e) => {
-      went = false
-      notifyError(
-        errorText(e, "Could not reconnect the session."),
-      )
-    },
-  ).then((blockers) => {
-    if (blockers === null && went) setState({ terminalEpoch: state.terminalEpoch + 1 })
-    return blockers
+    "Could not reconnect the session.",
+  ).then((answered) => {
+    if (answered.kind === "went") setState({ terminalEpoch: state.terminalEpoch + 1 })
+    return answered
   })
   const reconnectTarget = {
     kind: "agent" as const,
@@ -8773,9 +8760,42 @@ export function killSessionPty(
   sessionId: string,
   force = false,
   accepted: readonly string[] | null = null,
-): Promise<AttachedBlocker[] | null> {
-  return guardedChange(sessionsApi.kill(sessionId, force, accepted), (e) =>
-    notifyError(errorText(e, "Could not kill the agent.")),
+): Promise<ConfirmAnswer> {
+  return confirmedChange(
+    sessionsApi.kill(sessionId, force, accepted),
+    "Could not kill the agent.",
+  )
+}
+
+/** What a confirmed change came to, for the dialog that asked for it: `went`
+ * when dux did it or took it to run on, `gone` when dux no longer knows what
+ * the dialog is about, `attached` when it names who it would cut off, and
+ * `refused` with dux's sentence for every other answer, or none. */
+export type ConfirmAnswer =
+  | { kind: "went" }
+  | { kind: "gone" }
+  | { kind: "attached"; blockers: AttachedBlocker[] }
+  | { kind: "refused"; message: string }
+
+// Every failure but `attached` is also raised as a notice, which is what a
+// person who left the dialog while the request was out still sees.
+function confirmedChange(request: Promise<unknown>, fallback: string): Promise<ConfirmAnswer> {
+  return request.then(
+    (): ConfirmAnswer => ({ kind: "went" }),
+    (e: unknown): ConfirmAnswer => {
+      if (e instanceof AttachedError) return { kind: "attached", blockers: e.blockers }
+      const message = errorText(e, fallback)
+      notifyError(message)
+      return answeredUnknown(e) ? { kind: "gone" } : { kind: "refused", message }
+    },
+  )
+}
+
+// Only the agent and project clients keep the reason a reply was read as; on
+// their routes a missing thing is the agent or project the request names.
+function answeredUnknown(e: unknown): boolean {
+  return (
+    (e instanceof SessionsApiError || e instanceof ProjectsApiError) && e.reason === "unknown"
   )
 }
 

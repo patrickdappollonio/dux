@@ -137,32 +137,50 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     method: init?.method,
     body: init?.body ? JSON.parse(init.body as string) : undefined,
   })
+  if (actionThrows) throw new TypeError("Failed to fetch")
   if (actionFails) {
     const reason = actionReason
+    const subject = actionSubject
     return {
       ok: false,
       status: actionStatus,
       text: async () =>
         reason === null
           ? "the server said no"
-          : JSON.stringify({ error: reason, message: "the server said no" }),
-      headers: { get: (name: string) => (name === "x-dux-reason" ? reason : null) },
+          : JSON.stringify({ error: reason, message: "the server said no", ...actionData }),
+      headers: {
+        get: (name: string) =>
+          name === "x-dux-reason" ? reason : name === "x-dux-subject" ? subject : null,
+      },
     } as unknown as Response
   }
   return {
     ok: true,
-    status: 200,
+    status: actionOkStatus,
     json: async () => ({}),
     text: async () => "",
     headers: { get: () => null },
   } as unknown as Response
 })
 
+// The subject a failing action names in `x-dux-subject`, and the status a
+// successful one answers with.
+let actionSubject: string | null = null
+let actionOkStatus = 200
+// Route data a failing action's envelope carries beside its sentence.
+let actionData: Record<string, unknown> = {}
+// Every action's request fails without a reply, as a lost network does.
+let actionThrows = false
+
 beforeEach(() => {
   vi.clearAllMocks()
   actionFails = false
   actionStatus = 400
   actionReason = null
+  actionSubject = null
+  actionOkStatus = 200
+  actionData = {}
+  actionThrows = false
   actionCalls.length = 0
   bootstrapExtra = {}
   raised.length = 0
@@ -592,5 +610,68 @@ describe("store write actions surface REST errors as a toast", () => {
     mod.eventsSocket.onConn("closed")
     // The dead id must not linger; subsequent REST actions fall back to scope All.
     expect(conn.getConnectionId()).toBeNull()
+  })
+})
+
+// What a confirm dialog's change answers the dialog: it went (done, or taken to
+// run on), its target is gone, or dux's own sentence for every other answer,
+// which is also raised as a notice for a person who has left the dialog.
+describe("a confirmed change answers the dialog that asked for it", () => {
+  const guarded = [
+    ["killSessionPty", (m: Store) => m.killSessionPty("s1", true)],
+    ["stopTab", (m: Store) => m.stopTab("s1", "t1")],
+    ["closeTab", (m: Store) => m.closeTab("s1", "t1")],
+    ["deleteTerminalRow", (m: Store) => m.deleteTerminalRow("trow-1")],
+    ["reconnectSession", (m: Store) => m.reconnectSession("s1", true)],
+  ] as const
+
+  it.each(guarded)("%s went when dux did it", async (_, act) => {
+    const mod = await loadStore()
+    expect(await act(mod)).toEqual({ kind: "went" })
+  })
+
+  it.each(guarded)("%s went when dux took it to run on", async (_, act) => {
+    const mod = await loadStore()
+    actionOkStatus = 202
+    expect(await act(mod)).toEqual({ kind: "went" })
+  })
+
+  it.each(
+    guarded.flatMap(([name, act]) =>
+      (
+        [
+          ["refused", 422, "refused"],
+          ["driven", 423, "driven"],
+          ["in the way", 409, "in-the-way"],
+          ["failed", 500, "failed"],
+          ["not answered", 503, "no-answer"],
+        ] as const
+      ).map(([kind, status, reason]) => [name, kind, act, status, reason] as const),
+    ),
+  )("%s keeps dux's sentence when %s, and raises it as a notice", async (_, __, act, status, reason) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = status
+    actionReason = reason
+    expect(await act(mod)).toEqual({ kind: "refused", message: "the server said no" })
+    expect(alerts).toContainEqual({ tone: "error", text: "the server said no", id: undefined })
+  })
+
+  it.each(guarded)("%s keeps a sentence when no reply came", async (_, act) => {
+    const mod = await loadStore()
+    actionThrows = true
+    expect(await act(mod)).toEqual({ kind: "refused", message: "Could not reach the server." })
+  })
+
+  it.each([
+    ["killSessionPty", (m: Store) => m.killSessionPty("s1", true)],
+    ["reconnectSession", (m: Store) => m.reconnectSession("s1", true)],
+  ] as const)("%s says the agent is gone when dux no longer knows it", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 404
+    actionReason = "unknown"
+    actionSubject = "session"
+    expect(await act(mod)).toEqual({ kind: "gone" })
   })
 })

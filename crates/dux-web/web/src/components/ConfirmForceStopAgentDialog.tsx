@@ -1,4 +1,5 @@
 import { AttachedSection } from "@/components/AttachedSection"
+import { ErrorLine } from "@/components/ErrorLine"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
@@ -16,7 +17,7 @@ export function ConfirmForceStopAgentDialog() {
   const label = session ? sessionLabel(session) : ""
 
   const isOpen = forceStopAgentTarget !== null && session !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirmChange } = useAttachedOverride(
     isOpen,
     forceStopAgentTarget,
   )
@@ -24,7 +25,7 @@ export function ConfirmForceStopAgentDialog() {
   async function handleConfirm() {
     if (!forceStopAgentTarget) return
     const target = forceStopAgentTarget
-    const done = await confirm((accepted) =>
+    const done = await confirmChange((accepted) =>
       killSessionPty(target, true, accepted),
     )
     if (done) closeForceStopAgent()
@@ -48,7 +49,12 @@ export function ConfirmForceStopAgentDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+      {blockers?.length || refusal !== null ? (
+        <>
+          <AttachedSection blockers={blockers} />
+          <ErrorLine announce="silent">{refusal}</ErrorLine>
+        </>
+      ) : null}
     </Modal>
   )
 }

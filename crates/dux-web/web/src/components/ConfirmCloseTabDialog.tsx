@@ -1,4 +1,5 @@
 import { AttachedSection } from "@/components/AttachedSection"
+import { ErrorLine } from "@/components/ErrorLine"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
@@ -32,7 +33,7 @@ export function ConfirmCloseTabDialog() {
   )
 
   const isOpen = closeTabTarget !== null && tab !== undefined
-  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirmChange } = useAttachedOverride(
     isOpen,
     closeTabTarget && `${closeTabTarget.sessionId}/${closeTabTarget.tabId}`,
   )
@@ -40,7 +41,7 @@ export function ConfirmCloseTabDialog() {
   async function handleConfirm() {
     if (!closeTabTarget) return
     const { sessionId, tabId } = closeTabTarget
-    const done = await confirm((accepted) =>
+    const done = await confirmChange((accepted) =>
       closeTab(sessionId, tabId, accepted),
     )
     if (done) closeCloseTab()
@@ -89,7 +90,12 @@ export function ConfirmCloseTabDialog() {
         onConfirm: () => void handleConfirm(),
       })}
     >
-      {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+      {blockers?.length || refusal !== null ? (
+        <>
+          <AttachedSection blockers={blockers} />
+          <ErrorLine announce="silent">{refusal}</ErrorLine>
+        </>
+      ) : null}
     </Modal>
   )
 }
