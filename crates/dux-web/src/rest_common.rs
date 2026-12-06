@@ -256,11 +256,17 @@ pub(crate) fn refusal(failure: impl Into<crate::engine_actor::WireFailure>) -> R
 }
 
 /// The answer to a change whose outcome came back as an error status rather
-/// than an engine error, said in the status's sentence. Such a status is the
-/// engine declining because something is still running (an agent launching),
-/// so it is answered as in the way.
-pub(crate) fn error_outcome(message: String) -> Response {
-    crate::answer::Answer::new(dux_core::answer::Reason::InTheWay, message).into_response()
+/// than an engine error, said in the status's sentence: refused when the
+/// engine declined it for good, and otherwise in the way, as the engine
+/// declines while something it needs is still starting or stopping.
+pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
+    let reason = if outcome.refused {
+        dux_core::answer::Reason::Refused
+    } else {
+        dux_core::answer::Reason::InTheWay
+    };
+    let message = outcome.status.map_or_default(|status| status.message);
+    crate::answer::Answer::new(reason, message).into_response()
 }
 
 /// Map a delete command's accepted, soft-refused, and hard-error outcomes.
@@ -268,10 +274,8 @@ pub(crate) fn delete_wire_response(
     result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
 ) -> Response {
     match result {
-        Ok(outcome) => match outcome.status {
-            Some(status) if status.tone == "error" => error_outcome(status.message),
-            _ => StatusCode::NO_CONTENT.into_response(),
-        },
+        Ok(outcome) if outcome_is_error(&outcome) => error_outcome(outcome),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(failure) => refusal(failure),
     }
 }
@@ -324,9 +328,7 @@ pub(crate) fn delete_operation_response(
     >,
 ) -> Response {
     match result {
-        Ok((outcome, _)) if outcome_is_error(&outcome) => {
-            error_outcome(outcome.status.map_or_default(|status| status.message))
-        }
+        Ok((outcome, _)) if outcome_is_error(&outcome) => error_outcome(outcome),
         Ok((_, record)) => operation_accepted(&record),
         Err(failure) => refusal(failure),
     }

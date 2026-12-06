@@ -431,7 +431,7 @@ async fn checked_adopt_command(
 
 /// Dispatch a create and tell an accepted outcome from a refusal to serve back;
 /// an outcome that came back as an error status is answered as in the way, as
-/// [`crate::rest_common::error_outcome`] says why.
+/// [`dux_core::wire::WireCommandOutcome::refused`] is never set for a create.
 async fn dispatch_create(
     state: &AppState,
     command: WireCommand,
@@ -2225,6 +2225,62 @@ mod tests {
         );
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         crate::server::router(handle)
+    }
+
+    /// A delete the engine declines for good (removing a folder the person
+    /// chose) is a 422 refusal, and one that cannot run until a tab finishes
+    /// launching is a 409 in the way, with or without a followed record.
+    #[tokio::test]
+    async fn a_declined_delete_is_refused_or_in_the_way_as_the_engine_said() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let mut chosen = crate::test_support::sample_agent("s1");
+        chosen.workspace = dux_core::model::AgentWorkspace::Folder(
+            dux_core::model::FolderWorkspace::chosen(tmp.path().to_string_lossy().into_owned()),
+        );
+        engine.sessions.push(chosen);
+        engine
+            .sessions
+            .push(crate::test_support::sample_agent("s2"));
+        engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
+            dux_core::ids::TabId::new("s2-slot"),
+        ));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        assert_each_answers(
+            &app,
+            &[
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s1?delete_folder=true",
+                    "",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    r#""error":"refused""#,
+                ),
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s1?delete_folder=true&operation=1",
+                    "",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    r#""error":"refused""#,
+                ),
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s2",
+                    "",
+                    StatusCode::CONFLICT,
+                    r#""error":"in-the-way""#,
+                ),
+                (
+                    "DELETE",
+                    "/api/v1/sessions/s2?operation=1",
+                    "",
+                    StatusCode::CONFLICT,
+                    r#""error":"in-the-way""#,
+                ),
+            ],
+        )
+        .await;
     }
 
     /// Send each `(method, uri, body)` and assert its status and that its body

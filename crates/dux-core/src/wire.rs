@@ -1374,6 +1374,11 @@ pub struct WireCommandOutcome {
     /// The key of the busy following that write, whose final ends the change's record.
     #[serde(skip)]
     pub still_writing_key: Option<String>,
+    /// The engine declined the command for good, with `status` saying why: the
+    /// same request fails the same way. Set only for an agent delete's refusal;
+    /// an error-toned `status` without it is answered as in the way.
+    #[serde(skip)]
+    pub refused: bool,
 }
 
 impl WireCommandOutcome {
@@ -2323,8 +2328,14 @@ impl Engine {
             status = self.drive_delete_followup(&reaction).into_iter().next();
         }
         let settled = settled_final_from_reaction(&reaction, status.as_ref());
+        let refused = matches!(
+            &reaction,
+            EventReaction::BeginDeleteSessionView(view)
+                if matches!(view.outcome, BeginDeleteSessionOutcome::Refused { .. })
+        );
         Ok(WireCommandOutcome {
             settled,
+            refused,
             ..WireCommandOutcome::with_optional_status(status)
         })
     }
