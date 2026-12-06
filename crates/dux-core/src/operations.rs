@@ -1313,7 +1313,7 @@ impl crate::engine::Engine {
         command: crate::wire::WireCommand,
         kind: OperationKind,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
-        self.apply_wire_followed(command, kind, KeyStamp::Stamp)
+        self.apply_wire_followed(command, kind, KeyStamp::Stamp, None)
     }
 
     /// [`Self::apply_wire_operation`] for a change nobody asked to follow: the
@@ -1328,7 +1328,30 @@ impl crate::engine::Engine {
         command: crate::wire::WireCommand,
         kind: OperationKind,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
-        self.apply_wire_followed(command, kind, KeyStamp::Leave)
+        self.apply_wire_followed(command, kind, KeyStamp::Leave, None)
+    }
+
+    /// [`Self::apply_wire_operation`] when `asked`, else [`Self::apply_wire_recorded`],
+    /// with the record kept at least until `until` from the moment it opens, so
+    /// a request sent again under the same idempotency key finds it however
+    /// soon the change ends.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::apply_wire_operation`] does.
+    pub fn apply_wire_kept(
+        &mut self,
+        command: crate::wire::WireCommand,
+        kind: OperationKind,
+        asked: bool,
+        until: Instant,
+    ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
+        let stamp = if asked {
+            KeyStamp::Stamp
+        } else {
+            KeyStamp::Leave
+        };
+        self.apply_wire_followed(command, kind, stamp, Some(until))
     }
 
     fn apply_wire_followed(
@@ -1336,11 +1359,15 @@ impl crate::engine::Engine {
         command: crate::wire::WireCommand,
         kind: OperationKind,
         stamp: KeyStamp,
+        kept_until: Option<Instant>,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
         let stamp_key = stamp == KeyStamp::Stamp;
         let now = Instant::now();
         let provisional = mint_operation_id();
         self.open_operation(&provisional, kind);
+        if let Some(until) = kept_until {
+            self.operations.keep_until(&provisional, until);
+        }
         if let crate::wire::WireCommand::DeleteSession { session_id, .. } = &command
             && let Some(view) = self.session_view(session_id)
         {

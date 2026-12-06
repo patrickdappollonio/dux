@@ -483,6 +483,7 @@ async fn dispatch_under_guard(
             client.address(),
             std::time::Instant::now(),
         ),
+        keep_until: None,
     };
     match state
         .engine
@@ -705,12 +706,22 @@ pub(crate) fn u64_from_usize(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Records `Idempotency-Key -> created resource id`, or the id of the record that
-/// follows a create still running, for a TTL, so a retried create answers the
-/// same one; expired entries are pruned lazily on read.
+/// What an `Idempotency-Key` points at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Remembered {
+    /// The id of the agent or project the create made when it was answered.
+    Made(String),
+    /// The id of the operation record the create was answered with, kept by
+    /// the engine for exactly as long as the key lives.
+    Record(String),
+}
+
+/// Records `Idempotency-Key -> ` what the create made or the record it was
+/// answered with, until a deadline, so a retried create answers the same one;
+/// expired entries are pruned lazily on read.
 #[derive(Default)]
 pub(crate) struct IdempotencyCache {
-    entries: Mutex<HashMap<String, (String, Instant)>>,
+    entries: Mutex<HashMap<String, (Remembered, Instant)>>,
 }
 
 impl IdempotencyCache {
@@ -718,39 +729,36 @@ impl IdempotencyCache {
         Self::default()
     }
 
-    /// The recorded resource id for `key` while within the TTL; prunes expired
-    /// entries under the lock so one-shot keys cannot grow the map.
-    pub(crate) fn get(&self, key: &str) -> Option<String> {
+    /// What `key` points at until its deadline; prunes expired entries under
+    /// the lock so one-shot keys cannot grow the map.
+    pub(crate) fn get(&self, key: &str) -> Option<Remembered> {
         let now = Instant::now();
         let mut map = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.retain(|_, (_, at)| now.saturating_duration_since(*at) < IDEMPOTENCY_TTL);
-        map.get(key).map(|(id, _)| id.clone())
+        map.retain(|_, (_, until)| now < *until);
+        map.get(key).map(|(remembered, _)| remembered.clone())
     }
 
-    /// Record `key -> id` (stamped now). A second create with the same key within
-    /// the TTL replays this id.
-    pub(crate) fn record(&self, key: String, id: String) {
+    /// Record `key -> ` the id of what the create made, for
+    /// [`IDEMPOTENCY_TTL`] from now.
+    pub(crate) fn record_made(&self, key: String, id: String) {
+        self.insert(key, Remembered::Made(id), Instant::now() + IDEMPOTENCY_TTL);
+    }
+
+    /// Record `key -> ` the id of the operation record a create was answered
+    /// with, until `until`: the deadline the engine kept that record to from
+    /// the moment it opened, so the key never outlives the record.
+    pub(crate) fn record_operation(&self, key: String, record: &str, until: Instant) {
+        self.insert(key, Remembered::Record(record.to_string()), until);
+    }
+
+    fn insert(&self, key: String, remembered: Remembered, until: Instant) {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, (id, Instant::now()));
-    }
-
-    /// Record `key -> ` the id of the operation record that follows a create
-    /// still running, and keep that record in `operations` for as long as the
-    /// key lives, so a retry finds the record and what it made rather than
-    /// making a second one.
-    pub(crate) fn record_operation(
-        &self,
-        operations: &dux_core::operations::Operations,
-        key: String,
-        record: &str,
-    ) {
-        self.record(key, record.to_string());
-        operations.keep_until(record, Instant::now() + IDEMPOTENCY_TTL);
+            .insert(key, (remembered, until));
     }
 }
 
@@ -1269,8 +1277,8 @@ mod tests {
     fn idempotency_cache_replays_then_records() {
         let cache = IdempotencyCache::new();
         assert_eq!(cache.get("k"), None);
-        cache.record("k".to_string(), "s_1".to_string());
-        assert_eq!(cache.get("k"), Some("s_1".to_string()));
+        cache.record_made("k".to_string(), "s_1".to_string());
+        assert_eq!(cache.get("k"), Some(Remembered::Made("s_1".to_string())));
         assert_eq!(cache.get("other"), None);
     }
 }

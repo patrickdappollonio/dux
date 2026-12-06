@@ -264,38 +264,29 @@ async fn replay_created_session(
     key: &str,
     operation: &OperationQuery,
 ) -> Option<Response> {
-    let previous_id = state.idempotency.get(key)?;
-    // A create not made at dispatch keeps its key under its record: a retry
-    // answers that record while it runs or when the client follows it, and,
-    // unfollowed, the agent it made once it succeeded.
-    if let Some(record) = state
-        .engine
-        .operations()
-        .view(&previous_id, std::time::Instant::now())
-    {
-        let made = record
-            .created
-            .first()
-            .filter(|_| !operation.asked() && record.state == OperationState::Succeeded)
-            .cloned();
-        let Some(created) = made else {
-            return Some(operation_accepted(&record));
-        };
-        let (session, terminals) = match state.engine.session(created).await {
-            Ok(found) => found?,
-            Err(unanswered) => return Some(unanswered.into_response()),
-        };
-        return Some(
-            (
-                StatusCode::OK,
-                Json(crate::workspace_routes::SessionWithTerminals::new(
-                    session, terminals,
-                )),
-            )
-                .into_response(),
-        );
-    }
-    let (session, terminals) = match state.engine.session(previous_id).await {
+    let made = match state.idempotency.get(key)? {
+        crate::rest_common::Remembered::Made(id) => id,
+        // A create not made at dispatch keeps its key under its record, kept
+        // for as long as the key: a retry answers that record while it runs or
+        // when the client follows it, and, unfollowed, the agent it made once
+        // it succeeded.
+        crate::rest_common::Remembered::Record(previous) => {
+            let record = state
+                .engine
+                .operations()
+                .view(&previous, std::time::Instant::now())?;
+            let made = record
+                .created
+                .first()
+                .filter(|_| !operation.asked() && record.state == OperationState::Succeeded)
+                .cloned();
+            let Some(created) = made else {
+                return Some(operation_accepted(&record));
+            };
+            created
+        }
+    };
+    let (session, terminals) = match state.engine.session(made).await {
         Ok(found) => found?,
         Err(unanswered) => return Some(unanswered.into_response()),
     };
@@ -455,19 +446,19 @@ async fn dispatch_create(
     command: WireCommand,
     headers: &HeaderMap,
     operation: &OperationQuery,
+    keep_until: Option<std::time::Instant>,
 ) -> Result<dux_core::wire::WireCommandOutcome, crate::engine_actor::WireFailure> {
     let scope = scope_from_headers(headers, &state.connections);
-    let outcome = if operation.asked() {
-        state
-            .engine
-            .apply_wire_asked(command, scope, OperationKind::AgentCreate)
-            .await
-    } else {
-        state
-            .engine
-            .apply_wire_recorded(command, scope, OperationKind::AgentCreate)
-            .await
-    }?;
+    let outcome = state
+        .engine
+        .apply_wire_kept(
+            command,
+            scope,
+            OperationKind::AgentCreate,
+            operation.asked(),
+            keep_until,
+        )
+        .await?;
     if outcome_is_error(&outcome) {
         return Err(crate::rest_common::not_made(outcome).into());
     }
@@ -521,7 +512,10 @@ async fn create_session(
 
     // The record answers at once, and its id is the create op (or, for a
     // from-PR create, the lookup that hands off to it and ends with the create).
-    let outcome = match dispatch_create(&state, command, &headers, &operation).await {
+    let keep_until = key
+        .as_ref()
+        .map(|_| std::time::Instant::now() + crate::rest_common::IDEMPOTENCY_TTL);
+    let outcome = match dispatch_create(&state, command, &headers, &operation, keep_until).await {
         Ok(outcome) => outcome,
         Err(failure) => return create_refusal(failure, &operation),
     };
@@ -532,10 +526,8 @@ async fn create_session(
     if let Some(id) = made {
         return created_response(&state, id.clone(), key).await;
     }
-    if let (Some(key), Some(record)) = (key, record) {
-        state
-            .idempotency
-            .record_operation(state.engine.operations(), key, &record.id);
+    if let (Some(key), Some(record), Some(until)) = (key, record, keep_until) {
+        state.idempotency.record_operation(key, &record.id, until);
     }
     operation_accepted(record)
 }
@@ -544,7 +536,7 @@ async fn create_session(
 /// `Location`, and return the session view when projectable, else the bare id.
 async fn created_response(state: &AppState, id: String, key: Option<String>) -> Response {
     if let Some(key) = key {
-        state.idempotency.record(key, id.clone());
+        state.idempotency.record_made(key, id.clone());
     }
     let location = format!("/api/v1/sessions/{id}");
     let body = match state.engine.session(id.clone()).await {

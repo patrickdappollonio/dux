@@ -236,7 +236,7 @@ async fn add_project(
     let key = idempotency_key(&headers);
     if let Some(key) = &key
         && let Some(previous) = state.idempotency.get(key)
-        && let Some(response) = replay_added_project(&state, &previous, &operation).await
+        && let Some(response) = replay_added_project(&state, previous, &operation).await
     {
         return response;
     }
@@ -255,17 +255,19 @@ async fn add_project(
     // add has finished by then, unless its config.toml write is still running;
     // a clone and the adds that run git first are still running.
     let scope = scope_from_headers(&headers, &state.connections);
-    let dispatched = if operation.asked() {
-        state
-            .engine
-            .apply_wire_asked(cmd, scope, OperationKind::ProjectAdd)
-            .await
-    } else {
-        state
-            .engine
-            .apply_wire_recorded(cmd, scope, OperationKind::ProjectAdd)
-            .await
-    };
+    let keep_until = key
+        .as_ref()
+        .map(|_| std::time::Instant::now() + crate::rest_common::IDEMPOTENCY_TTL);
+    let dispatched = state
+        .engine
+        .apply_wire_kept(
+            cmd,
+            scope,
+            OperationKind::ProjectAdd,
+            operation.asked(),
+            keep_until,
+        )
+        .await;
     let outcome = match dispatched {
         Ok(outcome) if outcome.not_made.is_some() => return error_outcome(outcome),
         Ok(outcome) => outcome,
@@ -278,37 +280,38 @@ async fn add_project(
     if let Some(id) = made {
         return created_project_response(&state, id.clone(), key).await;
     }
-    if let (Some(key), Some(record)) = (key, record) {
-        state
-            .idempotency
-            .record_operation(state.engine.operations(), key, &record.id);
+    if let (Some(key), Some(record), Some(until)) = (key, record, keep_until) {
+        state.idempotency.record_operation(key, &record.id, until);
     }
     operation_accepted(record)
 }
 
 /// The answer to an add sent again under the key that `previous` was recorded
 /// under: the record that key followed, while it runs or when the client
-/// follows it, else the project it made; or the project `previous` names.
-/// `None` when neither is there any more, so the add runs again.
+/// follows it, else the project it made. `None` when that is not there any
+/// more, so the add runs again.
 async fn replay_added_project(
     state: &AppState,
-    previous: &str,
+    previous: crate::rest_common::Remembered,
     operation: &OperationQuery,
 ) -> Option<Response> {
-    let record = state
-        .engine
-        .operations()
-        .view(previous, std::time::Instant::now());
-    if let Some(record) = &record
-        && (operation.asked()
-            || record.state != OperationState::Succeeded
-            || record.created.is_empty())
-    {
-        return Some(operation_accepted(record));
-    }
-    let id = record
-        .and_then(|record| record.created.first().cloned())
-        .unwrap_or_else(|| previous.to_string());
+    let id = match previous {
+        crate::rest_common::Remembered::Made(id) => id,
+        crate::rest_common::Remembered::Record(previous) => {
+            // Kept for as long as the key, so gone only as the key expires.
+            let record = state
+                .engine
+                .operations()
+                .view(&previous, std::time::Instant::now())?;
+            if operation.asked()
+                || record.state != OperationState::Succeeded
+                || record.created.is_empty()
+            {
+                return Some(operation_accepted(&record));
+            }
+            record.created.first().cloned()?
+        }
+    };
     let spine = match state.engine.spine().await {
         Ok(spine) => spine,
         Err(unanswered) => return Some(unanswered.into_response()),
@@ -324,7 +327,7 @@ async fn replay_added_project(
 /// key, set `Location`, and return the project view when the spine still has it.
 async fn created_project_response(state: &AppState, id: String, key: Option<String>) -> Response {
     if let Some(key) = key {
-        state.idempotency.record(key, id.clone());
+        state.idempotency.record_made(key, id.clone());
     }
     let location = format!("/api/v1/projects/{id}");
     let body = match state.engine.spine().await {
@@ -1536,6 +1539,72 @@ mod tests {
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
         assert_eq!(body["id"], projects[0]["id"], "{body}");
         let projects = listed().await;
+        assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
+    }
+
+    /// A keyed, followed plain add ends at dispatch. With finished records
+    /// kept for no time and pruned all the while, the same add sent again
+    /// answers that record, naming the project it made, and adds nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_repeated_add_that_ended_at_dispatch_answers_its_record_after_a_prune() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        engine.config.server.operation_retention_seconds = 0;
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let operations = handle.operations().clone();
+        let pruning = std::sync::Arc::new(AtomicBool::new(true));
+        let pruner = {
+            let pruning = std::sync::Arc::clone(&pruning);
+            std::thread::spawn(move || {
+                while pruning.load(Ordering::Relaxed) {
+                    operations.view("", std::time::Instant::now());
+                }
+            })
+        };
+        let app = crate::server::router(handle);
+        let keyed = || {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects?operation=1")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "at-dispatch-1")
+                .body(Body::from(format!(
+                    r#"{{"path":{}}}"#,
+                    serde_json::to_string(&path).unwrap()
+                )))
+                .unwrap()
+        };
+
+        let first = app.clone().oneshot(keyed()).await.unwrap();
+        let first_status = first.status();
+        let first = json_body(first).await;
+        let again = app.clone().oneshot(keyed()).await.unwrap();
+        pruning.store(false, Ordering::Relaxed);
+        pruner.join().unwrap();
+        assert_eq!(first_status, axum::http::StatusCode::ACCEPTED, "{first}");
+        assert_eq!(first["state"], "succeeded", "{first}");
+        let again_status = again.status();
+        let again = json_body(again).await;
+        assert_eq!(again_status, axum::http::StatusCode::ACCEPTED, "{again}");
+        assert_eq!(again["id"], first["id"], "{again}");
+        assert_eq!(again["created"], first["created"], "{again}");
+        let projects = json_body(
+            app.oneshot(
+                Request::get("/api/v1/projects")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
         assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
     }
 
