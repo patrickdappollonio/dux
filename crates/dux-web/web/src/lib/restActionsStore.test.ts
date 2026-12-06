@@ -471,6 +471,43 @@ describe("a create dux took names what it made, for a person who left the dialog
     )
   })
 
+  // The app's wait for a new agent frees the dialog, and the late answer takes
+  // the place of the notice that said so.
+  it.each(creates)("%s frees its dialog once the app's wait passes, and says the late answer in its notice's place", async (_, act, thing) => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+    const mod = await loadStore()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let release: () => void = () => {}
+      beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
+      let answered: unknown = null
+      void act(mod).then((answer) => (answered = answer))
+      await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(44_000)
+      expect(answered).toBeNull()
+      expect(alerts).toEqual([])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(answered).toEqual({ kind: "unanswered" })
+      expect(alerts).toHaveLength(1)
+      expect(alerts[0].tone).toBe("warning")
+      expect(alerts[0].text).toMatch(
+        new RegExp(
+          `^The server has not answered the request to (create|add) ${thing} after 45 seconds\\. It may still appear in the list, so look there before (creating|adding) it again\\.$`,
+        ),
+      )
+      expect(alerts[0].id).toBeDefined()
+
+      actionFails = true
+      actionStatus = 422
+      actionReason = "refused"
+      release()
+      await vi.waitFor(() => expect(alerts).toHaveLength(2))
+      expect(alerts[1]).toEqual({ tone: "error", text: "the server said no", id: alerts[0].id })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(creates)("%s says dux is making it when dux took it to run on", async (_, act, thing) => {
     const mod = await loadStore()
     actionOkStatus = 202

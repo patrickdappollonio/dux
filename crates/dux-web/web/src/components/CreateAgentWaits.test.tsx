@@ -54,6 +54,7 @@ vi.spyOn(console, "warn").mockImplementation(() => {})
 
 const store = await import("@/lib/store")
 const { CreateAgentDialog } = await import("./CreateAgentDialog")
+const { publishConnectionTiming } = await import("@/lib/connectionTiming")
 
 const form = () => screen.queryByRole("dialog", { name: /^(Fork|New agent)/, hidden: true })
 const nameField = () => screen.getByRole("textbox", { name: /Branch name/ }) as HTMLInputElement
@@ -227,6 +228,26 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     act(() => store.closeCreateAgent())
     act(() => held[0](answer()))
     await waitFor(() => expect(successes).toEqual([said]))
+  })
+
+  it("is freed with the name kept and says so once the app's wait for a new agent has passed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+      const button = await open()
+      fireEvent.click(button())
+      await waitFor(() => expect(button().getAttribute("aria-busy")).toBe("true"))
+      await act(async () => vi.advanceTimersByTimeAsync(45_000))
+      expect(button().getAttribute("aria-busy")).toBeNull()
+      expect(nameField().value).toBe("feat")
+      expect(within(form()!).queryByRole("alert")).toBeNull()
+      expect(warnings).toEqual([
+        "The server has not answered the request to create the agent feat after 45 seconds. It may still appear in the list, so look there before creating it again.",
+      ])
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
   })
 
   it("raises dux's refusal as a notice for a person who left the form", async () => {

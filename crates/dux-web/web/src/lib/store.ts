@@ -5749,9 +5749,7 @@ export function createStandaloneAgent(
   armCreateFocus({ kind: "standalone" })
   return createdChange(
     sessionsApi.create({ kind: "standalone", folder, name, provider }),
-    agentToCreate(name),
-    "created",
-    "creating",
+    agentMaking(name),
     "create the standalone agent",
     {},
   )
@@ -5765,9 +5763,7 @@ export function createStandaloneAgentInNewFolder(
   armCreateFocus({ kind: "standalone" })
   return createdChange(
     sessionsApi.create({ kind: "standalone_new_folder", name, provider }),
-    agentToCreate(name),
-    "created",
-    "creating",
+    agentMaking(name),
     "create the standalone agent",
     {},
   )
@@ -6285,9 +6281,7 @@ export function inspectProjectPath(path: string): void {
 export function addProject(path: string, name: string): Promise<ConfirmAnswer> {
   return createdChange(
     projectsApi.create({ path, name }),
-    projectToAdd(path, name),
-    "added",
-    "adding",
+    { thing: projectToAdd(path, name), verb: "add", done: "added", doing: "adding" },
     "add the project",
     {},
   )
@@ -6625,9 +6619,7 @@ export function attachWorktree(
       worktree_path: worktreePath,
       name,
     }),
-    agentToCreate(name),
-    "created",
-    "creating",
+    agentMaking(name),
     "create the agent",
     { project: projectNamed(projectId) },
   )
@@ -6844,28 +6836,71 @@ function saidSentence(said: string | Prose | null): string | Prose | null {
   return /[.!?]$/.test(opened) ? opened : `${opened}.`
 }
 
+/** What a create makes, and its verb in the forms its sentences need. */
+interface Making {
+  /** "the agent `x`" */
+  thing: Prose
+  /** "create" */
+  verb: string
+  /** "created" */
+  done: string
+  /** "creating" */
+  doing: string
+}
+
+function agentMaking(name: string): Making {
+  return { thing: agentToCreate(name), verb: "create", done: "created", doing: "creating" }
+}
+
 /** Sends a create and answers the dialog that asked for it; a create dux took
  * says what dux did ("dux created the agent `x`", or "dux is creating" it when
  * the create runs on), for a person who left the dialog first. */
 function createdChange(
   request: Promise<unknown>,
-  made: Prose,
-  done: string,
-  doing: string,
+  making: Making,
   what: string,
   targets: GoneTargets,
 ): Promise<ConfirmAnswer> {
-  return request.then(
+  const { thing, done, doing } = making
+  const answer = request.then(
     (body): ConfirmAnswer => ({
       kind: "went",
       // A 201 holds what dux made; a 202 holds the operation that makes it.
       made:
         typeof body === "object" && body !== null && "id" in body
-          ? prose`dux ${done} ${made}.`
-          : prose`dux is ${doing} ${made}.`,
+          ? prose`dux ${done} ${thing}.`
+          : prose`dux is ${doing} ${thing}.`,
     }),
-    (e: unknown) => createAnswer(e, made, done, what, targets),
+    (e: unknown) => createAnswer(e, thing, done, what, targets),
   )
+  return outwaited(answer, making)
+}
+
+let createWaits = 0
+
+/** `answer`, unless the app's wait for a new agent passes first: then the
+ * dialog is freed (`unanswered`), a notice says the thing may still appear,
+ * and the late answer takes that notice's place. A wait of 0 waits for ever. */
+function outwaited(answer: Promise<ConfirmAnswer>, making: Making): Promise<ConfirmAnswer> {
+  const wait = newAgentRequestTimeoutMs()
+  if (wait <= 0) return answer
+  const id = `create-wait:#${String(++createWaits)}`
+  return new Promise((resolve) => {
+    let late = false
+    const deadline = setTimeout(() => {
+      late = true
+      notifyWarning(
+        prose`The server has not answered the request to ${making.verb} ${making.thing} after ${String(Math.round(wait / 1000))} seconds. It may still appear in the list, so look there before ${making.doing} it again.`,
+        { id },
+      )
+      resolve({ kind: "unanswered" })
+    }, wait)
+    void answer.then((answered) => {
+      clearTimeout(deadline)
+      if (late) raiseCreateAnswer(answered, id)
+      else resolve(answered)
+    })
+  })
 }
 
 /** Confirms attaching to an existing branch and retries agent creation with
@@ -7076,9 +7111,7 @@ export function dismissNewAgentPicker(): void {
 export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswer> {
   return createdChange(
     sessionsApi.create({ kind: "fork", session_id: sessionId, name }),
-    agentToCreate(name),
-    "created",
-    "creating",
+    agentMaking(name),
     "fork the agent",
     { session: agentNamed(sessionId) },
   )
@@ -7411,6 +7444,9 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
       case "attached":
       case "refused":
         setState({ createAgentSubmitting: false, createAgentRefusal: answer.message })
+        return
+      case "unanswered":
+        setState({ createAgentSubmitting: false })
         return
     }
   })
@@ -8914,9 +8950,11 @@ export function killSessionPty(
  * the app found the target gone before asking. `notice` is how to raise a
  * refusal for a person who left the dialog before the answer came, or null
  * when the answer opened a prompt of its own. A create's `made` says what dux
- * did, raised as a notice for a person who left the dialog first. */
+ * did, raised as a notice for a person who left the dialog first; `unanswered`
+ * is a create the app stopped waiting for, whose notice is already raised. */
 export type ConfirmAnswer =
   | { kind: "went"; made?: Notice }
+  | { kind: "unanswered" }
   | { kind: "gone"; message: Notice | null }
   | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
   | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }

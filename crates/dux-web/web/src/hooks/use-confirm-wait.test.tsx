@@ -100,6 +100,16 @@ describe("a confirm dialog's wait for dux", () => {
     expect(notifyWarning).not.toHaveBeenCalled()
   })
 
+  // The notice that the app stopped waiting is the store's, raised as the wait passed.
+  it.each([false, true])("frees the dialog and shows nothing more when the app stopped waiting (left: %s)", async (left) => {
+    const { view, closes } = await answered({ kind: "unanswered" } as ConfirmAnswer, { left })
+    expect(closes).toBe(false)
+    expect(view.result.current.pending).toBe(false)
+    expect(view.result.current.refusal).toBeNull()
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notifyWarning).not.toHaveBeenCalled()
+  })
+
   // Closing alone would look like the change went.
   it.each([false, true])("closes, and says the target is gone in a notice, when dux no longer knows it (left: %s)", async (left) => {
     const gone: ConfirmAnswer = {

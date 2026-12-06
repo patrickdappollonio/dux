@@ -63,6 +63,8 @@ export function useConfirmWait(open: boolean, target: string | null) {
       case "refused":
         setRefusal(answer.message)
         return false
+      case "unanswered":
+        return false
     }
   }
 
@@ -88,6 +90,8 @@ function raiseForLeft(answer: ConfirmAnswer): void {
     case "refused":
       if (answer.notice === "error") notifyError(answer.message)
       if (answer.notice === "warning") notifyWarning(answer.message)
+      return
+    case "unanswered":
       return
   }
 }
