@@ -264,10 +264,12 @@ pub(crate) fn save_providers_in_file(
     stopped: &StoppedDux<'_>,
     entries: &[crate::wire::WireProviderEntry],
     default_provider: Option<String>,
+    edited: Option<&str>,
 ) -> anyhow::Result<(String, bool)> {
     let path = &stopped.paths.config_path;
     let file = read(path).map_err(anyhow::Error::msg)?;
-    let save = crate::engine::plan_file_provider_save(&file.config, entries, default_provider)?;
+    let save =
+        crate::engine::plan_file_provider_save(&file.config, entries, default_provider, edited)?;
     let Some(candidate) = save.candidate else {
         return Ok((save.message.to_string(), false));
     };

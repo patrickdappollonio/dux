@@ -121,6 +121,8 @@ pub struct Planned {
     entries: Vec<WireProviderEntry>,
     default_provider: Option<String>,
     version: Option<String>,
+    /// The provider the command edits, whose settings are written as sent.
+    edited: Option<String>,
 }
 
 /// Read the provider set as `place` holds it.
@@ -326,6 +328,10 @@ pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<P
         entries: view.providers.iter().map(kept).collect(),
         default_provider: None,
         version: Some(view.version.clone()),
+        edited: match change {
+            Change::Edit { name, .. } => Some(name.clone()),
+            _ => None,
+        },
     };
     planned.question = match change {
         Change::Add { name, settings } => plan_add(view, &mut planned, name, settings)?,
@@ -460,6 +466,7 @@ pub fn write(stopped: &StoppedDux<'_>, planned: &Planned) -> Result<String, CliE
         stopped,
         &planned.entries,
         planned.default_provider.clone(),
+        planned.edited.as_deref(),
     )
     .map_err(|error| CliError::new(Exit::Failed, format!("{error:#}")))?;
     if !written {
@@ -770,6 +777,30 @@ mod tests {
             std::fs::read_to_string(&paths.config_path).unwrap(),
             body.replace("\"my-cli\"", "\"new-cli\"")
         );
+    }
+
+    #[test]
+    fn an_edit_naming_the_value_a_file_entry_lists_as_writes_it() {
+        let body = "[providers.other]\ncommand = \"other-cli\"\n\
+                    install_hint = \" see the wiki \"\nweb_dragdrop_paste = \"bogus\"\n";
+        let (_tmp, paths) = stopped_with(body);
+        let stopped = StoppedDux::hold(&paths).unwrap();
+        let place = Place::File(&stopped);
+        let edit = Change::Edit {
+            name: "other".into(),
+            settings: Settings {
+                install_hint: Some(Some("see the wiki".into())),
+                file_drop_paste: Some("bare".into()),
+                ..Settings::default()
+            },
+            restore_shipped: false,
+        };
+        let planned = plan(&read(place).unwrap(), &edit, place).unwrap();
+        let said = write(&stopped, &planned).unwrap();
+        assert!(said.contains("Saved in"), "{said}");
+        let written = std::fs::read_to_string(&paths.config_path).unwrap();
+        assert!(!written.contains("bogus"), "{written}");
+        assert!(!written.contains("\" see the wiki \""), "{written}");
     }
 
     #[test]
