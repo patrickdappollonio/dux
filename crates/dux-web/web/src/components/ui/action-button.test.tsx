@@ -150,6 +150,16 @@ describe("ActionButton", () => {
     expect(keepsItsLine.filter(takesSpaceInText)).toEqual([])
   })
 
+  it("separates an in-text link's icon from its words with a word's space", () => {
+    render(
+      <p>
+        Read <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" icon={FolderOpen}>the guide</ActionButton> now.
+      </p>,
+    )
+    const link = screen.getByRole("link", { name: "the guide" })
+    expect(link.textContent).toBe(" the guide")
+  })
+
   it("keeps an in-text link on its line with or without an icon", () => {
     for (const Icon of [undefined, FolderOpen]) {
       render(

@@ -157,6 +157,7 @@ function LinkAction({
   const content = (
     <>
       {icon}
+      {Icon && linkIn === "text" ? " " : null}
       {children}
     </>
   )
