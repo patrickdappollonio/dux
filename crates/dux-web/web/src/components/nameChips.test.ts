@@ -92,7 +92,7 @@ function lineAround(source: string, index: number): string {
 const ALLOWED: { file: string; line: string; reason: string }[] = [
   {
     file: "lib/store.ts",
-    line: 'if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null',
+    line: 'return text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS',
     reason: 'The guard reads the literal "<" followed by an interpolation-looking tail as a quote opened before a name; it is the HTML-page check on a server answer, with no name in it.',
   },
   {

@@ -6870,6 +6870,12 @@ function createAnswer(
 // Longer than any sentence dux sends: a body past it is a page or a dump.
 const SERVER_REASON_MAX_CHARS = 300
 
+/** True for a trimmed plain body that is a proxy's HTML page or a dump rather
+ * than a sentence. */
+function notASentence(text: string): boolean {
+  return text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS
+}
+
 /** dux's sentence set in one of the app's: a plain one gets a capital (dux's
  * own name keeps its spelling), and every one ends with one full stop. Null
  * for a plain body that is a proxy's HTML page or a dump rather than a sentence. */
@@ -6880,8 +6886,7 @@ function saidSentence(said: string | Prose | null): string | Prose | null {
     return ended.length === 0 ? null : ended
   }
   const text = said.trim()
-  if (text === "") return null
-  if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+  if (text === "" || notASentence(text)) return null
   const opened = text.startsWith("dux") ? text : text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(opened) ? opened : `${opened}.`
 }
@@ -7119,7 +7124,7 @@ function createLeftUnknown(e: unknown): boolean {
 function plainSentence(said: string | Prose | null): string | null {
   if (typeof said !== "string") return null
   const text = said.trim()
-  if (text === "" || text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+  if (text === "" || notASentence(text)) return null
   const sentence = text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`
 }
