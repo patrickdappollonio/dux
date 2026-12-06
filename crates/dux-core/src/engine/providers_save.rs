@@ -1591,6 +1591,78 @@ mod tests {
         assert_eq!(view.state, OperationState::Succeeded, "{view:?}");
     }
 
+    /// A provider put-back that lands while dux cannot start the reload after it
+    /// still says why the save failed and tells the person to reload.
+    #[test]
+    fn a_late_put_back_that_lands_when_the_reload_cannot_start_says_so() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+        use crate::statusline::StatusTone;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        assert!(
+            matches!(written, ProviderSaveWritten::PutBackStillWriting { .. }),
+            "the put-back is followed"
+        );
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+
+        drop(held);
+        let ended = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(&event, crate::worker::WorkerEvent::ConfigSaveEnded { key: ended, .. } if *ended == key)
+            {
+                break event;
+            }
+        };
+        engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
+        assert!(!engine.reloading, "the reload did not start");
+        let status = status_in(engine.process_worker_event(ended));
+        assert_eq!(status.tone, StatusTone::Error, "{status:?}");
+        assert!(
+            status
+                .message
+                .contains("committing stored provider references failed"),
+            "{status:?}"
+        );
+        assert!(status.message.contains("were put back"), "{status:?}");
+        assert!(
+            status.message.contains(
+                "dux could not start reloading config.toml (config writer is busy; please \
+                 retry), so reload the config to run with what the file holds."
+            ),
+            "the note about the reload must not be dropped: {status:?}"
+        );
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Failed, "{view:?}");
+    }
+
     /// A provider write that lands while its stored references fail is partly
     /// applied: the file holds it, the agents' references do not.
     #[test]
