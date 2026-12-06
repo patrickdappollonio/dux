@@ -556,6 +556,70 @@ impl IntoResponse for RouteRejection {
     }
 }
 
+/// A JSON request body; one that cannot be read is answered 400 `invalid`, or
+/// 413 `too-large` when it is over the route's body limit.
+#[derive(Debug)]
+pub struct DuxJson<T>(pub T);
+
+impl<T, S> axum::extract::FromRequest<S> for DuxJson<T>
+where
+    axum::Json<T>:
+        axum::extract::FromRequest<S, Rejection = axum::extract::rejection::JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = crate::answer::Answer;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        use dux_core::answer::Reason;
+        match axum::Json::<T>::from_request(request, state).await {
+            Ok(axum::Json(value)) => Ok(Self(value)),
+            Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(crate::answer::Answer::new(
+                    Reason::TooLarge,
+                    "The request body is larger than this route takes, so nothing was changed.",
+                ))
+            }
+            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
+        }
+    }
+}
+
+/// 400 `invalid` for a request body or query axum could not read, saying why.
+fn unreadable_request(why: &str) -> crate::answer::Answer {
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::Invalid,
+        format!(
+            "dux could not read the request, so nothing was changed: {}.",
+            why.trim_end_matches('.')
+        ),
+    )
+}
+
+/// A request's query; one that cannot be read is answered 400 `invalid`.
+#[derive(Debug)]
+pub struct DuxQuery<T>(pub T);
+
+impl<T, S> axum::extract::FromRequestParts<S> for DuxQuery<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = crate::answer::Answer;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(value)) => Ok(Self(value)),
+            Err(rejection) => Err(unreadable_request(&rejection.body_text())),
+        }
+    }
+}
+
 pub(crate) async fn require_configured_provider(
     engine: &EngineHandle,
     provider: &str,
@@ -809,6 +873,97 @@ impl IdempotencyCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body or query that cannot be read is answered with the reason for an
+    /// invalid request, and a body over the limit as too large.
+    #[tokio::test]
+    async fn a_request_that_cannot_be_read_is_answered_as_invalid() {
+        use axum::body::Body;
+        use tower::ServiceExt as _;
+
+        #[derive(serde::Deserialize)]
+        struct Named {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Counted {
+            count: u32,
+        }
+        let app = axum::Router::new()
+            .route(
+                "/body",
+                axum::routing::post(|DuxJson(named): DuxJson<Named>| async move { named.name }),
+            )
+            .route(
+                "/query",
+                axum::routing::get(|DuxQuery(counted): DuxQuery<Counted>| async move {
+                    counted.count.to_string()
+                }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(64));
+        let send = |request: axum::http::Request<Body>| {
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let reason = response
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(|value| value.to_str().unwrap().to_string());
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, reason, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        let post = |content_type: Option<&str>, body: String| {
+            let mut request = axum::http::Request::post("/body");
+            if let Some(content_type) = content_type {
+                request = request.header("content-type", content_type);
+            }
+            request.body(Body::from(body)).unwrap()
+        };
+        let json = Some("application/json");
+
+        let (status, reason, body) = send(post(json, r#"{"name":"web"}"#.into())).await;
+        assert_eq!(
+            (status, reason, body.as_str()),
+            (StatusCode::OK, None, "web")
+        );
+        for (content_type, sent) in [
+            (json, "{not json".to_string()),
+            (json, r#"{"name":7}"#.to_string()),
+            (json, "{}".to_string()),
+            (None, r#"{"name":"web"}"#.to_string()),
+        ] {
+            let (status, reason, body) = send(post(content_type, sent.clone())).await;
+            assert_eq!(
+                (status, reason.as_deref()),
+                (StatusCode::BAD_REQUEST, Some("invalid")),
+                "{content_type:?} {sent}"
+            );
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body["error"], "invalid", "{sent}");
+        }
+        let (status, reason, _) =
+            send(post(json, format!(r#"{{"name":"{}"}}"#, "x".repeat(100)))).await;
+        assert_eq!(
+            (status, reason.as_deref()),
+            (StatusCode::PAYLOAD_TOO_LARGE, Some("too-large"))
+        );
+
+        let get = |uri: &str| axum::http::Request::get(uri).body(Body::empty()).unwrap();
+        let (status, reason, body) = send(get("/query?count=3")).await;
+        assert_eq!((status, reason, body.as_str()), (StatusCode::OK, None, "3"));
+        for uri in ["/query?count=many", "/query"] {
+            let (status, reason, _) = send(get(uri)).await;
+            assert_eq!(
+                (status, reason.as_deref()),
+                (StatusCode::BAD_REQUEST, Some("invalid")),
+                "{uri}"
+            );
+        }
+    }
 
     /// A move is answered as changed by the refusal's type, never by its words.
     #[test]
