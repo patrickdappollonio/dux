@@ -817,10 +817,9 @@ You do not need shell access to the machine to change settings:
   bar, set apart from Cancel and Save (absent for a built-in provider). Saving writes
   `config.toml` and applies the change at once to new agents and tabs; if the provider list
   changed elsewhere while the dialog was open, the save is refused and offers to reload or
-  keep editing. If a
-  rename or deletion would change an agent that another device is driving, dux also refuses
-  the save and names that agent and device so you can set your edits aside, press
-  **Take over** on the agent, restore the dialog, and save.
+  keep editing. If a rename or deletion would change an agent that another device is
+  driving, dux also refuses the save and names that agent and device so you can set your
+  edits aside, press **Take over** on the agent, restore the dialog, and save.
 - **Global environment…** opens a dialog for workspace-wide environment variables that
   every project inherits, which any project can override with its own project-level
   environment settings. Like the macro editor, it refuses to save over variables that
