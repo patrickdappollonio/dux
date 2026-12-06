@@ -6769,6 +6769,52 @@ mod tests {
         assert_eq!(answered(started), 500);
     }
 
+    /// Opening a dormant tab's socket starts it; when its launch cannot start,
+    /// the socket is answered with why at once, and nothing waits on a launch.
+    #[test]
+    fn a_socket_start_whose_launch_cannot_start_is_answered_with_why() {
+        let (_tmp, paths) = temp_paths();
+        {
+            let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+            store
+                .create_session(&sample_session(
+                    "s1",
+                    "p1",
+                    "feat",
+                    paths.root.to_string_lossy().as_ref(),
+                ))
+                .unwrap();
+        }
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+        let slot = engine
+            .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
+            .to_owned();
+        let mut pending = Vec::new();
+        let mut last_pr = None;
+        let (mut status, _snap) = make_emitter();
+        let (tx, rx) = oneshot::channel();
+
+        dux_core::engine::fail_next_worker_spawn();
+        handle_subscribe(
+            &mut engine,
+            &mut pending,
+            &mut last_pr,
+            &mut status,
+            on_screen(slot.as_str().to_string()),
+            tx,
+        );
+
+        assert!(pending.is_empty(), "no launch may be waited on");
+        match rx.blocking_recv().expect("a reply") {
+            Ok(_) => panic!("a tab whose launch could not start has no terminal to show"),
+            Err(err) => assert!(err.contains("injected test failure"), "{err}"),
+        }
+        assert!(
+            !engine.is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(slot)),
+            "no launch is left marked as running"
+        );
+    }
+
     /// Opening a tab's PTY socket is what starts a dormant tab in one click, and
     /// that is exactly why it must refuse a tab whose last run FAILED: otherwise
     /// a tab that cannot come up relaunches on every passive attach (a retrying

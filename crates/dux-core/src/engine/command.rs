@@ -3709,6 +3709,32 @@ mod tests {
         assert_eq!(tabs, vec!["s1-slot"]);
     }
 
+    /// A tab order sent with the strip it was read from, for an agent that is
+    /// gone, is refused as an unknown agent rather than as a stale strip.
+    #[test]
+    fn a_tab_order_for_an_agent_that_is_gone_is_refused_as_unknown() {
+        let (mut engine, _tmp) = test_engine();
+
+        let err = engine
+            .apply_wire(crate::wire::WireCommand::ReorderAgentTabs {
+                session_id: "ghost".into(),
+                tab_ids: vec!["t-gone".into()],
+                expected_tab_ids: Some(vec!["t-gone".into()]),
+            })
+            .map(|_| ())
+            .expect_err("the agent is gone");
+
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::Session)
+            ),
+            "{err}"
+        );
+    }
+
     #[test]
     fn reorder_projects_happy_path_reorders_and_persists() {
         let (mut engine, _tmp) = test_engine();
