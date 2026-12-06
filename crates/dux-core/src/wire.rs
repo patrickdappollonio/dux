@@ -3107,7 +3107,10 @@ impl Engine {
         mode: &str,
     ) -> anyhow::Result<crate::config::TailscaleMode> {
         let parsed = crate::config::TailscaleMode::parse(mode).ok_or_else(|| {
-            anyhow::anyhow!("Unknown Tailscale mode \"{mode}\". Expected one of: auto, yes, no.")
+            crate::answer::Refused::invalid(
+                Some("mode"),
+                format!("Unknown Tailscale mode \"{mode}\". Expected one of: auto, yes, no."),
+            )
         })?;
         if self.config.server.tailscale_mode() != parsed {
             self.config.server.tailscale = parsed.as_str().to_string();

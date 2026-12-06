@@ -871,6 +871,7 @@ struct TailscaleModeReply {
 
 /// `POST /api/v1/server/tailscale-mode`. Save `[server] tailscale`, then apply it to the
 /// listener; a browser choosing `no` on the Tailscale leg gets its reply before the unbind.
+/// A mode saved that the listener could not follow is `500 failed` with `x-dux-done: mode`.
 async fn set_tailscale_mode(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -897,6 +898,15 @@ async fn set_tailscale_mode(
     };
     let report = outcome.report(mode);
     let (message, segments) = report.message.into_parts();
+    if outcome.failed() {
+        let answer = crate::answer::Answer::new(dux_core::answer::Reason::Failed, message);
+        return match segments {
+            Some(segments) => answer.segments(segments),
+            None => answer,
+        }
+        .done(["mode"])
+        .into_response();
+    }
     Json(TailscaleModeReply {
         mode: mode.as_str().to_string(),
         warning: report.warning,
@@ -1225,6 +1235,8 @@ mod tests {
         serde_json::from_slice(&body).unwrap()
     }
 
+    /// A mode saved that the listener could not follow is dux's failure, with
+    /// the mode named as done, since it was saved.
     #[tokio::test]
     async fn a_run_started_with_no_tailscale_answers_the_route_with_its_refusal() {
         // The flag outranks the config for as long as the run lasts, so the
@@ -1233,9 +1245,26 @@ mod tests {
             dux_core::config::TailscaleModeOutcome::RefusedForcedNo,
             crate::serve_legs::NoTailscaleFlag::Given,
         );
-        let reply = reply_of(app.clone(), "yes").await;
-        assert_eq!(reply["mode"], "yes");
-        assert_eq!(reply["warning"], true, "{reply}");
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/server/tailscale-mode",
+                r#"{"mode":"yes"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        assert_eq!(
+            resp.headers()[dux_core::client::stated::DONE_HEADER],
+            "mode"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["error"], "failed", "{reply}");
         let message = reply["message"].as_str().expect("a sentence");
         assert!(message.contains("--no-tailscale"), "{message}");
         assert!(
@@ -1303,12 +1332,16 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()[dux_core::client::stated::FIELD_HEADER],
+            "mode"
+        );
         let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["error"], "refused", "{body}");
+        assert_eq!(body["error"], "invalid", "{body}");
         let message = body["message"].as_str().unwrap_or_default().to_string();
         assert!(message.contains("maybe"), "{message}");
         assert!(
