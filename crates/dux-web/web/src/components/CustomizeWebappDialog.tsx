@@ -79,7 +79,7 @@ import {
   useAuthPhase,
 } from "@/lib/authGate"
 import { EDIT_CONFIG_TITLE } from "@/lib/appMenu"
-import { configApi } from "@/lib/configApi"
+import { type Taken, configApi } from "@/lib/configApi"
 import {
   STRENGTH_LABELS,
   estimateStrength,
@@ -89,7 +89,7 @@ import {
   type Strength,
 } from "@/lib/passwordStrength"
 import { firstPasswordUnavailable, storedNotInForceSentence } from "@/lib/authErrors"
-import { renderInlineCode } from "@/lib/inlineMarkdown"
+import { inlineCodeProse, renderInlineCode } from "@/lib/inlineMarkdown"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -105,6 +105,7 @@ import {
   setAsidePreferencesDraft,
   setChangesPaneVisibility,
   setInstanceIdentity,
+  toggleGithubIntegration,
   useDux,
 } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -775,11 +776,15 @@ function PasswordSettingRow({
   )
 }
 
-// Setting keys attempted by `persist`, split by outcome (failures notify inline).
+// Setting keys attempted by `persist`, split by outcome (failures notify inline):
+// written, taken and still being written (dux tells how that ends), or not saved.
 interface PersistResult {
   saved: string[]
+  writing: string[]
   failed: string[]
 }
+
+const DONE: Taken = { kind: "done" }
 
 // Identity, changes-pane, and GitHub emit engine status; Tailscale notifies
 // from its reply below, while `settings` is quiet on the web and confirmed by Save.
@@ -791,26 +796,13 @@ async function persist(
     entries,
     originalOf,
   )
-  const writes = new Map<SettingDescriptor["writeTarget"], Promise<boolean>>()
+  const writes = new Map<SettingDescriptor["writeTarget"], Promise<Taken | null>>()
   if (identity) writes.set("identity", setInstanceIdentity(identity))
   if (settings) writes.set("settings", saveSettings(settings))
   if (changesPane !== null) writes.set("changesPane", setChangesPaneVisibility(changesPane))
   // `github` is non-null ONLY when the row changed, which is what makes it safe
   // to drive a read-and-flip endpoint from an explicit-value UI.
-  if (github !== null) {
-    writes.set(
-      "github",
-      configApi
-        .toggleGithubIntegration()
-        .then(() => true)
-        .catch((e) => {
-          notifyError(
-            e instanceof Error ? e.message : "Could not toggle GitHub integration.",
-          )
-          return false
-        }),
-    )
-  }
+  if (github !== null) writes.set("github", toggleGithubIntegration())
   // The one row whose reply is a sentence rather than a status code, raised even
   // on success: saved and "the listener went away" are different outcomes.
   if (tailscale !== null) {
@@ -823,7 +815,7 @@ async function persist(
           const said = wireProse(reply.message, reply.segments)
           if (reply.warning) notifyWarning(said)
           else notifyInfo(said)
-          return true
+          return DONE
         })
         .catch((e) => {
           notifyError(
@@ -831,17 +823,19 @@ async function persist(
               ? e.message
               : "Could not change the Tailscale mode.",
           )
-          return false
+          return null
         }),
     )
   }
   const targets = [...writes.keys()]
   const outcomes = await Promise.all(writes.values())
-  const landed = new Set(targets.filter((_, i) => outcomes[i]))
-  const result: PersistResult = { saved: [], failed: [] }
+  const taken = new Map(targets.map((target, i) => [target, outcomes[i]]))
+  const result: PersistResult = { saved: [], writing: [], failed: [] }
   for (const [d, value] of entries) {
     if (d.writeTarget === "password" || sameValue(d, value, originalOf(d))) continue
-    result[landed.has(d.writeTarget) ? "saved" : "failed"].push(d.key)
+    const outcome = taken.get(d.writeTarget)
+    const end = !outcome ? "failed" : outcome.kind === "done" ? "saved" : "writing"
+    result[end].push(d.key)
   }
   return result
 }
@@ -938,6 +932,9 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   // makes the modal busy, so no way out orphans a write.
   const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
+  // Set by Close while saving: the persist carries on, its answers are told
+  // in notices, and it closes nothing.
+  const left = useRef(false)
   const dux = useDux()
   const { bootstrap } = dux
   const [start] = useState(() => ({
@@ -954,9 +951,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const [written, setWritten] = useState<
     Record<string, { value: SettingValue; over: typeof bootstrap }>
   >({})
-  const [partialSave, setPartialSave] = useState<{ saved: string[]; failed: string[] } | null>(
-    null,
-  )
+  const [partialSave, setPartialSave] = useState<PersistResult | null>(null)
   // Password edits stay out of generic overrides; they write only via the password endpoint.
   const authPhase = useAuthPhase()
   const authStatus = authPhase.kind === "open" ? authPhase.status : null
@@ -992,6 +987,10 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const resetAllDone = useRef(false)
 
   const showPasswordError = (message: string, ownWording = false) => {
+    if (left.current) {
+      notifyError(ownWording ? inlineCodeProse(message) : message)
+      return
+    }
     setPasswordError({ message, ownWording })
     setQuery("")
     setView("network")
@@ -1173,26 +1172,32 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         .map(([d]) => d)
       if (already.length > 0) dropOverrides(already.map((d) => d.key))
       const persisted = await persist(touched, savedValue)
-      // A landed write leaves the draft, so the count and a retry hold only
-      // what is still unsaved, and a read-and-flip row is never sent twice.
-      if (persisted.saved.length > 0) {
+      // A landed write, one dux is still writing included, leaves the draft, so
+      // the count and a retry hold only what is still unsaved, and a
+      // read-and-flip row is never sent twice.
+      const landed = [...persisted.saved, ...persisted.writing]
+      if (landed.length > 0) {
         setWritten((w) => ({
           ...w,
           ...Object.fromEntries(
             touched
-              .filter(([d]) => persisted.saved.includes(d.key))
+              .filter(([d]) => landed.includes(d.key))
               .map(([d, value]) => [d.key, { value, over }]),
           ),
         }))
-        dropOverrides(persisted.saved)
+        dropOverrides(landed)
       }
-      // Confirms landed rows even on partial failure: they just left the draft, so
-      // any clamped-value note for them is reported here while failed rows wait for retry.
+      // Confirms saved rows even on partial failure: they just left the draft, so
+      // any clamped-value note for them is reported here while failed rows wait
+      // for retry. A row dux is still writing is not called saved: dux's status
+      // tells how it ends.
       const confirmation = saveConfirmation(
         descriptors.filter((d) => persisted.saved.includes(d.key)),
-        persisted.failed.length === 0
-          ? broughtIn
-          : broughtIn.filter(({ d }) => persisted.saved.includes(d.key)),
+        broughtIn.filter(
+          ({ d }) =>
+            !persisted.writing.includes(d.key) &&
+            (persisted.failed.length === 0 || persisted.saved.includes(d.key)),
+        ),
         already,
       )
       if (confirmation !== null) {
@@ -1200,20 +1205,20 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         else notifyInfo(confirmation)
       }
       if (persisted.failed.length > 0) {
-        if (persisted.saved.length > 0) setPartialSave(persisted)
+        if (landed.length > 0) setPartialSave(persisted)
         return
       }
       if (pw.kind === "write") {
         const write =
           pw.current === undefined ? { next: pw.next } : { current: pw.current, next: pw.next }
         if (!(await savePassword(write))) return
-        closeCustomizeWebapp()
+        if (!left.current) closeCustomizeWebapp()
         return
       }
-      if (persisted.saved.length === 0 && broughtIn.length === 0 && already.length === 0) {
+      if (landed.length === 0 && broughtIn.length === 0 && already.length === 0) {
         notifyInfo("Nothing to save: no preference was changed.")
       }
-      closeCustomizeWebapp()
+      if (!left.current) closeCustomizeWebapp()
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -1469,7 +1474,16 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const partialNotice =
     partialSave === null ? null : (
       <p role="status" className="text-xs text-dux-warning">
-        {`Part of the save went through. Saved: ${joinWords(labelsOf(partialSave.saved))}. Not saved: ${joinWords(labelsOf(partialSave.failed))}, still marked unsaved; Save tries ${partialSave.failed.length === 1 ? "it" : "them"} again.`}
+        {[
+          "Part of the save went through.",
+          partialSave.saved.length > 0 ? `Saved: ${joinWords(labelsOf(partialSave.saved))}.` : null,
+          partialSave.writing.length > 0
+            ? `Still being written: ${joinWords(labelsOf(partialSave.writing))}.`
+            : null,
+          `Not saved: ${joinWords(labelsOf(partialSave.failed))}, still marked unsaved; Save tries ${partialSave.failed.length === 1 ? "it" : "them"} again.`,
+        ]
+          .filter((part) => part !== null)
+          .join(" ")}
       </p>
     )
 
@@ -1526,6 +1540,10 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     // Prevents closing mid-persist, which could close a freshly reopened dialog
     // on completion or make a landed write look discarded.
     busy: saving,
+    leaveWhileBusy: () => {
+      left.current = true
+      closeCustomizeWebapp()
+    },
     size: "w940",
     height: "h680",
     initialFocus,

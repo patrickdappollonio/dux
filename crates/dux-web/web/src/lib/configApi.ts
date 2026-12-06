@@ -1,7 +1,8 @@
 // HTTP client for config mutations; stamps `x-connection-id` to route status toasts
 // back to this client, and the server emits `config.changed` on success.
 
-import { type Outcome, bodyOr, jsonBodyOr, plainError, send, statedMessage } from "./reply"
+import { ReplyError, answerRead } from "./jsonRequest"
+import { type Outcome, jsonBodyOr, send, statedMessage, unansweredOutcome } from "./reply"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
 
@@ -15,7 +16,7 @@ function asConfigChanged(outcome: Outcome<unknown>): Error {
   if (outcome.reason === "changed" && outcome.subject === "config-file" && message !== null) {
     return new ConfigChangedError(message)
   }
-  return plainError(outcome)
+  return asReplyError(outcome)
 }
 
 function asSetChanged(outcome: Outcome<unknown>): Error {
@@ -23,7 +24,46 @@ function asSetChanged(outcome: Outcome<unknown>): Error {
   if (outcome.reason === "changed" && outcome.subject !== "config-file" && message !== null) {
     return new SetChangedError(message)
   }
-  return plainError(outcome)
+  return asReplyError(outcome)
+}
+
+// A refusal keeps what the reader read, dux's names as chips among it.
+function asReplyError(outcome: Outcome<unknown>): Error {
+  const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
+  return new ReplyError(outcome.message, status, answerRead(outcome))
+}
+
+/** What became of a change dux took: written; still being written, whose end
+ * dux tells in its own status; or taken with no record to follow, which
+ * `said`, dux's sentence, tells the person. */
+export type Taken = { kind: "done" } | { kind: "running" } | { kind: "unrecorded"; said: string }
+
+/** A change dux took whose record already says it failed. dux also ends the
+ * record in a status keyed by `operation`, which a page that tells this
+ * refusal itself leaves untold. */
+export class RecordFailedError extends ReplyError {
+  readonly operation: string
+
+  constructor(outcome: Outcome<unknown>, operation: string) {
+    super(outcome.message, outcome.reply.status, answerRead(outcome))
+    this.name = "RecordFailedError"
+    this.operation = operation
+  }
+}
+
+/** A change dux took and wrote or is writing; any other outcome throws: a
+ * record of the write that already failed as `RecordFailedError`, the rest
+ * as `toError` builds it. */
+function takenChange(outcome: Outcome<unknown>, toError: (failed: Outcome<unknown>) => Error): Taken {
+  if (outcome.kind === "done") return { kind: "done" }
+  if (outcome.kind === "running") {
+    if (!outcome.withoutRecord) return { kind: "running" }
+    return { kind: "unrecorded", said: statedMessage(outcome) ?? outcome.message }
+  }
+  if (outcome.kind === "failed" && outcome.record !== null) {
+    throw new RecordFailedError(outcome, outcome.record.id)
+  }
+  throw toError(outcome)
 }
 
 // The client's deadline keeps a hung server from wedging dialogs that disable
@@ -39,18 +79,12 @@ function request(method: string, path: string, body: unknown): Promise<Outcome<u
   })
 }
 
-async function sendChange(method: string, path: string, body: unknown): Promise<void> {
-  bodyOr(await request(method, path, body), plainError)
+async function sendChange(method: string, path: string, body: unknown): Promise<Taken> {
+  return takenChange(await request(method, path, body), asReplyError)
 }
 
-async function sendSet(
-  method: string,
-  path: string,
-  body: unknown,
-): Promise<string | undefined> {
-  const saved = bodyOr(await request(method, path, body), asSetChanged)
-  const version = (saved as { version?: unknown } | undefined)?.version
-  return typeof version === "string" ? version : undefined
+async function sendSet(method: string, path: string, body: unknown): Promise<Taken> {
+  return takenChange(await request(method, path, body), asSetChanged)
 }
 
 /// A whole-set save (the macro list, the global environment) met a set that
@@ -80,7 +114,7 @@ export interface RawConfig {
 
 export const configApi = {
   // Replace the entire `[macros]` map; a list that moved past `version` (the
-  // bootstrap's `macros_version`) throws `SetChangedError`. Resolves the new version.
+  // bootstrap's `macros_version`) throws `SetChangedError`.
   updateMacros: (entries: MacroView[], version?: string) =>
     sendSet("PUT", "/api/v1/macros", { entries, version }),
   // Persist the workspace-wide env map (replace-wholesale), with the same
@@ -101,7 +135,9 @@ export const configApi = {
   // Re-probes `gh` immediately; a changed result triggers a bootstrap refetch on all clients.
   recheckGithub: () => sendChange("POST", "/api/v1/github/recheck", {}),
   // Saves `[server] tailscale` and live-reconfigures the Tailscale listener;
-  // returns the server-composed status sentence shared with the TUI.
+  // returns the server-composed status sentence shared with the TUI. A mode
+  // saved that the listener could not follow is saved, with dux's sentence as
+  // a warning.
   setTailscaleMode: async (
     mode: string,
   ): Promise<{
@@ -113,7 +149,11 @@ export const configApi = {
     // The change's deadline is above the server's own bound on it (it runs one
     // bounded address detection), so a slow answer is still an answer.
     const outcome = await request("POST", "/api/v1/server/tailscale-mode", { mode })
-    return jsonBodyOr(outcome, plainError) as {
+    if (outcome.kind === "partly-done") {
+      const segments = typeof outcome.prose === "string" ? undefined : outcome.prose
+      return { mode, warning: true, message: outcome.message, segments }
+    }
+    return jsonBodyOr(outcome, asReplyError) as {
       mode: string
       warning: boolean
       message: string
@@ -123,7 +163,7 @@ export const configApi = {
   setInstanceIdentity: (body: {
     title?: string
     favicon?: string
-  }): Promise<void> =>
+  }): Promise<Taken> =>
     sendChange("POST", "/api/v1/config/instance-identity", body),
   // Server `SettingsBody` (`config_routes.rs`) uses `deny_unknown_fields`; leaves
   // stay `Record` because variable patches skip excess-property checks (tests pin keys).
@@ -134,16 +174,16 @@ export const configApi = {
     // Suppresses the server's info status toast; honored only for patches confined
     // to the accessory-bar field (errors still surface).
     quiet?: boolean
-  }): Promise<void> => sendChange("PATCH", "/api/v1/config/settings", patch),
+  }): Promise<Taken> => sendChange("PATCH", "/api/v1/config/settings", patch),
   // Returns raw `config.toml`, or the rendered running config if no file exists yet.
   readRawConfig: async (): Promise<RawConfig> => {
     const outcome = await send("GET", "/api/v1/config/raw", { change: false })
-    const body = jsonBodyOr(outcome, plainError) as { content: string; token: string }
+    const body = jsonBodyOr(outcome, asReplyError) as { content: string; token: string }
     return { content: body.content, token: body.token }
   },
   // Validates and writes `config.toml` against `token`; throws `ConfigChangedError`
   // when the file changed since it was read.
   writeRawConfig: async (content: string, token: string): Promise<void> => {
-    bodyOr(await request("PUT", "/api/v1/config/raw", { content, token }), asConfigChanged)
+    takenChange(await request("PUT", "/api/v1/config/raw", { content, token }), asConfigChanged)
   },
 }

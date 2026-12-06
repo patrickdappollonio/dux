@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
-import { walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
+import { walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
 
 // Override `useDux` (seeded spine + target/draft) and spy the store actions the
 // dialog fires, while every other store export stays intact. The submit's HTTP
@@ -182,6 +182,19 @@ describe("AttachPullRequestDialog", () => {
     fireEvent.click(screen.getByText("Attach"))
     await vi.waitFor(() => expect(field.matches(":disabled")).toBe(true))
     expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
+  it.each([
+    ["dux refuses it", { kind: "refused", message: "dux refused it.", notice: "error" }],
+    ["the app stops waiting", { kind: "unanswered", later: new Promise(() => {}) }],
+  ] as const)("puts the caret back in the reference when %s", async (_when, answer) => {
+    seed("s1", "#123", [bare])
+    render(<AttachPullRequestDialog />)
+    await walkFocusBack({
+      field: () => screen.getByPlaceholderText("PR URL, #123, or 123"),
+      send: attachPullRequest,
+      answer,
+    })
   })
 
   it("does not submit an empty draft (button disabled, Enter inert)", () => {

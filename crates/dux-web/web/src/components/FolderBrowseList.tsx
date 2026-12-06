@@ -65,7 +65,7 @@ export function FolderBrowseList({
           <button
             type="button"
             onClick={() => onCommit(path)}
-            className={`flex min-h-11 items-center gap-2 border-l-2 border-primary/60 px-3 py-2 text-left text-sm hover:bg-accent md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING} ${
+            className={`flex min-h-11 items-center gap-2 border-l-2 border-primary/60 px-3 py-2 text-left text-sm enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING} ${
               committed ? "bg-accent" : "bg-muted/40"
             }`}
           >
@@ -82,7 +82,7 @@ export function FolderBrowseList({
                   key={entry.path}
                   type="button"
                   onClick={() => onOpen(entry)}
-                  className={`flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING}`}
+                  className={`flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING}`}
                 >
                   <CornerLeftUp className="size-4 shrink-0 text-muted-foreground" />
                   <span className="shrink-0">Up to</span>
@@ -97,7 +97,7 @@ export function FolderBrowseList({
                 key={entry.path}
                 type="button"
                 onClick={() => onOpen(entry)}
-                className={`flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING}`}
+                className={`flex min-h-11 items-center gap-2 px-3 py-2 text-left text-sm enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 ${INSET_FOCUS_RING}`}
               >
                 <Icon className="size-4 shrink-0 text-muted-foreground" />
                 <span className="flex-1 truncate">{entry.label}</span>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
@@ -12,6 +12,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     ...actual,
     useDux: () => mockState,
     closeAgentEnv: vi.fn(),
+    updateProjectSettings: vi.fn(),
   }
 })
 
@@ -100,6 +101,36 @@ describe("AgentEnvDialog", () => {
     rerender(<AgentEnvDialog />)
     expect(screen.getByRole("textbox", { name: "Environment variables" })).toBe(env)
     expect(document.activeElement).toBe(env)
+  })
+
+  it("offers Close while saving after five seconds, and the save's late answer leaves the dialog opened since alone", async () => {
+    let answer: (saved: boolean) => void = () => {}
+    vi.mocked(store.updateProjectSettings).mockImplementation(
+      () => new Promise<boolean>((resolve) => (answer = resolve)),
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      seed("s1", [session], [project])
+      const { rerender } = render(<AgentEnvDialog />)
+      fireEvent.change(screen.getByRole("textbox", { name: "Environment variables" }), {
+        target: { value: "FOO=1" },
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      act(() => vi.advanceTimersByTime(4900))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(closeAgentEnv).toHaveBeenCalledTimes(1)
+      seed(null, [session], [project])
+      rerender(<AgentEnvDialog />)
+      seed("s1", [session], [project])
+      rerender(<AgentEnvDialog />)
+    } finally {
+      vi.useRealTimers()
+    }
+    closeAgentEnv.mockClear()
+    await act(async () => answer(true))
+    expect(closeAgentEnv).not.toHaveBeenCalled()
   })
 
   it("draws the note about lines Save leaves out as the form's own 12px note, read with the box", () => {

@@ -30,7 +30,7 @@ import {
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
 import { AttachedReplyError, ReplyError } from "./jsonRequest"
-import { REASON_KINDS, type Subject } from "./reply"
+import { type FailureKind, REASON_KINDS, type Subject } from "./reply"
 import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
@@ -61,7 +61,13 @@ import { discardConfirmation, discardOutcome } from "./discardOutcome"
 import { terminalsApi } from "./terminalsApi"
 import { tabsApi } from "./tabsApi"
 import { browseApi } from "./browseApi"
-import { ConfigChangedError, SetChangedError, configApi } from "./configApi"
+import {
+  ConfigChangedError,
+  RecordFailedError,
+  SetChangedError,
+  type Taken,
+  configApi,
+} from "./configApi"
 import { setConnectionId } from "./connection"
 import {
   fetchServerIdentity,
@@ -448,14 +454,16 @@ export interface DuxState {
   endedInViewTab: string | null
   discardTarget: DiscardTarget | null
   globalEnvOpen: boolean
-  // Stale-save tracking for global env (version, draft, conflict notice, remount epoch).
+  // Stale-save tracking for global env (version, conflict notice, reseed epoch).
   globalEnvVersion: string | null
-  globalEnvDraft: Record<string, string> | null
   globalEnvConflict: string | null
   globalEnvEpoch: number
   // Opening generation, ignoring refusals from earlier opens.
   globalEnvSession: number
-  globalEnvRejected: Record<string, string> | null
+  // A save of this opening is out and dux has not answered it.
+  globalEnvSaving: boolean
+  // Why this opening's last save was not made, in dux's words when it gave them.
+  globalEnvRefusal: Notice | null
   projectSettingsTarget: string | null
   // Session id whose project startup-command or env editor is open (resolved to its project).
   agentStartupCommandTarget: string | null
@@ -549,11 +557,13 @@ export interface DuxState {
   configEditorOpen: boolean
   configEditorContent: string
   configEditorLoading: boolean
-  configEditorError: string | null
+  configEditorError: Notice | null
   // Read version token sent back on save for conflict detection.
   configEditorToken: string | null
   // Server conflict notice when the file changed on disk since read.
   configEditorConflict: string | null
+  // A write of this opening is out and dux has not answered it.
+  configEditorSaving: boolean
   customizeWebappOpen: boolean
   // Initial topic on open, or null for the first topic.
   customizeWebappTopic: SettingTopic | null
@@ -572,6 +582,10 @@ export interface DuxState {
   macrosDraftEpoch: number
   // Opening generation, matching `globalEnvSession`.
   macrosEditSession: number
+  // A save of this opening is out and dux has not answered it.
+  macrosSaving: boolean
+  // Why this opening's last save was not made, in dux's words when it gave them.
+  macrosRefusal: Notice | null
   providersDialogOpen: boolean
   providersLoading: boolean
   providersReloading: boolean
@@ -824,11 +838,11 @@ let state: DuxState = {
   discardTarget: null,
   globalEnvOpen: false,
   globalEnvVersion: null,
-  globalEnvDraft: null,
   globalEnvConflict: null,
   globalEnvEpoch: 0,
   globalEnvSession: 0,
-  globalEnvRejected: null,
+  globalEnvSaving: false,
+  globalEnvRefusal: null,
   projectSettingsTarget: null,
   agentStartupCommandTarget: null,
   agentEnvTarget: null,
@@ -888,6 +902,7 @@ let state: DuxState = {
   configEditorError: null,
   configEditorToken: null,
   configEditorConflict: null,
+  configEditorSaving: false,
   customizeWebappOpen: false,
   customizeWebappTopic: null,
   customizeWebappDraft: null,
@@ -899,6 +914,8 @@ let state: DuxState = {
   macrosConflict: null,
   macrosDraftEpoch: 0,
   macrosEditSession: 0,
+  macrosSaving: false,
+  macrosRefusal: null,
   providersDialogOpen: false,
   providersLoading: false,
   providersReloading: false,
@@ -1065,6 +1082,7 @@ registerPageRevisit(refreshChangesOnRevisit)
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
+  if (event.key && toldHere.has(event.key)) return
   if (event.tone === "error") {
     // Skip replayed refusals already prompted to the user.
     if (event.key && askedKeys.has(event.key)) return
@@ -5329,9 +5347,10 @@ function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
 }
 
 export function toggleHideFinishedPullRequests(): void {
-  configApi
-    .toggleHideFinishedPullRequests()
-    .catch(toastPullRequestRefusal("Could not change whether finished pull requests are hidden."))
+  configApi.toggleHideFinishedPullRequests().then(tellUnrecorded, (e: unknown) => {
+    tellingFailedRecord(e)
+    notifyError(errorText(e, "Could not change whether finished pull requests are hidden."))
+  })
 }
 
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
@@ -5411,22 +5430,19 @@ function providerNotConfigured(provider: string): Prose {
   return prose`Provider ${chip(provider)} is not configured. Pick one of the configured providers.`
 }
 
-/** Swaps a session's provider for its next launch; resolves false after toasting on refusal. */
-export async function changeAgentProvider(
-  sessionId: string,
-  provider: string,
-): Promise<boolean> {
+/** Swaps a session's provider for its next launch. A provider the bootstrap
+ * does not list is refused before anything is sent. */
+export function changeAgentProvider(sessionId: string, provider: string): Promise<ConfirmAnswer> {
   if (!providerIsConfigured(provider)) {
-    notifyError(providerNotConfigured(provider))
-    return false
+    return Promise.resolve({
+      kind: "refused",
+      message: providerNotConfigured(provider),
+      notice: "error",
+    })
   }
-  try {
-    await sessionsApi.patch(sessionId, { provider })
-    return true
-  } catch (e) {
-    notifyError(errorText(e, "Could not change the provider."))
-    return false
-  }
+  return confirmedChange(sessionsApi.patch(sessionId, { provider }), "change the provider", {
+    session: agentNamed(sessionId),
+  })
 }
 
 export function toggleSessionAutoReopen(
@@ -5476,49 +5492,88 @@ export function openGlobalEnv(): void {
   setState({
     globalEnvOpen: true,
     globalEnvVersion: state.bootstrap?.global_env_version ?? null,
-    globalEnvDraft: null,
     globalEnvConflict: null,
-    globalEnvRejected: null,
     globalEnvSession: state.globalEnvSession + 1,
+    globalEnvSaving: false,
+    globalEnvRefusal: null,
   })
 }
 
 export function closeGlobalEnv(): void {
-  setState({ globalEnvOpen: false, globalEnvDraft: null, globalEnvConflict: null })
+  setState({
+    globalEnvOpen: false,
+    globalEnvConflict: null,
+    globalEnvSaving: false,
+    globalEnvRefusal: null,
+  })
+}
+
+// The keys of the writes whose failure this page told the person itself: dux's
+// status for the same write is not shown again.
+const toldHere = new Set<string>()
+
+/** Takes away dux's status for a write whose already failed record `e` names,
+ * and keeps its end from showing, since the caller tells that refusal. */
+function tellingFailedRecord(e: unknown): void {
+  if (!(e instanceof RecordFailedError)) return
+  if (toldHere.size >= 20) toldHere.clear()
+  toldHere.add(e.operation)
+  dismissNotification(e.operation)
+}
+
+/** Shows dux's sentence for a change it took but has no record of, which
+ * nothing else will tell. */
+function tellUnrecorded(taken: Taken): void {
+  if (taken.kind === "unrecorded") notifyInfo(taken.said)
+}
+
+/** Reloads config.toml. dux tells how a reload it took ends in its own
+ * status; a refusal, or a record that already failed, is a notice here. */
+export function reloadConfig(): void {
+  configApi.reload().then(tellUnrecorded, (e: unknown) => {
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not reload the config."))
+  })
 }
 
 // Dialog-specific wording because the dialog retains the user's edits (unlike the server's generic error).
 const GLOBAL_ENV_SAVE_REFUSED =
   "The global environment changed after this dialog read it, so nothing was saved. Reload the environment shows it as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
 
-/** Persists global env, reopening the dialog with conflict state if the server version changed. */
+const GLOBAL_ENV_LEFT_REFUSED =
+  "The global environment changed after its dialog read it, so your edits were not saved. Open Global environment to edit it as it is now."
+
+/** Persists global env, one save at a time, while the dialog waits open: dux's
+ * answer closes it, or keeps it with the conflict or the reason. The refusal
+ * of a save whose dialog was closed or opened again meanwhile is a notice;
+ * that it saved, dux tells this browser itself. */
 export function saveGlobalEnv(env: Record<string, string>): void {
+  if (state.globalEnvSaving) return
   const version = state.globalEnvVersion
   const session = state.globalEnvSession
-  configApi.persistGlobalEnv(env, version ?? undefined).catch((e) => {
-    if (e instanceof SetChangedError) {
-      if (state.globalEnvOpen && state.globalEnvSession !== session) {
-        // Leave the newer opening's draft intact when an earlier save is refused.
-        setState({
-          globalEnvRejected: env,
-          globalEnvConflict: earlierSaveRefused("global environment"),
-        })
+  const waiting = () => state.globalEnvOpen && state.globalEnvSession === session
+  setState({ globalEnvSaving: true, globalEnvConflict: null, globalEnvRefusal: null })
+  configApi.persistGlobalEnv(env, version ?? undefined).then(
+    (taken) => {
+      if (waiting()) closeGlobalEnv()
+      tellUnrecorded(taken)
+    },
+    (e) => {
+      tellingFailedRecord(e)
+      const stale = e instanceof SetChangedError
+      const said = errorNotice(e, "Could not save the global environment.")
+      if (!waiting()) {
+        if (stale) notifyWarning(GLOBAL_ENV_LEFT_REFUSED)
+        else notifyError(said)
         return
       }
-      setState({
-        globalEnvOpen: true,
-        globalEnvVersion: version,
-        globalEnvDraft: env,
-        globalEnvConflict: GLOBAL_ENV_SAVE_REFUSED,
-        globalEnvEpoch: state.globalEnvEpoch + 1,
-        globalEnvSession: state.globalEnvSession + 1,
-      })
-      return
-    }
-    notifyError(
-      errorText(e, "Could not save the global environment."),
-    )
-  })
+      setState(
+        stale
+          ? { globalEnvSaving: false, globalEnvConflict: GLOBAL_ENV_SAVE_REFUSED }
+          : { globalEnvSaving: false, globalEnvRefusal: said },
+      )
+    },
+  )
 }
 
 /** Discards refused edits and reseeds the global env dialog from the server's current bootstrap. */
@@ -5527,9 +5582,7 @@ export function reloadGlobalEnvDraft(): Promise<void> {
     .then((b) =>
       setState({
         globalEnvVersion: b.global_env_version ?? null,
-        globalEnvDraft: null,
         globalEnvConflict: null,
-        globalEnvRejected: null,
         globalEnvEpoch: state.globalEnvEpoch + 1,
       }),
     )
@@ -6309,7 +6362,7 @@ function projectToAdd(path: string, name: string): Prose {
 /** Raises what an add that closed its dialog at once came to; a refusal that
  * says nothing is told in a full sentence rather than as its status. */
 function toastAddProjectError(e: unknown): void {
-  if (e instanceof ReplyError && e.said === null && !e.unsure && !neverSent(e)) {
+  if (e instanceof ReplyError && e.reason === null && e.said === null && !e.unsure && !neverSent(e)) {
     notifyError(confirmSentence(e, "add the project"))
     return
   }
@@ -6397,15 +6450,16 @@ export async function updateProjectSettings(
     return false
   }
   try {
-    await projectsApi.patch(projectId, patch)
-    notifySuccess(projectSettingsSaved(projectName, patch))
+    const taken = await projectsApi.patch(projectId, patch)
+    if (taken.kind === "saved") notifySuccess(projectSettingsSaved(projectName, patch))
+    if (taken.kind === "stopped-writing") notifyWarning(taken.said)
     return true
   } catch (e) {
-    // Sticky only on 500, where SQLite updated but config.toml failed (requires manual config fix).
-    const halfSaved = e instanceof ProjectsApiError && e.status === 500
+    // Sticky when dux could not write config.toml, or wrote only part of the
+    // save: the person has to look at the file.
     notifyError(
       errorText(e, "Could not update project settings."),
-      { sticky: halfSaved },
+      { sticky: e instanceof ProjectsApiError && readsAs(e, "failed") },
     )
     return false
   }
@@ -6845,6 +6899,12 @@ function createAnswer(
 // Longer than any sentence dux sends: a body past it is a page or a dump.
 const SERVER_REASON_MAX_CHARS = 300
 
+/** True for a trimmed plain body that is a proxy's HTML page or a dump rather
+ * than a sentence. */
+function notASentence(text: string): boolean {
+  return text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS
+}
+
 /** dux's sentence set in one of the app's: a plain one gets a capital (dux's
  * own name keeps its spelling), and every one ends with one full stop. Null
  * for a plain body that is a proxy's HTML page or a dump rather than a sentence. */
@@ -6855,8 +6915,7 @@ function saidSentence(said: string | Prose | null): string | Prose | null {
     return ended.length === 0 ? null : ended
   }
   const text = said.trim()
-  if (text === "") return null
-  if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+  if (text === "" || notASentence(text)) return null
   const opened = text.startsWith("dux") ? text : text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(opened) ? opened : `${opened}.`
 }
@@ -6925,20 +6984,32 @@ function outwaited(
   const wait = newAgentRequestTimeoutMs()
   if (wait <= 0) return answer
   const id = `create-wait:#${String(++createWaits)}`
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let late = false
     const deadline = setTimeout(() => {
       late = true
       notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
-      resolve({ kind: "unanswered", later: answer })
+      // A fault after the wait is reported below, so whoever awaits the late
+      // answer gets none rather than the fault a second time.
+      resolve({ kind: "unanswered", later: answer.catch(() => new Promise<ConfirmAnswer>(() => {})) })
     }, wait)
-    void answer.then((answered) => {
-      clearTimeout(deadline)
-      if (!late) resolve(answered)
-      else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
-        notifySuccess(went, { id })
-      } else raiseCreateAnswer(answered, id)
-    })
+    void answer.then(
+      (answered) => {
+        clearTimeout(deadline)
+        if (!late) resolve(answered)
+        else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
+          notifySuccess(went, { id })
+        } else raiseCreateAnswer(answered, id)
+      },
+      // A fault in the app is no answer from dux: it goes on to the dialog at
+      // once, or after the wait to the page's report of an unhandled rejection,
+      // whether or not anyone still awaits the late answer.
+      (fault: unknown) => {
+        clearTimeout(deadline)
+        if (!late) reject(fault)
+        else throw fault
+      },
+    )
   })
 }
 
@@ -7084,9 +7155,13 @@ function noReplyCame(e: ReplyError): boolean {
  * not answering (at capacity among them). */
 function createLeftUnknown(e: unknown): boolean {
   if (!(e instanceof ReplyError) || e.unsure) return mayHaveBeenMade(e)
+  return readsAs(e, "failed") || readsAs(e, "no-answer")
+}
+
+/** True when the reason dux named reads as `kind`. */
+function readsAs(e: ReplyError, kind: FailureKind): boolean {
   if (e.reason === null || !Object.hasOwn(REASON_KINDS, e.reason)) return false
-  const kind = REASON_KINDS[e.reason as keyof typeof REASON_KINDS]
-  return kind === "failed" || kind === "no-answer"
+  return REASON_KINDS[e.reason as keyof typeof REASON_KINDS] === kind
 }
 
 /** A plain-text answer set as a sentence: a capital and a full stop. Null for
@@ -7094,7 +7169,7 @@ function createLeftUnknown(e: unknown): boolean {
 function plainSentence(said: string | Prose | null): string | null {
   if (typeof said !== "string") return null
   const text = said.trim()
-  if (text === "" || text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
+  if (text === "" || notASentence(text)) return null
   const sentence = text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`
 }
@@ -7117,7 +7192,8 @@ export function closeExistingBranch(): void {
 /** Optimistically sets `config.ui.agent_sort` and persists it; rolls back on error. */
 export function setAgentSort(sort: FlatSortKey): void {
   setState({ agentSort: sort })
-  configApi.setAgentSort(sort).catch((e) => {
+  configApi.setAgentSort(sort).then(tellUnrecorded, (e) => {
+    tellingFailedRecord(e)
     setState({ agentSort: null })
     notifyError(
       errorText(e, "Could not change the agent sort."),
@@ -7495,7 +7571,19 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
   const form = state.createAgentTarget
   const sent = createFormHolds()
   setState({ createAgentSubmitting: true, createAgentRefusal: null })
-  void send().then((answer) => {
+  // A fault in the app is no answer from dux: the form is freed and the fault
+  // goes on to whoever reports it.
+  const free: (fault: unknown) => never = (fault) => {
+    if (state.createAgentTarget === form) setState({ createAgentSubmitting: false })
+    throw fault
+  }
+  let sending: Promise<ConfirmAnswer>
+  try {
+    sending = send()
+  } catch (fault) {
+    free(fault)
+  }
+  void sending.then((answer) => {
     if (state.createAgentTarget !== form) {
       raiseCreateAnswer(answer)
       return
@@ -7521,7 +7609,7 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
         })
         return
     }
-  })
+  }, free)
 }
 
 /** What the New agent form holds, as the person opened, chose and typed it. */
@@ -7670,7 +7758,7 @@ export function openMacrosDialog(
     returnFocus ?? (() => (opener?.isConnected ? opener : null))
   const setAside = macrosSetAside
   if (setAside !== null) {
-    reopenMacrosDialog(setAside, null)
+    reopenMacrosDialog(setAside)
     return
   }
   const bootstrap = state.bootstrap
@@ -7682,10 +7770,12 @@ export function openMacrosDialog(
     macrosConflict: null,
     macrosDraftEpoch: state.macrosDraftEpoch + 1,
     macrosEditSession: state.macrosEditSession + 1,
+    macrosSaving: false,
+    macrosRefusal: null,
   })
 }
 
-function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
+function reopenMacrosDialog(edit: MacrosEdit): void {
   macrosSetAside = null
   dismissNotification(MACROS_SET_ASIDE_ID)
   const current = state.bootstrap?.macros_version ?? null
@@ -7693,9 +7783,11 @@ function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
   setState({
     macrosDialogOpen: true,
     macrosDraft: edit,
-    macrosConflict: conflict ?? (behind ? MACROS_EDIT_BEHIND : null),
+    macrosConflict: behind ? MACROS_EDIT_BEHIND : null,
     macrosDraftEpoch: state.macrosDraftEpoch + 1,
     macrosEditSession: state.macrosEditSession + 1,
+    macrosSaving: false,
+    macrosRefusal: null,
   })
 }
 
@@ -7715,6 +7807,8 @@ export function closeMacrosDialog(): void {
     macrosDialogOpen: false,
     macrosDraft: null,
     macrosConflict: null,
+    macrosSaving: false,
+    macrosRefusal: null,
   })
 }
 
@@ -7741,11 +7835,7 @@ export function restoreSetAsideMacros(): void {
     dismissNotification(MACROS_SET_ASIDE_ID)
     return
   }
-  reopenMacrosDialog(macrosSetAside, null)
-}
-
-function earlierSaveRefused(what: string): string {
-  return `An earlier save of the ${what} was not written: it changed after that save's dialog read it. What you are editing now is untouched. Reload to see the change.`
+  reopenMacrosDialog(macrosSetAside)
 }
 
 /** Discards refused macro edits and reseeds the dialog from the server's current bootstrap. */
@@ -7766,34 +7856,46 @@ export function dismissMacrosConflict(): void {
   setState({ macrosConflict: null })
 }
 
-/** Persists the full macro list with optimistic version check, reopening with edits on refusal. */
+const MACROS_LEFT_REFUSED =
+  "The macro list changed after its dialog read it, so your edits were not saved. Open Macros to edit the list as it is now."
+
+/** Persists the full macro list with optimistic version check, one save at a
+ * time, while the dialog waits open: dux's answer closes it, or keeps it with
+ * the conflict or the reason. The refusal of a save whose dialog was closed or
+ * opened again meanwhile is a notice; that it saved, dux tells this browser
+ * itself. */
 export function saveMacros(edit: MacrosEdit): void {
   // Refuse before bootstrap loads so a full-list write cannot wipe server macros.
   if (state.bootstrap === null) {
     notifyError("Macros aren't loaded yet. Try again in a moment.")
     return
   }
+  if (state.macrosSaving) return
   const session = state.macrosEditSession
+  const waiting = () => state.macrosDialogOpen && state.macrosEditSession === session
   const macros: MacroView[] = edit.macros.map(({ name, text, surface }) => ({ name, text, surface }))
-  configApi.updateMacros(macros, edit.version ?? undefined).catch((e) => {
-    const stale = e instanceof SetChangedError
-    if (!stale) {
-      notifyError(errorText(e, "Could not save the macros."))
-    }
-    if (state.macrosDialogOpen && state.macrosEditSession !== session) {
-      if (stale) {
-        setState({ macrosConflict: earlierSaveRefused("macro list") })
+  setState({ macrosSaving: true, macrosConflict: null, macrosRefusal: null })
+  configApi.updateMacros(macros, edit.version ?? undefined).then(
+    (taken) => {
+      if (waiting()) closeMacrosDialog()
+      tellUnrecorded(taken)
+    },
+    (e) => {
+      tellingFailedRecord(e)
+      const stale = e instanceof SetChangedError
+      const said = errorNotice(e, "Could not save the macros.")
+      if (!waiting()) {
+        if (stale) notifyWarning(MACROS_LEFT_REFUSED)
+        else notifyError(said)
+        return
       }
-      return
-    }
-    if (macrosSetAside !== null && state.macrosEditSession !== session) {
-      // Preserve newer set-aside edits instead of overwriting them with the failed older save.
-      reopenMacrosDialog(macrosSetAside, stale ? earlierSaveRefused("macro list") : null)
-      return
-    }
-    reopenMacrosDialog(edit, stale ? MACROS_SAVE_REFUSED : null)
-  })
-  closeMacrosDialog()
+      setState(
+        stale
+          ? { macrosSaving: false, macrosConflict: MACROS_SAVE_REFUSED }
+          : { macrosSaving: false, macrosRefusal: said },
+      )
+    },
+  )
 }
 
 // --- Providers dialog ---
@@ -7802,11 +7904,16 @@ let providersReturnFocus: (() => HTMLElement | null) | null = null
 let providersSetAside: ProvidersEdit | null = null
 let providersReadEpoch = 0
 let providersSaveEpoch = 0
+// The saves whose dialog Close while saving closed: each answer is a notice.
+const providersSavesLeft = new Set<number>()
 
 const PROVIDERS_SET_ASIDE_ID = "providers-set-aside"
 
 const PROVIDERS_SAVE_REFUSED =
   "The provider list changed after this dialog read it, so nothing was saved. Reload providers shows the list as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
+
+const PROVIDERS_LEFT_REFUSED =
+  "The provider list changed after its dialog read it, so your edits were not saved. Open Providers to edit the list as it is now."
 
 const PROVIDERS_EDIT_BEHIND =
   "The providers were changed elsewhere after these edits were made, so saving them would be refused. Reload to start again from the saved list, which drops these edits."
@@ -7845,7 +7952,7 @@ function fetchProvidersIntoDialog(): void {
     })
 }
 
-function reopenProvidersDialog(edit: ProvidersEdit, conflict: string | null): void {
+function reopenProvidersDialog(edit: ProvidersEdit): void {
   providersSetAside = null
   dismissNotification(PROVIDERS_SET_ASIDE_ID)
   providersReadEpoch += 1
@@ -7858,7 +7965,7 @@ function reopenProvidersDialog(edit: ProvidersEdit, conflict: string | null): vo
     providersLoadError: null,
     providersSaving: false,
     providersDraft: edit,
-    providersConflict: conflict ?? (behind ? PROVIDERS_EDIT_BEHIND : null),
+    providersConflict: behind ? PROVIDERS_EDIT_BEHIND : null,
     providersDrivenRefusal: null,
     providersDraftEpoch: state.providersDraftEpoch + 1,
   })
@@ -7871,7 +7978,7 @@ export function openProvidersDialog(
   providersReturnFocus = returnFocus ?? (() => (opener?.isConnected ? opener : null))
   const setAside = providersSetAside
   if (setAside !== null) {
-    reopenProvidersDialog(setAside, null)
+    reopenProvidersDialog(setAside)
     return
   }
   fetchProvidersIntoDialog()
@@ -7901,6 +8008,14 @@ export function closeProvidersDialog(): void {
   })
 }
 
+/** Closes the Providers dialog while its save carries on; the save's answer
+ * is then told in a notice. */
+export function leaveProvidersWhileSaving(): void {
+  if (!state.providersSaving) return
+  providersSavesLeft.add(providersSaveEpoch)
+  closeProvidersDialog()
+}
+
 export function setAsideProvidersDraft(edit: ProvidersEdit, changes: number): void {
   if (state.providersSaving || state.providersReloading) return
   providersSetAside = edit
@@ -7921,7 +8036,7 @@ export function restoreSetAsideProviders(): void {
     dismissNotification(PROVIDERS_SET_ASIDE_ID)
     return
   }
-  reopenProvidersDialog(providersSetAside, null)
+  reopenProvidersDialog(providersSetAside)
 }
 
 export function reloadProvidersDraft(): Promise<void> {
@@ -7970,14 +8085,20 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     providersConflict: null,
     providersDrivenRefusal: null,
   })
+  const left = () => providersSavesLeft.has(saveEpoch)
   try {
-    const result = await providersApi.save(buildSaveRequest(edit))
-    if (saveEpoch !== providersSaveEpoch) return
-    closeProvidersDialog()
-    // Coalesce with the WebSocket status event in the same anonymous toast slot.
-    notifySuccess(wireProse(result.message, result.segments), { id: ANON_TOAST_ID })
+    await providersApi.save(buildSaveRequest(edit))
+    if (saveEpoch !== providersSaveEpoch && !left()) return
+    // dux's own status for the save, sent to this page, confirms it or, while
+    // dux is still writing it, tells how it ends.
+    if (!left()) closeProvidersDialog()
     void refetchBootstrap().catch(() => {})
   } catch (e) {
+    if (left()) {
+      if (e instanceof SetChangedError) notifyWarning(PROVIDERS_LEFT_REFUSED)
+      else notifyError(errorNotice(e, "Could not save the providers."))
+      return
+    }
     if (saveEpoch !== providersSaveEpoch) return
     if (e instanceof SetChangedError) {
       setState({
@@ -7997,6 +8118,8 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     }
     setState({ providersSaving: false })
     notifyError(errorText(e, "Could not save the providers."))
+  } finally {
+    providersSavesLeft.delete(saveEpoch)
   }
 }
 
@@ -8322,18 +8445,23 @@ export function showChangesPane(): void {
   setChangesPaneVisibility(true)
 }
 
-/** Optimistically updates `config.ui.show_changes_pane` and rolls back on failure; resolves to success. */
-export function setChangesPaneVisibility(next: boolean): Promise<boolean> {
+/** Optimistically updates `config.ui.show_changes_pane` and rolls back on failure; resolves to what
+ * dux took, or null when it took nothing. */
+export function setChangesPaneVisibility(next: boolean): Promise<Taken | null> {
   setState({ changesPaneOverride: next })
   return configApi
     .setChangesPaneVisible(next)
-    .then(() => true)
+    .then((taken) => {
+      tellUnrecorded(taken)
+      return taken
+    })
     .catch((e) => {
+      tellingFailedRecord(e)
       setState({ changesPaneOverride: null })
       notifyError(
         errorText(e, "Could not toggle the Changes pane."),
       )
-      return false
+      return null
     })
 }
 
@@ -8361,8 +8489,12 @@ export function setAccessoryBarVisibility(next: boolean): Promise<boolean> {
   // `quiet: true` suppresses the generic server toast because the bar visibly moving is confirmation.
   return configApi
     .patchSettings({ ui: { mobile_accessory_bar: next }, quiet: true })
-    .then(() => true)
+    .then((taken) => {
+      tellUnrecorded(taken)
+      return true
+    })
     .catch((e) => {
+      tellingFailedRecord(e)
       // Roll back only if no newer tap replaced this optimistic value while in flight.
       if (state.mobileAccessoryBarOverride === next)
         setState({ mobileAccessoryBarOverride: prev })
@@ -8973,33 +9105,39 @@ export function closeFirstLoad(): void {
   })
 }
 
-/** Persists instance title/favicon (reflected via bootstrap refetch); resolves to success. */
+/** A Preferences write: what dux took, or null once its refusal is told. */
+function preferenceWrite(write: Promise<Taken>, fallback: string): Promise<Taken | null> {
+  return write.then(
+    (taken) => {
+      tellUnrecorded(taken)
+      return taken
+    },
+    (e: unknown) => {
+      tellingFailedRecord(e)
+      notifyError(errorText(e, fallback))
+      return null
+    },
+  )
+}
+
+/** Persists instance title/favicon (reflected via bootstrap refetch). */
 export function setInstanceIdentity(body: {
   title?: string
   favicon?: string
-}): Promise<boolean> {
-  return configApi
-    .setInstanceIdentity(body)
-    .then(() => true)
-    .catch((e) => {
-      notifyError(
-        errorText(e, "Could not rename this instance."),
-      )
-      return false
-    })
+}): Promise<Taken | null> {
+  return preferenceWrite(configApi.setInstanceIdentity(body), "Could not rename this instance.")
 }
 
-/** Persists `[ui]` and `[capabilities]` settings; resolves to success. */
+/** Persists `[ui]` and `[capabilities]` settings. */
 export function saveSettings(
   patch: Parameters<typeof configApi.patchSettings>[0],
-): Promise<boolean> {
-  return configApi
-    .patchSettings(patch)
-    .then(() => true)
-    .catch((e) => {
-      notifyError(errorText(e, "Could not save settings."))
-      return false
-    })
+): Promise<Taken | null> {
+  return preferenceWrite(configApi.patchSettings(patch), "Could not save settings.")
+}
+
+/** Flips the GitHub integration, whose write also drives dux's pull request sync. */
+export function toggleGithubIntegration(): Promise<Taken | null> {
+  return preferenceWrite(configApi.toggleGithubIntegration(), "Could not toggle GitHub integration.")
 }
 
 /** Recreates a managed agent's missing working copy and optionally restarts its running tabs. */
@@ -9166,6 +9304,7 @@ export function openConfigEditor(): void {
     configEditorContent: "",
     configEditorToken: null,
     configEditorConflict: null,
+    configEditorSaving: false,
   })
   configApi
     .readRawConfig()
@@ -9181,8 +9320,7 @@ export function openConfigEditor(): void {
       if (configEditorEpoch !== epoch) return
       setState({
         configEditorLoading: false,
-        configEditorError:
-          errorText(e, "Could not read config.toml."),
+        configEditorError: errorNotice(e, "Could not read config.toml."),
       })
     })
 }
@@ -9196,6 +9334,7 @@ export function closeConfigEditor(): void {
     configEditorError: null,
     configEditorToken: null,
     configEditorConflict: null,
+    configEditorSaving: false,
   })
 }
 
@@ -9203,23 +9342,37 @@ export function dismissConfigEditorConflict(): void {
   setState({ configEditorConflict: null })
 }
 
-/** Writes `config.toml` without reloading it; validation and conflict errors stay inline in the modal. */
+const CONFIG_EDITOR_SAVED = "Saved config.toml. Run “Reload config” to apply it."
+
+const CONFIG_EDITOR_LEFT_CHANGED = prose`${chip("config.toml")} changed on disk after its editor read it, so your edits were not saved. Open the config editor to edit the file as it is now.`
+
+/** Writes `config.toml` without reloading it, one write at a time;
+ * validation and conflict errors stay inline in the modal. The answer to a
+ * write whose editor was closed or opened again meanwhile is a notice. */
 export function saveConfigEditor(content: string): void {
-  setState({ configEditorError: null, configEditorConflict: null })
+  if (state.configEditorSaving) return
+  const epoch = configEditorEpoch
+  setState({ configEditorError: null, configEditorConflict: null, configEditorSaving: true })
   configApi
     .writeRawConfig(content, state.configEditorToken ?? "")
     .then(() => {
-      closeConfigEditor()
-      notifySuccess("Saved config.toml. Run “Reload config” to apply it.")
+      if (configEditorEpoch === epoch) closeConfigEditor()
+      notifySuccess(CONFIG_EDITOR_SAVED)
     })
     .catch((e) => {
-      if (e instanceof ConfigChangedError) {
-        setState({ configEditorConflict: e.message })
+      const conflict = e instanceof ConfigChangedError
+      if (configEditorEpoch !== epoch) {
+        if (conflict) notifyWarning(CONFIG_EDITOR_LEFT_CHANGED)
+        else notifyError(errorNotice(e, "Could not save config.toml."))
+        return
+      }
+      if (conflict) {
+        setState({ configEditorConflict: e.message, configEditorSaving: false })
         return
       }
       setState({
-        configEditorError:
-          errorText(e, "Could not save config.toml."),
+        configEditorError: errorNotice(e, "Could not save config.toml."),
+        configEditorSaving: false,
       })
     })
 }

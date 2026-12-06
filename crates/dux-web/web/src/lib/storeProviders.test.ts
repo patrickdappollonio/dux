@@ -8,6 +8,8 @@ const notifySpies = {
   notifySuccess: vi.fn(),
   notifyError: vi.fn(),
   notifyInfo: vi.fn(),
+  notifyWarning: vi.fn(),
+  notifyStatus: vi.fn(),
   dismissNotification: vi.fn(),
 }
 
@@ -18,6 +20,8 @@ vi.mock("./notify", async (importOriginal) => {
     notifySuccess: (...args: unknown[]) => notifySpies.notifySuccess(...args),
     notifyError: (...args: unknown[]) => notifySpies.notifyError(...args),
     notifyInfo: (...args: unknown[]) => notifySpies.notifyInfo(...args),
+    notifyWarning: (...args: unknown[]) => notifySpies.notifyWarning(...args),
+    notifyStatus: (...args: unknown[]) => notifySpies.notifyStatus(...args),
     dismissNotification: (...args: unknown[]) => notifySpies.dismissNotification(...args),
   }
 })
@@ -37,6 +41,7 @@ let putOutcome:
   | { kind: "stale" }
   | { kind: "driven"; message: string }
   | { kind: "bad"; message: string }
+  | { kind: "still-writing"; message: string }
 let lastPutUrl = ""
 let lastPutBody: unknown = null
 
@@ -168,6 +173,19 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (putOutcome.kind === "bad") {
         return new Response(putOutcome.message, { status: 400 })
       }
+      if (putOutcome.kind === "still-writing") {
+        return new Response(
+          JSON.stringify({ version: "v2", default_provider: "claude", message: putOutcome.message }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-failure": "still-writing",
+              "x-dux-operation": "op-9",
+            },
+          },
+        )
+      }
       return new Response(JSON.stringify(putOutcome.response), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -198,6 +216,8 @@ beforeEach(() => {
   notifySpies.notifySuccess.mockClear()
   notifySpies.notifyError.mockClear()
   notifySpies.notifyInfo.mockClear()
+  notifySpies.notifyWarning.mockClear()
+  notifySpies.notifyStatus.mockClear()
   notifySpies.dismissNotification.mockClear()
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
@@ -224,6 +244,17 @@ async function loadStore() {
     expect(mod.getSnapshot().bootstrap).not.toBeNull()
   })
   return mod
+}
+
+// dux's own unkeyed status for a providers save that went through, which
+// reaches the browser that asked as well as the answer does.
+function savedByDux(store: Awaited<ReturnType<typeof loadStore>>) {
+  store.eventsSocket.onEvent({
+    event: "status",
+    tone: "info",
+    message: "Saved provider settings for aider.",
+    segments: ["Saved provider settings for ", { name: "aider", quoted: false }, "."],
+  })
 }
 
 describe("store providers dialog", () => {
@@ -270,7 +301,7 @@ describe("store providers dialog", () => {
     ])
   })
 
-  it("saves the whole set, shows the server success message with chips, closes, and refetches bootstrap", async () => {
+  it("saves the whole set, leaves its confirmation with chips to dux's status, closes, and refetches bootstrap", async () => {
     const store = await loadStore()
 
     store.openProvidersDialog()
@@ -308,10 +339,13 @@ describe("store providers dialog", () => {
     })
     expect(store.getSnapshot().providersDialogOpen).toBe(false)
     expect(store.getSnapshot().providersSaving).toBe(false)
-    expect(notifySpies.notifySuccess).toHaveBeenCalledTimes(1)
-    expect(notifySpies.notifySuccess).toHaveBeenCalledWith(
+    savedByDux(store)
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+    expect(notifySpies.notifyStatus).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyStatus).toHaveBeenCalledWith(
+      "info",
       ["Saved provider settings for ", { name: "aider", quoted: false }, "."],
-      { id: "dux-anon-status" },
+      { id: "dux-anon-status", sticky: false },
     )
     await vi.waitFor(() => {
       expect(store.getSnapshot().bootstrap?.providers_version).toBe("v2")
@@ -487,4 +521,129 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersDraft?.items[1].command).toBe("aider-next")
     expect(store.getSnapshot().providersConflict).toContain("changed elsewhere")
   })
+
+  it.each([
+    [
+      "refused as changed underneath",
+      () => (putOutcome = { kind: "stale" }),
+      "notifyWarning",
+      "The provider list changed after its dialog read it, so your edits were not saved. Open Providers to edit the list as it is now.",
+    ],
+    [
+      "refused",
+      () => (putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }),
+      "notifyError",
+      "Provider \"aider\" has no command.",
+    ],
+  ] as const)(
+    "tells a save dux %s after Close while saving in a notice, once, and leaves the dialog opened since alone",
+    async (_answer, answering, level, said) => {
+      const store = await loadStore()
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      answering()
+      let releasePut!: () => void
+      holdPut = new Promise<void>((resolve) => {
+        releasePut = resolve
+      })
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      store.leaveProvidersWhileSaving()
+      expect(store.getSnapshot().providersDialogOpen).toBe(false)
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      const draft = store.getSnapshot().providersDraft
+      const epoch = store.getSnapshot().providersDraftEpoch
+      releasePut()
+      await saving
+      expect(notifySpies[level]).toHaveBeenCalledTimes(1)
+      expect(notifySpies[level].mock.calls[0][0]).toEqual(said)
+      expect(store.getSnapshot().providersDialogOpen).toBe(true)
+      expect(store.getSnapshot().providersDraft).toBe(draft)
+      expect(store.getSnapshot().providersDraftEpoch).toBe(epoch)
+      expect(store.getSnapshot().providersConflict).toBeNull()
+      expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+    },
+  )
+
+  it("tells each of two saves left by Close while saving in its own notice", async () => {
+    const store = await loadStore()
+    const leaveOneSave = async () => {
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      let release!: () => void
+      holdPut = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      store.leaveProvidersWhileSaving()
+      expect(store.getSnapshot().providersDialogOpen).toBe(false)
+      return { release, saving }
+    }
+    const first = await leaveOneSave()
+    const second = await leaveOneSave()
+
+    putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }
+    first.release()
+    await first.saving
+    expect(notifySpies.notifyError).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
+
+    putOutcome = { kind: "bad", message: "Provider \"claude\" has no command." }
+    second.release()
+    await second.saving
+    expect(notifySpies.notifyError).toHaveBeenCalledTimes(2)
+    expect(notifySpies.notifyError).toHaveBeenLastCalledWith("Provider \"claude\" has no command.")
+  })
+
+  it("leaves the confirmation of each of two saves left by Close while saving that went through to dux's status, and the dialog opened since alone", async () => {
+    const store = await loadStore()
+    const leaveOneSave = async () => {
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      let release!: () => void
+      holdPut = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      store.leaveProvidersWhileSaving()
+      return { release, saving }
+    }
+    const first = await leaveOneSave()
+    const second = await leaveOneSave()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const draft = store.getSnapshot().providersDraft
+    first.release()
+    await first.saving
+    savedByDux(store)
+    second.release()
+    await second.saving
+    savedByDux(store)
+    expect(notifySpies.notifyStatus).toHaveBeenCalledTimes(2)
+    for (const spy of ["notifySuccess", "notifyInfo", "notifyWarning", "notifyError"] as const) {
+      expect(notifySpies[spy]).not.toHaveBeenCalled()
+    }
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersDraft).toBe(draft)
+  })
+
+  it.each([false, true])(
+    "never calls saved a providers save dux is still writing (left by Close while saving: %s)",
+    async (left) => {
+      const store = await loadStore()
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      putOutcome = {
+        kind: "still-writing",
+        message: "dux is still writing the provider settings to config.toml.",
+      }
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      if (left) store.leaveProvidersWhileSaving()
+      await saving
+      expect(store.getSnapshot().providersDialogOpen).toBe(false)
+      for (const spy of ["notifySuccess", "notifyInfo", "notifyWarning", "notifyError"] as const) {
+        expect(notifySpies[spy]).not.toHaveBeenCalled()
+      }
+    },
+  )
 })

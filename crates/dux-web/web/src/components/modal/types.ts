@@ -135,7 +135,7 @@ interface ModalBase {
   /** False for a modal that opened by itself: Back must not be what answers it. */
   historyEntry?: boolean
   /** Refuses every way out while true; a Back that arrived meanwhile closes
-   * the modal once it is false. */
+   * the modal once it is false, unless the form offers Close while saving. */
   busy?: boolean
   finalFocus?: RefObject<HTMLElement | null> | (() => HTMLElement | boolean)
   /** Row modified by the modal's primary action; disables that action with the
@@ -190,6 +190,12 @@ export interface FormModalProps extends ModalBase, ModalFrame {
   footerNote?: ReactNode
   unsavedEdits?: ModalUnsavedEdits | null
   safeRef?: Ref<HTMLButtonElement>
+  /** Once `busy` has lasted five seconds, the safe button becomes "Close while
+   * saving", which calls this in place of `onClose` and asks nothing: the
+   * caller closes the modal, lets the save carry on and tells its answer in a
+   * notice. With it, a Back that came while busy is not answered once the
+   * modal is free. Every form that passes `busy` passes this. */
+  leaveWhileBusy?: () => void
 }
 
 export interface PickerModalProps extends ModalBase, ModalFrame {

@@ -17,6 +17,7 @@ vi.mock("sonner", () => {
     warning: vi.fn(),
     loading: vi.fn(),
     dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
   })
   return { toast }
 })
@@ -24,8 +25,11 @@ vi.mock("sonner", () => {
 import type { MacroView } from "./types"
 import type { Bootstrap } from "./bootstrapApi"
 import { macroPayloadBytes, type MacrosEdit } from "./macros"
+import { chip, proseText } from "./prose"
 import type { SelectedTarget } from "./store"
+import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
+import { toastChips, toastText } from "@/test/toastText"
 
 // `store` reads `location`/`localStorage`, registers a `popstate` listener, and
 // at module load constructs an `EventsSocket` and fetches bootstrap. Stub the
@@ -67,7 +71,66 @@ function makeBootstrap(macros: MacroView[]): Bootstrap {
   }
 }
 
-const fetchMock = vi.fn(async (url: string) => {
+// When set, answers each request it returns a reply for, in place of the routes below.
+let answerFor: ((url: string, init?: RequestInit) => Promise<Response> | undefined) | null = null
+
+function reply(status: number, body?: unknown): Response {
+  const text = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body)
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => JSON.parse(text),
+    text: async () => text,
+    headers: { get: () => null },
+  } as unknown as Response
+}
+
+// dux's answer to a whole-set save it could not write to config.toml.
+function notWritten(what: "macros were" | "global environment variables were"): Response {
+  return duxAnswer(500, { "x-dux-reason": "failed" }, [
+    `The ${what} not saved: disk full. Nothing changed; check that `,
+    chip("config.toml"),
+    " can be written, then save again.",
+  ])
+}
+
+const NOT_WRITTEN_ENV = [
+  "The global environment variables were not saved: disk full. Nothing changed; check that ",
+  chip("config.toml"),
+  " can be written, then save again.",
+]
+
+// dux's answer to a change it took whose config.toml write is followed by a record.
+function writeRecord(state: "running" | "failed", message: string): Response {
+  return new Response(JSON.stringify({ id: "op-7", state, kind: "config.write", message }), {
+    status: 202,
+    headers: {
+      "content-type": "application/json",
+      "x-dux-operation": "op-7",
+      location: "/api/v1/operations/op-7",
+    },
+  })
+}
+
+// dux's answer for a change it took whose operation record it cannot find.
+function acceptedWithoutRecord(message: string): Response {
+  return new Response(JSON.stringify({ message }), {
+    status: 202,
+    headers: { "content-type": "application/json", "x-dux-accepted": "without-record" },
+  })
+}
+
+function heldReply() {
+  let answer!: (response: Response) => void
+  const promise = new Promise<Response>((resolve) => {
+    answer = resolve
+  })
+  return { promise, answer }
+}
+
+const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+  const own = answerFor?.(String(url), init)
+  if (own !== undefined) return own
   // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
@@ -162,6 +225,10 @@ beforeEach(() => {
   holdMacrosPut = null
   savedMacrosVersion = undefined
   staleGlobalEnvPut = false
+  answerFor = null
+  // The toast spies outlive `vi.resetModules`: a count taken in one test must
+  // not include another's calls.
+  vi.clearAllMocks()
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
     getItem: () => null,
@@ -272,19 +339,476 @@ describe("store macros dialog", () => {
 })
 
 describe("store global environment dialog", () => {
-  it("a refused save comes back with the edits and says what each way out does to them", async () => {
+  function holdSave() {
+    const held = heldReply()
+    let saves = 0
+    answerFor = (url, init) => {
+      if (!url.includes("/api/v1/global-env") || init?.method !== "PUT") return undefined
+      saves += 1
+      // As a browser does, a request the app gives up on rejects.
+      init.signal?.addEventListener("abort", () =>
+        held.answer(Promise.reject(new DOMException("The operation was aborted.", "AbortError")) as never),
+      )
+      return held.promise
+    }
+    return { answer: held.answer, saves: () => saves }
+  }
+
+  it("keeps the dialog open with the reason when the app's own time limit runs out", async () => {
+    const mod = await loadStore()
+    holdSave()
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+    expect(mod.getSnapshot().globalEnvRefusal).toBe(
+      "The server did not answer within 15 seconds, so it is not known whether this was done. Look before trying it again.",
+    )
+  })
+
+  it("a save the list changed under stays open with the edits and says what each way out does to them", async () => {
     const mod = await loadStore()
     staleGlobalEnvPut = true
     mod.openGlobalEnv()
     mod.saveGlobalEnv({ FOO: "edited" })
-    mod.closeGlobalEnv()
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().globalEnvOpen).toBe(true)
-    })
+    await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
     expect(mod.getSnapshot().globalEnvConflict).toBe(
       "The global environment changed after this dialog read it, so nothing was saved. Reload the environment shows it as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload.",
     )
-    expect(mod.getSnapshot().globalEnvDraft).toEqual({ FOO: "edited" })
+    expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
+  })
+
+  it("sends one save while dux has it and closes the dialog once dux saved", async () => {
+    const mod = await loadStore()
+    const save = holdSave()
+    mod.openGlobalEnv()
+    mod.saveGlobalEnv({ FOO: "edited" })
+    mod.saveGlobalEnv({ FOO: "edited" })
+    expect(mod.getSnapshot().globalEnvSaving).toBe(true)
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+    await vi.waitFor(() => expect(save.saves()).toBe(1))
+    save.answer(reply(200, { version: "v2" }))
+    await vi.waitFor(() => expect(mod.getSnapshot().globalEnvOpen).toBe(false))
+    expect(mod.getSnapshot().globalEnvSaving).toBe(false)
+    expect(save.saves()).toBe(1)
+  })
+
+  it.each([
+    ["dux could not write it", () => notWritten("global environment variables were"), NOT_WRITTEN_ENV],
+    [
+      "dux will not take a variable",
+      () =>
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "env" }, [
+          "The variable ",
+          chip("1BAD"),
+          " is not a name a shell takes, so nothing was saved.",
+        ]),
+      ["The variable ", chip("1BAD"), " is not a name a shell takes, so nothing was saved."],
+    ],
+    [
+      "dux's record of the write says it failed",
+      () => writeRecord("failed", "The global environment variables were not saved: disk full."),
+      "The global environment variables were not saved: disk full.",
+    ],
+    ["no answer comes", () => Promise.reject(new TypeError("Failed to fetch")), "Could not reach the server."],
+  ] as const)("keeps the dialog open with the reason when %s", async (_how, answered, said) => {
+    const mod = await loadStore()
+    const save = holdSave()
+    mod.openGlobalEnv()
+    mod.saveGlobalEnv({ FOO: "edited" })
+    await vi.waitFor(() => expect(save.saves()).toBe(1))
+    save.answer(answered() as Response)
+    await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
+    expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+    expect(mod.getSnapshot().globalEnvRefusal).toEqual(said)
+  })
+
+  // dux tells the browser that asked that it saved, in a status of its own.
+  it.each([
+    ["saved", () => reply(200, { version: "v2" })],
+    ["is still writing", () => writeRecord("running", "dux is still writing the global environment.")],
+  ] as const)(
+    "adds no notice of its own to a save dux %s after the person left, and leaves the dialog opened since alone",
+    async (_answer, answered) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const save = holdSave()
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+      await vi.waitFor(() => expect(save.saves()).toBe(1))
+      mod.closeGlobalEnv()
+      mod.openGlobalEnv()
+      save.answer(answered())
+      await new Promise((settled) => setTimeout(settled, 50))
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.info).not.toHaveBeenCalled()
+      expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+      expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
+      expect(mod.getSnapshot().globalEnvConflict).toBeNull()
+    },
+  )
+
+  it.each([
+    ["could not write", () => notWritten("global environment variables were"), "error", NOT_WRITTEN_ENV],
+  ] as const)(
+    "tells a save dux %s after the person left in a notice, once, and leaves the dialog opened since alone",
+    async (_answer, answered, level, said) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const save = holdSave()
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+      await vi.waitFor(() => expect(save.saves()).toBe(1))
+      mod.closeGlobalEnv()
+      mod.openGlobalEnv()
+      expect(mod.getSnapshot().globalEnvSaving).toBe(false)
+      save.answer(answered())
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledTimes(1))
+      const body = vi.mocked(toast[level]).mock.calls[0]![0]
+      expect(toastText(body)).toBe(proseText(said))
+      expect(toastChips(body)).toEqual(["config.toml"])
+      expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+      expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
+      expect(mod.getSnapshot().globalEnvConflict).toBeNull()
+    },
+  )
+})
+
+describe("a whole-set save dux refuses", () => {
+  it.each(["/api/v1/macros", "/api/v1/global-env"])(
+    "keeps the names dux sent as chips in the reason %s shows inside its dialog",
+    async (route) => {
+      const mod = await loadStore()
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT"
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  message: "dux could not write config.toml.",
+                  segments: ["dux could not write ", { name: "config.toml", quoted: false }, "."],
+                }),
+                { status: 500, headers: { "x-dux-reason": "failed" } },
+              ),
+            )
+          : undefined
+      const refusal = () =>
+        route.includes("macros")
+          ? mod.getSnapshot().macrosRefusal
+          : mod.getSnapshot().globalEnvRefusal
+      if (route.includes("macros")) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      await vi.waitFor(() => expect(refusal()).not.toBeNull())
+      expect(refusal()).toEqual(["dux could not write ", chip("config.toml"), "."])
+    },
+  )
+
+  it.each([
+    ["/api/v1/macros", "macros were"],
+    ["/api/v1/global-env", "global environment variables were"],
+  ] as const)(
+    "keeps %s's dialog open with dux's sentence and the edits, and adds nothing of its own, when dux could not write the save",
+    async (route, what) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT" ? Promise.resolve(notWritten(what)) : undefined
+      const macros = route.includes("macros")
+      if (macros) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      const refusal = () =>
+        macros ? mod.getSnapshot().macrosRefusal : mod.getSnapshot().globalEnvRefusal
+      await vi.waitFor(() => expect(refusal()).not.toBeNull())
+      expect(proseText(refusal()!)).toBe(
+        `The ${what} not saved: disk full. Nothing changed; check that config.toml can be written, then save again.`,
+      )
+      expect(macros ? mod.getSnapshot().macrosDialogOpen : mod.getSnapshot().globalEnvOpen).toBe(true)
+      if (macros) expect(draftMacros(mod.getSnapshot().macrosDraft)).toEqual([])
+      expect(toast.error).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["/api/v1/macros", "/api/v1/global-env"])(
+    "keeps %s's dialog open with dux's sentence when the record of the write it took already says it failed",
+    async (route) => {
+      const mod = await loadStore()
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT"
+          ? Promise.resolve(writeRecord("failed", "The save was not written: disk full."))
+          : undefined
+      const macros = route.includes("macros")
+      if (macros) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      const saving = () => (macros ? mod.getSnapshot().macrosSaving : mod.getSnapshot().globalEnvSaving)
+      await vi.waitFor(() => expect(saving()).toBe(false))
+      expect(macros ? mod.getSnapshot().macrosDialogOpen : mod.getSnapshot().globalEnvOpen).toBe(true)
+      expect(macros ? mod.getSnapshot().macrosRefusal : mod.getSnapshot().globalEnvRefusal).toBe(
+        "The save was not written: disk full.",
+      )
+    },
+  )
+})
+
+// dux ends a write's record in a status keyed by the record's id, which reaches
+// the browser that asked as well as the answer does.
+function writeEnded(mod: Awaited<ReturnType<typeof loadStore>>, tone: string, message: string) {
+  mod.eventsSocket.onEvent({ event: "status", key: "op-7", tone, message })
+}
+
+describe("a whole-set save whose record already says it failed", () => {
+  const routes = [
+    ["/api/v1/macros", "Macros"],
+    ["/api/v1/global-env", "Global environment"],
+  ] as const
+
+  function save(mod: Awaited<ReturnType<typeof loadStore>>, route: string) {
+    if (route.includes("macros")) {
+      mod.openMacrosDialog()
+      mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+    } else {
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+    }
+  }
+
+  function leave(mod: Awaited<ReturnType<typeof loadStore>>, route: string) {
+    if (route.includes("macros")) {
+      mod.closeMacrosDialog()
+      mod.openMacrosDialog()
+    } else {
+      mod.closeGlobalEnv()
+      mod.openGlobalEnv()
+    }
+  }
+
+  it.each(routes)(
+    "is told once, in the %s dialog, and dux's status for the same write adds no notice and takes away its busy one",
+    async (route) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const held = heldReply()
+      answerFor = (url, init) => (url.includes(route) && init?.method === "PUT" ? held.promise : undefined)
+      save(mod, route)
+      writeEnded(mod, "busy", "Writing config.toml…")
+      expect(toast.loading).toHaveBeenCalledTimes(1)
+      held.answer(writeRecord("failed", "The save was not written: disk full."))
+      const refusal = () =>
+        route.includes("macros") ? mod.getSnapshot().macrosRefusal : mod.getSnapshot().globalEnvRefusal
+      await vi.waitFor(() => expect(refusal()).toBe("The save was not written: disk full."))
+      expect(toast.dismiss).toHaveBeenCalledWith("op-7")
+      writeEnded(mod, "error", "The save was not written: disk full.")
+      expect(toast.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(routes)(
+    "is told once, in a notice, when the person left the %s dialog, and dux's status for the same write adds none",
+    async (route) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const held = heldReply()
+      answerFor = (url, init) => (url.includes(route) && init?.method === "PUT" ? held.promise : undefined)
+      save(mod, route)
+      leave(mod, route)
+      held.answer(writeRecord("failed", "The save was not written: disk full."))
+      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+      writeEnded(mod, "error", "The save was not written: disk full.")
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
+describe("a change dux took but has no record of", () => {
+  const SAID =
+    "dux accepted the change, but could not find its operation record to follow it. dux says how it ends once it is done."
+  const unrecorded = () => acceptedWithoutRecord(SAID)
+
+  it.each(["/api/v1/macros", "/api/v1/global-env"])(
+    "closes %s's dialog as for an accepted save and shows dux's sentence once, as information",
+    async (route) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT" ? Promise.resolve(unrecorded()) : undefined
+      const macros = route.includes("macros")
+      if (macros) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      const open = () => (macros ? mod.getSnapshot().macrosDialogOpen : mod.getSnapshot().globalEnvOpen)
+      await vi.waitFor(() => expect(open()).toBe(false))
+      expect(toast.info).toHaveBeenCalledTimes(1)
+      expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe(SAID)
+      expect(toast.error).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+    },
+  )
+
+  it("is shown once, as information, for Reload config", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST" ? Promise.resolve(unrecorded()) : undefined
+    mod.reloadConfig()
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe(SAID)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe("a Preferences write", () => {
+  const writes = [
+    ["the settings", "/api/v1/config/settings", (m: Awaited<ReturnType<typeof loadStore>>) => m.saveSettings({ ui: { copy_on_select: true } })],
+    ["the instance identity", "/api/v1/config/instance-identity", (m: Awaited<ReturnType<typeof loadStore>>) => m.setInstanceIdentity({ title: "prod dux" })],
+    ["the GitHub integration", "/api/v1/ui/toggle-github-integration", (m: Awaited<ReturnType<typeof loadStore>>) => m.toggleGithubIntegration()],
+  ] as const
+
+  it.each(writes)(
+    "tells a write of %s whose record already failed in one notice, which dux's status for it does not repeat",
+    async (_what, route, write) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url) =>
+        url.includes(route) ? Promise.resolve(writeRecord("failed", "The settings were not saved: disk full.")) : undefined
+      expect(await write(mod)).toBeNull()
+      expect(toast.error).toHaveBeenCalledTimes(1)
+      writeEnded(mod, "error", "The settings were not saved: disk full.")
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(writes)(
+    "shows dux's sentence once, as information, for a write of %s dux took with no record",
+    async (_what, route, write) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url) =>
+        url.includes(route) ? Promise.resolve(acceptedWithoutRecord("dux accepted the change.")) : undefined
+      expect(await write(mod)).toEqual({ kind: "unrecorded", said: "dux accepted the change." })
+      expect(toast.info).toHaveBeenCalledTimes(1)
+      expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe("dux accepted the change.")
+    },
+  )
+})
+
+const switches = [
+  ["the Changes pane", "/api/v1/ui/changes-pane", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setChangesPaneVisibility(false)],
+  ["the terminal-keys bar", "/api/v1/config/settings", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setAccessoryBarVisibility(false)],
+  ["the agent sort", "/api/v1/ui/agent-sort", (m: Awaited<ReturnType<typeof loadStore>>) => m.setAgentSort("name")],
+  ["hiding finished pull requests", "/api/v1/ui/toggle-hide-finished-pull-requests", (m: Awaited<ReturnType<typeof loadStore>>) => m.toggleHideFinishedPullRequests()],
+] as const
+
+describe("a switch whose record already failed", () => {
+  it.each(switches)(
+    "is told for %s in one notice, which dux's status for it does not repeat",
+    async (_what, route, flip) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url) =>
+        url.includes(route) ? Promise.resolve(writeRecord("failed", "The setting was not saved: disk full.")) : undefined
+      flip(mod)
+      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+      expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
+        "The setting was not saved: disk full.",
+      )
+      writeEnded(mod, "error", "The setting was not saved: disk full.")
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
+describe("a switch dux took with no record", () => {
+  it.each(switches)("shows dux's sentence once, as information, for %s", async (_what, route, flip) => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url) =>
+      url.includes(route)
+        ? Promise.resolve(acceptedWithoutRecord("dux accepted the change."))
+        : undefined
+    flip(mod)
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe("dux accepted the change.")
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe("Reload config", () => {
+  // dux answers a reload with its record as it stands when the reload starts,
+  // so a reload that fails ends in dux's status for that record.
+  it("tells a reload dux took that then fails once, by dux's status for its record", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST"
+        ? Promise.resolve(writeRecord("running", "Reloading the config."))
+        : undefined
+    mod.reloadConfig()
+    await vi.waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/v1/config/reload"))).toBe(true),
+    )
+    await new Promise((settled) => setTimeout(settled, 50))
+    writeEnded(mod, "error", "dux could not reload the config: a bad line.")
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
+      "dux could not reload the config: a bad line.",
+    )
+    expect(toast.dismiss).not.toHaveBeenCalledWith("op-7")
+  })
+
+  it.each([
+    ["is still running", () => writeRecord("running", "Reloading the config.")],
+    ["is done", () => new Response(null, { status: 200 })],
+  ])("adds no notice of its own to a reload that %s, whose end dux tells", async (_how, answered) => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST" ? Promise.resolve(answered()) : undefined
+    mod.reloadConfig()
+    await new Promise((settled) => setTimeout(settled, 50))
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(toast.info).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("tells a reload dux refused in a notice with dux's sentence", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST"
+        ? Promise.resolve(
+            duxAnswer(409, { "x-dux-reason": "in-the-way" }, ["dux is writing the config; reload again in a moment."]),
+          )
+        : undefined
+    mod.reloadConfig()
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
+      "dux is writing the config; reload again in a moment.",
+    )
   })
 })
 
@@ -425,7 +949,7 @@ describe("store macros commands", () => {
     expect(other.inserted).toHaveLength(0)
   })
 
-  it("saveMacros PUTs the FULL ordered entries with the version it read, closes, and comes back on a stale refusal", async () => {
+  it("saveMacros PUTs the FULL ordered entries with the version it read, closes once dux saved, and stays open on a stale refusal", async () => {
     bootstrapMacrosVersion = "v1"
     const mod = await loadStore()
     mod.openMacrosDialog()
@@ -451,22 +975,25 @@ describe("store macros commands", () => {
       entries: MacroView[]
     }).entries
     expect(sent.map((m) => m.name)).toEqual(["Build", "Review", "New"])
-    expect(mod.getSnapshot().macrosDialogOpen).toBe(false)
+    expect(mod.getSnapshot().macrosSaving).toBe(true)
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosDialogOpen).toBe(false))
+    expect(mod.getSnapshot().macrosSaving).toBe(false)
 
-    // The list changed after the dialog read it: the dialog comes back with
-    // the edits and a sentence saying what each way out does to them.
+    // The list changed after the dialog read it: the dialog stays open with a
+    // sentence saying what each way out does to the edits it holds.
     staleMacrosPut = true
     mod.openMacrosDialog()
-    const refusedEdit = editOf([], edited, "v1", 1)
-    mod.saveMacros(refusedEdit)
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
-    })
+    const epoch = mod.getSnapshot().macrosDraftEpoch
+    mod.saveMacros(editOf([], edited, "v1", 1))
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosSaving).toBe(false))
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
     expect(mod.getSnapshot().macrosConflict).toBe(
       "The macro list changed after this dialog read it, so nothing was saved. Reload macros shows the list as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload.",
     )
-    // The same session, the macro that was on screen included.
-    expect(mod.getSnapshot().macrosDraft).toEqual(refusedEdit)
+    expect(mod.getSnapshot().macrosRefusal).toBeNull()
+    // The edits on screen are the dialog's own: nothing reseeds it.
+    expect(mod.getSnapshot().macrosDraftEpoch).toBe(epoch)
 
     // Reloading reseeds the draft and its version from the server's list.
     staleMacrosPut = false
@@ -476,32 +1003,59 @@ describe("store macros commands", () => {
     expect(mod.getSnapshot().macrosConflict).toBeNull()
     expect(draftMacros(mod.getSnapshot().macrosDraft)).toEqual(bootstrapMacros)
     expect(mod.getSnapshot().macrosDraft?.version).toBe("v2")
+  })
 
-    // A refusal that answers after the user has opened the editor again
-    // belongs to the earlier save: the editing session now open keeps its
-    // draft, and the notice says so.
-    mod.closeMacrosDialog()
-    staleMacrosPut = true
+  it("saveMacros sends one save while dux has it", async () => {
+    const mod = await loadStore()
     let answer = () => {}
     holdMacrosPut = new Promise<void>((resolve) => {
       answer = resolve
     })
     mod.openMacrosDialog()
-    const refused: MacroView[] = [{ name: "Old", text: "earlier", surface: "both" }]
-    mod.saveMacros(editOf([], refused, mod.getSnapshot().macrosDraft?.version ?? null))
-    mod.openMacrosDialog()
-    const current = mod.getSnapshot().macrosDraft
-    const epoch = mod.getSnapshot().macrosDraftEpoch
+    fetchMock.mockClear()
+    const edit = editOf([], [{ name: "X", text: "y", surface: "both" }], null)
+    mod.saveMacros(edit)
+    mod.saveMacros(edit)
     answer()
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().macrosConflict).not.toBeNull()
-    })
-    expect(mod.getSnapshot().macrosConflict).toContain("earlier save")
-    expect(mod.getSnapshot().macrosDraft).toBe(current)
-    expect(mod.getSnapshot().macrosDraftEpoch).toBe(epoch)
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosDialogOpen).toBe(false))
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/v1/macros")).toHaveLength(1)
   })
 
-  it("saveMacros reopens the dialog with the edits when the server refuses them", async () => {
+  it.each([
+    ["no answer comes", false, "Could not reach the server."],
+    [
+      "the app's own time limit runs out",
+      true,
+      "The server did not answer within 15 seconds, so it is not known whether this was done. Look before trying it again.",
+    ],
+  ] as const)("saveMacros keeps the dialog open with the reason when %s", async (_how, waits, said) => {
+    const mod = await loadStore()
+    answerFor = (url, init) => {
+      if (!url.includes("/api/v1/macros") || init?.method !== "PUT") return undefined
+      if (!waits) return Promise.reject(new TypeError("Failed to fetch"))
+      // As a browser does, a request the app gives up on rejects.
+      return new Promise<Response>((_resolve, reject) =>
+        init.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted.", "AbortError")),
+        ),
+      )
+    }
+    const edit = editOf([], [{ name: "X", text: "y", surface: "both" }], null)
+    if (waits) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      mod.openMacrosDialog()
+      mod.saveMacros(edit)
+      if (waits) await vi.advanceTimersByTimeAsync(15_000)
+      await vi.waitFor(() => expect(mod.getSnapshot().macrosSaving).toBe(false))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+    expect(mod.getSnapshot().macrosRefusal).toBe(said)
+    expect(draftMacros(mod.getSnapshot().macrosDraft)).toEqual([])
+  })
+
+  it("saveMacros keeps the dialog open with dux's reason when dux refuses the edits", async () => {
     bootstrapMacrosVersion = "v1"
     bootstrapMacros = [{ name: "Review", text: "review this", surface: "agent" }]
     failMacrosPut = true
@@ -511,15 +1065,78 @@ describe("store macros commands", () => {
 
     const edited = editOf(bootstrapMacros, [{ name: "Review", text: "edited", surface: "agent" }], "v1")
     mod.saveMacros(edited)
-    expect(mod.getSnapshot().macrosDialogOpen).toBe(false)
-
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
-    })
-    expect(mod.getSnapshot().macrosDraft).toEqual(edited)
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosSaving).toBe(false))
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+    expect(mod.getSnapshot().macrosRefusal).toBe("macros rejected")
     expect(mod.getSnapshot().macrosConflict).toBeNull()
-    expect(toast.error).toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalledWith("macros rejected", expect.anything())
   })
+
+  // dux tells the browser that asked that it saved, in a status of its own.
+  it.each([
+    ["saved", () => reply(200, { version: "v2" })],
+    ["is still writing", () => writeRecord("running", "dux is still writing the macros.")],
+  ] as const)(
+    "adds no notice of its own to a save dux %s after the person left, and leaves the dialog opened since alone",
+    async (_answer, answered) => {
+      bootstrapMacrosVersion = "v1"
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const held = heldReply()
+      answerFor = (url, init) =>
+        url.includes("/api/v1/macros") && init?.method === "PUT" ? held.promise : undefined
+      mod.openMacrosDialog()
+      mod.saveMacros(editOf([], [{ name: "Old", text: "earlier", surface: "both" }], "v1"))
+      mod.closeMacrosDialog()
+      mod.openMacrosDialog()
+      const current = mod.getSnapshot().macrosDraft
+      held.answer(answered())
+      await new Promise((settled) => setTimeout(settled, 50))
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.info).not.toHaveBeenCalled()
+      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+      expect(mod.getSnapshot().macrosDraft).toBe(current)
+    },
+  )
+
+  it.each([
+    ["refused", true, false, "error", "macros rejected"],
+    [
+      "refused as changed underneath",
+      false,
+      true,
+      "warning",
+      "The macro list changed after its dialog read it, so your edits were not saved. Open Macros to edit the list as it is now.",
+    ],
+  ] as const)(
+    "tells a save dux %s after the person left in a notice, once, and leaves the dialog opened since alone",
+    async (_answer, fails, stale, level, said) => {
+      bootstrapMacrosVersion = "v1"
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      let answer = () => {}
+      holdMacrosPut = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      failMacrosPut = fails
+      staleMacrosPut = stale
+      mod.openMacrosDialog()
+      mod.saveMacros(editOf([], [{ name: "Old", text: "earlier", surface: "both" }], "v1"))
+      mod.closeMacrosDialog()
+      mod.openMacrosDialog()
+      const current = mod.getSnapshot().macrosDraft
+      const epoch = mod.getSnapshot().macrosDraftEpoch
+      expect(mod.getSnapshot().macrosSaving).toBe(false)
+      answer()
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledWith(said, expect.anything()))
+      expect(vi.mocked(toast[level]).mock.calls.filter((call) => call[0] === said)).toHaveLength(1)
+      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+      expect(mod.getSnapshot().macrosDraft).toBe(current)
+      expect(mod.getSnapshot().macrosDraftEpoch).toBe(epoch)
+      expect(mod.getSnapshot().macrosConflict).toBeNull()
+      expect(mod.getSnapshot().macrosRefusal).toBeNull()
+    },
+  )
 
   it("edits set aside by Back come back by every way of opening the dialog, until a discard", async () => {
     bootstrapMacrosVersion = "v1"
@@ -647,5 +1264,163 @@ describe("Preferences edits set aside by Back", () => {
     )
     mod.openCustomizeWebapp()
     expect(mod.getSnapshot().customizeWebappTopic).toBe("typing")
+  })
+})
+
+describe("store config editor save", () => {
+  const SAVED = "Saved config.toml. Run “Reload config” to apply it."
+
+  function holdWrite() {
+    const held = heldReply()
+    let writes = 0
+    answerFor = (url, init) => {
+      if (!url.includes("/api/v1/config/raw")) return undefined
+      if (init?.method !== "PUT") return Promise.resolve(reply(200, { content: "[ui]\n", token: "t1" }))
+      writes += 1
+      return held.promise
+    }
+    return { answer: held.answer, writes: () => writes }
+  }
+
+  it("sends one write while dux has it, and closes with its notice once dux saved", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    expect(mod.getSnapshot().configEditorSaving).toBe(true)
+    await vi.waitFor(() => expect(write.writes()).toBe(1))
+    write.answer(reply(200))
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorOpen).toBe(false))
+    expect(mod.getSnapshot().configEditorSaving).toBe(false)
+    expect(write.writes()).toBe(1)
+    expect(toast.success).toHaveBeenCalledWith(SAVED, expect.anything())
+  })
+
+  // An edit dux will not make, as dux answers it: its sentence, with no names.
+  const refused = () =>
+    new Response(JSON.stringify({ error: "refused", message: "TOML parse error at line 1" }), {
+      status: 422,
+      headers: { "content-type": "application/json", "x-dux-reason": "refused" },
+    })
+
+  const NOT_WRITTEN = [
+    "dux could not write ",
+    chip("config.toml"),
+    ": disk full. Nothing was saved; check that the file and its folder can be written, then save again.",
+  ]
+  const notWrittenFile = () => duxAnswer(500, { "x-dux-reason": "failed" }, NOT_WRITTEN)
+
+  it.each([
+    ["refuses the edit", refused, "TOML parse error at line 1"],
+    ["could not write the file", notWrittenFile, NOT_WRITTEN],
+    [
+      "was sent no token",
+      () =>
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "token" }, [
+          "The save carried no proof of what the editor read. Open the editor again.",
+        ]),
+      ["The save carried no proof of what the editor read. Open the editor again."],
+    ],
+    [
+      "finds the file too large",
+      () => duxAnswer(413, { "x-dux-reason": "too-large" }, ["The file is too large to save."]),
+      ["The file is too large to save."],
+    ],
+  ] as const)("keeps the editor open with dux's sentence, its names as chips, when dux %s, and frees its Save", async (_how, answered, said) => {
+    const mod = await loadStore()
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui\n")
+    write.answer(answered())
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorSaving).toBe(false))
+    expect(mod.getSnapshot().configEditorOpen).toBe(true)
+    expect(mod.getSnapshot().configEditorError).toEqual(said)
+  })
+
+  it("tells a write dux could not make after the person left in a notice that keeps the file as a chip", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    await vi.waitFor(() => expect(write.writes()).toBe(1))
+    mod.closeConfigEditor()
+    write.answer(notWrittenFile())
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(toast.error).mock.calls[0]![0]
+    expect(toastText(body)).toBe(proseText(NOT_WRITTEN))
+    expect(toastChips(body)).toEqual(["config.toml"])
+  })
+
+  it("keeps the editor open with its read error, the file as a chip, when dux could not read it", async () => {
+    const said = [
+      "dux could not read ",
+      chip("config.toml"),
+      ": permission denied. Check that the file can be read, then open the editor again.",
+    ]
+    answerFor = (url) =>
+      url.includes("/api/v1/config/raw")
+        ? Promise.resolve(duxAnswer(500, { "x-dux-reason": "failed" }, said))
+        : undefined
+    const mod = await loadStore()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    expect(mod.getSnapshot().configEditorError).toEqual(said)
+  })
+
+  it.each([
+    ["saved", () => reply(200), "success", SAVED],
+    ["refused", refused, "error", "TOML parse error at line 1"],
+  ] as const)(
+    "tells a write dux %s after the person left in a notice, once, and leaves the editor opened since alone",
+    async (_answer, answered, level, said) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const write = holdWrite()
+      mod.openConfigEditor()
+      await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+      mod.saveConfigEditor("[ui]\ntheme = 1\n")
+      await vi.waitFor(() => expect(write.writes()).toBe(1))
+      mod.closeConfigEditor()
+      mod.openConfigEditor()
+      await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+      expect(mod.getSnapshot().configEditorSaving).toBe(false)
+      write.answer(answered())
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledWith(said, expect.anything()))
+      expect(vi.mocked(toast[level]).mock.calls.filter((call) => call[0] === said)).toHaveLength(1)
+      expect(mod.getSnapshot().configEditorOpen).toBe(true)
+      expect(mod.getSnapshot().configEditorError).toBeNull()
+    },
+  )
+
+  it("tells a write refused because the file changed on disk after the person left, with the file as a chip and nothing about the editor they left", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    await vi.waitFor(() => expect(write.writes()).toBe(1))
+    mod.closeConfigEditor()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    write.answer(
+      duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "config-file" }, [
+        "config.toml changed on disk since you opened it (a `dux config set`, a blocked address, or another editor), and saving would undo that change, so nothing was saved. Reload the file to see it as it is now (your edits here are discarded), or keep editing and copy what you need first.",
+      ]),
+    )
+    await vi.waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(toast.warning).mock.calls[0]![0]
+    expect(toastText(body)).toBe(
+      "config.toml changed on disk after its editor read it, so your edits were not saved. Open the config editor to edit the file as it is now.",
+    )
+    expect(toastChips(body)).toEqual(["config.toml"])
+    expect(mod.getSnapshot().configEditorOpen).toBe(true)
+    expect(mod.getSnapshot().configEditorConflict).toBeNull()
   })
 })

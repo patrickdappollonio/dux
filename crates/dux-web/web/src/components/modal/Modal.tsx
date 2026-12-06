@@ -53,10 +53,14 @@ export function Modal(props: ModalProps) {
   // Last focused control outside the footer, so "Keep editing" restores focus
   // there rather than on Cancel.
   const editing = useRef<HTMLElement | null>(null)
+  const leaveWhileBusy = kind === "form" ? (props.leaveWhileBusy ?? null) : null
+  const offersLeave = leaveWhileBusy !== null
 
   const leave = (reason: ModalCloseReason): boolean => {
     if (busy) {
-      if (reason === "back") backWaits.current = "leave"
+      // A save that frees a modal offering Close while saving left it open to
+      // show why it did not go, so a Back meanwhile is not answered later.
+      if (reason === "back" && !offersLeave) backWaits.current = "leave"
       return false
     }
     if (asked !== null) {
@@ -76,6 +80,14 @@ export function Modal(props: ModalProps) {
     return true
   }
 
+  const [busyLong, setBusyLong] = useState(false)
+  if (busyLong && !busy) setBusyLong(false)
+  useEffect(() => {
+    if (!busy || !offersLeave) return
+    const timer = setTimeout(() => setBusyLong(true), LEAVE_WHILE_BUSY_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [busy, offersLeave])
+
   useEffect(() => {
     if (props.open && vanished) onClose("vanished")
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -89,6 +101,32 @@ export function Modal(props: ModalProps) {
     else if (props.kind !== "confirm") props.back?.onSelect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, busy])
+
+  // A field a busy modal, or a form whose submit is busy, disables drops its
+  // focus to the page; once free and still open, focus goes back to that
+  // field, or to the modal. Under a finger it never goes into a text field,
+  // which would raise the keyboard.
+  const coarse = useIsCoarsePointer()
+  const popup = useRef<HTMLDivElement | null>(null)
+  const waiting = busy || (kind === "form" && props.submit.busy === true)
+  const waitingBefore = useRef(waiting)
+  useEffect(() => {
+    const freed = waitingBefore.current && !waiting
+    waitingBefore.current = waiting
+    if (!freed || !open) return
+    const now = document.activeElement
+    if (now !== null && now !== document.body) return
+    const field = editing.current
+    const back =
+      field !== null &&
+      field.isConnected &&
+      popup.current?.contains(field) &&
+      !field.matches(":disabled") &&
+      !(coarse && isTextEntry(field))
+        ? field
+        : popup.current
+    back?.focus({ preventScroll: true })
+  }, [waiting, open, coarse])
 
   const presentation = modalPresentation(kind, phone)
   const frame = kind === "confirm" ? null : props
@@ -123,6 +161,7 @@ export function Modal(props: ModalProps) {
         historyEntry={props.historyEntry !== false}
       >
         <DialogContent
+          ref={popup}
           cover={presentation === "cover"}
           data-kind={kind}
           data-presentation={presentation}
@@ -167,6 +206,7 @@ export function Modal(props: ModalProps) {
             {...parts}
             phone={phone}
             leave={leave}
+            closeWhileSaving={busy && busyLong ? leaveWhileBusy : null}
             onFocusTarget={(target) => {
               placeFocus.current = target
             }}
@@ -191,6 +231,8 @@ export function Modal(props: ModalProps) {
     </>
   )
 }
+
+const LEAVE_WHILE_BUSY_AFTER_MS = 5000
 
 function submitsOnEnter(
   target: EventTarget,
@@ -248,10 +290,12 @@ function ModalParts(
   props: ModalProps & {
     phone: boolean
     leave: (reason: ModalCloseReason) => boolean
+    /** Non-null while the safe button is "Close while saving". */
+    closeWhileSaving: (() => void) | null
     onFocusTarget: (target: () => HTMLElement | null) => void
   },
 ) {
-  const { kind, phone, leave, open, onFocusTarget } = props
+  const { kind, phone, leave, closeWhileSaving, open, onFocusTarget } = props
   const cover = modalPresentation(kind, phone) === "cover"
   const coarse = useIsCoarsePointer()
   const busy = props.busy === true
@@ -385,7 +429,11 @@ function ModalParts(
           ? (props.closeLabel ?? "Close")
           : null
   const safe: SafeButton | null =
-    safeLabel === null ? null : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
+    safeLabel === null
+      ? null
+      : closeWhileSaving !== null
+        ? { label: "Close while saving", onSelect: closeWhileSaving, inert: false }
+        : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
 
   const actions = footerActions(props)
   const leading = kind === "report" ? actions.filter((a) => a.tone === "destructive") : []

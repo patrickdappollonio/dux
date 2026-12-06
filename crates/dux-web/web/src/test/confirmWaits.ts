@@ -60,6 +60,59 @@ export async function walkConfirmAnswers({
   await vi.waitFor(() => expect(closed).toHaveBeenCalled())
 }
 
+/** Sends the request with Enter in `field` as a person does, drops the focus
+ * to the page as a browser does when the field turns disabled, and has `answer`
+ * free the dialog: focus is back in `field`. */
+export async function walkFocusBack({
+  field,
+  send,
+  answer,
+}: {
+  field: () => HTMLElement
+  send: Mock
+  answer: ConfirmAnswer
+}) {
+  const held = deferred<ConfirmAnswer>()
+  send.mockReturnValueOnce(held.promise)
+  await settleFirstFocus(field())
+  const typed = field()
+  act(() => typed.focus())
+  expect(document.activeElement).toBe(typed)
+  // Dropped as the press starts, before React disables the field: jsdom cannot
+  // blur a disabled field, and a field's handler may stop the press there.
+  let dropped = false
+  const drop = () => {
+    dropFocusUnheard(typed)
+    dropped = true
+  }
+  window.addEventListener("keydown", drop, { once: true, capture: true })
+  fireEvent.keyDown(typed, { key: "Enter" })
+  expect(send).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() => expect(field().matches(":disabled")).toBe(true))
+  expect(dropped).toBe(true)
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => held.resolve(answer))
+  await vi.waitFor(() => expect(document.activeElement).toBe(typed))
+}
+
+/** Waits for the dialog's own first focus, which lands in a later animation
+ * frame and would otherwise pass for focus put back. */
+export async function settleFirstFocus(inside: HTMLElement) {
+  await vi.waitFor(() =>
+    expect(inside.closest('[data-slot="dialog-content"]')?.contains(document.activeElement)).toBe(true),
+  )
+  await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+}
+
+/** A browser moves the focus of a control that turns disabled to the page and
+ * tells no one; jsdom keeps it there. */
+export function dropFocusUnheard(el: HTMLElement) {
+  const unheard = (event: Event) => event.stopImmediatePropagation()
+  for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+  el.blur()
+  for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+}
+
 /** Presses the confirm and has the app stop waiting for dux, which frees the
  * dialog; `change` then does what the person does in the freed dialog, and dux
  * answers late that it made the thing. The dialog closes only when `change`
@@ -73,7 +126,7 @@ export async function walkLateMade({
   confirm: string
   send: Mock
   closed: Mock
-  change?: () => void
+  change?: () => void | Promise<void>
 }) {
   const late = deferred<ConfirmAnswer>()
   send.mockReturnValueOnce(Promise.resolve({ kind: "unanswered", later: late.promise }))
@@ -82,7 +135,7 @@ export async function walkLateMade({
   await vi.waitFor(() =>
     expect(screen.getByRole("button", { name: confirm }).getAttribute("aria-busy")).toBeNull(),
   )
-  change?.()
+  await change?.()
   await act(async () => late.resolve({ kind: "went", made: "dux made it." }))
   if (change === undefined) await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
   else expect(closed).not.toHaveBeenCalled()

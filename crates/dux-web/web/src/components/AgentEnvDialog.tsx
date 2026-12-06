@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -43,6 +43,9 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   const [text, setText] = useState(opened)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
+  // Set by Close while saving: the save's answer is then the store's notice
+  // alone, and closes nothing.
+  const left = useRef(false)
   const edit = envEdit(openedTable, opened, text)
   const leftOutNote = envLeftOutNote(edit.leftOut)
   const phone = useIsMobile()
@@ -51,12 +54,16 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
     if (project === undefined || edit.changed === 0 || saving) return
     setSaving(true)
     try {
-      if (await updateProjectSettings(project.id, { env: edit.changes }, "environment")) {
-        closeAgentEnv()
-      }
+      const saved = await updateProjectSettings(project.id, { env: edit.changes }, "environment")
+      if (saved && !left.current) closeAgentEnv()
     } finally {
       setSaving(false)
     }
+  }
+
+  function leaveWhileSaving() {
+    left.current = true
+    closeAgentEnv()
   }
 
   const projectName = project?.name ?? ""
@@ -80,6 +87,7 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
         </>
       }
       busy={saving}
+      leaveWhileBusy={leaveWhileSaving}
       submit={{
         label: "Save",
         tone: "primary",

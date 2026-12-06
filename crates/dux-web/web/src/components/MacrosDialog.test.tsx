@@ -6,6 +6,7 @@ import type { DragEndEvent } from "@dnd-kit/core"
 import type { DuxState } from "@/lib/store"
 import type { EditedMacro, MacrosEdit } from "@/lib/macros"
 import type { MacroView } from "@/lib/types"
+import { chip } from "@/lib/prose"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // dnd-kit cannot run a real drag under jsdom (it measures rects), so
@@ -171,6 +172,15 @@ async function back() {
   await settle()
 }
 
+// A browser moves the focus of a control that turns disabled to the page and
+// tells no one; jsdom keeps it there. Dropped before the save disables it.
+function dropFocusAsDisablingDoes(el: HTMLElement) {
+  const unheard = (event: Event) => event.stopImmediatePropagation()
+  for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+  el.blur()
+  for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+}
+
 // Lets base-ui's focus moves and close transitions land.
 async function settle() {
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
@@ -250,6 +260,98 @@ describe("MacrosDialog writes nothing before Save", () => {
       { name: "Ship", text: "ship it", surface: "agent" },
     ])
     expect(sent.version).toBe("v1")
+  })
+
+  it("waits in place for dux: Save loads and sends once, nothing but the way out changes, and dux's reason stays with the edits", async () => {
+    seed(seedMacros)
+    const { rerender } = render(<MacrosDialog />)
+    await typeInto("Text", "review this twice")
+    await click(save())
+    expect(saveMacrosMock).toHaveBeenCalledTimes(1)
+    expect(closeMacrosDialogMock).not.toHaveBeenCalled()
+
+    mockState = { ...mockState, macrosSaving: true } as DuxState
+    rerender(<MacrosDialog />)
+    expect(save().getAttribute("aria-busy")).toBe("true")
+    await click(save())
+    expect(saveMacrosMock).toHaveBeenCalledTimes(1)
+    const text = screen.getByRole("textbox", { name: "Text" }) as HTMLTextAreaElement
+    expect(text.disabled).toBe(true)
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).disabled).toBe(true)
+    const shownOn = screen.getByRole("radiogroup", { name: "Shown on" })
+    await click(within(shownOn).getByRole("radio", { name: "Both" }))
+    expect(within(shownOn).getByRole("radio", { checked: true }).textContent).toBe("Agent")
+    await press(text, "Escape")
+    await click(screen.getByRole("button", { name: "Cancel" }))
+    expect(closeMacrosDialogMock).not.toHaveBeenCalled()
+
+    mockState = {
+      ...mockState,
+      macrosSaving: false,
+      macrosRefusal: ["dux could not write ", chip("config.toml"), "."],
+    } as DuxState
+    rerender(<MacrosDialog />)
+    const said = screen
+      .getAllByRole("alert")
+      .filter((el) => el.textContent === "dux could not write config.toml.")
+    expect(said).toHaveLength(1)
+    expect(said[0].querySelector("code")?.textContent).toBe("config.toml")
+    expect(text.value).toBe("review this twice")
+    expect(text.disabled).toBe(false)
+    expect(save().getAttribute("aria-busy")).toBeNull()
+    expect(closeMacrosDialogMock).not.toHaveBeenCalled()
+  })
+
+  it("puts focus back on the field that had it when dux refuses the save", async () => {
+    seed(seedMacros)
+    const { rerender } = render(<MacrosDialog />)
+    await typeInto("Text", "review this twice")
+    const text = screen.getByRole("textbox", { name: "Text" })
+    text.focus()
+    await click(save())
+    dropFocusAsDisablingDoes(text)
+    mockState = { ...mockState, macrosSaving: true } as DuxState
+    rerender(<MacrosDialog />)
+    expect(text).toHaveProperty("disabled", true)
+    expect(document.activeElement).toBe(document.body)
+    mockState = { ...mockState, macrosSaving: false, macrosRefusal: "macros rejected" } as DuxState
+    rerender(<MacrosDialog />)
+    await waitFor(() => expect(document.activeElement).toBe(text))
+  })
+
+  it("stays, with dux's reason and the edits, when dux refuses a save Back was pressed during", async () => {
+    seed(seedMacros)
+    const { rerender } = render(<MacrosDialog />)
+    await typeInto("Text", "review this twice")
+    await click(save())
+    mockState = { ...mockState, macrosSaving: true } as DuxState
+    rerender(<MacrosDialog />)
+    await back()
+    mockState = { ...mockState, macrosSaving: false, macrosRefusal: "macros rejected" } as DuxState
+    rerender(<MacrosDialog />)
+    await settle()
+    expect(setAsideMock).not.toHaveBeenCalled()
+    expect(closeMacrosDialogMock).not.toHaveBeenCalled()
+    expect(screen.getByRole("dialog", { name: "Macros" })).toBeTruthy()
+    expect(screen.getByText("macros rejected")).toBeTruthy()
+    expect(screen.getByRole("textbox", { name: "Text" })).toHaveProperty("value", "review this twice")
+  })
+
+  it("offers Close while saving once the save has been out for five seconds, and it closes the dialog", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      seed(seedMacros)
+      mockState = { ...mockState, macrosSaving: true } as DuxState
+      render(<MacrosDialog />)
+      act(() => vi.advanceTimersByTime(4900))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(closeMacrosDialogMock).toHaveBeenCalledTimes(1)
+      expect(setAsideMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("counts the unsaved changes and marks each changed macro", async () => {

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import type { DuxState } from "@/lib/store"
 import { PASSWORD_EDIT_REFUSAL } from "@/lib/configApi"
+import { chip } from "@/lib/prose"
 import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
@@ -19,16 +20,38 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
+let phone = false
+vi.mock("@/hooks/use-mobile", () => ({
+  MOBILE_BREAKPOINT: 768,
+  isMobileViewport: () => phone,
+  useIsMobile: () => phone,
+}))
+
 // CodeEditor is lazy-loaded (Monaco cannot mount under vitest, and the real
 // dialog must not drag Monaco into the eager bundle; see the component).
 // Mocking the module makes the lazy import() resolve to this stub, so the test
 // proves the Suspense boundary actually mounts the editor once the chunk lands.
 vi.mock("@/components/CodeEditor", () => ({
-  default: ({ value, onChange }: { value: string; onChange: (text: string) => void }) => (
+  default: ({
+    value,
+    onChange,
+    onSave,
+    readOnly,
+  }: {
+    value: string
+    onChange: (text: string) => void
+    onSave: () => void
+    readOnly?: boolean
+  }) => (
     <textarea
       data-testid="code-editor"
       value={value}
+      readOnly={readOnly}
       onChange={(event) => onChange(event.target.value)}
+      // The editor's own save command, which the real one binds in Monaco.
+      onKeyDown={(event) => {
+        if (event.key === "s" && event.ctrlKey) onSave()
+      }}
     />
   ),
 }))
@@ -52,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  phone = false
   vi.unstubAllGlobals()
 })
 
@@ -105,6 +129,51 @@ describe("ConfigEditorDialog", () => {
     expect(store.closeConfigEditor).toHaveBeenCalled()
   })
 
+  it("loads Save and sends no second write, from the button or the editor, while dux has the first", async () => {
+    const store = await import("@/lib/store")
+    const save = vi.mocked(store.saveConfigEditor)
+    save.mockClear()
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n" } as Partial<DuxState>)
+    const { rerender } = render(<ConfigEditorDialog />)
+    const editor = (await screen.findByTestId("code-editor")) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: "[ui]\ntheme = 1\n" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n", configEditorSaving: true } as Partial<DuxState>)
+    rerender(<ConfigEditorDialog />)
+    const button = screen.getByRole("button", { name: "Save" })
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(button)
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(editor.readOnly).toBe(true)
+    expect(editor.value).toBe("[ui]\ntheme = 1\n")
+    expect(screen.getByRole("button", { name: "Cancel" }).getAttribute("aria-disabled")).not.toBe("true")
+  })
+
+  it("loads Save and sends no second write on a phone, while dux has the first", async () => {
+    phone = true
+    const store = await import("@/lib/store")
+    const save = vi.mocked(store.saveConfigEditor)
+    save.mockClear()
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n" } as Partial<DuxState>)
+    const { rerender } = render(<ConfigEditorDialog />)
+    expect(screen.getByRole("dialog").getAttribute("data-presentation")).toBe("cover")
+    const editor = (await screen.findByTestId("code-editor")) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: "[ui]\ntheme = 1\n" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n", configEditorSaving: true } as Partial<DuxState>)
+    rerender(<ConfigEditorDialog />)
+    const button = screen.getByRole("button", { name: "Save" })
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(button)
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(editor.readOnly).toBe(true)
+    expect(editor.value).toBe("[ui]\ntheme = 1\n")
+  })
+
   it("takes no Save while the file is loading", () => {
     seed({ configEditorOpen: true, configEditorLoading: true })
     render(<ConfigEditorDialog />)
@@ -120,6 +189,23 @@ describe("ConfigEditorDialog", () => {
     rerender(<ConfigEditorDialog />)
     expect(screen.queryByTestId("code-editor")).toBeNull()
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+  })
+
+  it.each([
+    ["a save", "[ui]\n"],
+    ["a read", ""],
+  ])("draws the names in dux's sentence about %s as chips", (_what, content) => {
+    seed({
+      configEditorOpen: true,
+      configEditorContent: content,
+      configEditorError: ["dux could not write ", chip("config.toml"), ": disk full."],
+    } as Partial<DuxState>)
+    render(<ConfigEditorDialog />)
+    const said = screen.getByText(/disk full/)
+    expect(said.textContent).toBe("dux could not write config.toml: disk full.")
+    expect([...said.querySelectorAll("[data-slot='inline-code']")].map((c) => c.textContent)).toEqual([
+      "config.toml",
+    ])
   })
 
   it("shows the load error with a Retry instead of an editable editor", () => {

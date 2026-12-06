@@ -55,16 +55,17 @@ function jsonResponse(body: unknown) {
 let pendingBrowse: Deferred[] = []
 let inspectedPaths: string[] = []
 let createBodies: unknown[] = []
-let createRefusal: { status: number; text: string; reason?: string } | null = null
+// `bare` sends the reason in its header alone, with no body.
+let createRefusal: { status: number; text: string; reason?: string; bare?: boolean } | null = null
 // The add never reaches the server.
 let createUnreached = false
 
-function refusalResponse(status: number, text: string, reason: string | null = null) {
+function refusalResponse(status: number, text: string, reason: string | null = null, bare = false) {
   return {
     ok: false,
     status,
     text: async () =>
-      reason === null ? text : JSON.stringify({ error: reason, message: text }),
+      reason === null || bare ? text : JSON.stringify({ error: reason, message: text }),
     headers: { get: (name: string) => (name === "x-dux-reason" ? reason : null) },
   }
 }
@@ -95,6 +96,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         createRefusal.status,
         createRefusal.text,
         createRefusal.reason ?? null,
+        createRefusal.bare,
       ) as unknown as Response
     }
     return jsonResponse({ id: "p-new" }) as unknown as Response
@@ -228,6 +230,16 @@ describe("add-project slice", () => {
     expect(notifyErrorMock.mock.calls).toEqual([
       ["dux did not add the project and did not say why. Try again."],
     ])
+    expect(notifyWarningMock).not.toHaveBeenCalled()
+  })
+
+  it("toasts a 422 with a reason and no sentence as the notice it always had", async () => {
+    createRefusal = { status: 422, text: "", reason: "refused", bare: true }
+    const mod = await loadStore()
+    mod.initProject("/home/u/plain", "My Folder")
+    await tick()
+    await tick()
+    expect(notifyErrorMock.mock.calls).toEqual([["request failed (422)"]])
     expect(notifyWarningMock).not.toHaveBeenCalled()
   })
 

@@ -1,6 +1,6 @@
 import { Info } from "lucide-react"
 
-import { lazy, Suspense, useRef, useState } from "react"
+import { lazy, type ReactNode, Suspense, useRef, useState } from "react"
 
 import { Spinner } from "@/components/Spinner"
 import { ChunkBoundary } from "@/components/ChunkBoundary"
@@ -12,7 +12,8 @@ import { ListLine } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { PASSWORD_EDIT_REFUSAL } from "@/lib/configApi"
 import { renderInlineCode } from "@/lib/inlineMarkdown"
-import { chip } from "@/lib/prose"
+import type { Notice as NoticeWords } from "@/lib/notify"
+import { chip, renderProse } from "@/lib/prose"
 import {
   closeConfigEditor,
   dismissConfigEditorConflict,
@@ -24,16 +25,26 @@ import {
 // Lazy-loaded so mounting this dialog closed does not pull Monaco into the initial bundle.
 const CodeEditor = lazy(() => import("@/components/CodeEditor"))
 
+// dux's names as chips. Of a plain sentence only the fixed password refusal is
+// formatted; a parse error echoes the person's TOML verbatim.
+function errorWords(error: NoticeWords | null): ReactNode {
+  if (error === null) return null
+  if (typeof error !== "string") return renderProse(error)
+  return error === PASSWORD_EDIT_REFUSAL ? renderInlineCode(error) : error
+}
+
 function ConfigEditorForm({
   text,
   setText,
   error,
   conflict,
+  saving,
 }: {
   text: string
   setText: (text: string) => void
-  error: string | null
+  error: NoticeWords | null
   conflict: string | null
+  saving: boolean
 }) {
   return (
     <>
@@ -51,7 +62,11 @@ function ConfigEditorForm({
               path="config.toml"
               value={text}
               onChange={setText}
-              onSave={() => saveConfigEditor(text)}
+              onSave={() => {
+                if (!saving) saveConfigEditor(text)
+              }}
+              readOnly={saving}
+              readOnlyReason="dux is saving this file. Edit it again once dux has answered."
             />
           </Suspense>
         </ChunkBoundary>
@@ -65,10 +80,7 @@ function ConfigEditorForm({
           onReload={() => openConfigEditor()}
         />
       ) : null}
-      {/* Only format the fixed password refusal; parse errors echo user TOML verbatim. */}
-      <ErrorLine shape="log">
-        {error === PASSWORD_EDIT_REFUSAL ? renderInlineCode(error) : error}
-      </ErrorLine>
+      <ErrorLine shape="log">{errorWords(error)}</ErrorLine>
       <Notice shape="box" tone="info" announce="static" icon={Info}>
         <span>
           Saving writes <InlineCode>config.toml</InlineCode> to disk but
@@ -96,6 +108,7 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
   const loading = useHeldWhileClosed(open, state.configEditorLoading)
   const error = useHeldWhileClosed(open, state.configEditorError)
   const conflict = useHeldWhileClosed(open, state.configEditorConflict ?? null)
+  const saving = useHeldWhileClosed(open, state.configEditorSaving)
   // Draft lives above the loading branch so one Modal stays mounted and keeps focus.
   const [text, setText] = useState(content)
   const [seenLoading, setSeenLoading] = useState(loading)
@@ -132,7 +145,10 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
           : {
               label: "Save",
               tone: "primary",
-              onSelect: () => saveConfigEditor(text),
+              onSelect: () => {
+                if (!saving) saveConfigEditor(text)
+              },
+              busy: saving,
               disabledReason: loading ? "The file is still loading." : null,
             }
       }
@@ -143,10 +159,16 @@ function ConfigEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         ) : loadFailed ? (
           // Rendering an empty editor on load failure would let Save overwrite config.toml.
           <ListLine>
-            <ErrorLine>{error}</ErrorLine>
+            <ErrorLine>{errorWords(error)}</ErrorLine>
           </ListLine>
         ) : (
-          <ConfigEditorForm text={text} setText={setText} error={error} conflict={conflict} />
+          <ConfigEditorForm
+            text={text}
+            setText={setText}
+            error={error}
+            conflict={conflict}
+            saving={saving}
+          />
         )}
       </div>
     </Modal>

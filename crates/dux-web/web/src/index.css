@@ -55,8 +55,9 @@ html, body, #root { height: 100%; }
 body { overflow: hidden; user-select: none; }
 /* Unlayered, so it outranks every utility: the button family's own buttons
    (data-slot="button", or data-own-cursor once a trigger or a close renames
-   the slot) are left out, as they set their cursor themselves. */
-:is(button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], .cursor-pointer):not([data-slot="button"], [data-own-cursor]) { cursor: pointer; }
+   the slot) are left out, as they set their cursor themselves, and so is a
+   disabled control, whose cursor its own classes or its row decide. */
+:is(button, a, [role="button"], [role="menuitem"], [role="option"], [role="tab"], .cursor-pointer):not([data-slot="button"], [data-own-cursor], :disabled) { cursor: pointer; }
 input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 
 @custom-variant dark (&:is(.dark *));

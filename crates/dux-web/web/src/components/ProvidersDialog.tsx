@@ -72,6 +72,7 @@ import {
   closeProvidersDialog,
   dismissProvidersConflict,
   dismissProvidersDrivenRefusal,
+  leaveProvidersWhileSaving,
   providersDialogReturnFocus,
   reloadProvidersDraft,
   retryLoadProviders,
@@ -306,6 +307,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             : null
         }
         saving={providersSaving}
+        leaveWhileSaving={leaveProvidersWhileSaving}
         busy={providersReloading}
         onActiveKeyChange={handleActiveKeyChange}
         items={items}

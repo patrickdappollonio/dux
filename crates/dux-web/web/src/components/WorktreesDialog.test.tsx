@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import type { ReactNode } from "react"
 
 import type { DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
-import { walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
+import { walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
 
 // Override `useDux` so the dialog reads our seeded state, and spy the actions a
 // test presses; the other store exports stay intact.
@@ -51,6 +53,14 @@ vi.mock("@/components/SimpleTooltip", () => ({
 // provide those as bare globals, so stub them before the component loads.
 installBootStubs()
 const { WorktreesDialog } = await import("./WorktreesDialog")
+
+/** The selector of the app-wide rule in index.css that gives the pointer. */
+function pointerRuleSelector(): string {
+  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
+  const rule = /^(:is\(button[^{]*)\{\s*cursor:\s*pointer;\s*\}/m.exec(css)
+  expect(rule, "index.css gives buttons the pointer").not.toBeNull()
+  return rule![1].trim()
+}
 
 // A path and branch long enough that both would overflow the fixed-width dialog
 // without the truncation fix.
@@ -508,6 +518,25 @@ describe("WorktreesDialog", () => {
     expect(name.value).toBe("second-one")
   })
 
+  it("stays as the person left it on dux's late answer that it made the agent when they picked another row alone", async () => {
+    attachWorktree.mockReset()
+    closeAttachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    const name = screen.getByPlaceholderText("Display name") as HTMLInputElement
+    await walkLateMade({
+      confirm: "Create agent",
+      send: attachWorktree,
+      closed: closeAttachWorktree,
+      change: () => fireEvent.click(screen.getByRole("button", { name: /acme-two/ })),
+    })
+    expect(name.value).toBe("acme-one")
+    attachWorktree.mockResolvedValueOnce({ kind: "went" })
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
+    expect(attachWorktree).toHaveBeenLastCalledWith("p1", "/wt/acme-two", "acme-one")
+  })
+
   it("makes every row, the display name and each row's menu unavailable while dux has the adopt, and keeps Cancel", () => {
     attachWorktree.mockReset()
     attachWorktree.mockReturnValueOnce(new Promise(() => {}))
@@ -539,6 +568,62 @@ describe("WorktreesDialog", () => {
     ]
     for (const control of controls) expect(control.matches(":disabled")).toBe(true)
     expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
+  it("draws the rows as the dialog draws its other unavailable rows while dux has the adopt", () => {
+    attachWorktree.mockReset()
+    attachWorktree.mockReturnValueOnce(new Promise(() => {}))
+    seed([
+      entry({ worktree_path: "/wt/acme-one" }),
+      entry({ worktree_path: "/wt/acme-two" }),
+      entry({
+        branch_name: "held",
+        worktree_path: "/wt/held",
+        adoptable: false,
+        agent_id: "s1",
+        reason: "Already has an agent.",
+      }),
+    ])
+    render(<WorktreesDialog />)
+    const look = (classes: string[]) =>
+      classes.filter((c) => c.startsWith("opacity-") || c.startsWith("cursor-")).sort()
+    const heldRow = screen.getByText("tidy-otter", { selector: "code" }).closest("div.cursor-not-allowed")!
+    const unavailable = look(heldRow.className.split(" "))
+    expect(unavailable).toContain("cursor-not-allowed")
+    const rows = () =>
+      [/acme-one/, /acme-two/].map((name) =>
+        screen.getByRole("button", { name }).parentElement!.className.split(" "),
+      )
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    for (const row of rows()) expect(look(row)).toEqual([])
+    expect(rows()[1]).toContain("hover:bg-accent/60")
+    expect(rows()[0]).toContain("bg-accent")
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
+    for (const row of rows()) {
+      expect(look(row)).toEqual(unavailable)
+      expect(row).not.toContain("hover:bg-accent/60")
+      expect(row).not.toContain("bg-accent")
+    }
+    // The pointer rule in index.css outranks the row's cursor, so a row button
+    // it claimed would show the pointer over most of an unavailable row.
+    for (const name of [/acme-one/, /acme-two/]) {
+      expect(screen.getByRole("button", { name }).matches(pointerRuleSelector())).toBe(false)
+    }
+  })
+
+  it.each([
+    ["dux refuses it", { kind: "refused", message: "dux refused it.", notice: "error" }],
+    ["the app stops waiting", { kind: "unanswered", later: new Promise(() => {}) }],
+  ] as const)("puts the caret back in the display name when %s", async (_when, answer) => {
+    attachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    await walkFocusBack({
+      field: () => screen.getByPlaceholderText("Display name"),
+      send: attachWorktree,
+      answer,
+    })
   })
 
   it("names the display-name box for a screen reader and reads what it takes with it", () => {

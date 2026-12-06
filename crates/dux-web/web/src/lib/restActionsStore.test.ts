@@ -142,6 +142,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   })
   if (actionThrows) throw new TypeError("Failed to fetch")
   await beforeAnswer?.()
+  if (actionAnswer !== null) return actionAnswer()
   if (actionFails) {
     const reason = actionReason
     const subject = actionSubject
@@ -181,11 +182,14 @@ let actionThrows = false
 let workspaceTerminals: unknown[] = []
 // Runs after an action is sent and before dux answers it.
 let beforeAnswer: (() => Promise<void> | void) | null = null
+// The whole reply every action gets, in place of the ones above.
+let actionAnswer: (() => Response) | null = null
 
 beforeEach(() => {
   vi.clearAllMocks()
   workspaceTerminals = []
   beforeAnswer = null
+  actionAnswer = null
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -309,6 +313,44 @@ describe("store write actions route to REST", () => {
     ])
   })
 
+  // A save whose config.toml write dux is still running is taken: the dialog
+  // closes, and dux's own keyed status tells how it ends.
+  const stillWriting = (extra: Record<string, string> = {}) => () =>
+    new Response("dux is still writing the startup command for project web to config.toml.", {
+      status: 202,
+      headers: {
+        "x-dux-failure": "still-writing",
+        "x-dux-operation": "op-7",
+        "x-dux-field": "startup_command",
+        ...extra,
+      },
+    })
+
+  it("updateProjectSettings never calls saved a change dux is still writing", async () => {
+    const mod = await loadStore()
+    actionAnswer = stillWriting()
+    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(true)
+    expect(actionCalls[0].method).toBe("PATCH")
+    expect(raised).toEqual([])
+    expect(alerts).toEqual([])
+  })
+
+  it("updateProjectSettings tells dux's sentence when it stopped at a field it is still writing", async () => {
+    const mod = await loadStore()
+    actionAnswer = stillWriting({ "x-dux-not-tried": "env" })
+    expect(
+      await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
+    ).toBe(true)
+    expect(raised).toEqual([])
+    expect(alerts).toEqual([
+      {
+        tone: "warning",
+        text: "dux is still writing the startup command for project web to config.toml.",
+        id: undefined,
+      },
+    ])
+  })
+
   it("updateProjectSettings reports a refusal and never claims it saved", async () => {
     const mod = await loadStore()
     actionFails = true
@@ -317,24 +359,27 @@ describe("store write actions route to REST", () => {
     expect(raised).toEqual([])
   })
 
-  it("updateProjectSettings keeps a half-saved field on screen until dismissed", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    actionStatus = 500
-    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
-    expect(toast.error).toHaveBeenCalledWith(
-      "the server said no",
-      expect.objectContaining({ duration: Infinity }),
-    )
-    vi.mocked(toast.error).mockClear()
-
-    actionStatus = 400
-    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
-    expect(toast.error).toHaveBeenCalledWith(
-      "the server said no",
-      expect.objectContaining({ duration: ERROR_DURATION }),
-    )
-  })
+  // A save dux could not write, or wrote only in part, needs the person to
+  // look at config.toml; any other refusal passes.
+  it.each([
+    ["half-saved", 500, Infinity],
+    ["failed", 500, Infinity],
+    ["refused", 422, ERROR_DURATION],
+    [null, 500, ERROR_DURATION],
+  ] as const)(
+    "updateProjectSettings keeps a refusal whose reason is %s (status %d) on screen for %d ms",
+    async (reason, status, duration) => {
+      const mod = await loadStore()
+      actionFails = true
+      actionReason = reason
+      actionStatus = status
+      expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
+      expect(toast.error).toHaveBeenCalledWith(
+        "the server said no",
+        expect.objectContaining({ duration }),
+      )
+    },
+  )
 
   it("attachPullRequest POSTs the reference, and leaves the dialog to close itself", async () => {
     const mod = await loadStore()
@@ -508,6 +553,110 @@ describe("a create dux took names what it made, for a person who left the dialog
       vi.useRealTimers()
     }
   })
+
+  it("frees the fork form and passes the fault on when sending its request throws", async () => {
+    const mod = await loadStore()
+    const { sessionsApi } = await import("./sessionsApi")
+    const fault = new Error("the app broke")
+    const create = vi.spyOn(sessionsApi, "create").mockImplementation(() => {
+      throw fault
+    })
+    try {
+      mod.openForkAgent("s1")
+      expect(() => mod.submitNameDialog("otter")).toThrow(fault)
+      expect(mod.getSnapshot().createAgentSubmitting).toBe(false)
+      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
+    } finally {
+      create.mockRestore()
+    }
+  })
+
+  it.each([45, 0])("frees the fork form at once and passes the fault on when its sent request ends in a fault of the app's, with the app's wait at %d seconds", async (seconds) => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: seconds }
+    const mod = await loadStore()
+    const { sessionsApi } = await import("./sessionsApi")
+    const fault = new Error("the app broke")
+    // A body the app cannot read throws while the answer is worked out.
+    const unreadable = new Proxy(
+      {},
+      {
+        has() {
+          throw fault
+        },
+      },
+    )
+    const create = vi.spyOn(sessionsApi, "create").mockResolvedValue(unreadable as never)
+    // The fault goes on to the page's own report of an unhandled rejection.
+    const reporters = process.listeners("unhandledRejection")
+    process.removeAllListeners("unhandledRejection")
+    const reported: unknown[] = []
+    process.on("unhandledRejection", (reason) => reported.push(reason))
+    try {
+      mod.openForkAgent("s1")
+      mod.submitNameDialog("otter")
+      expect(mod.getSnapshot().createAgentSubmitting).toBe(true)
+      await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
+      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
+      await vi.waitFor(() => expect(reported).toEqual([fault]))
+      expect(alerts).toEqual([])
+    } finally {
+      process.removeAllListeners("unhandledRejection")
+      for (const reporter of reporters) process.on("unhandledRejection", reporter)
+      create.mockRestore()
+    }
+  })
+
+  // A dialog the person left before the wait passed awaits no late answer;
+  // the fork form still open on the create does.
+  it.each(["a dialog the person left", "the fork form still open"])(
+    "reports a fault of the app's that comes after the app's wait has passed, once, for %s",
+    async (form) => {
+      bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+      const mod = await loadStore()
+      const { sessionsApi } = await import("./sessionsApi")
+      const fault = new Error("the app broke")
+      const unreadable = new Proxy(
+        {},
+        {
+          has() {
+            throw fault
+          },
+        },
+      )
+      let release: () => void = () => {}
+      const create = vi.spyOn(sessionsApi, "create").mockImplementation(
+        () => new Promise((resolve) => (release = () => resolve(unreadable as never))),
+      )
+      const reporters = process.listeners("unhandledRejection")
+      process.removeAllListeners("unhandledRejection")
+      const reported: unknown[] = []
+      process.on("unhandledRejection", (reason) => reported.push(reason))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        let answered: unknown = null
+        if (form === "the fork form still open") {
+          mod.openForkAgent("s1")
+          mod.submitNameDialog("otter")
+        } else {
+          void mod.forkAgent("s1", "otter").then((answer) => (answered = answer))
+        }
+        await vi.advanceTimersByTimeAsync(45_000)
+        await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
+        if (form === "a dialog the person left") {
+          await vi.waitFor(() => expect(answered).toMatchObject({ kind: "unanswered" }))
+        }
+        release()
+        await vi.waitFor(() => expect(reported).toEqual([fault]))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(reported).toEqual([fault])
+      } finally {
+        vi.useRealTimers()
+        process.removeAllListeners("unhandledRejection")
+        for (const reporter of reporters) process.on("unhandledRejection", reporter)
+        create.mockRestore()
+      }
+    },
+  )
 
   it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
     bootstrapExtra = { new_agent_request_timeout_seconds: 45 }

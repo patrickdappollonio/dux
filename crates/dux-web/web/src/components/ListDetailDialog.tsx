@@ -189,6 +189,9 @@ export interface ListDetailDialogProps<
   loading?: ListDetailLoadingState | null
   loadError?: ListDetailLoadError | null
   saving?: boolean
+  /** The modal's `leaveWhileBusy` while `saving`: the caller closes the
+   * dialog and tells the save's answer in a notice. */
+  leaveWhileSaving?: () => void
   /** Locks list, menu, notice and detail controls without showing Save as busy (e.g. during reload). */
   busy?: boolean
   onActiveKeyChange?: (key: K | null) => void
@@ -290,6 +293,7 @@ export function ListDetailDialog<
   loading = null,
   loadError = null,
   saving = false,
+  leaveWhileSaving,
   busy = false,
   onActiveKeyChange,
   items,
@@ -800,6 +804,7 @@ export function ListDetailDialog<
     kind: "form",
     open,
     busy: saving,
+    leaveWhileBusy: leaveWhileSaving,
     onClosed,
     onClose,
     beforeClose: (reason: ModalCloseReason) => {

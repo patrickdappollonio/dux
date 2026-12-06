@@ -2,6 +2,7 @@ import type { ReactNode } from "react"
 
 import { MatchHighlight } from "@/components/MatchHighlight"
 import { InlineCode } from "@/components/ui/inline-code"
+import { chip, type Prose } from "@/lib/prose"
 import { matchCharRanges, type CharRange } from "@/lib/searchMatch"
 
 interface InlineSegment {
@@ -25,6 +26,11 @@ function inlineSegments(text: string): InlineSegment[] {
     if (literal.length > 0) segments.push({ text: literal, code: false })
   })
   return segments
+}
+
+/** The same spans as `renderInlineCode`, as prose for a notice; dux-authored copy only. */
+export function inlineCodeProse(text: string): Prose {
+  return inlineSegments(text).map((segment) => (segment.code ? chip(segment.text) : segment.text))
 }
 
 /** Rendered text with delimiting backticks stripped, for search matching against visible text. */

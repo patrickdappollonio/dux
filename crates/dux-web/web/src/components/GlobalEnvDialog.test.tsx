@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
+import { chip } from "@/lib/prose"
 import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
@@ -44,7 +45,6 @@ function seed() {
   mockState = {
     bootstrap: { global_env: { FOO: "1" } },
     globalEnvOpen: true,
-    globalEnvDraft: null,
     globalEnvConflict: null,
     globalEnvEpoch: 0,
   } as unknown as DuxState
@@ -59,6 +59,7 @@ afterEach(() => {
   phone = false
   vi.unstubAllGlobals()
   vi.mocked(store.closeGlobalEnv).mockClear()
+  vi.mocked(store.saveGlobalEnv).mockClear()
 })
 
 describe("GlobalEnvDialog", () => {
@@ -78,18 +79,6 @@ describe("GlobalEnvDialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(popup))
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy()
-  })
-
-  it("focuses Keep editing when a refused save reopens it", async () => {
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
-    render(<GlobalEnvDialog />)
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Keep editing" })),
-    )
   })
 
   it("names its one box by what it takes and reads the note about lines Save leaves out with it", () => {
@@ -149,6 +138,109 @@ describe("GlobalEnvDialog", () => {
     expect(store.closeGlobalEnv).toHaveBeenCalled()
   })
 
+  it("waits in place for dux: Save loads and sends once, nothing but the way out changes, and dux's reason stays with the edits", () => {
+    const { rerender } = render(<GlobalEnvDialog />)
+    const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(text, { target: { value: "FOO=2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(store.saveGlobalEnv).toHaveBeenCalledTimes(1)
+    expect(store.saveGlobalEnv).toHaveBeenCalledWith({ FOO: "2" })
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+
+    mockState = { ...mockState, globalEnvSaving: true } as DuxState
+    rerender(<GlobalEnvDialog />)
+    const save = screen.getByRole("button", { name: "Save" })
+    expect(save.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(save)
+    fireEvent.keyDown(text, { key: "Enter", ctrlKey: true })
+    expect(store.saveGlobalEnv).toHaveBeenCalledTimes(1)
+    expect(text.disabled).toBe(true)
+    fireEvent.keyDown(text, { key: "Escape" })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+
+    mockState = {
+      ...mockState,
+      globalEnvSaving: false,
+      globalEnvRefusal: ["dux could not write ", chip("config.toml"), "."],
+    } as DuxState
+    rerender(<GlobalEnvDialog />)
+    const said = screen
+      .getAllByRole("alert")
+      .filter((el) => el.textContent === "dux could not write config.toml.")
+    expect(said).toHaveLength(1)
+    expect(said[0].querySelector("code")?.textContent).toBe("config.toml")
+    expect(text.value).toBe("FOO=2")
+    expect(text.disabled).toBe(false)
+    expect(screen.getByRole("button", { name: "Save" }).getAttribute("aria-busy")).toBeNull()
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+  })
+
+  it("puts the caret back in the text when dux refuses a save the text had focus for", async () => {
+    const { rerender } = render(<GlobalEnvDialog />)
+    const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    // The dialog's own first focus lands later; it would otherwise pass for
+    // the focus this test wants put back.
+    await waitFor(() => expect(document.activeElement).toBe(text))
+    fireEvent.change(text, { target: { value: "FOO=2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    // A browser moves the focus of a control that turns disabled to the page
+    // and tells no one; jsdom keeps it there. Dropped before the save disables it.
+    const unheard = (event: Event) => event.stopImmediatePropagation()
+    for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+    text.blur()
+    for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+    mockState = { ...mockState, globalEnvSaving: true } as DuxState
+    rerender(<GlobalEnvDialog />)
+    expect(text.disabled).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+    mockState = {
+      ...mockState,
+      globalEnvSaving: false,
+      globalEnvRefusal: "dux could not write config.toml.",
+    } as DuxState
+    rerender(<GlobalEnvDialog />)
+    await waitFor(() => expect(document.activeElement).toBe(text))
+  })
+
+  it("stays, with dux's reason and the edits and no question over them, when dux refuses a save Back was pressed during", async () => {
+    const { rerender } = render(<GlobalEnvDialog />)
+    const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(text, { target: { value: "FOO=2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    mockState = { ...mockState, globalEnvSaving: true } as DuxState
+    rerender(<GlobalEnvDialog />)
+    await act(async () => {
+      openModals().at(-1)!.close()
+    })
+    mockState = {
+      ...mockState,
+      globalEnvSaving: false,
+      globalEnvRefusal: "dux could not write config.toml.",
+    } as DuxState
+    rerender(<GlobalEnvDialog />)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(screen.queryByText("Discard unsaved changes?")).toBeNull()
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+    expect(screen.getByText("dux could not write config.toml.")).toBeTruthy()
+    expect(text.value).toBe("FOO=2")
+  })
+
+  it("offers Close while saving once the save has been out for five seconds, and it closes the dialog", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      mockState = { ...mockState, globalEnvSaving: true } as DuxState
+      render(<GlobalEnvDialog />)
+      act(() => vi.advanceTimersByTime(4900))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(store.closeGlobalEnv).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("holds Save while nothing would change, and says why", async () => {
     render(<GlobalEnvDialog />)
     const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement
@@ -169,33 +261,22 @@ describe("GlobalEnvDialog", () => {
     expect(store.closeGlobalEnv).not.toHaveBeenCalled()
   })
 
-  it("takes a history entry when the person opens it, and none when a refused save reopens it", () => {
-    const { unmount } = render(<GlobalEnvDialog />)
-    expect(openModals()).toHaveLength(1)
-    unmount()
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
+  it("takes a history entry when the person opens it", () => {
     render(<GlobalEnvDialog />)
-    expect(openModals()).toHaveLength(0)
+    expect(openModals()).toHaveLength(1)
   })
 
   it("puts the caret back in the text after Reload the environment", async () => {
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
     const { rerender } = render(<GlobalEnvDialog />)
+    fireEvent.change(screen.getByPlaceholderText("KEY=VALUE"), { target: { value: "FOO=2" } })
+    mockState = { ...mockState, globalEnvConflict: "The global environment changed." } as DuxState
+    rerender(<GlobalEnvDialog />)
     const reload = screen.getByRole("button", { name: "Reload the environment" })
     reload.focus()
     fireEvent.click(reload)
     await act(async () => {
       mockState = {
         ...mockState,
-        globalEnvDraft: null,
         globalEnvConflict: null,
         globalEnvEpoch: 1,
       } as DuxState
@@ -208,11 +289,7 @@ describe("GlobalEnvDialog", () => {
 
   it("puts focus on the dialog, not the text, after Reload the environment under a finger", async () => {
     coarsePointer()
-    mockState = {
-      ...mockState,
-      globalEnvDraft: { FOO: "2" },
-      globalEnvConflict: "The global environment changed.",
-    } as DuxState
+    mockState = { ...mockState, globalEnvConflict: "The global environment changed." } as DuxState
     const { rerender } = render(<GlobalEnvDialog />)
     const reload = screen.getByRole("button", { name: "Reload the environment" })
     reload.focus()
@@ -220,7 +297,6 @@ describe("GlobalEnvDialog", () => {
     await act(async () => {
       mockState = {
         ...mockState,
-        globalEnvDraft: null,
         globalEnvConflict: null,
         globalEnvEpoch: 1,
       } as DuxState

@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url"
 
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { ConfigChangedError, configApi, PASSWORD_EDIT_REFUSAL } from "./configApi"
+import { duxAnswer } from "@/test/duxAnswer"
+
+import { ConfigChangedError, configApi, PASSWORD_EDIT_REFUSAL, RecordFailedError } from "./configApi"
+import { chip } from "./prose"
 
 // The CustomizeWebappDialog test mocks the store wholesale, so this is the one
 // place the REAL client → wire shape is pinned: a swapped field, wrong path, or
@@ -124,24 +127,6 @@ describe("configApi raw config", () => {
     expect(JSON.parse(opts.body as string)).toEqual({ content: "[ui]\n", token: "abc" })
   })
 
-  it("throws a ConfigChangedError with the server's sentence on a 409 conflict", async () => {
-    const body = JSON.stringify({ error: "config_changed", message: "config.toml changed on disk" })
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => ({
-        ok: false,
-        status: 409,
-        text: async () => body,
-        clone() {
-          return this
-        },
-      })),
-    )
-    const err = await configApi.writeRawConfig("[ui]\n", "abc").catch((e: unknown) => e)
-    expect(err).toBeInstanceOf(ConfigChangedError)
-    expect((err as Error).message).toBe("config.toml changed on disk")
-  })
-
   it("reads a config file that changed from the reason the answer names", async () => {
     vi.stubGlobal(
       "fetch",
@@ -158,13 +143,97 @@ describe("configApi raw config", () => {
     expect((err as Error).message).toBe("config.toml changed on disk")
   })
 
-  it("keeps a plain 400 as an ordinary error", async () => {
+  it("keeps an edit dux will not make an ordinary error with dux's sentence", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ ok: false, status: 400, text: async () => "bad toml" })),
+      vi.fn(async () => duxAnswer(422, { "x-dux-reason": "refused" }, ["bad toml"])),
     )
     const err = await configApi.writeRawConfig("x", "abc").catch((e: unknown) => e)
     expect(err).not.toBeInstanceOf(ConfigChangedError)
     expect((err as Error).message).toBe("bad toml")
+  })
+})
+
+describe("configApi.setTailscaleMode", () => {
+  it("answers a mode saved that the listener could not follow as saved, with dux's sentence as a warning", async () => {
+    const said = ["The mode is saved, but the listener on ", chip("100.64.0.1"), " could not be moved."]
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => duxAnswer(500, { "x-dux-reason": "failed", "x-dux-done": "mode" }, said)),
+    )
+    const reply = await configApi.setTailscaleMode("yes")
+    expect(reply).toEqual({
+      mode: "yes",
+      warning: true,
+      message: "The mode is saved, but the listener on 100.64.0.1 could not be moved.",
+      segments: said,
+    })
+  })
+
+  it("refuses a mode dux does not know with dux's sentence", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "mode" }, ["maybe is not a Tailscale mode."]),
+      ),
+    )
+    const err = await configApi.setTailscaleMode("maybe").catch((e: unknown) => e)
+    expect((err as Error).message).toBe("maybe is not a Tailscale mode.")
+  })
+})
+
+describe("configApi changes dux takes", () => {
+  const record = (state: string) =>
+    new Response(JSON.stringify({ id: "op-3", state, kind: "config.write", message: "Reloading the config." }), {
+      status: 202,
+      headers: { "content-type": "application/json", "x-dux-operation": "op-3" },
+    })
+
+  it("resolves a change dux is still writing as still being written", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => record("running")))
+    expect(await configApi.reload()).toEqual({ kind: "running" })
+  })
+
+  it("resolves a change dux took and wrote as done", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 200 })))
+    expect(await configApi.setChangesPaneVisible(true)).toEqual({ kind: "done" })
+  })
+
+  const said = "dux accepted the change, but could not find the operation record that follows it, so it cannot say how the change ends. Check what is set now before trying again."
+  const accepted = (headers: Record<string, string>) =>
+    new Response(JSON.stringify({ message: said }), {
+      status: 202,
+      headers: { "content-type": "application/json", ...headers },
+    })
+
+  it("resolves a change dux states it took without a record with dux's sentence", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => accepted({ "x-dux-accepted": "without-record" })))
+    expect(await configApi.reload()).toEqual({ kind: "unrecorded", said })
+  })
+
+  it("never takes a 202 with a sentence that does not state it has no record for one", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => accepted({})))
+    expect(await configApi.reload()).toEqual({ kind: "running" })
+  })
+
+  it("names the record of a change that already failed, so its end is told once", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => record("failed")))
+    const err = await configApi.reload().catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(RecordFailedError)
+    expect((err as RecordFailedError).operation).toBe("op-3")
+    expect((err as RecordFailedError).said).toBe("Reloading the config.")
+  })
+
+  it.each([
+    ["dux's record of it already failed", () => record("failed"), "Reloading the config."],
+    [
+      "the config writer is in the way",
+      () => duxAnswer(409, { "x-dux-reason": "in-the-way" }, ["dux is writing the config; reload again in a moment."]),
+      "dux is writing the config; reload again in a moment.",
+    ],
+  ])("throws dux's sentence when %s", async (_when, answered, said) => {
+    vi.stubGlobal("fetch", vi.fn(async () => answered()))
+    const err = await configApi.reload().catch((e: unknown) => e)
+    expect((err as Error).message).toBe(said)
   })
 })

@@ -7,6 +7,7 @@ import {
   type ListDetailHandle,
 } from "@/components/ListDetailDialog"
 import { useSessionState } from "@/components/listDetailState"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import {
@@ -75,6 +76,8 @@ export function MacrosDialog() {
 function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const state = useDux()
   const { bootstrap, macrosDraft, macrosConflict } = state
+  const saving = useHeldWhileClosed(open, state.macrosSaving === true)
+  const refusal = useHeldWhileClosed(open, state.macrosRefusal ?? null)
   const loading = bootstrap === null
   const draftSession = `${loading ? "loading" : "loaded"}:${state.macrosDraftEpoch}`
   // Frozen per session so background bootstrap updates do not shift baseline or version.
@@ -150,6 +153,8 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         phoneEditTitle="Edit macro"
         phoneBackLabel="all macros"
         listLabel="Macros"
+        saving={saving}
+        leaveWhileSaving={closeMacrosDialog}
         loading={
           loading
             ? {
@@ -232,12 +237,13 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
           canDelete: () => true,
           onSelect: (item) => setDeleteKey(item.key),
         }}
-        renderDetail={(item, { phone, primaryFocusRef, problemId }) => (
+        renderDetail={(item, { phone, disabled, primaryFocusRef, problemId }) => (
           <MacroFields
             macro={item}
             problemField={shownProblem?.key === item.key ? shownProblem.field : null}
             problemId={problemId}
             phone={phone}
+            disabled={disabled}
             nameRef={primaryFocusRef}
             onChange={(patch) => edit(item.key, patch)}
           />
@@ -261,6 +267,7 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
               }
             : null
         }
+        extraNotice={refusal === null ? null : <ConfirmRefusal refusal={refusal} />}
         // Back cannot stop to ask, so it sets the edits aside for the next opening.
         unsavedEdits={{
           changes,
@@ -310,6 +317,7 @@ function MacroFields({
   problemField,
   problemId,
   phone,
+  disabled,
   nameRef,
   onChange,
 }: {
@@ -317,6 +325,7 @@ function MacroFields({
   problemField: "name" | "text" | "surface" | null
   problemId: string
   phone: boolean
+  disabled: boolean
   nameRef: (el: HTMLElement | null) => void
   onChange: (patch: Partial<Pick<DraftMacro, "name" | "text" | "surface">>) => void
 }) {
@@ -335,6 +344,7 @@ function MacroFields({
             ref={nameRef}
             value={macro.name}
             onChange={(e) => onChange({ name: e.target.value })}
+            disabled={disabled}
             placeholder="Review"
             className={LIST_DETAIL_CONTROL_HEIGHT}
           />
@@ -354,6 +364,7 @@ function MacroFields({
             options={MACRO_SURFACE_OPTIONS}
             onChange={(surface) => onChange({ surface })}
             width={phone ? "full" : "fit"}
+            disabled={disabled}
           />
         )}
       </FormGroup>
@@ -372,6 +383,7 @@ function MacroFields({
             {...field}
             value={macro.text}
             onChange={(e) => onChange({ text: e.target.value })}
+            disabled={disabled}
             placeholder="review this code for bugs"
             className="min-h-30 flex-1 resize-none font-mono field-sizing-fixed"
           />

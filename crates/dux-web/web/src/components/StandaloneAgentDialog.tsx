@@ -226,7 +226,15 @@ function useNewFolderStep(
         <ConfirmRefusal refusal={wait.refusal} />
         {/* It leads to another step of the dialog, alone under the form. */}
         <div className="self-start">
-          <ActionButton purpose="link" linkIn="standalone" icon={FolderOpen} onClick={onUseExisting}>
+          <ActionButton
+            purpose="link"
+            linkIn="standalone"
+            icon={FolderOpen}
+            disabled={wait.pending}
+            onClick={() => {
+              if (!wait.pending) onUseExisting()
+            }}
+          >
             Use an existing folder or project…
           </ActionButton>
         </div>

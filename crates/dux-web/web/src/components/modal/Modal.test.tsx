@@ -1581,6 +1581,123 @@ describe("a busy modal", () => {
     expect(submitted).not.toHaveBeenCalled()
   })
 
+  it("offers Close while saving once the save has been out for five seconds, and it leaves without asking", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const left = vi.fn()
+      const onClose = vi.fn()
+      const form = (busy: boolean) => (
+        <Modal
+          kind="form"
+          open
+          busy={busy}
+          onClose={onClose}
+          title="Sample"
+          historyEntry={false}
+          submit={save}
+          unsavedEdits={{ changes: 1, holder: "The sample has", leaves: ["the sample"] }}
+          leaveWhileBusy={left}
+        />
+      )
+      const closeWhileSaving = () => screen.queryByRole("button", { name: "Close while saving" })
+      const view = render(form(true))
+      act(() => vi.advanceTimersByTime(4900))
+      expect(closeWhileSaving()).toBeNull()
+      expect(cancel().getAttribute("aria-disabled")).toBe("true")
+      act(() => vi.advanceTimersByTime(100))
+      expect(closeWhileSaving()).not.toBeNull()
+      // A save that follows one that ran long counts its five seconds afresh.
+      view.rerender(form(false))
+      expect(closeWhileSaving()).toBeNull()
+      view.rerender(form(true))
+      expect(closeWhileSaving()).toBeNull()
+      act(() => vi.advanceTimersByTime(4900))
+      expect(closeWhileSaving()).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      const close = closeWhileSaving()!
+      expect(close.getAttribute("aria-disabled")).not.toBe("true")
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull()
+      fireEvent.keyDown(close, { key: "Escape" })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.click(close)
+      expect(left).toHaveBeenCalledTimes(1)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.queryByText("Discard unsaved changes?")).toBeNull()
+      view.rerender(form(false))
+      expect(closeWhileSaving()).toBeNull()
+      expect(cancel().getAttribute("aria-disabled")).not.toBe("true")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("puts focus back in the modal when it is freed and the field that had it cannot take it", async () => {
+    const form = (busy: boolean, disabled: boolean) => (
+      <Modal kind="form" open busy={busy} onClose={() => {}} title="Sample" historyEntry={false} submit={save}>
+        <input aria-label="name" disabled={disabled} />
+      </Modal>
+    )
+    const view = render(form(false, false))
+    const field = screen.getByLabelText("name")
+    act(() => field.focus())
+    // A browser moves the focus of a control that turns disabled to the page
+    // and tells no one; jsdom keeps it there. Dropped before it is disabled.
+    const unheard = (event: Event) => event.stopImmediatePropagation()
+    for (const type of ["blur", "focusout"]) window.addEventListener(type, unheard, true)
+    field.blur()
+    for (const type of ["blur", "focusout"]) window.removeEventListener(type, unheard, true)
+    view.rerender(form(true, true))
+    expect(document.activeElement).toBe(document.body)
+    view.rerender(form(false, true))
+    const popup = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!
+    await waitFor(() => expect(document.activeElement).toBe(popup))
+  })
+
+  it.each([
+    ["fine", "text", "name"],
+    ["coarse", "text", "popup"],
+    ["coarse", "checkbox", "name"],
+  ] as const)(
+    "puts focus back, under a %s pointer, on the %s field that had it when the modal is freed, or on the modal",
+    async (kind, type, back) => {
+      pointer(kind)
+      const form = (busy: boolean) => (
+        <Modal kind="form" open busy={busy} onClose={() => {}} title="Sample" historyEntry={false} submit={save}>
+          <input aria-label="name" type={type} disabled={busy} />
+        </Modal>
+      )
+      const view = render(form(false))
+      const field = screen.getByLabelText("name")
+      await waitFor(() => expect(popup().contains(document.activeElement)).toBe(true))
+      act(() => field.focus())
+      expect(document.activeElement).toBe(field)
+      const unheard = (event: Event) => event.stopImmediatePropagation()
+      for (const t of ["blur", "focusout"]) window.addEventListener(t, unheard, true)
+      field.blur()
+      for (const t of ["blur", "focusout"]) window.removeEventListener(t, unheard, true)
+      view.rerender(form(true))
+      expect(document.activeElement).toBe(document.body)
+      view.rerender(form(false))
+      await waitFor(() => expect(document.activeElement).toBe(back === "name" ? field : popup()))
+    },
+  )
+
+  // Its save frees it only to show why the save did not go.
+  it("holds a Back that came while a form offering Close while saving was busy, and does not answer it once free", async () => {
+    const onClose = vi.fn()
+    const form = (busy: boolean) => (
+      <Modal kind="form" open busy={busy} onClose={onClose} title="Sample" submit={save} leaveWhileBusy={() => {}} />
+    )
+    const before = browser.index
+    const view = render(form(true))
+    await waitFor(() => expect(browser.index).toBe(before + 1))
+    act(() => browser.back())
+    await waitFor(() => expect(browser.index).toBe(before + 1))
+    view.rerender(form(false))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   // A disabled button would drop the focus it holds to the page.
   it("shows and announces that its ways out do nothing, and keeps them focusable", () => {
     for (const kind of ["form", "picker"] as const) {

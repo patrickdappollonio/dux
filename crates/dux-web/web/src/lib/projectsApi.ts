@@ -1,5 +1,7 @@
 import { forceConnectedQuery } from "./attached"
-import { type AnswerRead, ReplyError, createJsonRequest } from "./jsonRequest"
+import { type AnswerRead, ReplyError, answerRead, createJsonRequest } from "./jsonRequest"
+import type { Prose } from "./prose"
+import { send, unansweredOutcome } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   AcceptedOperation,
@@ -37,6 +39,25 @@ const projectUrl = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`
 const request = createJsonRequest(
   (message, status, _responseText, read) => new ProjectsApiError(message, status, read),
 )
+
+/** What became of a settings save dux took: saved; still being written, whose
+ * end dux tells in its own status; or stopped while still writing one field,
+ * with the later fields never tried, which `said`, dux's sentence, tells. */
+export type ProjectSaveTaken =
+  | { kind: "saved" }
+  | { kind: "still-writing" }
+  | { kind: "stopped-writing"; said: string | Prose }
+
+async function patchSettings(id: string, body: PatchProjectBody): Promise<ProjectSaveTaken> {
+  const outcome = await send("PATCH", projectUrl(id), { change: true, json: body, connection: true })
+  if (!outcome.taken) {
+    const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
+    throw new ProjectsApiError(outcome.message, status, answerRead(outcome))
+  }
+  if (outcome.kind === "done") return { kind: "saved" }
+  if (outcome.kind === "partly-done") return { kind: "stopped-writing", said: outcome.prose }
+  return { kind: "still-writing" }
+}
 
 export const projectsApi = {
   // Returns 201 `ProjectView` when immediate, or 202 `AcceptedOperation` to track over events.
@@ -81,8 +102,7 @@ export const projectsApi = {
       `${projectUrl(id)}?delete_worktrees=true` +
         forceConnectedQuery(accepted, false),
     ),
-  patch: (id: string, body: PatchProjectBody) =>
-    request<void>("PATCH", projectUrl(id), body),
+  patch: patchSettings,
   reorder: (projectIds: string[]) =>
     request<void>("POST", "/api/v1/projects/reorder", { project_ids: projectIds }),
   pull: (id: string) =>

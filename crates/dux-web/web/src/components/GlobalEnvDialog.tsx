@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react"
 
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
 import { FormGroup } from "@/components/ui/form-group"
@@ -24,13 +25,15 @@ export function GlobalEnvDialog() {
 }
 
 function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void }) {
-  const { bootstrap, globalEnvDraft, globalEnvConflict, globalEnvEpoch } = useDux()
+  const { bootstrap, globalEnvConflict, globalEnvEpoch, globalEnvSaving, globalEnvRefusal } =
+    useDux()
   const conflict = useHeldWhileClosed(open, globalEnvConflict)
-  // Reseeded whenever the store bumps the epoch: a refused save reopening it
-  // with its edits, or a reload from the server's table.
+  const saving = useHeldWhileClosed(open, globalEnvSaving === true)
+  const refusal = useHeldWhileClosed(open, globalEnvRefusal ?? null)
+  // Reseeded from the server's table whenever the store bumps the epoch: a reload.
   const seed = () => ({
     epoch: globalEnvEpoch,
-    text: envToText(globalEnvDraft ?? bootstrap?.global_env ?? {}),
+    text: envToText(bootstrap?.global_env ?? {}),
     saved: bootstrap?.global_env ?? {},
   })
   const [seeded, setSeeded] = useState(seed)
@@ -40,10 +43,6 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
     setSeeded(next)
     setText(next.text)
   }
-  // A non-null draft means a refused save reopened the dialog, so it takes no
-  // browser history entry.
-  const [historyEntry] = useState(globalEnvDraft === null)
-  const keepEditing = useRef<HTMLButtonElement | null>(null)
   const field = useRef<HTMLTextAreaElement | null>(null)
   const coarse = useIsCoarsePointer()
   const edit = envEdit(seeded.saved, seeded.text, text)
@@ -63,9 +62,8 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
   }, [seeded.epoch, coarse])
 
   function handleSave() {
-    if (edit.changed === 0) return
+    if (edit.changed === 0 || saving) return
     saveGlobalEnv(edit.env)
-    closeGlobalEnv()
   }
 
   return (
@@ -74,16 +72,15 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
       open={open}
       onClose={closeGlobalEnv}
       onClosed={onClosed}
-      historyEntry={historyEntry}
+      busy={saving}
+      leaveWhileBusy={closeGlobalEnv}
       title="Global environment"
       description="KEY=VALUE per line. Applied to new agents and terminals unless a project overrides the same key."
-      // A refused save reopens the dialog with Keep editing focused, since
-      // the other answer throws these edits away.
-      initialFocus={conflict ? keepEditing : undefined}
       submit={{
         label: "Save",
         tone: "primary",
         onSelect: handleSave,
+        busy: saving,
         disabledReason: edit.changed === 0 ? "Nothing to save yet: no variable has changed." : null,
       }}
       unsavedEdits={{
@@ -106,17 +103,18 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
             placeholder="KEY=VALUE"
             value={text}
             onChange={(e) => setText(e.target.value)}
+            disabled={saving}
             className="min-h-48 font-mono max-md:flex-1"
           />
         )}
       </FormGroup>
+      <ConfirmRefusal refusal={refusal} />
       {conflict ? (
         <StaleSaveNotice
           message={conflict}
           reloadLabel="Reload the environment"
           onKeepEditing={dismissGlobalEnvConflict}
           onReload={() => void reloadGlobalEnvDraft()}
-          keepEditingRef={keepEditing}
         />
       ) : null}
     </Modal>
