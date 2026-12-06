@@ -1,5 +1,5 @@
 import { useCallback, useId, useRef } from "react"
-import { Copy, RotateCcw, Trash2, TriangleAlert } from "lucide-react"
+import { CircleAlert, Copy, RotateCcw, Trash2 } from "lucide-react"
 
 import {
   ListDetailDialog,
@@ -244,7 +244,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
     <Notice
       shape="box"
       tone="danger"
-      icon={TriangleAlert}
+      icon={CircleAlert}
       actions={[
         {
           label: "Keep editing",
