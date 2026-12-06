@@ -121,10 +121,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+// Waits for the workspace too: a selection made before it lands is checked
+// against it, and this workspace has no agent `s1`.
 async function loadStore() {
   const mod = await import("./store")
   await vi.waitFor(() => {
-    expect(mod.getSnapshot().booted).toBe(true)
+    expect(mod.getSnapshot().spine).not.toBeNull()
   })
   return mod
 }

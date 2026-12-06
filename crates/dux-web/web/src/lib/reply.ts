@@ -448,43 +448,24 @@ const STATUS_REASONS: Readonly<Partial<Record<number, Reason>>> = {
 
 /** Reads one reply into its outcome. `change` says whether the request could
  * have changed something, which decides what an unknown end means. */
-export function readReply<T = unknown>(
+export async function readReply<T = unknown>(
   resp: Readable,
   options: { change: boolean },
 ): Promise<Outcome<T>> {
-  return readReplyAs(resp, options, (outcome: Outcome<T>) => outcome)
-}
-
-/** As `readReply`, for a reply still on its way, returning what `map` makes of
- * the outcome. `map` runs in the turn the body is read, so a caller that reads
- * through here waits no more turns than reading the body itself takes. */
-export async function readReplyAs<T, R>(
-  pending: Readable | PromiseLike<Readable>,
-  options: { change: boolean },
-  map: (outcome: Outcome<T>) => R,
-): Promise<R> {
-  const resp = "then" in pending ? await pending : pending
-  // A JSON body is read here, not through `readBody`, which would cost the
-  // caller a turn: the store's boot relies on the sign-in status and the
-  // workspace landing as soon after they are asked as they ever did.
-  const json = jsonReader(resp)
-  let read: ReadBody
-  if (json === null) {
-    read = await bodyOf(resp)
-  } else {
-    try {
-      read = { text: "", json: await json(), error: null }
-    } catch (error) {
-      read = { text: "", json: undefined, error }
-    }
-  }
-  return map(outcomeOf<T>(resp, read, options.change))
+  return outcomeOf<T>(resp, await bodyOf(resp), options.change)
 }
 
 const NO_BODY: ReadBody = { text: "", json: undefined, error: null }
 
-function bodyOf(resp: Readable): ReadBody | Promise<ReadBody> {
-  return resp.status === 204 ? NO_BODY : readBody(resp, resp.ok === true)
+async function bodyOf(resp: Readable): Promise<ReadBody> {
+  if (resp.status === 204) return NO_BODY
+  const json = jsonReader(resp)
+  if (json === null) return readBody(resp, resp.ok === true)
+  try {
+    return { text: "", json: await json(), error: null }
+  } catch (error) {
+    return { text: "", json: undefined, error }
+  }
 }
 
 function outcomeOf<T>(resp: Readable, read: ReadBody, change: boolean): Outcome<T> {
@@ -554,22 +535,11 @@ export interface SendOptions {
 
 /** Sends one request to dux and reads its reply. Never rejects, except with
  * `AuthInterruptedError` when the sign-in gate stops the request. */
-export function send<T = unknown>(
+export async function send<T = unknown>(
   method: string,
   path: string,
   options: SendOptions,
 ): Promise<Outcome<T>> {
-  return sendAs(method, path, options, (outcome: Outcome<T>) => outcome)
-}
-
-/** As `send`, returning what `map` makes of the outcome, in the turn the reply
- * is read (see `readReplyAs`). Rejects too with what `map` throws. */
-export async function sendAs<T, R>(
-  method: string,
-  path: string,
-  options: SendOptions,
-  map: (outcome: Outcome<T>) => R,
-): Promise<R> {
   const { change } = options
   const timeoutMs = options.timeoutMs ?? NO_TIMEOUT
   const headers: Record<string, string> = { ...options.headers }
@@ -609,25 +579,13 @@ export async function sendAs<T, R>(
       resp = await apiFetch(path, init)
     } catch (e) {
       if (isAuthInterruption(e)) throw e
-      return map(stopped(e))
+      return stopped(e)
     }
-    // Read here, not through `readReplyAs`, for the turn that would cost.
-    const json = jsonReader(resp)
-    let read: ReadBody
-    if (json === null) {
-      read = await bodyOf(resp)
-    } else {
-      try {
-        read = { text: "", json: await json(), error: null }
-      } catch (error) {
-        read = { text: "", json: undefined, error }
-      }
-    }
-    const outcome = outcomeOf<T>(resp, read, change)
+    const outcome = await readReply<T>(resp, { change })
     if (outcome.reply.bodyError !== null && controller.signal.aborted) {
-      return map(stopped(outcome.reply.bodyError))
+      return stopped(outcome.reply.bodyError)
     }
-    return map(outcome)
+    return outcome
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener("abort", forward)

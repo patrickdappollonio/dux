@@ -4,7 +4,7 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { withDeadline } from "./deadline"
-import { type Outcome, readReplyAs } from "./reply"
+import { type Outcome, readReply } from "./reply"
 
 export interface ServerIdentity {
   /** Binary display version ("vX.Y.Z" or "development"). */
@@ -20,13 +20,14 @@ export interface ServerIdentity {
 export async function fetchServerIdentity(): Promise<ServerIdentity | null> {
   try {
     // Deadline covers headers and JSON body so a stalled read resolves as unknown.
-    return await withDeadline(reconnectAttemptTimeoutMs(), (signal) =>
-      readReplyAs(
-        apiFetch("/api/v1/build", { credentials: "same-origin", cache: "no-store", signal }),
-        { change: false },
-        identityOf,
-      ),
-    )
+    return await withDeadline(reconnectAttemptTimeoutMs(), async (signal) => {
+      const resp = await apiFetch("/api/v1/build", {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+      })
+      return identityOf(await readReply(resp, { change: false }))
+    })
   } catch (e) {
     rethrowAuthInterruption(e)
     return null
