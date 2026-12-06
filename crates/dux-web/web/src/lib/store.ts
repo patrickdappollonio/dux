@@ -4899,8 +4899,8 @@ export function discardFile(sessionId: string, row: ChangedFileView): Promise<Co
     row.kind === undefined ? "discard the changes" : "delete the folder",
     {
       session: agentNamed(sessionId),
-      file: () => prose`The file ${chip(row.path)}`,
-      folder: () => prose`The folder ${chip(row.path)}`,
+      file: prose`The file ${chip(row.path)}`,
+      folder: prose`The folder ${chip(row.path)}`,
     },
   )
 }
@@ -6763,6 +6763,7 @@ export function createAgent(
   copyUncommittedChanges?: boolean,
   useExistingBranch?: boolean,
 ): Promise<ConfirmAnswer> {
+  const project = projectNamed(projectId)
   return sessionsApi
     .create({
       kind: "new",
@@ -6786,9 +6787,7 @@ export function createAgent(
           })
           return { kind: "refused", message: confirmSentence(e, "create the agent"), notice: null }
         }
-        return createAnswer(e, agentToCreate(name), "created", "create the agent", {
-          project: projectNamed(projectId),
-        })
+        return createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
       },
     )
 }
@@ -6857,6 +6856,7 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
   const stillOpen = () => state.createAgentTarget === form
+  const project = projectNamed(projectId)
   const create = {}
   newAgentCreate = create
   const answered = () => {
@@ -6896,7 +6896,7 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
         const current = answered()
         const conflict = existingBranchConflict(e)
         if (!current) {
-          toastForgottenCreateAnswer(projectId, name, e, conflict, toastId)
+          toastForgottenCreateAnswer(project, name, e, conflict, toastId)
           return
         }
         if (conflict) {
@@ -6913,16 +6913,14 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
         }
         if (stillOpen()) closeCreateAgent()
         raiseCreateAnswer(
-          createAnswer(e, agentToCreate(name), "created", "create the agent", {
-            project: projectNamed(projectId),
-          }),
+          createAnswer(e, agentToCreate(name), "created", "create the agent", { project }),
         )
       },
     )
 }
 
 function toastForgottenCreateAnswer(
-  projectId: string,
+  project: Prose,
   name: string,
   e: unknown,
   conflict: ExistingBranchConflict | null,
@@ -6935,9 +6933,7 @@ function toastForgottenCreateAnswer(
     )
     return
   }
-  const answer = createAnswer(e, agentToCreate(name), "created", "create the agent", {
-    project: projectNamed(projectId),
-  })
+  const answer = createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
   if (answer.kind !== "refused" || answer.notice !== "error") {
     raiseCreateAnswer(answer, id)
     return
@@ -8873,8 +8869,9 @@ export type ConfirmAnswer =
 
 /** The things a dialog's change is about, each by the subject dux names when
  * it no longer knows it, named as the start of a sentence ("The tab `Claude`")
- * from the workspace as it is when dux says so. */
-type GoneTargets = Partial<Record<Subject, () => Prose>>
+ * from the workspace as it is when the request is sent: by the time dux says
+ * a thing is gone, the workspace it pushed has usually dropped it. */
+type GoneTargets = Partial<Record<Subject, Prose>>
 
 /** `what` is the change as a verb phrase ("stop the tab"). */
 function confirmedChange(
@@ -8902,50 +8899,40 @@ function confirmedChange(
 /** The target dux answered it no longer knows, or null. */
 function goneTarget(e: unknown, targets: GoneTargets): Prose | null {
   if (!(e instanceof ReplyError) || e.reason !== "unknown" || e.subject === null) return null
-  return targets[e.subject]?.() ?? null
+  return targets[e.subject] ?? null
 }
 
 function goneSentence(target: Prose): Prose {
   return prose`${target} no longer exists, so nothing was done.`
 }
 
-function agentNamed(sessionId: string): () => Prose {
-  return () => {
-    const session = state.spine?.sessions.find((s) => s.id === sessionId)
-    return session ? prose`The agent ${chip(sessionLabel(session))}` : prose`The agent`
-  }
+function agentNamed(sessionId: string): Prose {
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  return session ? prose`The agent ${chip(sessionLabel(session))}` : prose`The agent`
 }
 
-function projectNamed(projectId: string): () => Prose {
-  return () => {
-    const project = state.spine?.projects.find((p) => p.id === projectId)
-    return project ? prose`The project ${chip(project.name)}` : prose`The project`
-  }
+function projectNamed(projectId: string): Prose {
+  const project = state.spine?.projects.find((p) => p.id === projectId)
+  return project ? prose`The project ${chip(project.name)}` : prose`The project`
 }
 
-function tabNamed(sessionId: string, tabId: string): () => Prose {
-  return () => {
-    const tabs = state.spine?.sessions.find((s) => s.id === sessionId)?.tabs ?? []
-    const label = tabProseLabel(tabs, tabId)
-    return label === undefined ? prose`The tab` : prose`The tab ${chip(label)}`
-  }
+function tabNamed(sessionId: string, tabId: string): Prose {
+  const tabs = state.spine?.sessions.find((s) => s.id === sessionId)?.tabs ?? []
+  const label = tabProseLabel(tabs, tabId)
+  return label === undefined ? prose`The tab` : prose`The tab ${chip(label)}`
 }
 
-function terminalNamed(terminalId: string): () => Prose {
-  return () => {
-    const terminals = state.spine?.terminals ?? []
-    const terminal = terminals.find((t) => t.id === terminalId)
-    return terminal
-      ? prose`The terminal ${chip(terminalTitle(terminal, terminals))}`
-      : prose`The terminal`
-  }
+function terminalNamed(terminalId: string): Prose {
+  const terminals = state.spine?.terminals ?? []
+  const terminal = terminals.find((t) => t.id === terminalId)
+  return terminal
+    ? prose`The terminal ${chip(terminalTitle(terminal, terminals))}`
+    : prose`The terminal`
 }
 
-function terminalRowNamed(rowId: string): () => Prose {
-  return () => {
-    const first = state.spine?.terminals.find((t) => t.row?.id === rowId)
-    return first === undefined ? prose`The terminal` : terminalNamed(first.id)()
-  }
+function terminalRowNamed(rowId: string): Prose {
+  const first = state.spine?.terminals.find((t) => t.row?.id === rowId)
+  return first === undefined ? prose`The terminal` : terminalNamed(first.id)
 }
 
 /** True when the request never reached dux, or reached it and was refused at

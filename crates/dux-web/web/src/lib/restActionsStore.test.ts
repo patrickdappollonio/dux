@@ -140,6 +140,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     body: init?.body ? JSON.parse(init.body as string) : undefined,
   })
   if (actionThrows) throw new TypeError("Failed to fetch")
+  await beforeAnswer?.()
   if (actionFails) {
     const reason = actionReason
     const subject = actionSubject
@@ -175,10 +176,13 @@ let actionData: Record<string, unknown> = {}
 let actionThrows = false
 // The terminals the workspace document lists.
 let workspaceTerminals: unknown[] = []
+// Runs after an action is sent and before dux answers it.
+let beforeAnswer: (() => Promise<void> | void) | null = null
 
 beforeEach(() => {
   vi.clearAllMocks()
   workspaceTerminals = []
+  beforeAnswer = null
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -725,6 +729,25 @@ describe("a confirmed change answers the dialog that asked for it", () => {
   ] as const)("%s names what no longer exists as a chip", async (_, act, subject, lead, name) => {
     workspaceTerminals = [listedTerminal]
     const mod = await loadStore()
+    // dux drops the target from the list it pushes before it answers the request.
+    beforeAnswer = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      mod.eventsSocket.onEvent({
+        event: "workspace",
+        rev: 9,
+        workspace: {
+          rev: 9,
+          projects: [],
+          sessions: [],
+          terminals: [],
+          sidebar: { groups: [], agentless_start: null },
+        },
+      } as never)
+      await vi.waitFor(() => {
+        expect(mod.getSnapshot().spine?.projects).toEqual([])
+        expect(mod.getSnapshot().spine?.terminals).toEqual([])
+      })
+    }
     actionFails = true
     actionStatus = 404
     actionReason = "unknown"
