@@ -281,7 +281,7 @@ function ExpandToggle({
         )}
       >
         {chevron}
-        {/* Button centres vertically when stretched; inner span keeps name and counts on one baseline. */}
+        {/* The toggle centres vertically when stretched; the inner span holds the row's line. */}
         <span className="flex min-w-0 flex-1 items-baseline gap-2">{children}</span>
       </button>
     </div>
@@ -290,10 +290,12 @@ function ExpandToggle({
 
 // Clipped single-line wrap: figures that do not fit drop whole onto a hidden
 // second line (remaining in the a11y tree) instead of ellipsizing mid-number.
-const ROW_LINE = "flex h-5 min-w-0 flex-1 flex-wrap items-baseline gap-x-2 overflow-hidden"
+const ROW_LINE = "flex h-5 min-w-0 flex-1 flex-wrap items-center gap-x-2 overflow-hidden"
 // Reserves up to 8rem for the filename before trailing figures share the line.
 const ROW_NAME = "flex w-[min(8rem,100%)] grow basis-0"
-const ROW_FIGURE = "shrink-0 whitespace-nowrap"
+// Trimmed to the glyphs' ink so centring lands on what the eye sees; a browser
+// without the trim keeps the font's taller line box.
+const ROW_FIGURE = "shrink-0 whitespace-nowrap [text-box:trim-both_cap_alphabetic]"
 
 const DIFF_EXCLUDED_HINT =
   "This repository excludes this file from diffs (-diff in .gitattributes), so git reports no line counts for it. Opening it still shows the diff."
@@ -461,7 +463,7 @@ const FileRow = memo(function FileRow({
           <span className={ROW_NAME}>
             <StartTruncatedText
               text={depth > 0 ? leafName(displayPath) : displayPath}
-              className="flex-1 font-mono text-sm text-foreground"
+              className="flex-1 font-mono text-sm text-foreground [text-box:trim-both_cap_alphabetic]"
               matches={depth > 0 ? undefined : matchCharRanges(file.path, [needle])}
             />
           </span>
@@ -689,7 +691,7 @@ function GroupHeader({
     >
       {/* Recap shrinks first (`shrink-[1000]` rather than lowering heading shrink
           below 1, since flex-shrink sums under 1 leave overflow unabsorbed). */}
-      <span className="min-w-0 grow truncate text-left">{heading}</span>
+      <span className="min-w-0 grow truncate text-left [text-box:trim-both_cap_alphabetic]">{heading}</span>
       <ChangesRecap scope={heading} recap={recap} className="shrink-[1000]" />
       <Badge variant="secondary">
         {filtering ? `${groupDigits(shown)} of ${groupDigits(total)}` : groupDigits(shown)}

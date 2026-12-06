@@ -1053,16 +1053,25 @@ describe("the changes pane's multi-select", () => {
     expect(within(row).getAllByTestId("tooltip-content")).toHaveLength(1)
   })
 
-  // One baseline: the path and the +N/-N counts sit in one items-baseline
-  // container, so the digits stop reading as superscript beside the path.
-  it("puts the path and its counts in one baseline container, in that order", () => {
+  // One centred line: the path and the +N/-N counts share a line whose items
+  // centre, and each text box is trimmed to its glyphs so the ink, not the
+  // font's taller line box, lands on the row's centre.
+  it("puts the path and its counts in one centred, ink-trimmed line, in that order", () => {
     render(<ChangedFiles />)
     const path = screen.getByText("a.ts")
+    const name = path.closest('[data-truncate="start"]') as HTMLElement
     const row = path.closest('[role="row"]') as HTMLElement
     const counts = within(row).getByText("+1")
-    const box = path.closest(".items-baseline")
-    expect(box).toBeTruthy()
-    expect(box!.contains(counts)).toBe(true)
+    const line = name.parentElement!.parentElement!
+    expect(line.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["flex-wrap", "overflow-hidden", "h-5", "items-center"]),
+    )
+    expect(line.contains(counts)).toBe(true)
+    expect(name.className).toContain("[text-box:trim-both_cap_alphabetic]")
+    const figure = [...line.children].find(
+      (el) => /font-mono/.test(el.className) && /text-xs/.test(el.className),
+    )!
+    expect(figure.className).toContain("[text-box:trim-both_cap_alphabetic]")
     expect(
       path.compareDocumentPosition(counts) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()

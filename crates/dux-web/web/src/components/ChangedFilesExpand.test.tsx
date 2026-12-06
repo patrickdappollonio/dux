@@ -316,19 +316,19 @@ describe("expanding a folded folder", () => {
     expect(screen.queryByRole("button", { name: /Couldn.t refresh/ })).toBeNull()
   })
 
-  // The toggle stretches to the row's height, and baseline alignment in a
-  // stretched box parks its text at the top while the chevron centres, so the
-  // toggle centres and only the text group keeps the shared baseline.
-  it("centres the expand toggle's items and keeps the name and counts on one baseline inside it", () => {
+  // The toggle stretches to the row's height and centres its line, whose name
+  // and figures are trimmed to their ink so both sit on the row's centre.
+  it("centres the expand toggle's line, with the name and counts trimmed to their ink", () => {
     render(<ChangedFiles />)
     const button = toggle("node_modules/")
     expect(button.className).toContain("items-center")
-    expect(button.className).not.toContain("items-baseline")
-    const name = within(button).getByText(/node_modules/)
-    const group = name.closest(".items-baseline")
-    expect(group).not.toBeNull()
-    expect(button.contains(group)).toBe(true)
-    expect(group).not.toBe(button)
+    const text = within(button).getByText(/node_modules/)
+    const name = text.closest('[data-truncate="start"]') as HTMLElement
+    const line = name.parentElement!.parentElement!
+    expect(button.contains(line)).toBe(true)
+    expect(line).not.toBe(button)
+    expect(line.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-5", "items-center"]))
+    expect(name.className).toContain("[text-box:trim-both_cap_alphabetic]")
   })
 
   // A coarse pointer at desktop width gets the 44px floor on every control the

@@ -116,6 +116,7 @@ async function workspaceProblem() {
     .containerSh(
       `test -d ${STANDALONE_FOLDER} || echo "the folder agent's folder is gone"
        test ! -e ${CONFIG_BACKUP} || echo "a check's change to the config file was never put back"
+       test ! -e ${WORKTREES}/fix-login-redirect/checks-centring || echo "a check's centring folder is still in fix-login-redirect"
        for ref in $(git -C ${PROJECT_REPO} for-each-ref --format='%(refname:short)' 'refs/heads/${CHECK_BRANCH_PREFIX}*'); do
          echo "a check's branch $ref is still in the project"
        done
@@ -164,6 +165,9 @@ async function backToSeed() {
     .containerSh(
       `if [ -e ${CONFIG_BACKUP} ]; then
          cp ${CONFIG_BACKUP} ${CONFIG_FILE} && rm ${CONFIG_BACKUP} && echo "put the config file back"
+       fi
+       if [ -e ${WORKTREES}/fix-login-redirect/checks-centring ]; then
+         rm -rf ${WORKTREES}/fix-login-redirect/checks-centring && echo "removed a check's centring folder"
        fi
        for ref in $(git -C ${PROJECT_REPO} for-each-ref --format='%(refname:short)' 'refs/heads/${CHECK_BRANCH_PREFIX}*'); do
          git -C ${PROJECT_REPO} branch -q -D -- "$ref" && echo "deleted the branch $ref"
