@@ -89,6 +89,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 })
 
 const errors: string[] = []
+// dux's own statuses that reached the page's notices.
+const statuses: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
@@ -96,6 +98,10 @@ vi.mock("@/lib/notify", async (importOriginal) => {
     notifyError: (...args: Parameters<typeof actual.notifyError>) => {
       errors.push(actual.noticeText(args[0]))
       actual.notifyError(...args)
+    },
+    notifyStatus: (...args: Parameters<typeof actual.notifyStatus>) => {
+      statuses.push(actual.noticeText(args[1]))
+      actual.notifyStatus(...args)
     },
   }
 })
@@ -124,6 +130,7 @@ beforeEach(() => {
   destinationReplies = []
   checked = []
   errors.length = 0
+  statuses.length = 0
 })
 
 afterEach(() => {
@@ -315,6 +322,36 @@ describe("CloneProjectDialog", () => {
     // Answering the refusal retires it.
     type(destination(), "/home/u/elsewhere")
     expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("shows once, in the dialog, a clone whose record had already failed when dux answered", async () => {
+    projectReplies = [
+      reply(
+        202,
+        JSON.stringify({
+          id: "op-1",
+          kind: "project.add",
+          state: "failed",
+          message: "The destination folder /home/u/repo is not empty.",
+          created: [],
+          removed: [],
+          parts: [],
+        }),
+      ),
+    ]
+    await open()
+    type(address(), "https://github.com/owner/repo.git")
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toBe("The destination folder /home/u/repo is not empty.")
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-1",
+      tone: "error",
+      message: "The destination folder /home/u/repo is not empty.",
+    })
+    expect(statuses).toEqual([])
+    expect(errors).toEqual([])
   })
 
   // A long path wraps between its parts rather than inside one.

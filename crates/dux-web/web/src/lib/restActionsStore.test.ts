@@ -798,6 +798,48 @@ describe("a create dux took names what it made, for a person who left the dialog
     expect(operationCalls).toEqual([])
   })
 
+  // dux's own status for the same record is not shown as well.
+  it.each(creates)("%s tells once, in its dialog, a create whose record had already failed when dux answered", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { message: "The disk is full." }))
+    expect(await act(mod)).toEqual({ kind: "refused", message: "The disk is full.", notice: "error" })
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk is full." })
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("tells once a New agent create whose record had already failed when dux answered", async () => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { message: "The disk is full." }))
+    mod.openCreateAgent("p1")
+    mod.submitNameDialog("feat")
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentTarget).toBeNull())
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk is full." })
+    expect(alerts.filter((a) => a.tone === "error")).toEqual([{ tone: "error", text: "The disk is full.", id: undefined }])
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  // A record that ended partly done made only part of it: dux's status says which.
+  it.each(creates)("%s never says dux made it when the record it answers with ended partly done", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("partial", { message: "dux made the agent but could not start it." }))
+    expect(await act(mod)).toEqual({ kind: "went" })
+    expect(raised).toEqual([])
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s tells once an add whose record had already failed when dux answered", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { kind: "project.add", message: "The disk is full." }))
+    act(mod)
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk is full." })
+    expect(alerts.filter((a) => a.tone === "error")).toEqual([{ tone: "error", text: "The disk is full.", id: undefined }])
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
     ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
