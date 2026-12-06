@@ -213,8 +213,12 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 }
 
 // dux's 202 for a change it took, with its record.
-function acceptedWith(body: ReturnType<typeof record>): Response {
-  return json(body, 202, { location: `/api/v1/operations/${body.id}`, "x-dux-operation": body.id })
+function acceptedWith(body: ReturnType<typeof record>, headers: Record<string, string> = {}): Response {
+  return json(body, 202, {
+    location: `/api/v1/operations/${body.id}`,
+    "x-dux-operation": body.id,
+    ...headers,
+  })
 }
 
 beforeEach(() => {
@@ -366,39 +370,55 @@ describe("store write actions route to REST", () => {
     ])
   })
 
-  // A save whose config.toml write dux is still running is taken: the dialog
-  // closes, and dux's own keyed status tells how it ends.
-  const stillWriting = (extra: Record<string, string> = {}) => () =>
-    new Response("dux is still writing the startup command for project web to config.toml.", {
-      status: 202,
-      headers: {
-        "x-dux-failure": "still-writing",
-        "x-dux-operation": "op-7",
+  // A save whose config.toml write dux is still running is taken, with the
+  // record that ends with the write: dux's own keyed status tells how it ends.
+  const stillWriting =
+    (message: string, headers: Record<string, string> = {}) =>
+    () =>
+      acceptedWith(record("running", { id: "op-7", kind: "config.write", message }), {
         "x-dux-field": "startup_command",
-        ...extra,
-      },
-    })
+        ...headers,
+      })
 
-  it("updateProjectSettings never calls saved a change dux is still writing", async () => {
+  it("updateProjectSettings never calls saved a change dux is still writing, and lets its dialog close", async () => {
     const mod = await loadStore()
-    actionAnswer = stillWriting()
+    actionAnswer = stillWriting("")
     expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(true)
     expect(actionCalls[0].method).toBe("PATCH")
     expect(raised).toEqual([])
     expect(alerts).toEqual([])
   })
 
-  it("updateProjectSettings tells dux's sentence when it stopped at a field it is still writing", async () => {
+  // The dialog stays open with the edits dux did not try.
+  it("updateProjectSettings tells dux's sentence once and keeps its dialog when dux stopped at a field it is still writing", async () => {
     const mod = await loadStore()
-    actionAnswer = stillWriting({ "x-dux-not-tried": "env" })
+    actionAnswer = stillWriting(
+      "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
+      { "x-dux-not-tried": "env" },
+    )
     expect(
       await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
-    ).toBe(true)
+    ).toBe(false)
     expect(raised).toEqual([])
     expect(alerts).toEqual([
       {
         tone: "warning",
-        text: "dux is still writing the startup command for project web to config.toml.",
+        text: "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
+        id: undefined,
+      },
+    ])
+  })
+
+  it("updateProjectSettings says in its own words what dux did not try when dux's record gives no sentence", async () => {
+    const mod = await loadStore()
+    actionAnswer = stillWriting("", { "x-dux-not-tried": "env" })
+    expect(
+      await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
+    ).toBe(false)
+    expect(alerts).toEqual([
+      {
+        tone: "warning",
+        text: "dux is still writing part of the settings for project web to config.toml, and did not try to save the rest. Look at them, then save again.",
         id: undefined,
       },
     ])

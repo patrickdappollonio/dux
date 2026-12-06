@@ -6480,7 +6480,14 @@ export async function updateProjectSettings(
   try {
     const taken = await projectsApi.patch(projectId, patch)
     if (taken.kind === "saved") notifySuccess(projectSettingsSaved(projectName, patch))
-    if (taken.kind === "stopped-writing") notifyWarning(taken.said)
+    if (taken.kind === "stopped-writing") {
+      // The dialog stays open on the edits dux did not try.
+      notifyWarning(
+        taken.said ??
+          prose`dux is still writing part of the ${subject} for project ${chip(projectName)} to config.toml, and did not try to save the rest. Look at them, then save again.`,
+      )
+      return false
+    }
     return true
   } catch (e) {
     // Sticky when dux could not write config.toml, or wrote only part of the

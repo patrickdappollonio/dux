@@ -41,11 +41,12 @@ const request = createJsonRequest(
 
 /** What became of a settings save dux took: saved; still being written, whose
  * end dux tells in its own status; or stopped while still writing one field,
- * with the later fields never tried, which `said`, dux's sentence, tells. */
+ * with the later fields never tried, which `said`, dux's sentence from the
+ * save's record, tells, or null when the record gives none. */
 export type ProjectSaveTaken =
   | { kind: "saved" }
   | { kind: "still-writing" }
-  | { kind: "stopped-writing"; said: string | Prose }
+  | { kind: "stopped-writing"; said: string | Prose | null }
 
 async function patchSettings(id: string, body: PatchProjectBody): Promise<ProjectSaveTaken> {
   const outcome = await send("PATCH", projectUrl(id), { change: true, json: body, connection: true })
@@ -54,7 +55,9 @@ async function patchSettings(id: string, body: PatchProjectBody): Promise<Projec
     throw new ProjectsApiError(outcome.message, status, answerRead(outcome))
   }
   if (outcome.kind === "done") return { kind: "saved" }
-  if (outcome.kind === "partly-done") return { kind: "stopped-writing", said: outcome.prose }
+  if (outcome.kind === "partly-done") {
+    return { kind: "stopped-writing", said: outcome.message.trim() === "" ? null : outcome.prose }
+  }
   return { kind: "still-writing" }
 }
 
