@@ -14,9 +14,9 @@ import { DockStrip } from "@/components/DockStrip"
 import { DormantTabSurface } from "@/components/DormantTabSurface"
 import { LazyTerminalStack } from "@/components/LazyTerminalPane"
 import {
-  StackLayoutPill,
-  type LayoutPillPlacement,
-} from "@/components/StackLayoutPill"
+  StackLayoutControl,
+  type LayoutControlPlacement,
+} from "@/components/StackLayoutControl"
 import { StoppedAgentBand, StoppedAgentShortCard } from "@/components/StoppedAgentParts"
 import { TheaterChrome } from "@/components/TheaterChrome"
 import { TheaterPill } from "@/components/TheaterPill"
@@ -136,7 +136,7 @@ export function AgentStack({
   const overlay = theater ? (
     <TheaterPill target={target} session={session} />
   ) : model.stripsShown || !hasDock || watching ? null : (
-    <StackLayoutPill
+    <StackLayoutControl
       session={session}
       layout={layout}
       placement={pillPlacement(layout, splitPercent, agentHeaderPx)}
@@ -231,7 +231,7 @@ function pillPlacement(
   layout: ComputerLayout,
   splitPercent: number,
   agentHeaderPx: number,
-): LayoutPillPlacement {
+): LayoutControlPlacement {
   switch (layout) {
     case "split":
       return { kind: "divider", agentPercent: splitPercent }

@@ -138,10 +138,34 @@ describe("the button sample page", () => {
     }
   })
 
+  it("draws the icon group joined and alone at every size, with a half disabled in the disabled state", () => {
+    const { container } = render(<ButtonGallery />)
+    const section = container.querySelector("[data-icon-group]") as HTMLElement
+    expect(section).not.toBeNull()
+    for (const size of BUTTON_SIZES) {
+      const rows = section.querySelectorAll(`tr[data-size="${size}"]`)
+      expect(rows, size).toHaveLength(2)
+      for (const [index, row] of [...rows].entries()) {
+        const count = index === 0 ? 2 : 1
+        for (const state of STATES) {
+          const cell = row.querySelector(`[data-state="${state}"]`) as HTMLElement
+          const buttons = within(cell).queryAllByRole("button") as HTMLButtonElement[]
+          const applies = state !== "loading" && state !== "open"
+          expect(buttons, `${size} ${count} ${state}`).toHaveLength(applies ? count : 0)
+          if (!applies) continue
+          expect(new Set(buttons.map((b) => b.closest('[role="group"]'))).size, `${size} ${state} one group`).toBe(1)
+          expect(buttons.map((b) => b.disabled), `${size} ${count} ${state}`).toEqual(
+            buttons.map((_, i) => state === "disabled" && i === count - 1),
+          )
+        }
+      }
+    }
+  })
+
   it("keeps each table in its own scroller so a phone page stays phone-wide", () => {
     const { container } = render(<ButtonGallery />)
     const tables = container.querySelectorAll("table")
-    expect(tables).toHaveLength(7)
+    expect(tables).toHaveLength(8)
     for (const table of tables) {
       expect(table.parentElement?.className.split(/\s+/)).toContain("overflow-x-auto")
     }

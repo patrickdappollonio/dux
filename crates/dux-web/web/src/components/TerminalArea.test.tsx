@@ -788,7 +788,7 @@ describe("TerminalArea dock", () => {
   const onScreen = (part: "agent" | "dock") => box(part).dataset.onScreen === "true"
   const pillLabels = () =>
     Array.from(
-      screen.getByTestId("stack-layout-pill").querySelectorAll("button"),
+      screen.getByTestId("stack-layout-control").querySelectorAll("button"),
     ).map((b) => b.getAttribute("aria-label"))
 
   it("has no dock for an agent with no terminals of its own", async () => {
@@ -798,7 +798,7 @@ describe("TerminalArea dock", () => {
     expect(screen.queryByTestId("stack-dock-box")).toBeNull()
     expect(screen.queryByRole("separator")).toBeNull()
     // The strips are hidden and the + lives in the header, so nothing floats.
-    expect(screen.queryByTestId("stack-layout-pill")).toBeNull()
+    expect(screen.queryByTestId("stack-layout-control")).toBeNull()
   })
 
   it.each(["agent", "split", "terminal"] as const)(
@@ -884,7 +884,7 @@ describe("TerminalArea dock", () => {
     // dock's are both there whichever part has the height.
     expect(screen.getByLabelText("New agent tab")).toBeTruthy()
     expect(screen.getByTestId("dock-strip")).toBeTruthy()
-    expect(screen.queryByTestId("stack-layout-pill")).toBeNull()
+    expect(screen.queryByTestId("stack-layout-control")).toBeNull()
     // Both parts stay mounted in every layout.
     expect(paneProps.map((p) => (p as { id: string }).id)).toEqual(["s1", "t1"])
   })
@@ -933,7 +933,7 @@ describe("TerminalArea dock", () => {
       render(<TerminalArea />)
       expect(await screen.findByLabelText("New agent tab")).toBeTruthy()
       expect(screen.getByLabelText("New terminal tab")).toBeTruthy()
-      expect(screen.queryByTestId("stack-layout-pill")).toBeNull()
+      expect(screen.queryByTestId("stack-layout-control")).toBeNull()
       cleanup()
     }
   })
@@ -949,7 +949,7 @@ describe("TerminalArea dock", () => {
       await screen.findByTestId("stack-agent-box")
       expect([onScreen("agent"), onScreen("dock")]).toEqual(shown)
       expect(screen.queryByRole("separator")).toBeNull()
-      expect(screen.queryByTestId("stack-layout-pill")).toBeNull()
+      expect(screen.queryByTestId("stack-layout-control")).toBeNull()
       expect(screen.getByTestId("theater-pill")).toBeTruthy()
       // Theater never changed the layout the stack is in.
       expect(setStackLayoutMock).not.toHaveBeenCalled()
@@ -1087,10 +1087,10 @@ describe("TerminalArea dock", () => {
   )
 
   it("rests the pill on the divider in the split and tucks it inside a maximized layout", async () => {
-    const pill = () => screen.getByTestId("stack-layout-pill")
+    const pill = () => screen.getByTestId("stack-layout-control")
     mockState = dockState({ layout: "split" })
     const { rerender } = render(<TerminalArea />)
-    expect((await screen.findByTestId("stack-layout-pill")).style.top).toMatch(/^calc\(\d+% \+ 0\.5px\)$/)
+    expect((await screen.findByTestId("stack-layout-control")).style.top).toMatch(/^calc\(\d+% \+ 0\.5px\)$/)
     mockState = dockState({ layout: "agent" })
     rerender(<TerminalArea />)
     expect(pill().style.bottom).toBe("12px")
@@ -1114,7 +1114,7 @@ describe("TerminalArea dock", () => {
       mockState = dockState({ stopped: true, layout: "terminal" })
       render(<TerminalArea />)
       await screen.findByTestId("stopped-agent-band")
-      expect(screen.getByTestId("stack-layout-pill").style.top).toBe("49px")
+      expect(screen.getByTestId("stack-layout-control").style.top).toBe("49px")
     } finally {
       rect.mockRestore()
     }
@@ -1125,7 +1125,7 @@ describe("TerminalArea dock", () => {
     state.spine!.sessions[0].needs_attention = true
     mockState = state
     render(<TerminalArea />)
-    const pill = await screen.findByTestId("stack-layout-pill")
+    const pill = await screen.findByTestId("stack-layout-control")
     expect(pill.querySelector("[aria-label='Needs attention']")).toBeTruthy()
     expect(pill.querySelector("[aria-label='The agent is working']")).toBeNull()
   })
@@ -1188,7 +1188,7 @@ describe("TerminalArea dock", () => {
   // it.
   it.each([
     ["the strips", true],
-    ["the layout pill", false],
+    ["the layout control", false],
   ] as const)(
     "shows a watcher only the take-over card, with %s, and gives the stack back as it was",
     async (_chrome, alwaysShow) => {
@@ -1201,7 +1201,7 @@ describe("TerminalArea dock", () => {
       })
       expect(screen.queryByRole("separator")).toBeNull()
       expect(screen.queryByTestId("dock-strip")).toBeNull()
-      expect(screen.queryByTestId("stack-layout-pill")).toBeNull()
+      expect(screen.queryByTestId("stack-layout-control")).toBeNull()
       const boxes = () => [screen.getByTestId("stack-agent-box"), screen.getByTestId("stack-dock-box")]
       expect(boxes().map((box) => box.closest("[inert]") !== null)).toEqual([true, true])
 
@@ -1209,7 +1209,7 @@ describe("TerminalArea dock", () => {
       expect(boxes().map((box) => box.closest("[inert]") !== null)).toEqual([false, false])
       expect(screen.getByRole("separator")).toBeTruthy()
       expect(
-        screen.queryByTestId(alwaysShow ? "dock-strip" : "stack-layout-pill"),
+        screen.queryByTestId(alwaysShow ? "dock-strip" : "stack-layout-control"),
       ).toBeTruthy()
       expect([onScreen("agent"), onScreen("dock")]).toEqual([true, true])
       expect(setStackLayoutMock).not.toHaveBeenCalled()

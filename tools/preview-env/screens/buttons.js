@@ -49,13 +49,17 @@ const FORCED = {
 
 // The focus column belongs to the arrow half of a split button; every other
 // state belongs to the control that stands for it, a link anchor or a button.
+// An icon group's halves carry their tooltip's slot, so its first half is
+// found as the first button in its group.
+const FIRST_CONTROL = '[data-slot="button"]:first-of-type, [data-icon-group] button:first-of-type'
 const TARGETS = {
-  hover: [{ cells: 'td[data-state="hover"]', within: '[data-slot="button"]:first-of-type' }],
+  hover: [{ cells: 'td[data-state="hover"]', within: FIRST_CONTROL }],
   focus: [
     { cells: '[data-purpose] td[data-state="focus"]', within: '[data-slot="button"]:first-of-type' },
     { cells: '[data-split] td[data-state="focus"]', within: 'button[aria-haspopup="menu"]' },
+    { cells: '[data-icon-group] td[data-state="focus"]', within: '[data-icon-group] button:first-of-type' },
   ],
-  pressed: [{ cells: 'td[data-state="pressed"]', within: '[data-slot="button"]:first-of-type' }],
+  pressed: [{ cells: 'td[data-state="pressed"]', within: FIRST_CONTROL }],
 }
 
 const PAD = 8
@@ -86,8 +90,9 @@ async function forceStates(page, cdp) {
           [...document.querySelectorAll(selector)].map((cell) => {
             const purpose = cell.closest("[data-purpose]")?.getAttribute("data-purpose")
             const split = cell.closest("[data-split]")?.getAttribute("data-split")
+            const what = cell.closest("[data-icon-group]") ? "icon group" : `split ${split}`
             const size = cell.closest("tr")?.getAttribute("data-size")
-            return `${purpose ?? `split ${split}`} ${size} ${cell.getAttribute("data-state")}`
+            return `${purpose ?? what} ${size} ${cell.getAttribute("data-state")}`
           }),
         cells,
       )
