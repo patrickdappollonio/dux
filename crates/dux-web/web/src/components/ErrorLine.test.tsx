@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react"
+import { CircleAlert } from "lucide-react"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { ErrorLine } from "@/components/ErrorLine"
+import { Notice } from "@/components/Notice"
 
 afterEach(cleanup)
 
@@ -69,8 +71,25 @@ describe("ErrorLine", () => {
       </ErrorLine>,
     )
     expect(screen.queryByRole("alert")).toBeNull()
-    expect(screen.queryByRole("status")).toBeNull()
     expect(document.getElementById("refusal")?.textContent).toBe("It was refused.")
+    expect(document.getElementById("refusal")?.hasAttribute("role")).toBe(false)
+  })
+
+  it("draws the block as the app's danger box, with its alert icon", () => {
+    render(
+      <>
+        <ErrorLine shape="block" data-testid="block">
+          It was refused.
+        </ErrorLine>
+        <Notice shape="box" tone="danger" icon={CircleAlert} data-testid="danger">
+          It was refused.
+        </Notice>
+      </>,
+    )
+    const block = screen.getByTestId("block")
+    const danger = screen.getByTestId("danger")
+    expect(block.className).toBe(danger.className)
+    expect(block.querySelector("svg")?.outerHTML).toBe(danger.querySelector("svg")?.outerHTML)
   })
 
   it("renders nothing, and so announces nothing, without words", () => {

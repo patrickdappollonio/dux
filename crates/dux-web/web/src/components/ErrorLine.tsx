@@ -37,7 +37,7 @@ export function ErrorLine({
         shape="box"
         tone="danger"
         icon={CircleAlert}
-        announce={announce === "alert" ? "alert" : "static"}
+        announce={announce === "alert" ? "alert" : "none"}
       >
         <div className="wrap-break-word">{children}</div>
       </Notice>
