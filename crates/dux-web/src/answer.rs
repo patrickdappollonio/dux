@@ -419,6 +419,21 @@ pub fn record(record: &dux_core::operations::OperationView) -> Response {
         .into_response()
 }
 
+/// The sentence of an [`accepted_without_record`].
+pub const ACCEPTED_WITHOUT_RECORD_SENTENCE: &str = "dux accepted the change, but could not find the operation record that follows it, so it \
+     cannot say how the change ends. Check what is set now before trying again.";
+
+/// 202 for a change dux accepted whose operation record cannot be found: the
+/// change stands, so it is accepted, with no record, no reason and only
+/// [`ACCEPTED_WITHOUT_RECORD_SENTENCE`] in the body.
+pub fn accepted_without_record() -> Response {
+    (
+        StatusCode::ACCEPTED,
+        axum::Json(serde_json::json!({ "message": ACCEPTED_WITHOUT_RECORD_SENTENCE })),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

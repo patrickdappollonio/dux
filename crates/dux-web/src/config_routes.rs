@@ -279,25 +279,22 @@ fn set_answer(state: &AppState, outcome: dux_core::wire::WireCommandOutcome) -> 
 }
 
 /// `202` with the record that follows a change's `config.toml` write still
-/// running, which `key` names; [`accepted_without_record`] when there is no such record.
+/// running, which `key` names; [`crate::answer::accepted_without_record`] when
+/// there is no such record.
 fn still_writing(operations: &dux_core::operations::Operations, key: Option<&str>) -> Response {
-    match key.and_then(|key| operations.peek(key, std::time::Instant::now())) {
-        Some(record) => crate::answer::record(&record),
-        None => accepted_without_record(),
-    }
+    accepted(
+        key.and_then(|key| operations.peek(key, std::time::Instant::now()))
+            .as_ref(),
+    )
 }
 
-/// `202` for a change dux accepted whose operation record cannot be found:
-/// the change still stands, so it is answered as accepted, with no record.
-fn accepted_without_record() -> Response {
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "message": "dux accepted the change, but could not find its operation record to \
-                        follow it. dux says how it ends once it is done.",
-        })),
-    )
-        .into_response()
+/// `202` with `record`, or [`crate::answer::accepted_without_record`] when the
+/// record of a change dux accepted cannot be found.
+fn accepted(record: Option<&dux_core::operations::OperationView>) -> Response {
+    match record {
+        Some(record) => crate::answer::record(record),
+        None => crate::answer::accepted_without_record(),
+    }
 }
 
 /// Run a whole-set save: [`set_answer`]'s answer, or [`refusal`]'s.
@@ -324,9 +321,9 @@ async fn change_one_entry(
 ) -> Response {
     let scope = scope_from_headers(headers, &state.connections);
     if operation.asked() {
-        return match state.engine.apply_wire_operation(cmd, scope, kind).await {
-            Ok((outcome, _)) if outcome.not_made.is_some() => error_outcome(outcome),
-            Ok((_, record)) => crate::answer::record(&record),
+        return match state.engine.apply_wire_asked(cmd, scope, kind).await {
+            Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+            Ok(outcome) => accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
@@ -503,20 +500,13 @@ async fn reload_config(
     let command = WireCommand::ReloadConfig {};
     let kind = OperationKind::ConfigReload;
     let outcome = if operation.asked() {
-        state
-            .engine
-            .apply_wire_operation(command, scope, kind)
-            .await
-            .map(|(outcome, _)| outcome)
+        state.engine.apply_wire_asked(command, scope, kind).await
     } else {
         state.engine.apply_wire_recorded(command, scope, kind).await
     };
     match outcome {
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
-        Ok(outcome) => match outcome.operation.as_deref() {
-            Some(record) => crate::answer::record(record),
-            None => accepted_without_record(),
-        },
+        Ok(outcome) => accepted(outcome.operation.as_deref()),
         Err(e) => refusal(e),
     }
 }
@@ -565,10 +555,13 @@ async fn set_agent_sort(
     let scope = scope_from_headers(&headers, &state.connections);
     match state
         .engine
-        .apply_wire_operation(command, scope, OperationKind::SidebarSort)
+        .apply_wire_asked(command, scope, OperationKind::SidebarSort)
         .await
     {
-        Ok((_, record)) => operation_accepted(&record),
+        Ok(outcome) => match outcome.operation.as_deref() {
+            Some(record) => operation_accepted(record),
+            None => crate::answer::accepted_without_record(),
+        },
         Err(e) => refusal(e),
     }
 }
@@ -1798,6 +1791,49 @@ mod tests {
             body["message"].as_str().unwrap().contains("accepted"),
             "{body}"
         );
+    }
+
+    /// A change dux accepted whose record cannot be found is answered the same
+    /// way followed (`?operation=1`) or not: `202`, no reason, no record id,
+    /// and the sentence that dux accepted it and cannot say how it ends.
+    #[tokio::test]
+    async fn an_accepted_change_answered_without_its_record_is_accepted_followed_or_not() {
+        let tmp = ScratchDir::new();
+        let engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(crate::engine_actor::answering_without_records(handle));
+        for (method, uri, body) in [
+            (
+                "PUT",
+                "/api/v1/macros/late?operation=1",
+                r#"{"text":"echo late","surface":"agent"}"#,
+            ),
+            (
+                "PUT",
+                "/api/v1/global-env/LATER?operation=1",
+                r#"{"value":"1"}"#,
+            ),
+            ("DELETE", "/api/v1/macros/late?operation=1", ""),
+            ("POST", "/api/v1/config/reload?operation=1", ""),
+            ("POST", "/api/v1/config/reload", ""),
+            (
+                "POST",
+                "/api/v1/ui/agent-sort?operation=1",
+                r#"{"sort":"manual"}"#,
+            ),
+        ] {
+            let (status, operation, stated, answer) =
+                accepted(&app, json_req(method, uri, body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{uri}: {answer}");
+            assert!(!stated, "{uri}: {answer}");
+            assert_eq!(operation, None, "{uri}");
+            let message = answer["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("dux accepted the change"),
+                "{uri}: {message}"
+            );
+            assert!(message.contains("cannot say how"), "{uri}: {message}");
+        }
     }
 
     /// A save of the macros, the global environment, one macro or one variable,

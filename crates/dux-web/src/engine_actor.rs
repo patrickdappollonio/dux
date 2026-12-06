@@ -962,6 +962,39 @@ pub(crate) fn passing_through(
     handle
 }
 
+/// `handle` with every change the engine applies answered without its
+/// operation record, as when the record cannot be found.
+#[cfg(test)]
+pub(crate) fn answering_without_records(mut handle: EngineHandle) -> EngineHandle {
+    let engine = handle.req_tx.clone();
+    let (tx, mut rx) = mpsc::channel(REQ_CHANNEL_CAPACITY);
+    handle.req_tx = tx;
+    tokio::spawn(async move {
+        while let Some(request) = rx.recv().await {
+            let request = match request {
+                EngineRequest::ApplyWire(command, reply, origin, followed, asker) => {
+                    let (inner, answer) =
+                        oneshot::channel::<Result<WireCommandOutcome, WireError>>();
+                    tokio::spawn(async move {
+                        if let Ok(result) = answer.await {
+                            let _ = reply.send(result.map(|mut outcome| {
+                                outcome.operation = None;
+                                outcome
+                            }));
+                        }
+                    });
+                    EngineRequest::ApplyWire(command, inner, origin, followed, asker)
+                }
+                other => other,
+            };
+            if engine.send(request).await.is_err() {
+                return;
+            }
+        }
+    });
+    handle
+}
+
 /// The address admission `engine` keeps for its whole life, made the first
 /// time a serve asks for it.
 fn process_admission(engine: &Engine) -> Arc<crate::auth::admission::Admission> {
@@ -1429,25 +1462,35 @@ impl EngineHandle {
         origin: StatusScope,
         kind: OperationKind,
     ) -> Result<(WireCommandOutcome, OperationView), WireFailure> {
-        let outcome = self
-            .send_apply_wire(
-                command,
-                origin,
-                Some(Followed {
-                    kind: Some(kind),
-                    answered: true,
-                    force_connected: false,
-                    accepted_connected: None,
-                    requester: None,
-                }),
-            )
-            .await?;
+        let outcome = self.apply_wire_asked(command, origin, kind).await?;
         let record = outcome
             .operation
             .clone()
             .map(|record| *record)
             .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))?;
         Ok((outcome, record))
+    }
+
+    /// [`apply_wire_operation`](Self::apply_wire_operation) whose outcome carries
+    /// the record in `operation`, `None` when it cannot be found.
+    pub(crate) async fn apply_wire_asked(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        kind: OperationKind,
+    ) -> Result<WireCommandOutcome, WireFailure> {
+        self.send_apply_wire(
+            command,
+            origin,
+            Some(Followed {
+                kind: Some(kind),
+                answered: true,
+                force_connected: false,
+                accepted_connected: None,
+                requester: None,
+            }),
+        )
+        .await
     }
 
     /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), with the same answer,

@@ -184,6 +184,15 @@ impl Client {
                 reason: super::stated::Answered::read(&reply).map(|answered| answered.reason),
             });
         }
+        // A change dux accepted whose record it cannot find: dux's sentence
+        // says so, and how it ends is unknown.
+        if reply.header(super::stated::OPERATION_HEADER).is_none()
+            && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&reply.body)
+            && json.get("id").is_none()
+            && let Some(sentence) = json.get("message").and_then(serde_json::Value::as_str)
+        {
+            return Err(CliError::new(Exit::Unknown, sentence).into());
+        }
         self.parse(&reply).map_err(|error| {
             CliError::new(
                 Exit::Unknown,
@@ -667,6 +676,34 @@ mod tests {
         );
         let error = client.operation("op-7").unwrap_err();
         assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
+    }
+
+    #[test]
+    fn a_change_accepted_without_its_record_is_unknown_in_duxs_own_sentence() {
+        const SENTENCE: &str = "dux accepted the change, but cannot say how it ends.";
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let _fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            _ => Reply::json(202, &format!(r#"{{"message":"{SENTENCE}"}}"#)),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let error = client
+            .change(Method::Put, "/api/v1/macros/late", None)
+            .unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_eq!(error.message, SENTENCE);
     }
 
     #[test]
