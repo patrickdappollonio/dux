@@ -1424,6 +1424,9 @@ describe("CustomizeWebappDialog closing", () => {
       expect(action.className.split(" ")).toEqual(
         expect.arrayContaining(["border-border", "w-full", "justify-start", "text-left"]),
       )
+      // As tall as a topic row (32px), words starting where the rows' words do.
+      expect(action.style.height).toBe("32px")
+      expect(action.style.paddingLeft).toBe("0.625rem")
     }
     expect(editProviders.disabled).toBe(false)
 
@@ -1451,6 +1454,9 @@ describe("CustomizeWebappDialog closing", () => {
     expect(
       editProviders.compareDocumentPosition(openConfig) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    // As tall as a topic row on a phone.
+    expect(editProviders.style.height).toBe("48px")
+    expect(openConfig.style.height).toBe("48px")
     fireEvent.click(editProviders)
     expect(closeCustomizeWebapp).toHaveBeenCalled()
     expect(openProvidersDialog).toHaveBeenCalledTimes(1)

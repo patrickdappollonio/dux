@@ -1458,6 +1458,9 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     unsavedCount > 0
       ? "Save or cancel your unsaved changes first: config.toml does not have them yet."
       : null
+  // The topic rows' own height, and where their words start: the row's 1px
+  // border, 8px padding, 16px icon and 8px gap, less the button's 6px gap.
+  const railRow = { height: phone ? 48 : coarsePointer ? 40 : 32, indentRem: 0.625 }
   const openOtherDialogs = (
     <div className="flex flex-col gap-1">
       <ExplainedWhenDisabled
@@ -1465,7 +1468,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         hint={providersHint}
         className="flex w-full rounded-lg"
       >
-        <ActionButton purpose="standard" icon={Bot} width="row" disabled={unsavedCount > 0} onClick={openProviders}>
+        <ActionButton purpose="standard" icon={Bot} listRow={railRow} disabled={unsavedCount > 0} onClick={openProviders}>
           Edit agent providers…
         </ActionButton>
       </ExplainedWhenDisabled>
@@ -1474,7 +1477,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         hint={configHint}
         className="flex w-full rounded-lg"
       >
-        <ActionButton purpose="standard" icon={FileCode} width="row" disabled={unsavedCount > 0} onClick={openConfig}>
+        <ActionButton purpose="standard" icon={FileCode} listRow={railRow} disabled={unsavedCount > 0} onClick={openConfig}>
           Open config.toml…
         </ActionButton>
       </ExplainedWhenDisabled>
