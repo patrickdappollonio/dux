@@ -422,9 +422,8 @@ pub fn leftovers_rm(
         &name,
     )?;
     let deleted: Vec<String> = match branches {
-        LeftoverBranches::None => Vec::new(),
         LeftoverBranches::Deletable if entry.dux_created() => entry.branches.clone(),
-        LeftoverBranches::Deletable => Vec::new(),
+        LeftoverBranches::None | LeftoverBranches::Deletable => Vec::new(),
         LeftoverBranches::Named(named) => {
             if let Some(stray) = named.iter().find(|branch| !entry.branches.contains(branch)) {
                 let can =
