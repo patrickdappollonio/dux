@@ -133,6 +133,7 @@ once the workspace is seeded.
 | `phone-terminal-row-strip` | phone | On a phone, a terminal row with two tabs shows its strip under the header, and tapping the other pill selects that tab and moves the address to it. |
 | `phone-strip-plus-pinned` | phone | On a phone, a terminal row with three tabs and an agent with three tabs keep the + in view at the strip's right end without scrolling, and the last tab, scrolled into view, ends before the +; the agent strip's provider arrow is in view too. |
 | `providers-dialog` | computer, phone | The Providers dialog opens from the Configuration menu, adds a custom provider that appears in the provider menu after Save, carries a rename through to an agent using it, lists that agent in the delete confirmation and moves it to the default on Save, and uses the list-then-edit steps on a phone. |
+| `providers-delete-button` | computer, phone | A deletable provider has a visible Delete… button in the Providers dialog's bottom bar on a computer and on a phone, where Cancel and Save stay side by side at equal widths below it; the phone's list step and a provider dux ships do not, and it deletes after the confirmation. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses

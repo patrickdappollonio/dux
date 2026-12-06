@@ -33,24 +33,29 @@ async function openProvidersFromMenu(H, dev) {
   await H.waitForDialog(dev, "^Providers$")
   await H.waitFor(
     dev.page,
-    () => document.querySelectorAll('[role="dialog"] [role="option"]').length > 0,
+    () => document.querySelectorAll('[role="dialog"] [role="row"]').length > 0,
     "the providers list to load",
   )
   await H.frames(dev.page)
 }
 
 async function selectProviderRow(H, dev, name) {
+  // The row is found by its menu button's name, and pressed on the cell the row is named by.
   const pos = await H.waitFor(
     dev.page,
     (want) => {
       const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)
       if (!dialog) return null
-      const row = [...dialog.querySelectorAll('[role="option"]')].find(
-        (opt) => opt.querySelector("div > div > span:last-child")?.textContent?.trim() === want,
+      const row = [...dialog.querySelectorAll('[role="row"]')].find((candidate) =>
+        [...candidate.querySelectorAll("button")].some(
+          (button) => window.__checkNameOf(button) === `Actions for ${want}`,
+        ),
       )
-      if (!row) return null
-      row.scrollIntoView({ block: "nearest" })
-      const r = row.getBoundingClientRect()
+      const named = row?.getAttribute("aria-labelledby")
+      const cell = named ? document.getElementById(named) : null
+      if (!cell) return null
+      cell.scrollIntoView({ block: "nearest" })
+      const r = cell.getBoundingClientRect()
       return r.width > 0 && r.height > 0 ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null
     },
     `the provider row "${name}"`,
@@ -263,7 +268,7 @@ module.exports = {
 
     const phoneList = await phone.page.evaluate(() => {
       const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)
-      const list = dialog?.querySelector('[role="listbox"]')
+      const list = dialog?.querySelector('[role="treegrid"]')
       const hasCommand = [...(dialog?.querySelectorAll("label") || [])].some(
         (l) => l.textContent.trim() === "Command",
       )

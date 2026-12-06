@@ -104,13 +104,13 @@ function seed(
 
 function listedNames(): string[] {
   return screen
-    .getAllByRole("option")
+    .getAllByRole("row")
     .map((row) => row.querySelector(".font-medium")?.textContent ?? "(missing)")
 }
 
 function row(name: string): HTMLElement {
   const found = screen
-    .getAllByRole("option")
+    .getAllByRole("row")
     .find((r) => r.querySelector(".font-medium")?.textContent === name)
   if (!found) throw new Error(`no row ${name}`)
   return found
@@ -127,6 +127,11 @@ async function endDrag(activeKey: number, overKey: number | null) {
   })
 }
 
+// The row's cell that names the entry: where a click or a drag lands.
+function entry(name: string): HTMLElement {
+  return row(name).querySelector<HTMLElement>('[role="gridcell"]')!
+}
+
 async function click(el: HTMLElement) {
   await act(async () => {
     fireEvent.click(el)
@@ -140,7 +145,15 @@ async function typeInto(label: string, value: string) {
 }
 
 async function menuPick(item: string) {
-  await click(screen.getByRole("button", { name: /^Actions for / }))
+  const selected = screen
+    .getAllByRole("row")
+    .find((r) => r.getAttribute("aria-selected") === "true")
+  if (!selected) throw new Error("no selected macro")
+  const trigger = screen
+    .getAllByRole("button", { name: /^Actions for / })
+    .find((button) => button.closest('[role="row"]') === selected)
+  if (!trigger) throw new Error("no menu for the selected macro")
+  await click(trigger)
   await click(await screen.findByRole("menuitem", { name: item }))
 }
 
@@ -195,7 +208,7 @@ describe("MacrosDialog writes nothing before Save", () => {
     seed(seedMacros)
     render(<MacrosDialog />)
 
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     await deleteSelected()
     await endDrag(0, 1)
 
@@ -219,7 +232,7 @@ describe("MacrosDialog writes nothing before Save", () => {
     render(<MacrosDialog />)
 
     await typeInto("Text", "review this twice")
-    await click(row("Build"))
+    await click(entry("Build"))
     await deleteSelected()
     await click(screen.getByRole("button", { name: "New" }))
     await typeInto("Name", "Ship")
@@ -245,7 +258,7 @@ describe("MacrosDialog writes nothing before Save", () => {
     expect(screen.queryByText(/unsaved change/)).toBeNull()
     expect(save()).toHaveProperty("disabled", true)
 
-    await click(row("Build"))
+    await click(entry("Build"))
     await typeInto("Name", "Build all")
     expect(screen.getByText("1 unsaved change")).toBeTruthy()
     expect(within(row("Build all")).getByText("Unsaved changes:")).toBeTruthy()
@@ -429,7 +442,7 @@ describe("MacrosDialog editor", () => {
   it("puts focus on the neighbouring macro after a delete, and on New macro after the last one", async () => {
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Build"))
+    await click(entry("Build"))
     await deleteSelected()
     await settle()
     expect(document.activeElement).toBe(row("Deploy"))
@@ -445,13 +458,112 @@ describe("MacrosDialog editor", () => {
   it("Duplicate adds an unsaved copy after the macro, and Move to top moves it", async () => {
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Build"))
+    await click(entry("Build"))
     await menuPick("Duplicate")
     expect(listedNames()).toEqual(["Review", "Build", "Build copy", "Deploy"])
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "Build copy")
 
     await menuPick("Move to top")
     expect(listedNames()).toEqual(["Build copy", "Review", "Build", "Deploy"])
+  })
+
+  it("puts each macro's menu on its row without selecting it, and runs the item on that row", async () => {
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    // Review is selected when the dialog opens.
+    await click(screen.getByRole("button", { name: "Actions for Build" }))
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent)
+    expect(items).toEqual(["Duplicate", "Move to top", "Delete…"])
+    expect(row("Build").getAttribute("aria-selected")).toBe("false")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Review")
+
+    await click(screen.getByRole("menuitem", { name: "Duplicate" }))
+    expect(listedNames()).toEqual(["Review", "Build", "Build copy", "Deploy"])
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Build copy")
+  })
+
+  it("deletes the macro whose row menu was used, not the one selected", async () => {
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    await click(screen.getByRole("button", { name: "Actions for Build" }))
+    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+
+    const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
+    expect(within(confirm).getByText("Build").getAttribute("data-slot")).toBe("inline-code")
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    expect(listedNames()).toEqual(["Review", "Deploy"])
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Review")
+  })
+
+  it("returns focus to the row's menu button, or the bottom bar's Delete…, each time a confirmation it opened is cancelled", async () => {
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    const trigger = screen.getByRole("button", { name: "Actions for Build" })
+    for (let round = 0; round < 2; round += 1) {
+      trigger.focus()
+      await click(trigger)
+      await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+      const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
+      const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+      await waitFor(() => expect(document.activeElement).toBe(cancel))
+      await click(cancel)
+      await settle()
+      expect(document.activeElement).toBe(trigger)
+
+      // A press that does not focus the button it lands on, as Safari's does.
+      const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+      const deleteButton = within(footer).getByRole("button", { name: "Delete…" })
+      await click(deleteButton)
+      const footerCancel = within(
+        await screen.findByRole("dialog", { name: "Delete this macro?" }),
+      ).getByRole("button", { name: "Cancel" })
+      await waitFor(() => expect(document.activeElement).toBe(footerCancel))
+      await click(footerCancel)
+      await settle()
+      expect(document.activeElement).toBe(deleteButton)
+    }
+    expect(listedNames()).toEqual(["Review", "Build", "Deploy"])
+  })
+
+  it("offers a visible Delete… button for the selected macro that confirms and deletes it", async () => {
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    await click(entry("Build"))
+
+    const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+    const deleteButton = within(footer).getByRole("button", { name: "Delete…" })
+    const saveButton = within(footer).getByRole("button", { name: "Save" })
+    expect(deleteButton.parentElement?.parentElement).toBe(saveButton.parentElement?.parentElement)
+    await click(deleteButton)
+    const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
+    expect(within(confirm).getByText("Build").getAttribute("data-slot")).toBe("inline-code")
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    expect(listedNames()).toEqual(["Review", "Deploy"])
+  })
+
+  it("names each row's menu for its own macro, even when several are untitled", () => {
+    seed([
+      { name: "", text: "first", surface: "agent" },
+      { name: "", text: "second", surface: "agent" },
+    ])
+    render(<MacrosDialog />)
+    const labels = screen
+      .getAllByRole("button", { name: /^Actions for / })
+      .map((button) => button.getAttribute("aria-label"))
+    expect(labels).toEqual(["Actions for untitled macro 1", "Actions for untitled macro 2"])
+  })
+
+  it("leaves no actions menu beside the Name field", async () => {
+    seed(seedMacros)
+    render(<MacrosDialog />)
+
+    const nameGroup = screen.getByLabelText("Name").closest("[data-form-layout]")
+    expect(nameGroup?.querySelector("button")).toBeNull()
+    expect(screen.getByRole("button", { name: "Actions for Review" })).toBeTruthy()
   })
 
   it("counts each filter, a macro on both under both, and lists what it counts", async () => {
@@ -500,9 +612,9 @@ describe("MacrosDialog editor", () => {
     expect(save()).toHaveProperty("disabled", true)
 
     // The second of the two is the one at fault.
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     await click(screen.getByRole("button", { name: "Show the macro" }))
-    const selected = screen.getAllByRole("option").map((r) => r.getAttribute("aria-selected"))
+    const selected = screen.getAllByRole("row").map((r) => r.getAttribute("aria-selected"))
     expect(selected).toEqual(["false", "true", "false"])
     const name = screen.getByLabelText("Name")
     expect(name).toHaveProperty("value", "Build")
@@ -528,10 +640,12 @@ describe("MacrosDialog editor", () => {
     render(<MacrosDialog />)
     await click(screen.getByRole("button", { name: "New" }))
     await typeInto("Search macros", "CARGO")
-    expect(screen.getAllByRole("option")).toHaveLength(2)
+    expect(screen.getAllByRole("row")).toHaveLength(2)
+    // An untitled macro is numbered by its place among the rows on screen.
+    expect(screen.getByRole("button", { name: "Actions for untitled macro 2" })).toBeTruthy()
     const filter = screen.getByRole("radiogroup", { name: "Show macros for" })
     await click(within(filter).getByRole("radio", { name: /Terminal/ }))
-    expect(screen.getAllByRole("option")).toHaveLength(2)
+    expect(screen.getAllByRole("row")).toHaveLength(2)
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "")
   })
 
@@ -595,9 +709,9 @@ describe("MacrosDialog on a phone", () => {
     render(<MacrosDialog />)
     expect(screen.queryByLabelText("Name")).toBeNull()
 
-    await click(row("Build"))
+    await click(entry("Build"))
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "Build")
-    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.queryByRole("treegrid")).toBeNull()
 
     await typeInto("Text", "cargo build --release")
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy()
@@ -618,12 +732,12 @@ describe("MacrosDialog on a phone", () => {
     phone = true
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Build"))
+    await click(entry("Build"))
     await typeInto("Text", "cargo build --release")
 
     await back()
     expect(screen.queryByLabelText("Name")).toBeNull()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(setAsideMock).not.toHaveBeenCalled()
     expect(closeMacrosDialogMock).not.toHaveBeenCalled()
 
@@ -637,7 +751,7 @@ describe("MacrosDialog on a phone", () => {
     render(<MacrosDialog />)
     await settle()
     await back()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(closeMacrosDialogMock).not.toHaveBeenCalled()
   })
 
@@ -665,11 +779,33 @@ describe("MacrosDialog on a phone", () => {
     phone = true
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Build"))
-    await deleteSelected()
+    await click(entry("Build"))
+    await click(screen.getByRole("button", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
     await settle()
     expect(screen.queryByLabelText("Name")).toBeNull()
     expect(document.activeElement).toBe(row("Deploy"))
+  })
+
+  it("keeps Delete… off the list step and in the editor", async () => {
+    phone = true
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    await settle()
+
+    expect(screen.getByRole("treegrid")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
+
+    await click(entry("Build"))
+    await settle()
+    expect(screen.getByRole("button", { name: "Delete…" })).toBeTruthy()
+    await click(screen.getByRole("button", { name: "Delete…" }))
+    const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
+    await click(within(confirm).getByRole("button", { name: "Delete" }))
+    await settle()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
   })
 
   it("moves the selection with the arrow keys, so focus, the selected row and the tab stop agree", async () => {
@@ -760,11 +896,11 @@ describe("MacrosDialog brings the selected macro into view", () => {
     seed(seedMacros)
     render(<MacrosDialog />)
     await typeInto("Name", "Build")
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     scrolled = []
     await click(screen.getByRole("button", { name: "Show the macro" }))
     await settle()
-    const shown = screen.getAllByRole("option").find((r) => r.getAttribute("aria-selected") === "true")
+    const shown = screen.getAllByRole("row").find((r) => r.getAttribute("aria-selected") === "true")
     expect(scrolled).toContain(shown)
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
@@ -773,7 +909,7 @@ describe("MacrosDialog brings the selected macro into view", () => {
     seed(seedMacros)
     render(<MacrosDialog />)
     scrolled = []
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     expect(scrolled).not.toContain(row("Deploy"))
   })
 })
@@ -818,7 +954,7 @@ describe("MacrosDialog focus on a phone", () => {
       </>,
     )
     await settle()
-    await click(row("Build"))
+    await click(entry("Build"))
     await typeInto("Text", "cargo build --release")
     await settle()
     await click(screen.getByRole("button", { name: "Save 1 change" }))
@@ -861,7 +997,7 @@ describe("MacrosDialog focus on a phone", () => {
       </>,
     )
     await settle()
-    await click(row("Build"))
+    await click(entry("Build"))
     await typeInto("Text", "cargo build --release")
     await settle()
     await click(screen.getByRole("button", { name: "Save 1 change" }))
@@ -890,7 +1026,7 @@ describe("MacrosDialog list on a computer", () => {
     )
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(403)
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-      return this.getAttribute("role") === "option" ? 52 : 0
+      return this.getAttribute("role") === "row" ? 52 : 0
     })
     vi.spyOn(window, "getComputedStyle").mockReturnValue({ rowGap: "2px" } as CSSStyleDeclaration)
   })
@@ -902,7 +1038,7 @@ describe("MacrosDialog list on a computer", () => {
     seed(seedMacros)
     render(<MacrosDialog />)
     await settle()
-    const scroller = screen.getByRole("listbox").parentElement!
+    const scroller = screen.getByRole("treegrid").parentElement!
     expect(scroller.style.height).toBe(`${7 * 54 - 2}px`)
   })
 })
@@ -913,7 +1049,7 @@ describe("MacrosDialog confirms", () => {
   it("draw an overlay of their own over the dialog", async () => {
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     await menuPick("Delete…")
     await screen.findByRole("dialog", { name: "Delete this macro?" })
     expect(document.querySelectorAll('[data-slot="dialog-overlay"]')).toHaveLength(2)
@@ -922,7 +1058,7 @@ describe("MacrosDialog confirms", () => {
   it("close alone on Escape, leaving the dialog open", async () => {
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     await menuPick("Delete…")
     const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
     await settle()
@@ -937,9 +1073,9 @@ describe("MacrosDialog confirms", () => {
     phone = true
     seed(seedMacros)
     render(<MacrosDialog />)
-    await click(row("Deploy"))
+    await click(entry("Deploy"))
     await settle()
-    await menuPick("Delete…")
+    await click(screen.getByRole("button", { name: "Delete…" }))
     await screen.findByRole("dialog", { name: "Delete this macro?" })
     const overlays = document.querySelectorAll('[data-slot="dialog-overlay"], [data-slot="sheet-overlay"]')
     expect(overlays).toHaveLength(2)

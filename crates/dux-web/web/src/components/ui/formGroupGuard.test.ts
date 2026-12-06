@@ -41,6 +41,7 @@ const OWNERS: Record<string, string> = {
 const NOT_FIELDS: Record<string, { count: number; reason: string }> = {
   "components/ChangedFiles.tsx": { count: 1, reason: "the hidden words `Select <path>` that name a changed-file row's checkbox, which takes the row's leading slot and cannot be a `CheckboxRow`" },
   "components/ProjectList.tsx": { count: 1, reason: "the project's name in its row, which is also the name of the row's button; the row is a list item, not a field" },
+  "components/ui/scroll-list.tsx": { count: 1, reason: "a grid row's entry cell, which names the row so its action button is not read as part of the name; the row is a list row, not a field" },
   "components/CustomizeWebappDialog.tsx": { count: 1, reason: "the title of the browser-permission line under Desktop notifications: a sentence and a button named by its own words, no field" },
   "components/ChunkBoundary.tsx": { count: 1, reason: "the heading of the error card" },
   "components/FirstLoadDialog.tsx": { count: 1, reason: "the title of one step of the welcome list" },

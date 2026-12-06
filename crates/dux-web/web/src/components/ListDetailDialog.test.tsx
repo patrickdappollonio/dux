@@ -16,6 +16,9 @@ import type { ProviderMark } from "@/lib/providerMark"
 
 const dragEndHandlers: ((event: DragEndEvent) => void)[] = []
 const useSortableCalls = vi.fn()
+const dragPointerDown = vi.fn()
+const dragMouseDown = vi.fn()
+const dragTouchStart = vi.fn()
 vi.mock("@dnd-kit/core", () => ({
   DndContext: ({
     children,
@@ -40,7 +43,11 @@ vi.mock("@dnd-kit/sortable", () => ({
     useSortableCalls(args)
     return {
       attributes: {},
-      listeners: {},
+      listeners: {
+        onPointerDown: dragPointerDown,
+        onMouseDown: dragMouseDown,
+        onTouchStart: dragTouchStart,
+      },
       setNodeRef: () => {},
       transform: null,
       transition: undefined,
@@ -293,13 +300,17 @@ function ToolHarness({
             ],
           ],
         })}
-        renderDetail={(item, { menu, primaryFocusRef, problemId }) => (
+        deleteAction={{
+          label: "Delete…",
+          canDelete: (item) => item.origin === "custom",
+          onSelect: (item) => setDeleteId(item.id),
+        }}
+        renderDetail={(item, { primaryFocusRef, problemId }) => (
           <div className="flex flex-col gap-3">
             <FormGroup
               layout="stacked"
               control="single"
               label="Name"
-              after={menu}
               invalid={problem?.key === item.id}
               describedBy={problem?.key === item.id ? problemId : undefined}
             >
@@ -379,7 +390,7 @@ function ToolHarness({
           },
         }}
         finalFocus={() => {
-          if (!deleted.current) return true
+          if (!deleted.current) return controller.current?.menuFocusTarget() ?? true
           deleted.current = false
           return controller.current?.listFocusTarget() ?? true
         }}
@@ -390,16 +401,21 @@ function ToolHarness({
 
 function listedNames(): string[] {
   return screen
-    .getAllByRole("option")
+    .getAllByRole("row")
     .map((r) => r.querySelector(".font-medium")?.textContent ?? "(missing)")
 }
 
 function row(name: string): HTMLElement {
   const found = screen
-    .getAllByRole("option")
+    .getAllByRole("row")
     .find((r) => r.querySelector(".font-medium")?.textContent === name)
   if (!found) throw new Error(`no row ${name}`)
   return found
+}
+
+// The row's cell that names the entry: where a click or a drag lands.
+function entry(name: string): HTMLElement {
+  return row(name).querySelector<HTMLElement>('[role="gridcell"]')!
 }
 
 async function click(el: HTMLElement) {
@@ -423,6 +439,9 @@ beforeEach(() => {
   phone = false
   dragEndHandlers.length = 0
   useSortableCalls.mockReset()
+  dragPointerDown.mockReset()
+  dragMouseDown.mockReset()
+  dragTouchStart.mockReset()
 })
 
 afterEach(() => {
@@ -497,7 +516,7 @@ describe("ListDetailDialog rows and framing", () => {
   it("shows the loading line and disables Save while loading", () => {
     render(<ToolHarness loading changes={1} />)
     expect(screen.getByText("Loading the tools…")).toBeTruthy()
-    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.queryByRole("treegrid")).toBeNull()
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
   })
 })
@@ -507,7 +526,7 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     render(<ToolHarness />)
     await settle()
 
-    await click(row("codex"))
+    await click(entry("codex"))
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "codex")
     expect(row("codex").getAttribute("aria-selected")).toBe("true")
 
@@ -518,6 +537,117 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     await press(row("aider"), "Home")
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
     expect(document.activeElement).toBe(row("claude"))
+  })
+
+  it("draws each entry's menu on its row, not in the detail, and opening one does not select", async () => {
+    render(<ToolHarness />)
+    await settle()
+
+    const detailPane = document.querySelector('[data-slot="list-detail-pane"]')
+    expect(detailPane?.querySelector("button")).toBeNull()
+    const trigger = screen.getByRole("button", { name: "Actions for aider" })
+    expect(trigger.closest('[role="row"]')).toBe(row("aider"))
+
+    await click(trigger)
+    expect(row("aider").getAttribute("aria-selected")).toBe("false")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+    expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy()
+  })
+
+  it("builds the list as a tree grid whose rows hold only cells, one of them the row's menu button", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const grid = screen.getByRole("treegrid", { name: "Tools" })
+    expect(screen.queryByRole("listbox")).toBeNull()
+    const rows = [...grid.children]
+    expect(rows.map((el) => el.getAttribute("role"))).toEqual(SEED_TOOLS.map(() => "row"))
+    for (const el of rows) {
+      expect([...el.children].map((cell) => cell.getAttribute("role"))).toEqual([
+        "gridcell",
+        "gridcell",
+      ])
+    }
+    const aider = screen.getByRole("row", { name: /aider/ })
+    expect(within(aider).getByRole("button", { name: "Actions for aider" })).toBeTruthy()
+    expect(aider.getAttribute("aria-label") ?? aider.textContent).not.toContain("Actions for")
+  })
+
+  it("tells apart the menu buttons of two entries with the same name by their place", async () => {
+    const twin: Tool = { ...SEED_TOOLS[0], id: "claude-2" }
+    render(<ToolHarness initial={[SEED_TOOLS[0], twin, SEED_TOOLS[2]]} />)
+    await settle()
+
+    const names = screen
+      .getAllByRole("button", { name: /^Actions for / })
+      .map((button) => button.getAttribute("aria-label"))
+    expect(names).toEqual([
+      "Actions for claude, row 1",
+      "Actions for claude, row 2",
+      "Actions for aider",
+    ])
+  })
+
+  it("reaches a row's menu button with the arrow keys and keeps the list one Tab stop", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const grid = screen.getByRole("treegrid", { name: "Tools" })
+    const stops = () => [...grid.querySelectorAll<HTMLElement>("*")].filter((el) => el.tabIndex === 0)
+    expect(stops()).toEqual([row("claude")])
+
+    const trigger = screen.getByRole("button", { name: "Actions for claude" })
+    row("claude").focus()
+    await press(row("claude"), "ArrowRight")
+    expect(document.activeElement).toBe(trigger)
+    expect(stops()).toEqual([trigger])
+
+    await press(trigger, "ArrowLeft")
+    expect(document.activeElement).toBe(row("claude"))
+    expect(stops()).toEqual([row("claude")])
+
+    await press(row("claude"), "ArrowRight")
+    await click(trigger)
+    const menuItem = await screen.findByRole("menuitem", { name: "Duplicate" })
+    await press(menuItem, "Escape")
+    await settle()
+    expect(document.activeElement).toBe(trigger)
+    expect(stops()).toEqual([trigger])
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("moves through the list from a row's menu button as from a row, and goes back to the button's row without selecting it", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const grid = screen.getByRole("treegrid", { name: "Tools" })
+    const stops = () => [...grid.querySelectorAll<HTMLElement>("*")].filter((el) => el.tabIndex === 0)
+    const aiderMenu = screen.getByRole("button", { name: "Actions for aider" })
+    aiderMenu.focus()
+    await press(aiderMenu, "ArrowLeft")
+    expect(document.activeElement).toBe(row("aider"))
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+    expect(stops()).toEqual([row("aider")])
+
+    aiderMenu.focus()
+    await press(aiderMenu, "ArrowUp")
+    expect(document.activeElement).toBe(row("codex"))
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "codex")
+    expect(screen.queryByRole("menuitem")).toBeNull()
+
+    const codexMenu = screen.getByRole("button", { name: "Actions for codex" })
+    for (const [key, name] of [
+      ["End", "aider"],
+      ["Home", "claude"],
+      ["ArrowDown", "aider"],
+    ]) {
+      codexMenu.focus()
+      await press(codexMenu, key)
+      expect(document.activeElement).toBe(row(name))
+      expect(screen.getByLabelText("Name")).toHaveProperty("value", name)
+    }
+    expect(stops()).toEqual([row("aider")])
   })
 
   it("creates a new entry on New, clears search, selects it and focuses its primary field", async () => {
@@ -557,7 +687,7 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude copy")
 
     // Custom entry has Delete… which opens confirm with Cancel focused, and after Delete focuses neighbour.
-    await click(row("aider"))
+    await click(entry("aider"))
     await click(screen.getByRole("button", { name: "Actions for aider" }))
     await click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
@@ -640,7 +770,7 @@ describe("ListDetailDialog Save, unsaved count, notices and discard", () => {
     expect(onKeepEditing).toHaveBeenCalledTimes(1)
 
     const dialog = screen.getByRole("dialog", { name: "Tools" })
-    await click(row("codex"))
+    await click(entry("codex"))
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "codex")
 
     rerender(<ToolHarness session="s1" stale={null} />)
@@ -677,15 +807,15 @@ describe("ListDetailDialog phone two-step layout", () => {
     expect(screen.queryByLabelText("Name")).toBeNull()
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy()
 
-    await click(row("codex"))
+    await click(entry("codex"))
     await settle()
     expect(screen.getByRole("dialog", { name: "Edit tool" })).toBeTruthy()
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "codex")
-    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.queryByRole("treegrid")).toBeNull()
 
     await click(screen.getByRole("button", { name: "Back to all tools" }))
     await settle()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(document.activeElement).toBe(row("codex"))
     expect(onClose).not.toHaveBeenCalled()
 
@@ -697,7 +827,7 @@ describe("ListDetailDialog phone two-step layout", () => {
       openModals().at(-1)!.close()
     })
     await settle()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(document.activeElement).toBe(row("codex"))
     expect(onClose).not.toHaveBeenCalled()
   })
@@ -708,6 +838,37 @@ describe("ListDetailDialog drag-to-reorder opt-in", () => {
     render(<ToolHarness reorderable={false} />)
     expect(dragEndHandlers).toHaveLength(0)
     expect(useSortableCalls).not.toHaveBeenCalled()
+  })
+
+  it("never starts a drag from a row's menu button or an item in its open menu", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const trigger = screen.getByRole("button", { name: "Actions for aider" })
+    await act(async () => {
+      fireEvent.pointerDown(trigger)
+      fireEvent.mouseDown(trigger)
+      fireEvent.touchStart(trigger)
+    })
+    expect(dragPointerDown).not.toHaveBeenCalled()
+    expect(dragMouseDown).not.toHaveBeenCalled()
+    expect(dragTouchStart).not.toHaveBeenCalled()
+
+    await click(trigger)
+    const item = await screen.findByRole("menuitem", { name: "Delete…" })
+    await act(async () => {
+      fireEvent.pointerDown(item)
+      fireEvent.mouseDown(item)
+      fireEvent.touchStart(item)
+    })
+    expect(dragPointerDown).not.toHaveBeenCalled()
+    expect(dragMouseDown).not.toHaveBeenCalled()
+    expect(dragTouchStart).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.mouseDown(entry("aider"))
+    })
+    expect(dragMouseDown).toHaveBeenCalledTimes(1)
   })
 
   it("wires drag-to-reorder when the caller opts in with onReorder", async () => {
@@ -809,7 +970,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     const { rerender } = render(<ToolHarness session="s0" items={SEED_TOOLS} />)
     await settle()
 
-    await click(row("codex"))
+    await click(entry("codex"))
     await settle()
     expect(screen.getByRole("dialog", { name: "Edit tool" })).toBeTruthy()
 
@@ -820,7 +981,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     rerender(<ToolHarness session="s1" items={reloaded} initialSelectedKey={null} />)
     await settle()
 
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
     expect(document.activeElement).toBe(screen.getByLabelText("Search tools"))
   })
 
@@ -850,8 +1011,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
 
-  it("passes menu as null when itemMenu returns only empty groups", () => {
-    let seenMenu: React.ReactNode = "unset"
+  it("draws no row menu when itemMenu returns only empty groups", () => {
     render(
       <ListDetailDialog<Tool, string, ToolFilter>
         open
@@ -878,21 +1038,21 @@ describe("ListDetailDialog regressions and edge cases", () => {
           sheetTitle: "Tool",
           groups: [[]],
         })}
-        renderDetail={(item, { menu, primaryFocusRef }) => {
-          seenMenu = menu
-          return (
-            <FormGroup layout="stacked" control="single" label="Name" after={menu}>
-              {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
-            </FormGroup>
-          )
-        }}
+        renderDetail={(item, { primaryFocusRef }) => (
+          <FormGroup layout="stacked" control="single" label="Name">
+            {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
+          </FormGroup>
+        )}
         unsavedEdits={{ changes: 0, holder: "The tools have", leaves: [chip("config.toml")] }}
         onSave={vi.fn()}
         unchangedSaveReason="Nothing changed."
       />,
     )
 
-    expect(seenMenu).toBeNull()
+    expect(screen.queryByRole("button", { name: "Actions" })).toBeNull()
+    for (const el of screen.getAllByRole("row")) {
+      expect(within(el).getAllByRole("gridcell")).toHaveLength(1)
+    }
     const nameInput = screen.getByLabelText("Name")
     expect(nameInput.parentElement?.hasAttribute("data-form-control")).toBe(false)
     expect(nameInput.parentElement?.className).toBe("contents")
@@ -903,7 +1063,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
     render(<ToolHarness controllerRef={controller} />)
     await settle()
-    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(screen.getByRole("treegrid")).toBeTruthy()
 
     await act(async () => {
       controller.current?.selectAndFocus("aider")
@@ -968,7 +1128,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     )
     await settle()
 
-    await click(row("claude"))
+    await click(entry("claude"))
     await settle()
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
 
@@ -1054,7 +1214,6 @@ describe("ListDetailDialog regressions and edge cases", () => {
 
   it("supports omitting filters, onAdd, itemMenu, emptyState and unsavedEdits.setAside", async () => {
     const onClose = vi.fn()
-    let seenMenu: React.ReactNode = "unset"
     const { rerender } = render(
       <ListDetailDialog<Tool, string, ToolFilter>
         open
@@ -1076,14 +1235,11 @@ describe("ListDetailDialog regressions and edge cases", () => {
           match: () => true,
         }}
         emptyFilteredText={() => "No tools to show."}
-        renderDetail={(item, { menu, primaryFocusRef }) => {
-          seenMenu = menu
-          return (
-            <FormGroup layout="stacked" control="single" label="Name" after={menu}>
-              {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
-            </FormGroup>
-          )
-        }}
+        renderDetail={(item, { primaryFocusRef }) => (
+          <FormGroup layout="stacked" control="single" label="Name">
+            {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
+          </FormGroup>
+        )}
         unsavedEdits={{ changes: 1, holder: "The tools have", leaves: [chip("config.toml")] }}
         onSave={vi.fn()}
         unchangedSaveReason="Nothing changed."
@@ -1093,7 +1249,6 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(screen.queryByRole("radiogroup")).toBeNull()
     expect(screen.queryByRole("button", { name: "New" })).toBeNull()
     expect(screen.queryByRole("button", { name: /^Actions for / })).toBeNull()
-    expect(seenMenu).toBeNull()
 
     // Without setAside, browser Back with unsaved changes asks to discard instead of closing.
     await act(async () => {
@@ -1150,7 +1305,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     await settle()
 
     expect(screen.getByText("Could not load the tools.")).toBeTruthy()
-    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.queryByRole("treegrid")).toBeNull()
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy()
 
@@ -1196,13 +1351,34 @@ describe("ListDetailDialog regressions and edge cases", () => {
 
     await click(reloadBtn)
     await click(keepBtn)
-    await click(row("aider"))
+    await click(entry("aider"))
     expect(row("claude").getAttribute("aria-selected")).toBe("true")
 
     await click(screen.getByRole("button", { name: "Cancel" }))
     expect(onClose).not.toHaveBeenCalled()
     expect(onKeep).not.toHaveBeenCalled()
     expect(onReload).not.toHaveBeenCalled()
+  })
+
+  it("keeps the bottom bar's Delete… unavailable and out of the Tab order while saving", async () => {
+    render(<ToolHarness changes={1} saving initialSelectedKey="aider" />)
+    await settle()
+
+    const footer = document.querySelector<HTMLElement>('[data-slot="modal-footer"]')!
+    const deleteButton = within(footer).getByRole("button", { name: "Delete…" })
+    expect(deleteButton).toHaveProperty("disabled", true)
+    expect(deleteButton.parentElement?.hasAttribute("tabindex")).toBe(false)
+  })
+
+  it("moves the focus from Delete… to Cancel when a save starts while Delete… has it", async () => {
+    const { rerender } = render(<ToolHarness changes={1} initialSelectedKey="aider" />)
+    await settle()
+    const footer = document.querySelector<HTMLElement>('[data-slot="modal-footer"]')!
+    act(() => within(footer).getByRole("button", { name: "Delete…" }).focus())
+
+    rerender(<ToolHarness changes={1} saving initialSelectedKey="aider" />)
+    await settle()
+    expect(document.activeElement).toBe(within(footer).getByRole("button", { name: "Cancel" }))
   })
 
   it("renders extraNotice and preserves focus on an autofocused action inside it", async () => {
@@ -1263,7 +1439,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(seen.at(-1)).toBe("claude")
     expect(controller.current?.activeKey()).toBe("claude")
 
-    await click(row("aider"))
+    await click(entry("aider"))
     await settle()
     expect(seen.at(-1)).toBe("aider")
     expect(controller.current?.activeKey()).toBe("aider")
@@ -1282,7 +1458,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(phoneSeen.at(-1)).toBeNull()
     expect(phoneController.current?.activeKey()).toBeNull()
 
-    await click(row("codex"))
+    await click(entry("codex"))
     await settle()
     expect(phoneSeen.at(-1)).toBe("codex")
     expect(phoneController.current?.activeKey()).toBe("codex")
@@ -1293,7 +1469,7 @@ describe("ListDetailDialog regressions and edge cases", () => {
     await settle()
 
     // 1. Cancel sibling Delete confirm opened from the ⋯ menu -> focus returns to ⋯ trigger, not document.body.
-    await click(row("aider"))
+    await click(entry("aider"))
     const actionsBtn = screen.getByRole("button", { name: "Actions for aider" })
     actionsBtn.focus()
     await click(actionsBtn)
@@ -1370,6 +1546,28 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
 
+  it("returns focus to the row's menu button each time a confirmation it opened closes", async () => {
+    const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
+    render(<ToolHarness controllerRef={controller} />)
+    await settle()
+
+    const trigger = screen.getByRole("button", { name: "Actions for aider" })
+    for (let round = 0; round < 2; round += 1) {
+      trigger.focus()
+      await click(trigger)
+      await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+      const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
+      const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+      await waitFor(() => expect(document.activeElement).toBe(cancel))
+      // Base UI may ask for the target while the confirmation is still open.
+      expect(controller.current?.menuFocusTarget()).toBe(trigger)
+      await click(cancel)
+      await settle()
+      expect(document.activeElement).toBe(trigger)
+    }
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+  })
+
   it("resets the desktop detail pane scroll position when switching entries or reloading", async () => {
     const { rerender } = render(<ToolHarness session="s0" />)
     await settle()
@@ -1380,11 +1578,11 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(pane!.scrollTop).toBe(240)
 
     // Switching to another entry resets scroll to top.
-    await click(row("codex"))
+    await click(entry("codex"))
     expect(pane!.scrollTop).toBe(0)
 
     // Reloading the session also resets scroll to top even when the first entry stays selected.
-    await click(row("claude"))
+    await click(entry("claude"))
     pane!.scrollTop = 180
     rerender(<ToolHarness session="s1" />)
     await settle()

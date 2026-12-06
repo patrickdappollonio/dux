@@ -9,6 +9,7 @@ export type {
   ModalDoor,
   ModalHeight,
   ModalKind,
+  ModalLeadingAction,
   ModalLinkAction,
   ModalProps,
   ModalSearch,

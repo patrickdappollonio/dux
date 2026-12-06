@@ -1,13 +1,15 @@
-import type { CSSProperties, MouseEvent, ReactNode, Ref } from "react"
+import { useLayoutEffect, useRef } from "react"
+import type { CSSProperties, MouseEvent, ReactNode, Ref, RefObject } from "react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Spinner } from "@/components/Spinner"
+import { ActionButton as FamilyButton, type ButtonPurpose } from "@/components/ui/action-button"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { FOCUS_RING } from "@/lib/focusRing"
 import { cn } from "@/lib/utils"
 
 import { COVER_BOTTOM_INSET, INERT_BUTTON } from "./layout"
-import type { ModalAction, ModalDoor, ModalTone } from "./types"
+import type { ModalAction, ModalDoor, ModalLeadingAction, ModalTone } from "./types"
 
 const VARIANT = {
   primary: "default",
@@ -94,6 +96,61 @@ function ActionButton({
   )
 }
 
+const PURPOSE = {
+  primary: "primary",
+  destructive: "danger",
+  plain: "standard",
+} as const satisfies Record<ModalTone, ButtonPurpose>
+
+// A form's leading action, drawn by the button family. Unavailable without a
+// reason, it is a plain disabled button that Tab skips.
+function FamilyActionButton({
+  action,
+  buttonRef,
+  modalBusy,
+  cellClassName,
+}: {
+  action: ModalLeadingAction
+  buttonRef?: RefObject<HTMLButtonElement | null>
+  modalBusy: boolean
+  cellClassName?: string
+}) {
+  const reason = action.disabledReason ?? null
+  const unavailable = reason !== null || action.disabled === true || modalBusy
+  const fallback = useRef<HTMLButtonElement | null>(null)
+  const own = buttonRef ?? fallback
+  // A disabled button drops its focus to the page; Cancel stays focusable while
+  // the modal is busy, so the keyboard stays in the footer.
+  useLayoutEffect(() => {
+    const button = own.current
+    if (!unavailable || button === null || document.activeElement !== button) return
+    button
+      .closest('[data-slot="modal-footer"]')
+      ?.querySelector<HTMLElement>("[data-modal-safe]")
+      ?.focus()
+  }, [unavailable, own])
+  return (
+    <ExplainedWhenDisabled
+      disabled={reason !== null}
+      hint={reason}
+      className={cn("rounded-lg", cellClassName)}
+    >
+      <FamilyButton
+        ref={own}
+        purpose={PURPOSE[action.tone]}
+        icon={action.icon}
+        disabled={unavailable}
+        onClick={(event: MouseEvent) => {
+          if (action.tone === "destructive" && event.detail > 1) return
+          action.onSelect?.()
+        }}
+      >
+        {action.label}
+      </FamilyButton>
+    </ExplainedWhenDisabled>
+  )
+}
+
 function SafeFooterButton({
   safe,
   buttonRef,
@@ -133,6 +190,8 @@ export function ModalFooter({
   safeRef,
   safeEnds,
   leading,
+  formLeading = [],
+  formLeadingRef,
   actions,
   note,
   busy,
@@ -145,12 +204,17 @@ export function ModalFooter({
   safeEnds: boolean
   /** Actions that start the row, apart from the rest: a report's destructive ones. */
   leading: readonly ModalAction[]
+  /** A form's starting actions: drawn by the button family, and on a row of their own when stacked. */
+  formLeading?: readonly ModalLeadingAction[]
+  formLeadingRef?: RefObject<HTMLButtonElement | null>
   /** In reading order; the last is the main one unless the safe button is. */
   actions: readonly ModalAction[]
   note?: ReactNode
   busy: boolean
 }) {
-  const count = leading.length + actions.length + (safe === null ? 0 : 1)
+  // A form's starting actions on a row of their own leave the rest laid out as without them.
+  const rest = leading.length + actions.length + (safe === null ? 0 : 1)
+  const count = rest + formLeading.length
   if (count === 0) return null
   const hasNote = note !== undefined && note !== null && note !== false
   const cell = (wide: boolean, first: boolean) =>
@@ -161,7 +225,7 @@ export function ModalFooter({
       : first
         ? cn("order-first", !hasNote && "mr-auto")
         : undefined
-  const safeFirst = stacked ? count === 2 : !safeEnds
+  const safeFirst = stacked ? rest === 2 : !safeEnds
   const safeButton =
     safe === null ? null : (
       <SafeFooterButton
@@ -169,7 +233,7 @@ export function ModalFooter({
         safe={safe}
         buttonRef={safeRef}
         stacked={stacked}
-        cellClassName={cell(count !== 2, false)}
+        cellClassName={cell(rest !== 2, false)}
       />
     )
   return (
@@ -189,13 +253,22 @@ export function ModalFooter({
       ) : null}
       {/* In a row the buttons are the footer's own flex items. */}
       <div className={stacked ? "grid grid-cols-2 gap-3" : "contents"}>
+        {formLeading.map((action, index) => (
+          <FamilyActionButton
+            key={`form-leading-${index}`}
+            action={action}
+            buttonRef={index === 0 ? formLeadingRef : undefined}
+            modalBusy={busy}
+            cellClassName={cell(true, index === 0)}
+          />
+        ))}
         {leading.map((action, index) => (
           <ActionButton
             key={`leading-${index}`}
             action={action}
             stacked={stacked}
             modalBusy={busy}
-            cellClassName={cell(count === 1, index === 0)}
+            cellClassName={cell(rest === 1, index === 0)}
           />
         ))}
         {safeFirst ? safeButton : null}
@@ -205,7 +278,7 @@ export function ModalFooter({
             action={action}
             stacked={stacked}
             modalBusy={busy}
-            cellClassName={cell(count === 1, false)}
+            cellClassName={cell(rest === 1, false)}
           />
         ))}
         {safeFirst ? null : safeButton}
