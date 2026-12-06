@@ -508,6 +508,25 @@ describe("WorktreesDialog", () => {
     expect(name.value).toBe("second-one")
   })
 
+  it("stays as the person left it on dux's late answer that it made the agent when they picked another row alone", async () => {
+    attachWorktree.mockReset()
+    closeAttachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    const name = screen.getByPlaceholderText("Display name") as HTMLInputElement
+    await walkLateMade({
+      confirm: "Create agent",
+      send: attachWorktree,
+      closed: closeAttachWorktree,
+      change: () => fireEvent.click(screen.getByRole("button", { name: /acme-two/ })),
+    })
+    expect(name.value).toBe("acme-one")
+    attachWorktree.mockResolvedValueOnce({ kind: "went" })
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
+    expect(attachWorktree).toHaveBeenLastCalledWith("p1", "/wt/acme-two", "acme-one")
+  })
+
   it("makes every row, the display name and each row's menu unavailable while dux has the adopt, and keeps Cancel", () => {
     attachWorktree.mockReset()
     attachWorktree.mockReturnValueOnce(new Promise(() => {}))

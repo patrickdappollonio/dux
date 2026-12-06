@@ -669,6 +669,56 @@ describe("StandaloneAgentDialog while dux has the create", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("site-helper")
   })
 
+  it("keeps the folder step as the person left it on dux's late answer that it made the agent when they picked another folder alone", async () => {
+    seed({
+      ...SHORTCUTS,
+      rows: SHORTCUTS.rows.map((row) => ({ ...row, state: "available", reason: null })),
+    })
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    await walkLateMade({
+      confirm: "Create agent",
+      send: createStandaloneAgent,
+      closed: closeStandaloneAgentPicker,
+      change: () => pick(shortcutRows()[1]),
+    })
+    expect(shortcutRows()[1].dataset.picked).toBe("")
+  })
+
+  it.each([
+    ["the name step", async () => {
+      render(<StandaloneAgentDialog />)
+      await settle()
+      return createStandaloneAgentInNewFolder
+    }],
+    ["the folder step", async () => {
+      renderOnFolderStep()
+      await pick(shortcutRows()[0])
+      return createStandaloneAgent
+    }],
+  ] as const)(
+    "keeps %s as the person left it on dux's late answer that it made the agent when they picked another provider alone",
+    async (_, show) => {
+      seed(SHORTCUTS)
+      const send = await show()
+      await walkLateMade({
+        confirm: "Create agent",
+        send,
+        closed: closeStandaloneAgentPicker,
+        change: async () => {
+          fireEvent.click(screen.getByRole("combobox", { name: "Provider" }))
+          const option = await screen.findByRole("option", { name: "opencode" })
+          // base-ui commits a click only after a pointerdown on the same item.
+          fireEvent.pointerDown(option, { pointerType: "mouse" })
+          fireEvent.click(option)
+          await vi.waitFor(() =>
+            expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toContain("opencode"),
+          )
+        },
+      })
+    },
+  )
+
   it("draws the folder step's Back as unavailable", async () => {
     seed(SHORTCUTS)
     renderOnFolderStep()

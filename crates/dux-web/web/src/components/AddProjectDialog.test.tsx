@@ -521,6 +521,29 @@ describe("AddProjectDialog waits for dux", () => {
     expect(box.getAttribute("aria-checked")).toBe("false")
   })
 
+  it("stays as the person left it on dux's late answer that it added the project when they ticked the checkout box alone", async () => {
+    seed({
+      projectPathInspection: {
+        ...onMain("/home/u/notes"),
+        currentBranch: "feature",
+        warning: { kind: "known" as const, default_branch: "main" },
+      } as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const box = screen.getByRole("checkbox", { name: /Check out main/ })
+    // Unticked, the add is a plain one, which waits for dux.
+    fireEvent.click(box)
+    await walkLateMade({
+      confirm: "Add Anyway",
+      send: addProject,
+      closed: closeAddProject,
+      change: () => fireEvent.click(box),
+    })
+    expect(box.getAttribute("aria-checked")).toBe("true")
+  })
+
   it("loads the new folder's Create until dux answers, and keeps dux's refusal and the name by the field", async () => {
     let refuse: (e: unknown) => void = () => {}
     mkdir.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))

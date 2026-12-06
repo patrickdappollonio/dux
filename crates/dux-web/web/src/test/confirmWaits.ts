@@ -73,7 +73,7 @@ export async function walkLateMade({
   confirm: string
   send: Mock
   closed: Mock
-  change?: () => void
+  change?: () => void | Promise<void>
 }) {
   const late = deferred<ConfirmAnswer>()
   send.mockReturnValueOnce(Promise.resolve({ kind: "unanswered", later: late.promise }))
@@ -82,7 +82,7 @@ export async function walkLateMade({
   await vi.waitFor(() =>
     expect(screen.getByRole("button", { name: confirm }).getAttribute("aria-busy")).toBeNull(),
   )
-  change?.()
+  await change?.()
   await act(async () => late.resolve({ kind: "went", made: "dux made it." }))
   if (change === undefined) await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
   else expect(closed).not.toHaveBeenCalled()
