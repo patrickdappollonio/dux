@@ -327,9 +327,10 @@ that needs the running dux is refused with exit 3, saying the edit is in progres
 A provider change follows the same rules, and is refused with the same words, whether the
 running dux makes it or the file is edited; a change those rules refuse is refused before
 anything is asked. Through a running dux it is refused, exit 3, when the provider list
-changed after the command read it, and nothing is saved; run it again. It is refused, exit
-3, while dux is in the middle of another change to an agent, a tab or a project, or is
-reloading its configuration; nothing is saved, and the same command works again shortly.
+changed after the command read it, and nothing is saved; run it again. Any provider change
+is refused, exit 3, while dux is reloading its configuration, and a rename or removal also
+while dux is in the middle of another change to an agent, a tab or a project; nothing is
+saved, and the same command works again shortly.
 Renaming or removing a provider asks first, naming every project, agent and tab that uses
 it, and is refused, exit 3, while another device drives an agent that uses it, unless you
 add `--dangerously-ignore-connected`. With dux stopped, the file holds only the projects:
@@ -337,8 +338,8 @@ the agents and tabs are in dux's session database, which only a running dux chan
 any that used a renamed or removed provider keep its name, and when dux starts it runs the
 default provider for new agents in its place and says so. A project that `config.toml`
 lists without a default provider, or does not list at all, takes its default provider from
-that database when dux starts, so it may keep the old name the same way. Every other
-provider's section of the file is left exactly as it was.
+that database when dux starts, so it may keep the old name the same way. With dux stopped,
+every other provider's section of the file is left exactly as it was.
 
 Keys and themes are read-only here: change them in the terminal UI or the file.
 
