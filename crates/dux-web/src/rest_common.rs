@@ -657,6 +657,26 @@ pub(crate) async fn await_session_for_op(
     }
 }
 
+/// `500` with `sentence`, stating that the change failed after part of it was
+/// saved and naming its record, which already reads partly applied.
+pub(crate) fn partly_saved(sentence: String, record: &str) -> Response {
+    let mut response = with_stated(
+        (StatusCode::INTERNAL_SERVER_ERROR, sentence).into_response(),
+        &dux_core::client::stated::Stated {
+            failure: dux_core::client::stated::Failure::HalfSaved,
+            field: None,
+            done: Vec::new(),
+            not_tried: Vec::new(),
+        },
+    );
+    if let Ok(value) = axum::http::HeaderValue::from_str(record) {
+        response
+            .headers_mut()
+            .insert(dux_core::client::stated::OPERATION_HEADER, value);
+    }
+    response
+}
+
 /// `response`, which should be a `202`, stating that the change's
 /// `config.toml` write is still running and naming the record that ends with it.
 pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Response {

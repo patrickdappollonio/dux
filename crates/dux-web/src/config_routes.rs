@@ -397,7 +397,6 @@ async fn save_providers(
     headers: HeaderMap,
     Json(body): Json<SaveProvidersBody>,
 ) -> Response {
-    use crate::engine_actor::{WireError, WireFailure};
     match state
         .engine
         .apply_wire_reported(
@@ -438,10 +437,23 @@ async fn save_providers(
             }
             reply
         }
-        Err(WireFailure::Refused(e)) if e.internal => {
+        Err(failure) => providers_refusal(failure),
+    }
+}
+
+/// How a provider save the engine did not make answers.
+fn providers_refusal(failure: crate::engine_actor::WireFailure) -> Response {
+    use crate::engine_actor::{WireError, WireFailure};
+    match failure {
+        WireFailure::Refused(WireError {
+            message,
+            partly_saved: Some(record),
+            ..
+        }) => crate::rest_common::partly_saved(message, &record),
+        WireFailure::Refused(e) if e.internal => {
             (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response()
         }
-        Err(WireFailure::Refused(e)) if e.busy => crate::rest_common::with_stated(
+        WireFailure::Refused(e) if e.busy => crate::rest_common::with_stated(
             config_refusal(e.message),
             &dux_core::client::stated::Stated {
                 failure: dux_core::client::stated::Failure::InTheWay,
@@ -450,8 +462,8 @@ async fn save_providers(
                 not_tried: Vec::new(),
             },
         ),
-        Err(WireFailure::Refused(e)) => config_refusal(e.message),
-        Err(failure) => {
+        WireFailure::Refused(e) => config_refusal(e.message),
+        failure => {
             let stated = dux_core::client::stated::Stated {
                 failure: failure.failure(),
                 field: None,
@@ -958,6 +970,40 @@ mod tests {
 
     use crate::test_support::router_no_auth;
     use dux_core::test_scratch::ScratchDir;
+
+    /// A provider save that failed after part of it was saved answers with the
+    /// half-saved statement and the record a program reads it by, not a bare 500.
+    #[tokio::test]
+    async fn a_partly_saved_provider_save_names_its_record() {
+        let refusal = providers_refusal(crate::engine_actor::WireFailure::Refused(
+            crate::engine_actor::WireError {
+                message: "Could not save provider settings.".to_string(),
+                attached: None,
+                internal: false,
+                busy: false,
+                stale_order: false,
+                partly_saved: Some("op-9".to_string()),
+            },
+        ));
+        assert_eq!(refusal.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let header = |name: &str| {
+            refusal
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            Some("half-saved")
+        );
+        assert_eq!(
+            header(dux_core::client::stated::OPERATION_HEADER).as_deref(),
+            Some("op-9")
+        );
+        let body = axum::body::to_bytes(refusal.into_body(), 1024).await.unwrap();
+        assert_eq!(body, "Could not save provider settings.");
+    }
 
     fn json_req(method: &str, uri: &str, body: &str) -> Request<axum::body::Body> {
         Request::builder()

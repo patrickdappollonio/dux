@@ -106,6 +106,9 @@ pub(crate) struct WireError {
     /// The change was refused because a list it carried is no longer current
     /// ([`dux_core::wire::StaleOrder`]).
     pub(crate) stale_order: bool,
+    /// The record of a change that failed after part of it was saved
+    /// ([`dux_core::wire::PartlySaved`]), already ended as partly applied.
+    pub(crate) partly_saved: Option<String>,
 }
 
 impl From<String> for WireError {
@@ -116,6 +119,7 @@ impl From<String> for WireError {
             internal: false,
             busy: false,
             stale_order: false,
+            partly_saved: None,
         }
     }
 }
@@ -4554,6 +4558,9 @@ fn handle_apply_wire_request(
             busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some()
                 || e.downcast_ref::<dux_core::operations::InTheWay>().is_some(),
             stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
+            partly_saved: e
+                .downcast_ref::<dux_core::wire::PartlySaved>()
+                .map(|partly| partly.record.clone()),
             message: e.to_string(),
         }
     });

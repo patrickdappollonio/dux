@@ -23,8 +23,9 @@ pub const OPERATION_HEADER: &str = "x-dux-operation";
 pub enum Failure {
     /// Refused: the field was not changed, for the reason the body gives.
     Refused,
-    /// Saved to the session database but not to `config.toml`, so it can
-    /// revert when dux next starts; the body says why.
+    /// Saved to one of the session database and `config.toml` but not the
+    /// other, so it can change when dux next reloads or starts; the body says
+    /// which, and [`OPERATION_HEADER`], when present, names its record.
     HalfSaved,
     /// The engine took the request and stopped answering, so nobody knows
     /// whether the field changed.
