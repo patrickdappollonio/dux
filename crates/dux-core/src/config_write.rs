@@ -94,13 +94,14 @@ impl ConfigFileLock {
                 Ok(()) => return Ok(Self { file }),
                 Err(err) if err == Errno::WOULDBLOCK || err == Errno::AGAIN => {
                     if Instant::now() >= deadline {
-                        anyhow::bail!(
+                        return Err(ConfigLockHeld(format!(
                             "another dux process has been writing {} for over {}, so this \
                              change was not saved; try again in a moment (lock file {})",
                             config_path.display(),
                             crate::duration_text::seconds_phrase(wait),
                             lock_path.display()
-                        );
+                        ))
+                        .into());
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -112,6 +113,20 @@ impl ConfigFileLock {
         }
     }
 }
+
+/// Another writer held the [`ConfigFileLock`] for the whole wait, so nothing
+/// was written; the same change can succeed once that write ends. Its text
+/// names the config and lock files' paths.
+#[derive(Debug)]
+pub struct ConfigLockHeld(String);
+
+impl std::fmt::Display for ConfigLockHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigLockHeld {}
 
 impl Drop for ConfigFileLock {
     fn drop(&mut self) {

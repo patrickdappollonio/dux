@@ -4597,6 +4597,9 @@ pub enum RawWriteError {
     NoToken(String),
     /// A save dux will not make: invalid TOML, or a change the editor may not make.
     Refused(String),
+    /// Another write held the config file's lock for the whole wait, so
+    /// nothing was written; the same save can succeed once it ends.
+    InTheWay,
     /// dux could not write the file; why, as the system said it.
     NotWritten(String),
     /// The save never reached the engine, so nothing was written.
@@ -4613,11 +4616,16 @@ impl std::fmt::Display for RawWriteError {
             | Self::NoToken(message)
             | Self::Refused(message)
             | Self::NotWritten(message) => f.write_str(message),
+            Self::InTheWay => f.write_str(RAW_CONFIG_LOCK_HELD),
             Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
             Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
         }
     }
 }
+
+/// For the log only; the route builds the raw editor's sentence itself.
+const RAW_CONFIG_LOCK_HELD: &str = "Another dux process was writing config.toml the whole time \
+     this save waited, so nothing was saved. Save again in a moment; your edits are still here.";
 
 /// Why the engine did not do what a request asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5403,6 +5411,12 @@ fn write_raw_config_checked(
         {
             Some(stop @ RawEditStop::Changed) => RawWriteError::Changed(stop.to_string()),
             Some(stop @ RawEditStop::PasswordEdit) => refused(stop.to_string()),
+            None if e
+                .downcast_ref::<dux_core::config_write::ConfigLockHeld>()
+                .is_some() =>
+            {
+                RawWriteError::InTheWay
+            }
             None => RawWriteError::NotWritten(e.root_cause().to_string()),
         }
     })?;

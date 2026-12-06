@@ -809,7 +809,8 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
 
 /// `PUT /api/v1/config/raw`. Write the raw `config.toml` verbatim over the file the editor
 /// read; persists, then reload applies. A file that changed since is `409 changed`/`config-file`,
-/// no token `400 invalid`, an edit dux will not make `422 refused`, a failed write `500 failed`.
+/// no token `400 invalid`, an edit dux will not make `422 refused`, another write holding the
+/// file's lock throughout `409 in-the-way`, a failed write `500 failed`.
 async fn write_raw_config(
     State(state): State<AppState>,
     DuxJson(body): DuxJson<WriteRawConfigBody>,
@@ -832,6 +833,17 @@ async fn write_raw_config(
         Err(RawWriteError::Refused(message)) => {
             Answer::new(Reason::Refused, message).into_response()
         }
+        Err(RawWriteError::InTheWay) => Answer::prose(
+            Reason::InTheWay,
+            dux_core::prose::Prose::new()
+                .text("Another dux process was writing ")
+                .name("config.toml")
+                .text(
+                    " the whole time this save waited, so nothing was saved. Save again in a \
+                     moment; your edits are still here.",
+                ),
+        )
+        .into_response(),
         Err(RawWriteError::NotWritten(why)) => {
             let why = why.trim_end_matches('.');
             Answer::prose(
@@ -2482,6 +2494,69 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("failed".to_string())
             )
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
+    }
+
+    /// A raw save another write holds the config file's lock against for the
+    /// whole wait is in the way, and one with a `[server.auth]` problem is
+    /// refused; neither is dux's failure, neither names a path, and neither writes.
+    #[tokio::test]
+    async fn a_raw_save_behind_the_lock_is_in_the_way_and_an_auth_problem_is_refused() {
+        let (tmp, app) = router_no_auth();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let send = |content: &str, token: String| {
+            let app = app.clone();
+            let body = serde_json::json!({ "content": content, "token": token }).to_string();
+            async move {
+                let resp = app
+                    .oneshot(json_req("PUT", "/api/v1/config/raw", &body))
+                    .await
+                    .unwrap();
+                let stated = (
+                    resp.status(),
+                    resp.headers()
+                        .get(dux_core::answer::REASON_HEADER)
+                        .map(|value| value.to_str().unwrap().to_string()),
+                );
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                (stated, body)
+            }
+        };
+        let token = raw_token_from(&app, None).await;
+        // A password hash where dux does not read one, which the write itself
+        // would refuse too.
+        let (stated, body) = send("[ui]\npassword_hash = \"x\"\n", token.clone()).await;
+        assert_eq!(
+            stated,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused".to_string())
+            ),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains(&tmp.path().display().to_string()),
+            "{message}"
+        );
+
+        let held = dux_core::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let (stated, body) = send("[ui]\nleft_width_pct = 25\n", token).await;
+        drop(held);
+        assert_eq!(
+            stated,
+            (StatusCode::CONFLICT, Some("in-the-way".to_string())),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains(&tmp.path().display().to_string()),
+            "{message}"
         );
         assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
     }
