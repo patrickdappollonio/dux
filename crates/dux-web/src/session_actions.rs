@@ -386,7 +386,7 @@ async fn checked_adopt_command(
     };
     if let Some(refused) = state.engine.wire_admission_refusal(unchecked).await {
         // The admission refuses only for a change in the way, never for a create.
-        return Err(create_refusal(refused.into(), state, false).into());
+        return Err(create_refusal(refused.into(), state, &OperationQuery::default()).into());
     }
     let Some(inputs) = state
         .engine
@@ -466,12 +466,12 @@ async fn dispatch_create(
 
 /// A refused create's answer; refused for another create running, it is
 /// `409 create-in-flight`, whose header names that create's operation record
-/// when it has one, and whose body names it too when `followed` (a client that
-/// follows its change).
+/// when it has one, and whose body names it too when the client asked to follow
+/// its change.
 fn create_refusal(
     failure: crate::engine_actor::WireFailure,
     state: &AppState,
-    followed: bool,
+    followed: &OperationQuery,
 ) -> Response {
     if failure.refusal() == Some(dux_core::operations::CREATE_IN_FLIGHT_REFUSAL) {
         let mut answer = crate::answer::Answer::new(
@@ -480,7 +480,7 @@ fn create_refusal(
         );
         if let Some(operation) = state.engine.operations().create_guard_record() {
             answer = answer.operation(operation.clone());
-            if followed {
+            if followed.asked() {
                 answer = answer.data("operation", operation);
             }
         }
@@ -533,7 +533,7 @@ async fn create_session(
                     crate::engine_actor::MISSING_OPERATION_RECORD,
                 )),
             },
-            Err(failure) => create_refusal(failure, &state, true),
+            Err(failure) => create_refusal(failure, &state, &operation),
         };
     }
 
@@ -554,7 +554,7 @@ async fn create_session(
 
     let outcome = match dispatch_create(&state, command, &headers, &operation).await {
         Ok(outcome) => outcome,
-        Err(failure) => return create_refusal(failure, &state, false),
+        Err(failure) => return create_refusal(failure, &state, &operation),
     };
 
     resolve_created_session(&state, outcome, default_window, &pre, key).await
