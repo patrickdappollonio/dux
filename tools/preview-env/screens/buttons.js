@@ -13,9 +13,10 @@ const puppeteer = require("puppeteer-core")
 
 const [url, outDir] = process.argv.slice(2)
 if (!url || !outDir) {
-  console.error("usage: node buttons.js <page url> <output directory>")
+  console.error("usage: CHROME=<path-to-chrome> node buttons.js <page url> <output directory>")
   process.exit(2)
 }
+fs.mkdirSync(outDir, { recursive: true })
 
 // As shot.js: the scale is a browser flag, never puppeteer's deviceScaleFactor.
 // The pointer flags are lib.js's FINE_POINTER: Tailwind's hover: asks the browser
