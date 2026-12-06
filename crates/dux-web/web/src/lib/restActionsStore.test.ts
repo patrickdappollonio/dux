@@ -668,7 +668,8 @@ describe("a confirmed change answers the dialog that asked for it", () => {
       (
         [
           ["the session ended", 401, "auth-required", "dux refused this because this browser's session ended, so nothing was done. Sign in again, then retry."],
-          ["the address is blocked", 403, "blocked", "dux refused this because this browser's session ended, so nothing was done. Sign in again, then retry."],
+          ["the address is blocked", 403, "blocked", "dux refused this because it blocks the address this browser connects from, so nothing was done. Whoever runs dux can remove the block, then retry."],
+          ["the sign-in is misconfigured", 503, "auth-config-invalid", "dux refused this because its sign-in is misconfigured, so nothing was done. Whoever runs dux can fix the sign-in settings, then retry."],
         ] as const
       ).map(([why, status, reason, said]) => [name, why, act, status, reason, said] as const),
     ),
