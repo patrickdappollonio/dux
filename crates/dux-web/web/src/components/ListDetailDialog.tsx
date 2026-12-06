@@ -45,13 +45,12 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { EmptyState, ListLine } from "@/components/ui/empty"
 import { FailedLoad } from "@/components/ui/retry-button"
-import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
+import { ScrollList, scrollListMoveTarget } from "@/components/ui/scroll-list"
 import { SearchField } from "@/components/ui/search-field"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
 import { rowDragTransform, SORT_MODIFIERS } from "@/lib/dragBounds"
-import { FOCUS_RING } from "@/lib/focusRing"
 import { renderProse, type Prose } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { unsavedChangesLabel } from "@/lib/unsavedChanges"
@@ -60,6 +59,11 @@ import { cn } from "@/lib/utils"
 // Each mark one unbreakable box, which an ellipsis hides whole, so a hidden
 // match leaves no sliver of its colour beside the ellipsis.
 const WHOLE_MARKS = "[&_mark]:inline-block"
+
+// The row takes the focus; its ring is drawn on the entry's cell, as `FOCUS_RING`
+// would draw it there, so it does not take in the menu button.
+const ROW_FOCUS_RING =
+  "group-focus-visible/row:border-ring group-focus-visible/row:ring-3 group-focus-visible/row:ring-ring/50"
 
 export interface ListDetailRow {
   icon?: ReactNode
@@ -934,8 +938,8 @@ function useWholeRowsHeight(
   useEffect(() => {
     if (el === null || typeof ResizeObserver === "undefined") return
     const measure = () => {
-      const row = el.querySelector<HTMLElement>('[role="option"]')
-      const list = row?.closest<HTMLElement>('[role="listbox"]')
+      const row = el.querySelector<HTMLElement>('[role="row"]')
+      const list = row?.closest<HTMLElement>('[role="treegrid"]')
       if (!row || !list) {
         setHeight(undefined)
         return
@@ -973,8 +977,14 @@ interface EntryListProps<T, K extends string | number> {
   onReorder?: (activeKey: K, overKey: K) => void
 }
 
+// The list is a tree grid of flat rows: a row takes focus as a listbox option
+// would, and its menu button is a cell of it, one arrow key away.
 function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
   const { items, itemKey, selectedKey, disabled, rowEls, onHighlight, emptyText, onReorder } = props
+  // The menu button that holds the list's Tab stop, for as long as the
+  // selection it was focused under lasts.
+  const [menuStop, setMenuStop] = useState<{ key: K; selected: K | null } | null>(null)
+  const triggerEls = useRef(new Map<K, HTMLElement>())
   if (items.length === 0) {
     return <EmptyState size="compact" title={emptyText} />
   }
@@ -988,76 +998,109 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
     rowEls.current.get(key)?.focus()
   }
 
+  const menus = items.map((item) => rowMenu(props.itemMenu?.(item) ?? null))
   const tabStop = items.some((item) => itemKey(item) === selectedKey)
     ? selectedKey
     : itemKey(items[0])
-  const movement = {
-    count: items.length,
-    at: items.findIndex((item) => itemKey(item) === selectedKey),
-    onMove: moveTo,
-  }
+  const stopOnMenu =
+    !disabled &&
+    menuStop !== null &&
+    menuStop.selected === selectedKey &&
+    items.some((item, index) => itemKey(item) === menuStop.key && menus[index] !== null)
+      ? menuStop.key
+      : null
 
-  if (onReorder) {
-    return (
-      <SortableEntryList
-        {...props}
-        onReorder={onReorder}
-        tabStop={tabStop}
-        movement={movement}
-      />
-    )
-  }
+  const rows = items.map((item, index): EntryRowProps & { key: K } => {
+    const key = itemKey(item)
+    return {
+      key,
+      row: props.describeRow(item),
+      needle: props.needle,
+      selected: key === selectedKey,
+      tabbable: stopOnMenu === null && key === tabStop,
+      menuTabbable: stopOnMenu === key,
+      phone: props.phone,
+      disabled,
+      menu: menus[index],
+      onActionTrigger: props.onActionTrigger,
+      rowRef: (el) => {
+        if (el) {
+          rowEls.current.set(key, el)
+          props.onRowDrawn(key, el)
+        } else rowEls.current.delete(key)
+      },
+      triggerRef: (el) => {
+        if (el) triggerEls.current.set(key, el)
+        else triggerEls.current.delete(key)
+      },
+      onActivate: () => props.onActivate(key),
+      onRowFocus: () => setMenuStop(null),
+      onRowKeyDown: (event) => {
+        if (event.key === "ArrowRight") {
+          const trigger = triggerEls.current.get(key)
+          if (disabled || trigger === undefined) return
+          event.preventDefault()
+          trigger.focus()
+          return
+        }
+        const target = scrollListMoveTarget(event.key, index, items.length)
+        if (target !== null) {
+          event.preventDefault()
+          moveTo(target)
+          return
+        }
+        if (!disabled && props.phone && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault()
+          props.onActivate(key)
+        }
+      },
+      onTriggerFocus: () => setMenuStop({ key, selected: selectedKey }),
+      onTriggerKeyDown: (event) => {
+        if (event.key !== "ArrowLeft") return
+        event.preventDefault()
+        moveTo(index)
+      },
+    }
+  })
 
-  return (
-    <ScrollListRows gap="tight" semantics="listbox" label={props.listLabel} movement={movement}>
-      {items.map((item) => {
-        const key = itemKey(item)
-        return (
-          <EntryRowView
-            key={String(key)}
-            row={props.describeRow(item)}
-            needle={props.needle}
-            selected={key === selectedKey}
-            tabbable={key === tabStop}
-            phone={props.phone}
-            disabled={disabled}
-            menu={props.itemMenu?.(item) ?? null}
-            onActionTrigger={props.onActionTrigger}
-            rowRef={(el) => {
-              if (el) {
-                rowEls.current.set(key, el)
-                props.onRowDrawn(key, el)
-              } else rowEls.current.delete(key)
-            }}
-            onActivate={() => props.onActivate(key)}
-          />
-        )
-      })}
-    </ScrollListRows>
+  const grid = (
+    <div role="treegrid" aria-label={props.listLabel} className="flex flex-col gap-0.5">
+      {rows.map(({ key, ...row }) =>
+        onReorder ? (
+          <SortableEntryRow key={String(key)} dragId={listDetailDragId(key)} {...row} />
+        ) : (
+          <EntryRowView key={String(key)} {...row} />
+        ),
+      )}
+    </div>
   )
+  return onReorder ? (
+    <SortableEntryList items={items} itemKey={itemKey} disabled={disabled} onReorder={onReorder}>
+      {grid}
+    </SortableEntryList>
+  ) : (
+    grid
+  )
+}
+
+function rowMenu(menu: ListDetailMenu | null): ListDetailMenu | null {
+  if (menu === null) return null
+  const groups = menu.groups.filter((group) => group.length > 0)
+  return groups.length === 0 ? null : { ...menu, groups }
 }
 
 function SortableEntryList<T, K extends string | number>({
   items,
   itemKey,
-  describeRow,
-  needle,
-  selectedKey,
-  phone,
   disabled,
-  listLabel,
-  rowEls,
-  itemMenu,
-  onActionTrigger,
-  onRowDrawn,
-  onActivate,
   onReorder,
-  tabStop,
-  movement,
-}: EntryListProps<T, K> & {
+  children,
+}: {
+  items: readonly T[]
+  itemKey: (item: T) => K
+  disabled: boolean
   onReorder: (activeKey: K, overKey: K) => void
-  tabStop: K | null
-  movement: { count: number; at: number; onMove: (index: number) => void }
+  children: ReactNode
 }) {
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: MOUSE_DRAG_ACTIVATION }),
@@ -1085,56 +1128,37 @@ function SortableEntryList<T, K extends string | number>({
         items={items.map((item) => listDetailDragId(itemKey(item)))}
         strategy={verticalListSortingStrategy}
       >
-        <ScrollListRows gap="tight" semantics="listbox" label={listLabel} movement={movement}>
-          {items.map((item) => {
-            const key = itemKey(item)
-            return (
-              <SortableEntryRow
-                key={String(key)}
-                dragId={listDetailDragId(key)}
-                row={describeRow(item)}
-                needle={needle}
-                selected={key === selectedKey}
-                tabbable={key === tabStop}
-                phone={phone}
-                disabled={disabled}
-                menu={itemMenu?.(item) ?? null}
-                onActionTrigger={onActionTrigger}
-                rowRef={(el) => {
-                  if (el) {
-                    rowEls.current.set(key, el)
-                    onRowDrawn(key, el)
-                  } else rowEls.current.delete(key)
-                }}
-                onActivate={() => onActivate(key)}
-              />
-            )
-          })}
-        </ScrollListRows>
+        {children}
       </SortableContext>
     </DndContext>
   )
 }
 
-function SortableEntryRow({
-  dragId,
-  disabled,
-  rowRef,
-  ...rest
-}: {
-  dragId: string
+interface EntryRowProps {
   row: ListDetailRow
   needle: string
   selected: boolean
   tabbable: boolean
+  menuTabbable: boolean
   phone: boolean
   disabled: boolean
   menu: ListDetailMenu | null
   onActionTrigger: (el: HTMLElement | null) => void
   rowRef: (el: HTMLElement | null) => void
+  triggerRef: (el: HTMLButtonElement | null) => void
   onActivate: () => void
-}) {
-  // The sortable's own attributes are left off: they would make the option a
+  onRowFocus: () => void
+  onRowKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
+  onTriggerFocus: () => void
+  onTriggerKeyDown: (event: KeyboardEvent<HTMLElement>) => void
+}
+
+function SortableEntryRow({
+  dragId,
+  disabled,
+  ...rest
+}: EntryRowProps & { dragId: string }) {
+  // The sortable's own attributes are left off: they would make the row a
   // button and describe a keyboard drag this list does not offer.
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: dragId,
@@ -1150,7 +1174,6 @@ function SortableEntryRow({
       {...rest}
       disabled={disabled}
       rowNodeRef={setNodeRef}
-      rowRef={rowRef}
       style={style}
       dragListeners={listeners}
       dragging={isDragging}
@@ -1163,77 +1186,66 @@ function EntryRowView({
   needle,
   selected,
   tabbable,
+  menuTabbable,
   phone,
-  disabled = false,
+  disabled,
   menu,
   onActionTrigger,
   rowNodeRef,
   rowRef,
+  triggerRef,
   onActivate,
+  onRowFocus,
+  onRowKeyDown,
+  onTriggerFocus,
+  onTriggerKeyDown,
   style,
   dragListeners,
   dragging = false,
-}: {
-  row: ListDetailRow
-  needle: string
-  selected: boolean
-  tabbable: boolean
-  phone: boolean
-  disabled?: boolean
-  menu: ListDetailMenu | null
-  onActionTrigger: (el: HTMLElement | null) => void
-  rowNodeRef?: (el: HTMLLIElement | null) => void
-  rowRef: (el: HTMLElement | null) => void
-  onActivate: () => void
+}: EntryRowProps & {
+  rowNodeRef?: (el: HTMLElement | null) => void
   style?: CSSProperties
   dragListeners?: Record<string, unknown>
   dragging?: boolean
 }) {
   const needles = needle === "" ? [] : [needle]
   const showEmptySubtitle = row.subtitle.trim() === "" && row.emptySubtitle !== undefined
-  const menuGroups = menu === null ? [] : menu.groups.filter((group) => group.length > 0)
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
-
-  function openMenuFromKeyboard(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget) return
-    if (disabled || menuGroups.length === 0) return
-    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return
-    event.preventDefault()
-    menuTriggerRef.current?.click()
-  }
+  const nameId = useId()
 
   return (
-    <li
-      ref={rowNodeRef}
+    <div
+      ref={(el) => {
+        rowNodeRef?.(el)
+        rowRef(el)
+      }}
       style={style}
-      role="presentation"
+      role="row"
+      aria-labelledby={nameId}
+      aria-selected={selected}
+      aria-disabled={disabled || undefined}
+      tabIndex={tabbable && !disabled ? 0 : -1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) onRowFocus()
+      }}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget) onRowKeyDown(event)
+      }}
       className={cn(
-        "flex items-center gap-1 rounded-md pr-1 hover:bg-muted/60",
+        "group/row flex items-center gap-1 rounded-md pr-1 outline-none hover:bg-muted/60",
         selected && "bg-muted hover:bg-muted",
         disabled && "pointer-events-none opacity-60",
         dragging && "relative z-10 bg-muted opacity-80 shadow-lg",
       )}
     >
       <div
-        ref={rowRef}
+        id={nameId}
         {...(disabled ? undefined : dragListeners)}
-        role="option"
-        aria-selected={selected}
-        aria-disabled={disabled || undefined}
-        tabIndex={tabbable && !disabled ? 0 : -1}
+        role="gridcell"
         onClick={disabled ? undefined : onActivate}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return
-          openMenuFromKeyboard(event)
-          if (!disabled && phone && (event.key === "Enter" || event.key === " ")) {
-            event.preventDefault()
-            onActivate()
-          }
-        }}
         className={cn(
           "flex min-w-0 flex-1 cursor-default touch-manipulation items-center gap-2 rounded-md border border-transparent px-2 py-1.5",
           phone ? "min-h-14" : "min-h-12",
-          FOCUS_RING,
+          ROW_FOCUS_RING,
         )}
       >
         {row.icon !== undefined &&
@@ -1282,19 +1294,21 @@ function EntryRowView({
           <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         ) : null}
       </div>
-      {menu !== null && menuGroups.length > 0 ? (
-        <div className="flex shrink-0">
+      <div role="gridcell" className="flex shrink-0">
+        {menu !== null ? (
           <EntryActionsMenu
             menu={menu}
-            groups={menuGroups}
             phone={phone}
             disabled={disabled}
-            triggerRef={menuTriggerRef}
+            tabbable={menuTabbable}
+            triggerRef={triggerRef}
+            onFocus={onTriggerFocus}
+            onKeyDown={onTriggerKeyDown}
             onActionTrigger={onActionTrigger}
           />
-        </div>
-      ) : null}
-    </li>
+        ) : null}
+      </div>
+    </div>
   )
 }
 
@@ -1318,30 +1332,40 @@ function DetailPane<T>({
 
 function EntryActionsMenu({
   menu,
-  groups,
   phone,
   disabled = false,
+  tabbable,
   triggerRef,
+  onFocus,
+  onKeyDown,
   onActionTrigger,
 }: {
   menu: ListDetailMenu
-  groups: readonly (readonly ListDetailMenuItem[])[]
   phone: boolean
   disabled?: boolean
-  triggerRef: RefObject<HTMLButtonElement | null>
+  tabbable: boolean
+  triggerRef: (el: HTMLButtonElement | null) => void
+  onFocus: () => void
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void
   onActionTrigger: (el: HTMLElement | null) => void
 }) {
+  const trigger = useRef<HTMLButtonElement | null>(null)
   // An item that opens a confirm closes this menu at the same time; handing
   // focus back to the trigger then would take it from the confirm's Cancel.
   const confirming = useRef(false)
   return (
     <DropdownMenu>
       <EllipsisMenuTrigger
-        ref={triggerRef}
+        ref={(el: HTMLButtonElement | null) => {
+          trigger.current = el
+          triggerRef(el)
+        }}
         placement="row"
         disabled={disabled}
-        tabIndex={-1}
+        tabIndex={tabbable ? 0 : -1}
         aria-label={menu.label}
+        onFocus={onFocus}
+        onKeyDown={onKeyDown}
       />
       <DropdownMenuContent
         align="end"
@@ -1356,7 +1380,7 @@ function EntryActionsMenu({
             <DropdownMenuLabel>{menu.sheetTitle}</DropdownMenuLabel>
           </DropdownMenuGroup>
         ) : null}
-        {groups.map((group, groupIndex) => (
+        {menu.groups.map((group, groupIndex) => (
           <Fragment key={groupIndex}>
             {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
             {group.map((entry) => (
@@ -1366,8 +1390,8 @@ function EntryActionsMenu({
                 onClick={() => {
                   if (entry.opensDialog) {
                     confirming.current = true
-                    onActionTrigger(triggerRef.current)
-                    triggerRef.current?.focus({ preventScroll: true })
+                    onActionTrigger(trigger.current)
+                    trigger.current?.focus({ preventScroll: true })
                   }
                   entry.onSelect()
                 }}
