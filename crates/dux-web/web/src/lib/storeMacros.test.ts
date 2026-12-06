@@ -766,20 +766,26 @@ describe("a switch dux took with no record", () => {
 })
 
 describe("Reload config", () => {
-  it("tells a reload whose record already says it failed in one notice, which dux's status for it does not repeat", async () => {
+  // dux answers a reload with its record as it stands when the reload starts,
+  // so a reload that fails ends in dux's status for that record.
+  it("tells a reload dux took that then fails once, by dux's status for its record", async () => {
     const mod = await loadStore()
     const { toast } = await import("sonner")
     answerFor = (url, init) =>
       url.includes("/api/v1/config/reload") && init?.method === "POST"
-        ? Promise.resolve(writeRecord("failed", "dux could not reload the config: a bad line."))
+        ? Promise.resolve(writeRecord("running", "Reloading the config."))
         : undefined
     mod.reloadConfig()
-    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/v1/config/reload"))).toBe(true),
+    )
+    await new Promise((settled) => setTimeout(settled, 50))
+    writeEnded(mod, "error", "dux could not reload the config: a bad line.")
+    expect(toast.error).toHaveBeenCalledTimes(1)
     expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
       "dux could not reload the config: a bad line.",
     )
-    writeEnded(mod, "error", "dux could not reload the config: a bad line.")
-    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.dismiss).not.toHaveBeenCalledWith("op-7")
   })
 
   it.each([
