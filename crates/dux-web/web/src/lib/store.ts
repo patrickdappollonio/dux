@@ -7520,7 +7520,19 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
   const form = state.createAgentTarget
   const sent = createFormHolds()
   setState({ createAgentSubmitting: true, createAgentRefusal: null })
-  void send().then((answer) => {
+  // A fault in the app is no answer from dux: the form is freed and the fault
+  // goes on to whoever reports it.
+  const free: (fault: unknown) => never = (fault) => {
+    if (state.createAgentTarget === form) setState({ createAgentSubmitting: false })
+    throw fault
+  }
+  let sending: Promise<ConfirmAnswer>
+  try {
+    sending = send()
+  } catch (fault) {
+    free(fault)
+  }
+  void sending.then((answer) => {
     if (state.createAgentTarget !== form) {
       raiseCreateAnswer(answer)
       return
@@ -7546,7 +7558,7 @@ function waitForFormCreate(send: () => Promise<ConfirmAnswer>): void {
         })
         return
     }
-  })
+  }, free)
 }
 
 /** What the New agent form holds, as the person opened, chose and typed it. */

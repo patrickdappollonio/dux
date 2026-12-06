@@ -509,6 +509,23 @@ describe("a create dux took names what it made, for a person who left the dialog
     }
   })
 
+  it("frees the fork form and passes the fault on when sending its request throws", async () => {
+    const mod = await loadStore()
+    const { sessionsApi } = await import("./sessionsApi")
+    const fault = new Error("the app broke")
+    const create = vi.spyOn(sessionsApi, "create").mockImplementation(() => {
+      throw fault
+    })
+    try {
+      mod.openForkAgent("s1")
+      expect(() => mod.submitNameDialog("otter")).toThrow(fault)
+      expect(mod.getSnapshot().createAgentSubmitting).toBe(false)
+      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
+    } finally {
+      create.mockRestore()
+    }
+  })
+
   it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
     bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
     const mod = await loadStore()
