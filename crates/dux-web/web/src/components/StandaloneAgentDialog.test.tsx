@@ -590,6 +590,33 @@ describe("StandaloneAgentDialog while dux has the create", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" }).value).toBe("brave-otter")
   })
 
+  it.each([
+    ["the name step", async () => {
+      render(<StandaloneAgentDialog />)
+      await settle()
+      createStandaloneAgentInNewFolder.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    }],
+    ["the folder step", async () => {
+      renderOnFolderStep()
+      await pick(shortcutRows()[0])
+      createStandaloneAgent.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    }],
+  ] as const)("opens no provider list on %s, by pointer or by keyboard, while dux has the create", async (_, show) => {
+    seed(SHORTCUTS)
+    await show()
+    fireEvent.click(createButton())
+    const select = screen.getByRole("combobox", { name: "Provider" })
+    fireEvent.pointerDown(select, { pointerType: "mouse" })
+    fireEvent.mouseDown(select)
+    fireEvent.click(select)
+    fireEvent.keyDown(select, { key: "ArrowDown" })
+    fireEvent.keyDown(select, { key: "Enter" })
+    fireEvent.keyDown(select, { key: " " })
+    await act(async () => {})
+    expect(screen.queryAllByRole("option")).toEqual([])
+    expect(select.textContent).toContain("codex")
+  })
+
   it("closes on dux's late answer that it made the agent when the person changed nothing after the app stopped waiting", async () => {
     seed(SHORTCUTS)
     render(<StandaloneAgentDialog />)

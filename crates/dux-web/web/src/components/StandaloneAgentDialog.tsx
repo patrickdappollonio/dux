@@ -217,7 +217,12 @@ function useNewFolderStep(
           )}
         </FormGroup>
         <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} disabled={wait.pending} />
-        <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
+        <ProviderSelect
+          labelled
+          provider={provider ?? ""}
+          onChange={onProvider}
+          disabled={wait.pending}
+        />
         <ConfirmRefusal refusal={wait.refusal} />
         {/* It leads to another step of the dialog, alone under the form. */}
         <div className="self-start">
@@ -385,7 +390,12 @@ function useExistingFolderStep(
               />
             )}
           </FormGroup>
-          <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
+          <ProviderSelect
+            labelled
+            provider={provider ?? ""}
+            onChange={onProvider}
+            disabled={wait.pending}
+          />
           <ConfirmRefusal refusal={wait.refusal} />
         </div>
       ) : null}
