@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { Trash2, X } from "lucide-react"
+
+import {
+  ActionButton,
+  BUTTON_PURPOSES,
+  BUTTON_SIZES,
+  type ButtonPurpose,
+} from "@/components/ui/action-button"
+import { Button } from "@/components/ui/button"
+
+afterEach(() => cleanup())
+
+// Class tokens with no variant prefix: what the button looks like at rest,
+// before a hover, a focus, a press or a layout changes it.
+const atRest = (el: Element) => el.className.split(/\s+/).filter((t) => t !== "" && !t.includes(":"))
+
+describe("ActionButton", () => {
+  it.each(BUTTON_PURPOSES)("names a %s button by its words and runs its action", (purpose) => {
+    const press = vi.fn()
+    render(
+      <ActionButton purpose={purpose} icon={Trash2} onClick={press}>
+        Remove the folder
+      </ActionButton>,
+    )
+    const button = screen.getByRole("button", { name: "Remove the folder" })
+    expect(button.textContent).toBe("Remove the folder")
+    fireEvent.click(button)
+    expect(press).toHaveBeenCalledTimes(1)
+  })
+
+  it("names an icon-only button by its words without showing them", () => {
+    render(
+      <ActionButton purpose="quiet" icon={X} iconOnly>
+        Close
+      </ActionButton>,
+    )
+    const button = screen.getByRole("button", { name: "Close" })
+    expect(button.textContent).toBe("")
+    expect(button.querySelector("svg")).not.toBeNull()
+  })
+
+  it("takes no press while disabled", () => {
+    const press = vi.fn()
+    render(
+      <ActionButton purpose="standard" disabled onClick={press}>
+        Save
+      </ActionButton>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(press).not.toHaveBeenCalled()
+  })
+
+  it("underlines a link at rest, and nothing else", () => {
+    for (const purpose of BUTTON_PURPOSES) {
+      render(<ActionButton purpose={purpose}>Go</ActionButton>)
+      const underlined = atRest(screen.getByRole("button", { name: "Go" })).includes("underline")
+      expect(underlined, purpose).toBe(purpose === "link")
+      cleanup()
+    }
+  })
+
+  // On a phone and under a finger every button, icon-only ones in both
+  // directions, is at least 44px whatever size a screen asks for.
+  it("keeps every purpose and size at the touch floor on a phone and under a finger", () => {
+    for (const purpose of BUTTON_PURPOSES) {
+      for (const size of BUTTON_SIZES) {
+        render(
+          <>
+            <ActionButton purpose={purpose} size={size}>
+              Words
+            </ActionButton>
+            {purpose === "link" ? null : (
+              <ActionButton purpose={purpose} size={size} icon={X} iconOnly>
+                Icon
+              </ActionButton>
+            )}
+          </>,
+        )
+        const tokens = (name: string) => screen.getByRole("button", { name }).className.split(/\s+/)
+        for (const floor of ["max-md:min-h-11", "pointer-coarse:min-h-11"]) {
+          expect(tokens("Words"), `${purpose} ${size}`).toContain(floor)
+        }
+        if (purpose !== "link") {
+          for (const floor of ["max-md:min-w-11", "pointer-coarse:min-w-11"]) {
+            expect(tokens("Icon"), `${purpose} ${size}`).toContain(floor)
+          }
+        }
+        cleanup()
+      }
+    }
+  })
+
+  // The looks the purposes take over: a screen moved onto the family keeps how
+  // it looks on a computer, so screens can move one at a time.
+  it.each([
+    ["primary", "default"],
+    ["standard", "outline"],
+    ["quiet", "ghost"],
+    ["danger", "destructive"],
+  ] as const)("draws %s with the %s look on a computer", (purpose: ButtonPurpose, variant) => {
+    render(
+      <>
+        <ActionButton purpose={purpose} size="sm">
+          New
+        </ActionButton>
+        <Button variant={variant} size="sm">
+          Old
+        </Button>
+      </>,
+    )
+    const computer = (name: string) =>
+      screen
+        .getByRole("button", { name })
+        .className.split(/\s+/)
+        .filter((t) => !t.startsWith("max-md:") && !t.startsWith("pointer-coarse:"))
+        .sort()
+    expect(computer("New")).toEqual(computer("Old"))
+  })
+})
