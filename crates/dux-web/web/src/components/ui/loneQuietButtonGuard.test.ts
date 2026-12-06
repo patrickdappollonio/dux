@@ -1,7 +1,7 @@
 // Pins every old ghost Button with words outside the shared primitives, so a
 // screen's move to ActionButton removes its entry and a new ghost button fails.
-// It follows a literal, a ternary or a same-file map, but not a prop, a call
-// or an imported map; a `{icon}` child is read as an icon, not words.
+// It follows a literal, a ternary or a same-file map, but not a prop, a call,
+// a spread or an imported map; a `{icon}` child is read as an icon, not words.
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"
 import { fileURLToPath } from "node:url"
