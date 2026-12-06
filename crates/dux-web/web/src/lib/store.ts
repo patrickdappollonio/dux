@@ -6198,7 +6198,10 @@ function postCloneProject(
       if (registered !== null) pendingPrClones.delete(registered)
       if (cloneFocusFor(request)) setState({ pendingCreateFocus: null })
       const current = cloneFormFor(openId)
-      if (!current) return
+      if (!current) {
+        notifyError(errorNotice(e, "Could not start the clone."))
+        return
+      }
       setState({
         cloneProject: {
           ...current,
@@ -6294,29 +6297,29 @@ function projectToAdd(path: string, name: string): Prose {
 }
 
 /** Raises what an add that closed its dialog at once came to. */
-function toastAddProjectError(path: string, name: string): (e: unknown) => void {
-  return (e) => raiseCreateAnswer(createAnswer(e, projectToAdd(path, name), "added", "add the project", {}))
+function toastAddProjectError(e: unknown): void {
+  notifyError(errorNotice(e, "Could not add the project."))
 }
 
 /** Checks out the repository's default branch server-side and registers the project. */
 export function addProjectCheckoutDefault(path: string, name: string): void {
   projectsApi
     .create({ path, name, checkout_default: true })
-    .catch(toastAddProjectError(path, name))
+    .catch(toastAddProjectError)
 }
 
 /** Creates an empty initial commit in an unborn repository and registers the project. */
 export function addProjectCreateInitialCommit(path: string, name: string): void {
   projectsApi
     .create({ path, name, create_initial_commit: true })
-    .catch(toastAddProjectError(path, name))
+    .catch(toastAddProjectError)
 }
 
 /** Runs `git init`, seeds `.gitignore`, creates an initial commit, and registers a plain folder. */
 export function initProject(path: string, name: string): void {
   projectsApi
     .create({ path, name, init_repo: true })
-    .catch(toastAddProjectError(path, name))
+    .catch(toastAddProjectError)
 }
 
 export function openRemoveProject(projectId: string): void {
@@ -6798,7 +6801,8 @@ function agentToCreate(name: string): Prose {
 
 /** What a create's failed request came to, for the dialog that asked for it:
  * the dialog's target gone, not known whether `made` was `done` (it may be in
- * the list), or dux's sentence for a create it did not make. */
+ * the list, and dux's sentence says why when it gave one), or dux's sentence
+ * for a create it did not make. */
 function createAnswer(
   e: unknown,
   made: Prose,
@@ -6809,13 +6813,31 @@ function createAnswer(
   const gone = goneTarget(e, targets)
   if (gone !== null) return { kind: "gone", message: goneSentence(gone) }
   if (mayHaveBeenMade(e)) {
+    const said = e instanceof ReplyError ? saidSentence(e.said) : null
     return {
       kind: "refused",
-      message: prose`It is not known whether ${made} was ${done}, because no answer from dux says so. Look in the list before trying again.`,
+      message:
+        said === null
+          ? prose`It is not known whether ${made} was ${done}, because no answer from dux says so. Look in the list before trying again.`
+          : prose`It is not known whether ${made} was ${done}. ${said} Look in the list before trying again.`,
       notice: "warning",
     }
   }
   return { kind: "refused", message: confirmSentence(e, what), notice: "error" }
+}
+
+// Longer than any sentence dux sends: a body past it is a page or a dump.
+const SAID_MAX_CHARS = 300
+
+/** dux's sentence set in one of the app's: a plain one gets a capital (dux's
+ * own name keeps its spelling) and a full stop. Null for a plain body that is
+ * a proxy's HTML page or a dump rather than a sentence. */
+function saidSentence(said: string | Prose | null): string | Prose | null {
+  if (typeof said !== "string") return said
+  const text = said.trim()
+  if (text === "" || text.startsWith("<") || [...text].length > SAID_MAX_CHARS) return null
+  const opened = text.startsWith("dux") ? text : text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(opened) ? opened : `${opened}.`
 }
 
 /** Sends a create and answers the dialog that asked for it. */
@@ -6856,7 +6878,6 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
   const stillOpen = () => state.createAgentTarget === form
-  const project = projectNamed(projectId)
   const create = {}
   newAgentCreate = create
   const answered = () => {
@@ -6896,7 +6917,7 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
         const current = answered()
         const conflict = existingBranchConflict(e)
         if (!current) {
-          toastForgottenCreateAnswer(project, name, e, conflict, toastId)
+          toastForgottenCreateAnswer(name, e, conflict, toastId)
           return
         }
         if (conflict) {
@@ -6912,15 +6933,14 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
           return
         }
         if (stillOpen()) closeCreateAgent()
-        raiseCreateAnswer(
-          createAnswer(e, agentToCreate(name), "created", "create the agent", { project }),
-        )
+        notifyError(errorNotice(e, "Could not create the agent."))
       },
     )
 }
 
+/** Says what a create the form stopped waiting for came to, in place of the
+ * warning under `id` that it had not answered. */
 function toastForgottenCreateAnswer(
-  project: Prose,
   name: string,
   e: unknown,
   conflict: ExistingBranchConflict | null,
@@ -6933,13 +6953,36 @@ function toastForgottenCreateAnswer(
     )
     return
   }
-  const answer = createAnswer(e, agentToCreate(name), "created", "create the agent", { project })
-  if (answer.kind !== "refused" || answer.notice !== "error") {
-    raiseCreateAnswer(answer, id)
+  const lower = agentToCreate(name)
+  if (mayHaveBeenMade(e)) {
+    const said = e instanceof ReplyError ? saidSentence(e.said) : null
+    if (said !== null && e instanceof ReplyError) {
+      notifyWarning(
+        prose`The server answered the request to create ${lower} with an error (HTTP ${String(e.status)}): ${said} Look in the list before creating it again.`,
+        { id },
+      )
+      return
+    }
+    const why =
+      e instanceof ReplyError
+        ? noReplyCame(e)
+          ? "The server could not be reached."
+          : `The server answered with an error (HTTP ${String(e.status)}).`
+        : e instanceof Error && e.message !== ""
+          ? e.message
+          : "No answer came back."
+    notifyWarning(
+      prose`It is not known whether ${lower} was created. ${why} The agent may still appear in the list, so look there before creating it again.`,
+      { id },
+    )
     return
   }
   const agent = name === "" ? prose`The agent` : prose`The agent ${chip(name)}`
-  notifyError(prose`${agent} was not created. ${refusalReason(e)}`, { id })
+  notifyError(prose`${agent} was not created. ${errorNotice(e, "The server refused it.")}`, { id })
+}
+
+function noReplyCame(e: ReplyError): boolean {
+  return e.reason === "network" || e.reason === "timeout" || e.reason === "aborted"
 }
 
 /** Raises what a create's failed request came to as a notice, under `id`
@@ -6950,14 +6993,6 @@ function raiseCreateAnswer(answer: ConfirmAnswer, id?: string): void {
   if (answer.kind === "gone" && answer.message !== null) raise(notifyWarning, answer.message)
   if (answer.kind === "refused" && answer.notice === "warning") raise(notifyWarning, answer.message)
   if (answer.kind === "refused" && answer.notice === "error") raise(notifyError, answer.message)
-}
-
-/** Why dux did not make a change, in its words when it gave them. */
-function refusalReason(e: unknown): Notice {
-  if (e instanceof AttachedReplyError && e.said !== null) return e.said
-  if (e instanceof ReplyError && e.said !== null) return e.said
-  if (e instanceof AttachedError || neverSent(e)) return e.message
-  return "dux did not say why."
 }
 
 export function closeExistingBranch(): void {

@@ -207,11 +207,19 @@ describe("the New agent form with its create unanswered", () => {
   })
 
   it.each([
-    ["a gateway error", (i: number) => act(() => held[i](gateway()))],
-    ["a fetch that never reached the server", (i: number) => act(() => unreached[i]())],
+    [
+      "a gateway error",
+      (i: number) => act(() => held[i](gateway())),
+      "It is not known whether the agent feature-old was created. The server answered with an error (HTTP 502). The agent may still appear in the list, so look there before creating it again.",
+    ],
+    [
+      "a fetch that never reached the server",
+      (i: number) => act(() => unreached[i]()),
+      "It is not known whether the agent feature-old was created. The server could not be reached. The agent may still appear in the list, so look there before creating it again.",
+    ],
   ] as const)(
     "says the outcome is not known on %s after the wait, in place of its warning",
-    async (_answer, answer) => {
+    async (_answer, answer, said) => {
       await openForm()
       fireEvent.click(createButton())
       await waitFor(() => expect(posts()).toBe(1))
@@ -219,13 +227,68 @@ describe("the New agent form with its create unanswered", () => {
       answer(0)
       await waitFor(() => expect(warnings).toHaveLength(2))
       expect(errors).toHaveLength(0)
-      expect(warnings[1]).not.toMatch(/was not created/)
-      expect(warnings[1]).toMatch(/not known whether the agent feature-old was created/)
-      expect(warnings[1]).toMatch(/Look in the list before trying again\.$/)
-      expect(warnings[1]).not.toMatch(/html/i)
+      expect(warnings[1]).toBe(said)
       expect(warningIds[1]).toBe(warningIds[0])
     },
   )
+
+  it("names the server's own reason for an error that comes after the wait", async () => {
+    await openForm()
+    fireEvent.click(createButton())
+    await waitFor(() => expect(posts()).toBe(1))
+    passDeadline()
+    act(() =>
+      held[0](
+        new Response("the change was made, but its operation record did not come back with the reply", {
+          status: 500,
+          headers: { "content-type": "text/plain" },
+        }),
+      ),
+    )
+    await waitFor(() => expect(warnings).toHaveLength(2))
+    expect(warnings[1]).toBe(
+      "The server answered the request to create the agent feature-old with an error (HTTP 500): The change was made, but its operation record did not come back with the reply. Look in the list before creating it again.",
+    )
+    expect(errors).toHaveLength(0)
+  })
+
+  // Before the wait has passed, the form closes and the answer is raised as a notice.
+  it.each([
+    ["a fetch that never reached the server", (i: number) => act(() => unreached[i]()), "Could not reach the server."],
+    [
+      "a plain error",
+      (i: number) =>
+        act(() =>
+          held[i](
+            new Response("the create was accepted but started no work; nothing to wait for", { status: 500 }),
+          ),
+        ),
+      "the create was accepted but started no work; nothing to wait for",
+    ],
+    [
+      "a project dux no longer knows",
+      (i: number) =>
+        act(() =>
+          held[i](
+            duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "project" }, ["That project is not there."]),
+          ),
+        ),
+      "That project is not there.",
+    ],
+    [
+      "something in the way",
+      (i: number) => act(() => held[i](duxAnswer(409, { "x-dux-reason": "in-the-way" }, ["The project is busy."]))),
+      "The project is busy.",
+    ],
+  ] as const)("closes and raises %s as an error, as before the form waited", async (_answer, answer, said) => {
+    await openForm()
+    fireEvent.click(createButton())
+    await waitFor(() => expect(posts()).toBe(1))
+    answer(0)
+    await waitFor(() => expect(errors).toEqual([said]))
+    expect(warnings).toEqual([])
+    expect(store.getSnapshot().createAgentTarget).toBeNull()
+  })
 
   it("names dux's own reason for a failure that comes after the wait", async () => {
     await openForm()

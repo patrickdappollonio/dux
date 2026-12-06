@@ -840,11 +840,23 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     expect(mod.getSnapshot().createAgentTarget).toBe(other)
   })
 
-  it("confirmCreateWithExistingBranch warns to look in the list when dux did not answer", async () => {
+  it("confirmCreateWithExistingBranch warns to look in the list, in dux's words, when dux did not hear back", async () => {
     const mod = await loadStore()
     await conflictOn(mod)
     actionStatus = 503
     actionReason = "no-answer"
+    const answer = await mod.confirmCreateWithExistingBranch()
+    expect(answer).toMatchObject({ kind: "refused", notice: "warning" })
+    expect(answer.kind === "refused" && proseText(answer.message as Prose)).toBe(
+      "It is not known whether the agent feat was created. The server said no. Look in the list before trying again.",
+    )
+    expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "new", projectId: "p1" })
+  })
+
+  it("confirmCreateWithExistingBranch warns to look in the list when no answer came", async () => {
+    const mod = await loadStore()
+    await conflictOn(mod)
+    actionThrows = true
     const answer = await mod.confirmCreateWithExistingBranch()
     expect(answer).toMatchObject({ kind: "refused", notice: "warning" })
     expect(answer.kind === "refused" && proseText(answer.message as Prose)).toBe(

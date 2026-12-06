@@ -29,10 +29,15 @@ vi.mock("@/lib/notify", async (importOriginal) => {
 })
 
 const held: Array<(response: Response) => void> = []
+// Fails the create as a fetch that never reached the server.
+const unreached: Array<() => void> = []
 const lookups: Array<(response: Response) => void> = []
 const fetchMock = vi.fn((url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/sessions") && init?.method === "POST") {
-    return new Promise<Response>((resolve) => held.push(resolve))
+    return new Promise<Response>((resolve, reject) => {
+      held.push(resolve)
+      unreached.push(() => reject(new TypeError("Failed to fetch")))
+    })
   }
   if (String(url).includes("/api/v1/pull-requests/resolve")) {
     return new Promise<Response>((resolve) => lookups.push(resolve))
@@ -72,6 +77,7 @@ async function openFromPr() {
 
 beforeEach(() => {
   held.length = 0
+  unreached.length = 0
   lookups.length = 0
   warnings.length = 0
   errors.length = 0
@@ -176,18 +182,32 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     expect(nameField().value).toBe("feat")
   })
 
-  it("says it is not known whether the agent was made, and to look in the list, when dux did not answer", async () => {
+  // dux's own sentence when it gave one, with the advice to look in the list once.
+  it.each([
+    [
+      "dux's engine did not answer",
+      () => held[0](duxAnswer(503, { "x-dux-reason": "no-answer" }, ["The engine did not answer in time."])),
+      "It is not known whether the agent feat was created. The engine did not answer in time. Look in the list before trying again.",
+    ],
+    [
+      "dux took the create but started no work",
+      () =>
+        held[0](
+          new Response("the create was accepted but started no work; nothing to wait for", { status: 500 }),
+        ),
+      "It is not known whether the agent feat was created. The create was accepted but started no work; nothing to wait for. Look in the list before trying again.",
+    ],
+    [
+      "no answer came",
+      () => unreached[0](),
+      "It is not known whether the agent feat was created, because no answer from dux says so. Look in the list before trying again.",
+    ],
+  ] as const)("says it is not known whether the agent was made, and to look in the list, when %s", async (_, answer, said) => {
     const button = await open()
     fireEvent.click(button())
     await waitFor(() => expect(posts()).toHaveLength(1))
-    act(() =>
-      held[0](duxAnswer(503, { "x-dux-reason": "no-answer" }, ["dux stopped answering."])),
-    )
-    await waitFor(() =>
-      expect(within(form()!).getByRole("alert").textContent).toBe(
-        "It is not known whether the agent feat was created, because no answer from dux says so. Look in the list before trying again.",
-      ),
-    )
+    act(answer)
+    await waitFor(() => expect(within(form()!).getByRole("alert").textContent).toBe(said))
     expect(nameField().value).toBe("feat")
   })
 
