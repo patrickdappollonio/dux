@@ -27,14 +27,23 @@ describe("RetryButton", () => {
     expect(row.className).toContain("pointer-coarse:min-h-11")
     cleanup()
     render(<RetryButton onRetry={() => {}} />)
-    expect(screen.getByRole("button").className).toContain("pointer-coarse:min-h-10")
+    expect(screen.getByRole("button").className).toContain("pointer-coarse:min-h-11")
   })
 
   // One change to the family reaches both: each is drawn exactly as the family
   // draws its look.
-  it("is the family's standard button in a cell and in a tree row", () => {
+  it("is the family's standard button in every place it sits", () => {
     const sorted = (el: Element) => el.className.split(/\s+/).filter(Boolean).sort()
     const cases: [ReactNode, ReactNode][] = [
+      [<RetryButton onRetry={() => {}} />, <ActionButton purpose="standard" icon={RotateCw}>Retry</ActionButton>],
+      [
+        <RetryButton onRetry={() => {}} size="row" />,
+        <ActionButton purpose="standard" icon={RotateCw}>Retry</ActionButton>,
+      ],
+      [
+        <RetryButton onRetry={() => {}} size="page" />,
+        <ActionButton purpose="standard" size="xl" icon={RotateCw}>Retry</ActionButton>,
+      ],
       [
         <RetryButton onRetry={() => {}} size="cell" warning label="Couldn't refresh · Retry" />,
         <ActionButton purpose="standard" size="sm" icon={TriangleAlert}>Couldn't refresh · Retry</ActionButton>,

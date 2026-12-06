@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { ShieldAlert } from "lucide-react"
 
 import { RetryButton } from "@/components/ui/retry-button"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { InlineCode } from "@/components/ui/inline-code"
 import { ErrorLine } from "@/components/ErrorLine"
 import { Notice } from "@/components/Notice"
@@ -227,9 +227,9 @@ export function LoginPage({
           </HelpLine>
         ) : null}
         {/* Filled: committing the password is the page's one primary act. */}
-        <Button type="submit" className="h-10" disabled={busy || waiting}>
+        <ActionButton purpose="primary" size="xl" type="submit" disabled={busy || waiting}>
           Sign in
-        </Button>
+        </ActionButton>
       </form>
     </Shell>
   )
@@ -325,9 +325,9 @@ export function OtherDuxPage() {
       <p className="text-sm text-muted-foreground">
         The one this tab was using may have moved to another port.
       </p>
-      <Button variant="outline" className="h-10" onClick={() => reloadLeavingNoModalEntry()}>
+      <ActionButton purpose="standard" size="xl" onClick={() => reloadLeavingNoModalEntry()}>
         Open the dux at this address
-      </Button>
+      </ActionButton>
     </Shell>
   )
 }

@@ -88,8 +88,6 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
 
 describe("controls that had no touch size at all", () => {
   const cases: [string, string, string, string[]][] = [
-    ["OfflineOverlay.tsx", "onClick={reconnect}", "<Button", BUTTON_FLOOR],
-    ["ChunkBoundary.tsx", "onClick={() => location.reload()}", "<Button", BUTTON_FLOOR],
     ["terminal/partPieces.tsx", "plainBounce(props.ptyRef.current", "<Button", BUTTON_FLOOR],
     ["terminal/partPieces.tsx", "onClick={takeOver}", "<Button", ["max-md:min-h-11", "pointer-coarse:min-h-11"]],
     ["MacroPopover.tsx", "onClick={openDialog}", "<PopoverPrimitive.Close", BUTTON_FLOOR],

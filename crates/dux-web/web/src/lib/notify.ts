@@ -11,7 +11,7 @@ import {
 } from "react"
 import { toast } from "sonner"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { ToastCountdown } from "@/components/ui/sonner"
 
 import { authPaused, subscribeAuth } from "./authGate"
@@ -64,10 +64,10 @@ export interface NotifyAction {
 
 function actionButton(action: NotifyAction): ReactNode {
   return createElement(
-    Button,
+    ActionButton,
     {
-      variant: "outline",
-      className: "h-10 shrink-0",
+      purpose: "standard",
+      size: "xl",
       // Optional, since a press made from code carries no event.
       onClick: (event?: MouseEvent<HTMLButtonElement>) => {
         // Blur before onClick so sonner's focus restoration does not pull focus
@@ -75,8 +75,8 @@ function actionButton(action: NotifyAction): ReactNode {
         if (action.opensDialog === true) event?.currentTarget.blur()
         action.onClick()
       },
+      children: action.label,
     },
-    action.label,
   )
 }
 

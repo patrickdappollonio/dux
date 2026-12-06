@@ -3,8 +3,7 @@ import { RotateCw, TriangleAlert } from "lucide-react"
 import type { Button as ButtonPrimitive } from "@base-ui/react/button"
 
 import { ErrorLine } from "@/components/ErrorLine"
-import { ActionButton, type ListRow } from "@/components/ui/action-button"
-import { Button } from "@/components/ui/button"
+import { ActionButton, type ButtonSize, type ListRow } from "@/components/ui/action-button"
 import { ListLine } from "@/components/ui/empty"
 
 /** Presentation preset for RetryButton: pane/list (default), list row (row),
@@ -13,11 +12,9 @@ export type RetryButtonSize = "default" | "row" | "cell" | "treeRow" | "page"
 
 type OwnSize = Exclude<RetryButtonSize, "cell" | "treeRow">
 
-const SIZE: Record<OwnSize, { variant: "outline"; className: string }> = {
-  default: { variant: "outline", className: "max-md:min-h-10 pointer-coarse:min-h-10" },
-  row: { variant: "outline", className: "h-8 max-md:h-11 pointer-coarse:min-h-11" },
-  page: { variant: "outline", className: "h-10" },
-}
+// A gate screen's controls are 40px everywhere; a pane's and a list's take the
+// family's own size.
+const SIZE = { default: "md", row: "md", page: "xl" } as const satisfies Record<OwnSize, ButtonSize>
 
 /** A tree's row is the button, so it takes the row's height and indent. */
 type Placement =
@@ -61,18 +58,10 @@ export function RetryButton({
       </ActionButton>
     )
   }
-  const { variant, className } = SIZE[size]
   return (
-    <Button
-      {...buttonProps}
-      type="button"
-      variant={variant}
-      className={className}
-      onClick={press}
-    >
-      <Icon aria-hidden />
+    <ActionButton {...buttonProps} type="button" purpose="standard" size={SIZE[size]} icon={Icon} onClick={press}>
       {label}
-    </Button>
+    </ActionButton>
   )
 }
 

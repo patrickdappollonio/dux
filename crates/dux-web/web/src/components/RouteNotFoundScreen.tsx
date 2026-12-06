@@ -2,7 +2,7 @@ import { SearchX, SquareTerminal } from "lucide-react"
 import { useId } from "react"
 
 import { AgentNotFound } from "@/components/AgentNotFound"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { EmptyState } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -67,23 +67,19 @@ function TerminalNotFound({
         <>
           {/* Filled: opening a replacement terminal is this screen's primary action. */}
           {newTerminal !== null ? (
-            <Button
-              className="max-md:min-h-10 pointer-coarse:min-h-10"
+            <ActionButton
+              purpose="primary"
+              icon={SquareTerminal}
               disabled={blocked}
               aria-describedby={blocked ? reasonId : undefined}
               onClick={newTerminal}
             >
-              <SquareTerminal />
               {owner.kind === "session" ? "New terminal tab" : "New terminal"}
-            </Button>
+            </ActionButton>
           ) : null}
-          <Button
-            variant="outline"
-            className="max-md:min-h-10 pointer-coarse:min-h-10"
-            onClick={() => navigateUp()}
-          >
+          <ActionButton purpose="standard" onClick={() => navigateUp()}>
             Back to agents
-          </Button>
+          </ActionButton>
           {/* Rendered inline because disabled buttons and touch screens have no hover hint. */}
           {newTerminal !== null && block !== null ? (
             <p id={reasonId} className="w-full text-center text-sm text-muted-foreground">

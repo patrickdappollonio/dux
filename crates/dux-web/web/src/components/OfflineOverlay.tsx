@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 import { createPortal } from "react-dom"
 
 import { Spinner } from "@/components/Spinner"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import type { ReconnectPlanEvent } from "@/lib/reconnectingSocket"
 import { reconnect, useDux } from "@/lib/store"
 
@@ -148,10 +148,9 @@ export function OfflineOverlay() {
             <p>{face.stable}</p>
           </div>
         </div>
-        <Button onClick={reconnect} className="max-md:min-h-10 pointer-coarse:min-h-10">
-          <RefreshCw aria-hidden />
+        <ActionButton purpose="primary" icon={RefreshCw} onClick={reconnect}>
           {face.button}
-        </Button>
+        </ActionButton>
       </div>
     </div>,
     document.body,

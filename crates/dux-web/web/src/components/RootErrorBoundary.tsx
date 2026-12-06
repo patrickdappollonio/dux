@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react"
 import { RotateCwIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { CopyDetails } from "@/components/CopyDetails"
 import { messageOf, type Caught } from "@/lib/errorText"
 
@@ -42,10 +42,9 @@ function ErrorScreen({ caught }: { caught: Caught }) {
         </pre>
         <div className="flex flex-wrap items-center gap-2">
           {/* Filled: reloading is the screen's one primary act. */}
-          <Button className="h-10" onClick={() => location.reload()}>
-            <RotateCwIcon />
+          <ActionButton purpose="primary" size="xl" icon={RotateCwIcon} onClick={() => location.reload()}>
             Reload page
-          </Button>
+          </ActionButton>
           <CopyDetails caught={caught} />
         </div>
       </div>

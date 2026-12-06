@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { CopyDetails } from "@/components/CopyDetails"
 import { confirmedSameDux } from "@/lib/authGate"
 import { messageOf, type Caught } from "@/lib/errorText"
@@ -103,9 +103,9 @@ export class ChunkBoundary extends Component<Props, State> {
             </>
           )}
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            <Button className="max-md:min-h-10 pointer-coarse:min-h-10" onClick={() => location.reload()}>
+            <ActionButton purpose="primary" onClick={() => location.reload()}>
               Reload
-            </Button>
+            </ActionButton>
             {chunk ? null : <CopyDetails caught={caught} />}
           </div>
         </div>

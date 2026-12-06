@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { CopyIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { copyToClipboard } from "@/lib/clipboard"
 import { detailsOf, type Caught } from "@/lib/errorText"
 
@@ -10,18 +10,18 @@ export function CopyDetails({ caught }: { caught: Caught }) {
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle")
   return (
     <>
-      <Button
-        variant="outline"
-        className="h-10"
+      <ActionButton
+        purpose="standard"
+        size="xl"
+        icon={CopyIcon}
         onClick={() => {
           void copyToClipboard(detailsOf(caught)).then((ok) =>
             setCopy(ok ? "copied" : "failed"),
           )
         }}
       >
-        <CopyIcon />
         Copy details
-      </Button>
+      </ActionButton>
       <span role="status" className="text-sm text-muted-foreground">
         {copy === "copied"
           ? "Copied the error and where it happened."
