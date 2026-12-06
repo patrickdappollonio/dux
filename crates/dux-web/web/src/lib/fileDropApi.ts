@@ -46,10 +46,7 @@ export async function uploadDroppedFile(
   return jsonBodyOr(outcome, (failed) => {
     if (unansweredOutcome(failed)) return new FileDropApiError("could not reach the server", 0)
     const { status, text } = failed.reply
-    const message =
-      failed.reason === null && text === ""
-        ? `the server refused the upload (${String(status)})`
-        : failed.message
+    const message = text === "" ? `the server refused the upload (${String(status)})` : failed.message
     return new FileDropApiError(message, status)
   })
 }

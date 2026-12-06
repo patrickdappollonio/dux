@@ -26,6 +26,23 @@ describe("uploadDroppedFile", () => {
     expect(err).toMatchObject({ status: 413, message: "The file is over the 1 MiB limit." })
   })
 
+  it.each([
+    [400, {}],
+    [423, {}],
+    [429, {}],
+    [500, {}],
+    [400, { "x-dux-failure": "refused" }],
+    [422, { "x-dux-reason": "refused" }],
+  ])("says the server refused the upload for an empty %i with %j", async (status, headers) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status, headers })))
+    const err = await uploadDroppedFile(new File(["x"], "a.txt"), target).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(FileDropApiError)
+    expect(err).toMatchObject({
+      status,
+      message: `the server refused the upload (${String(status)})`,
+    })
+  })
+
   it("waits for an upload as long as it takes", async () => {
     vi.useFakeTimers()
     vi.stubGlobal(
