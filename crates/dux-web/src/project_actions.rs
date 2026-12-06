@@ -23,8 +23,8 @@ use dux_core::wire::WireCommand;
 use crate::answer::Answer;
 use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
-    DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded, error_outcome,
-    followed_change, id_within_bound, idempotency_key, operation_accepted, refusal,
+    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
+    error_outcome, followed_change, id_within_bound, idempotency_key, operation_accepted, refusal,
     require_configured_provider, scope_from_headers, settled_or_accepted, unknown_project,
 };
 use crate::server::AppState;
@@ -224,23 +224,12 @@ async fn check_add_command(
     }
 }
 
-/// Parse the add body ourselves so a malformed shape is a clean 400, not the 422
-/// axum's typed `Json` rejection returns, which on this route means the add failed.
-fn parse_add_project_body(raw: serde_json::Value) -> Result<AddProjectBody, String> {
-    serde_json::from_value(raw).map_err(|error| format!("invalid add-project body: {error}"))
-}
-
 async fn add_project(
     State(state): State<AppState>,
     Query(operation): Query<OperationQuery>,
     headers: HeaderMap,
-    Json(raw): Json<serde_json::Value>,
+    DuxJson(body): DuxJson<AddProjectBody>,
 ) -> Response {
-    let body = match parse_add_project_body(raw) {
-        Ok(body) => body,
-        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
-    };
-
     // Idempotency replay: a key that already produced a still-present project
     // returns it without adding another, and one whose add is still under its
     // record answers that record.
@@ -1625,7 +1614,7 @@ mod tests {
             body.as_object_mut()
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
-            match super::add_project_command(super::parse_add_project_body(body).unwrap()) {
+            match super::add_project_command(serde_json::from_value(body).unwrap()) {
                 WireCommand::CloneProject { review_copy, .. } => review_copy,
                 other => panic!("{other:?}"),
             }
@@ -1737,14 +1726,31 @@ mod tests {
         // browser suppresses that toast. A body it could not read must not
         // borrow the same code.
         let (_tmp, app) = router_no_auth();
-        let request = Request::builder()
-            .method("POST")
-            .uri("/api/v1/projects")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"path":42}"#))
-            .unwrap();
-        let resp = app.oneshot(request).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        for sent in [r#"{"path":42}"#, "{not json"] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects")
+                .header("content-type", "application/json")
+                .body(Body::from(sent))
+                .unwrap();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            let status = resp.status();
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{sent}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{sent}: {body}");
+        }
     }
 
     #[tokio::test]

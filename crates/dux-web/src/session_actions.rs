@@ -37,7 +37,7 @@ use dux_core::wire::WireCommand;
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
+    DuxJson, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
     dispatch_guarded_unrecorded, followed_change, id_within_bound, idempotency_key,
     operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
     unknown_session,
@@ -259,10 +259,6 @@ impl CreateSessionBody {
     }
 }
 
-fn parse_create_session_body(raw: serde_json::Value) -> Result<CreateSessionBody, String> {
-    serde_json::from_value(raw).map_err(|error| format!("invalid create body: {error}"))
-}
-
 async fn replay_created_session(
     state: &AppState,
     key: &str,
@@ -442,15 +438,12 @@ async fn checked_adopt_command(
             name,
             checked: Some(checked),
         }),
-        Ok(Err(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())
-            .into_response()
-            .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("worktree check failed: {e}"),
-        )
-            .into_response()
-            .into()),
+        Ok(Err(refused)) => Err(refusal(crate::engine_actor::WireError::of(&refused)).into()),
+        Err(e) => Err(
+            crate::answer::task_failed("check the worktree to adopt", &e)
+                .into_response()
+                .into(),
+        ),
     }
 }
 
@@ -510,15 +503,8 @@ async fn create_session(
     State(state): State<AppState>,
     Query(operation): Query<OperationQuery>,
     headers: HeaderMap,
-    Json(raw): Json<serde_json::Value>,
+    DuxJson(body): DuxJson<CreateSessionBody>,
 ) -> Response {
-    // Parse the discriminated body ourselves so a malformed/unknown shape is a
-    // clean 400 (axum's typed `Json` rejection would be a 422).
-    let body = match parse_create_session_body(raw) {
-        Ok(body) => body,
-        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
-    };
-
     // Idempotency replay: if this key already produced a session that still
     // exists, return it without creating another.
     let key = idempotency_key(&headers);
@@ -2555,18 +2541,43 @@ mod tests {
             .unwrap()
     }
 
+    /// A create body of an unknown shape, or one that is not JSON, is an
+    /// invalid request, said in the envelope.
     #[tokio::test]
     async fn create_rejects_an_unknown_body_shape_as_bad_request() {
         let (_tmp, app) = router_no_auth();
-        let response = post_create(
-            &app,
-            serde_json::json!({ "kind": "mystery", "name": "agent" }),
-        )
-        .await;
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(String::from_utf8_lossy(&body).starts_with("invalid create body:"));
+        for sent in [
+            serde_json::json!({ "kind": "mystery", "name": "agent" }).to_string(),
+            "{not json".to_string(),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/sessions")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(sent.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let reason = response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .cloned();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{sent}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{sent}: {body}");
+        }
     }
 
     #[tokio::test]
@@ -2809,7 +2820,7 @@ mod tests {
     }
 
     /// An adopt of a folder that is no managed worktree is listed in the
-    /// route, and refused there with the engine's own sentence as a 400,
+    /// route, and refused there with the engine's own sentence as a 422,
     /// followed or not.
     #[tokio::test]
     async fn an_adopt_of_a_folder_that_is_no_managed_worktree_is_refused_at_once() {
@@ -2826,14 +2837,28 @@ mod tests {
                 }),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let status = response.status();
+            let reason = response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .cloned();
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Some(axum::http::HeaderValue::from_static("refused"))
+                ),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "refused", "{uri}: {body}");
             assert!(
-                String::from_utf8_lossy(&body).starts_with(
+                body["message"].as_str().unwrap_or_default().starts_with(
                     "Worktree \"/nowhere/at/all\" is not an adoptable managed worktree"
                 ),
-                "{uri}: {}",
-                String::from_utf8_lossy(&body)
+                "{uri}: {body}"
             );
         }
     }
