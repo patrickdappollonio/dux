@@ -2434,10 +2434,13 @@ impl Engine {
                 )
             }
             WireCommand::CheckoutProjectDefaultBranch { project_id } => {
+                self.declined = None;
                 let status = self.checkout_project_default_branch(&project_id)?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                let not_made = self.declined.take();
+                Ok(WireDispatch::handled(WireCommandOutcome {
+                    not_made,
+                    ..WireCommandOutcome::with_status(status)
+                }))
             }
             WireCommand::ChangeProjectBaseBranch { project_id, branch } => {
                 let update = self.change_project_base_branch(&project_id, &branch)?;
@@ -3825,6 +3828,7 @@ impl Engine {
             &project.name,
             crate::engine::ProjectFolderAction::CheckoutDefaultBranch,
         ) {
+            self.declined = Some(NotMade::InTheWay);
             return Ok(WireStatus::from_update(&refusal));
         }
 

@@ -1703,6 +1703,7 @@ impl Engine {
         let in_flight_key = match &target {
             PullTarget::Project { project_name, .. } => {
                 if let Some(running) = self.project_folder_action(&repo_key) {
+                    self.declined = Some(crate::wire::NotMade::InTheWay);
                     return EventReaction::Status(StatusUpdate::warning(
                         crate::engine::project_folder_busy_message(project_name, running),
                     ));

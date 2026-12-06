@@ -4493,7 +4493,8 @@ fn handle_apply_wire_request(
     let _ = reply.send(result);
 }
 
-/// The status of a create, delete or project removal the engine declined, when
+/// The status of a create, delete, project removal or project folder action the
+/// engine declined, when
 /// it is meant for the connection `asker` alone: the route answers that
 /// connection with the same sentence, so its stream is not told it again.
 /// `asker` is that connection only while it is still up.
@@ -4504,8 +4505,10 @@ fn answered_to_asker<'a>(
     let asker = asker?;
     outcome.not_made.as_ref()?;
     outcome.status.as_ref().filter(|status| {
-        StatusTone::from_wire(&status.tone) == StatusTone::Error
-            && matches!(&status.scope, StatusScope::Connection(id) if id == asker)
+        matches!(
+            StatusTone::from_wire(&status.tone),
+            StatusTone::Error | StatusTone::Warning
+        ) && matches!(&status.scope, StatusScope::Connection(id) if id == asker)
     })
 }
 
@@ -5752,6 +5755,33 @@ mod tests {
     use crate::test_support::bootstrap_test_engine as bootstrap_engine;
     use dux_core::config::{DuxPaths, server_restart_settings_changed};
     use dux_core::statusline::FINAL_REPLAY_WINDOW;
+
+    /// A declined change's warning or error, meant for the connection that
+    /// asked, is the one its route answers with, so that connection's stream is
+    /// not told it again; a busy, a change that was made, and another
+    /// connection's status are shown as they are.
+    #[test]
+    fn the_asker_hears_a_declined_change_once() {
+        let outcome = |tone: &str, not_made: Option<dux_core::wire::NotMade>| {
+            let mut status = WireStatus::new(tone, "dux is already pulling.");
+            status.scope = StatusScope::Connection("c1".to_string());
+            WireCommandOutcome {
+                status: Some(status),
+                not_made,
+                ..WireCommandOutcome::default()
+            }
+        };
+        let in_the_way = Some(dux_core::wire::NotMade::InTheWay);
+        for tone in ["warning", "error"] {
+            assert!(
+                answered_to_asker(&outcome(tone, in_the_way.clone()), Some("c1")).is_some(),
+                "{tone}"
+            );
+            assert!(answered_to_asker(&outcome(tone, in_the_way.clone()), Some("c2")).is_none());
+            assert!(answered_to_asker(&outcome(tone, None), Some("c1")).is_none());
+        }
+        assert!(answered_to_asker(&outcome("busy", in_the_way), Some("c1")).is_none());
+    }
 
     /// An engine whose project `p1` (named `p1`) is in the database and in
     /// memory, its startup command already set to `make setup` in memory, as

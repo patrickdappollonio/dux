@@ -853,8 +853,9 @@ async fn checkout_default(
 
 /// A git action on project `id`'s folder, dispatched under a record of `kind`:
 /// `200` when the record ended succeeded at dispatch and the client did not ask
-/// to follow it, else `202` with the record; `404` for an unknown project, and
-/// a refusal by its reason.
+/// to follow it, else `202` with the record; `404` for an unknown project,
+/// `409 in-the-way` while another action holds the folder, and a refusal by its
+/// reason.
 async fn project_folder_action(
     state: &AppState,
     headers: &HeaderMap,
@@ -882,6 +883,14 @@ async fn project_folder_action(
             .await
     };
     match dispatched {
+        // Declined because the folder is busy: nothing ran, so the answer is
+        // the refusal and the record opened for it goes.
+        Ok(outcome) if outcome.not_made.is_some() => {
+            if let Some(record) = &outcome.operation_id {
+                state.engine.operations().discard(record);
+            }
+            error_outcome(outcome)
+        }
         Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
         Ok(outcome) => settled_or_accepted(outcome.operation.as_deref(), |_| {
             StatusCode::OK.into_response()
@@ -2530,6 +2539,64 @@ mod tests {
         setup(&mut engine);
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
+    }
+
+    /// A pull or a default-branch checkout of a project whose folder another
+    /// action holds, the same action included, is in the way at once, in dux's
+    /// sentence, and leaves no record behind, followed or not.
+    #[tokio::test]
+    async fn a_project_folder_action_while_the_folder_is_busy_is_in_the_way() {
+        for (running, phrase) in [
+            (dux_core::engine::ProjectFolderAction::Pull, "pulling"),
+            (
+                dux_core::engine::ProjectFolderAction::ChangeBaseBranch,
+                "changing the base branch",
+            ),
+        ] {
+            let mut records = None;
+            let (_tmp, app) = router_with_project_engine(|engine| {
+                let path = engine.projects[0].path.clone();
+                init_repo_with_commit(Path::new(&path));
+                engine.projects[0].path_missing = false;
+                engine.mark_in_flight(dux_core::engine::InFlightKey::ProjectFolder {
+                    path,
+                    action: running,
+                });
+                records = Some(engine.operations.clone());
+            });
+            let records = records.unwrap();
+            for action in ["pull", "checkout-default"] {
+                for query in ["", "?operation=1"] {
+                    let uri = format!("/api/v1/projects/p1/{action}{query}");
+                    let resp = app
+                        .clone()
+                        .oneshot(Request::post(&uri).body(Body::empty()).unwrap())
+                        .await
+                        .unwrap();
+                    let status = resp.status();
+                    let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+                    let body = json_body(resp).await;
+                    assert_eq!(
+                        (status, reason),
+                        (
+                            axum::http::StatusCode::CONFLICT,
+                            Some(axum::http::HeaderValue::from_static("in-the-way"))
+                        ),
+                        "{uri}: {body}"
+                    );
+                    assert_eq!(
+                        body["message"],
+                        format!(
+                            "dux is already {phrase} for project \"Project\". Wait for it to \
+                             finish; its result will say where the project's worktrees branch \
+                             from."
+                        ),
+                        "{uri}"
+                    );
+                    assert!(records.is_empty(), "{uri} left a record: {records:?}");
+                }
+            }
+        }
     }
 
     fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
