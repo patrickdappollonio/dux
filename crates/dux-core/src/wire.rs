@@ -997,6 +997,24 @@ impl std::fmt::Display for PersistenceError {
 
 impl std::error::Error for PersistenceError {}
 
+/// A change that failed after part of it was saved: its sentence, and the
+/// record, already ended as partly applied, that a program reads it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartlySaved {
+    /// What was saved, what was not, and what the person can do next.
+    pub message: String,
+    /// The id of the change's operation record.
+    pub record: String,
+}
+
+impl std::fmt::Display for PartlySaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PartlySaved {}
+
 /// Whether an engine error's text is a [`StaleSet`] refusal, which a route
 /// answers `409 {"error":"changed"}` rather than `400`.
 pub fn is_stale_set(message: &str) -> bool {

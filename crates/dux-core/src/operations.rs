@@ -1001,6 +1001,16 @@ impl Operations {
         });
     }
 
+    /// Take `id` back out of what the records waiting on `key` removed: the
+    /// change removed it and then it came back before the change ended.
+    pub(crate) fn retract_removed(&self, key: &str, id: &str) {
+        self.with(|registry| {
+            for record in registry.awaiting(key) {
+                record.notes.removed.retain(|removed| removed != id);
+            }
+        });
+    }
+
     /// A final of `tone` landed under `key`: finish every record waiting on
     /// it, its state settled from the tone and the record's notes.
     pub fn finish_by_key(

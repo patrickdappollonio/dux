@@ -484,12 +484,17 @@ enum ProviderSaveWritten {
 
 /// The sentence for a provider save whose database commit failed and whose
 /// restoring write failed, whether it failed at once or late.
-pub(super) fn put_back_failed_sentence(commit_error: &str, restore_error: &str) -> String {
+pub(super) fn put_back_failed_sentence(
+    commit_error: &str,
+    restore_error: &str,
+    reload: &super::late_config_save::OwnReload,
+) -> String {
     format!(
         "Could not save provider settings because committing stored provider references failed \
          ({commit_error}), and putting the provider settings in config.toml back also failed \
-         ({restore_error}). The provider settings this save wrote stay in config.toml, and dux is \
-         reloading config.toml; check each agent's provider before starting it again."
+         ({restore_error}). The provider settings this save wrote stay in config.toml, and {}; \
+         check each agent's provider before starting it again.",
+        super::late_config_save::reload_clause(reload)
     )
 }
 
@@ -899,12 +904,20 @@ impl Engine {
                 error,
                 restore_error,
             } => {
-                let _ = self.reload_after_own_config_write(|engine| {
-                    engine.apply(crate::engine::Command::ReloadConfig)
-                });
-                return Err(
-                    PersistenceError(put_back_failed_sentence(&error, &restore_error)).into(),
+                // A started reload says nothing until it ends, so nothing is lost here.
+                let mut started = Vec::new();
+                let reload = self.reload_once_late_writes_end(&mut started);
+                let message = put_back_failed_sentence(&error, &restore_error, &reload);
+                let record = crate::operations::mint_operation_id();
+                self.open_operation(&record, crate::operations::OperationKind::ConfigWrite);
+                self.operations.finish_awaiting_as(
+                    &record,
+                    crate::operations::OperationState::Partial,
+                    &message,
+                    None,
+                    std::time::Instant::now(),
                 );
+                return Err(crate::wire::PartlySaved { message, record }.into());
             }
         }
         let status_text = self.apply_provider_save_to_memory(plan, updated_at);
@@ -1622,7 +1635,11 @@ mod tests {
         else {
             panic!("expected the put-back to fail at once, got {written:?}");
         };
-        let expected = put_back_failed_sentence(error, restore_error);
+        let expected = put_back_failed_sentence(
+            error,
+            restore_error,
+            &crate::engine::late_config_save::OwnReload::Started,
+        );
         let refused = engine
             .answer_provider_save(plan, Utc::now(), written, &holds)
             .expect_err("the double failure fails the save");
@@ -1636,6 +1653,116 @@ mod tests {
             "the sentence must not ask for what dux does itself: {expected}"
         );
         assert!(engine.reloading, "dux started the reload itself");
+        let partly = refused
+            .downcast_ref::<crate::wire::PartlySaved>()
+            .expect("a partly saved change");
+        let view = engine
+            .operations
+            .view(&partly.record, std::time::Instant::now())
+            .expect("a record");
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Partial,
+            "{view:?}"
+        );
+        assert_eq!(view.message, expected);
+    }
+
+    /// A double failure at once while a config reload already runs says dux
+    /// reloads after that one, never that it is reloading now.
+    #[test]
+    fn a_double_failure_at_once_during_a_reload_says_when_dux_reloads() {
+        let (mut engine, tmp) = engine_with_mytool_in_use();
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let mode = std::fs::Permissions::from_mode;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                std::fs::set_permissions(tmp.path(), mode(0o500)).expect("fail the put-back");
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the save answers");
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        engine.reloading = true;
+        let refused = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect_err("the double failure fails the save");
+        let sentence = format!("{refused:#}");
+        assert!(!sentence.contains("is reloading"), "{sentence}");
+        assert!(
+            sentence.contains("right after the reload already running"),
+            "{sentence}"
+        );
+        assert!(refused.downcast_ref::<crate::wire::PartlySaved>().is_some());
+    }
+
+    /// A late failed put-back that ends while another write to the file still
+    /// runs says dux reloads once that write ends, and does not reload yet.
+    #[test]
+    fn a_late_failed_put_back_beside_another_write_says_dux_reloads_after_it() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds =
+            super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+        let other = engine
+            .apply_wire(crate::wire::WireCommand::SetSettings(
+                crate::wire::SettingsPatch {
+                    copy_on_select: Some(!engine.config.ui.copy_on_select),
+                    ..Default::default()
+                },
+            ))
+            .expect("another write is followed");
+        assert!(other.still_writing, "{other:?}");
+
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(&event, crate::worker::WorkerEvent::ConfigSaveEnded { key: ended, .. } if *ended == key)
+            {
+                break event;
+            }
+        };
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        let _ = engine.process_worker_event(ended);
+
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Partial, "{view:?}");
+        assert!(!view.message.contains("is reloading"), "{view:?}");
+        assert!(
+            view.message.contains("once the other writes"),
+            "{view:?}"
+        );
+        assert!(!engine.reloading, "the reload waits for the other write");
     }
 
     #[test]

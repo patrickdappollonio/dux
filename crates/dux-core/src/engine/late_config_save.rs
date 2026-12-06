@@ -229,6 +229,19 @@ impl LateConfigSaves {
     }
 }
 
+/// What came of asking for the reload that follows dux's own write to `config.toml`.
+#[derive(Debug)]
+pub(super) enum OwnReload {
+    /// The reload is running.
+    Started,
+    /// Another reload was running, so this one runs right after it.
+    AfterTheRunningOne,
+    /// Other followed writes to the file still run; the last to end reloads.
+    AfterOtherWrites,
+    /// The reload could not start, for this reason.
+    NotStarted(String),
+}
+
 /// The key the records of a stalled save wait on, for its outcome after its final.
 fn stalled_key(key: &str) -> String {
     format!("{key}:after-stall")
@@ -410,50 +423,22 @@ impl Engine {
         else {
             return EventReaction::Nothing;
         };
-        let mut reactions = Vec::new();
-        let (tone, text, state) = match (result, follow_up) {
-            (Ok(()), LateSaveFollowUp::Providers(save)) => {
-                match self.adopt_late_provider_save(*save) {
-                    Ok(()) => (StatusTone::Info, self.late_saved_sentence(&subject), None),
-                    Err(error) => (
-                        StatusTone::Error,
-                        StatusText::plain(format!(
-                            "{error}. dux is reloading config.toml; check each agent's provider \
-                             before starting it again."
-                        )),
-                        Some(OperationState::Partial),
-                    ),
-                }
-            }
-            (
-                Ok(()),
-                LateSaveFollowUp::PutBackProviders {
-                    error,
-                    removed_note,
-                },
-            ) => (
-                StatusTone::Error,
-                StatusText::plain(format!(
-                    "Could not save provider settings because committing stored provider \
-                     references failed ({error}). The provider settings in config.toml were put \
-                     back{removed_note}. Check disk space and permissions, then try again."
-                )),
-                Some(OperationState::Failed),
-            ),
-            (Ok(()), _) => (StatusTone::Info, self.late_saved_sentence(&subject), None),
-            (Err(error), follow_up) => {
-                let (text, state) =
-                    self.undo_late_change(follow_up, &subject, error, &mut reactions);
-                (StatusTone::Error, text, state)
-            }
-        };
-        let scope = op.scope().clone();
         let record_key = if stalled {
             stalled_key(key)
         } else {
             key.to_string()
         };
+        let mut reactions = Vec::new();
+        let ended = self.end_late_change(result, follow_up, &record_key, &mut reactions);
+        let reload = self.reload_once_late_writes_end(&mut reactions);
+        if let LateEnd::ProjectBack { project_id, .. } = &ended
+            && !matches!(reload, OwnReload::NotStarted(_))
+        {
+            self.operations.retract_removed(&record_key, project_id);
+        }
+        let (tone, text, state) = ended.told(&subject, &reload);
         self.finish_late_records(&record_key, tone, state, &text);
+        let scope = op.scope().clone();
         if stalled {
             let status = match tone {
                 StatusTone::Info => StatusUpdate::info(text),
@@ -472,20 +457,35 @@ impl Engine {
                     .into_reaction(),
             );
         }
-        if self.late_config_saves.saves.is_empty() {
-            reactions.push(
-                self.reload_after_own_config_write(|engine| {
-                    engine.apply(crate::engine::Command::ReloadConfig)
-                })
-                .unwrap_or_else(|error| {
-                    EventReaction::Status(StatusUpdate::error(format!(
-                        "dux could not reload config.toml after the write ended: {error:#}. \
-                         Reload the config to run with what the file holds."
-                    )))
-                }),
-            );
-        }
         EventReaction::Multi(reactions)
+    }
+
+    /// Ask for the reload that follows dux's own write to `config.toml`, unless a
+    /// followed write still runs, whose end asks instead; says what came of it.
+    pub(super) fn reload_once_late_writes_end(
+        &mut self,
+        reactions: &mut Vec<EventReaction>,
+    ) -> OwnReload {
+        if !self.late_config_saves.saves.is_empty() {
+            return OwnReload::AfterOtherWrites;
+        }
+        let was_reloading = self.reloading;
+        let asked = self.reload_after_own_config_write(|engine| {
+            engine.apply(crate::engine::Command::ReloadConfig)
+        });
+        match asked {
+            Ok(_) if was_reloading => OwnReload::AfterTheRunningOne,
+            Ok(started) if self.reloading => {
+                reactions.push(started);
+                OwnReload::Started
+            }
+            Ok(EventReaction::Status(refused)) => OwnReload::NotStarted(refused.message),
+            Ok(other) => {
+                reactions.push(other);
+                OwnReload::NotStarted("the reload did not start".to_string())
+            }
+            Err(error) => OwnReload::NotStarted(format!("{error:#}")),
+        }
     }
 
     /// End every record waiting on `key`: by `state` where the change knows more
@@ -515,58 +515,69 @@ impl Engine {
         }
     }
 
-    fn late_saved_sentence(&self, subject: &StatusText) -> StatusText {
-        if self.late_config_saves.saves.is_empty() {
-            crate::status_text![
-                "dux finished writing ",
-                subject,
-                " to config.toml and is reloading it, so the change is in use now."
-            ]
-        } else {
-            crate::status_text![
-                "dux finished writing ",
-                subject,
-                " to config.toml. The change is in use once dux reloads config.toml, which it \
-                 does when the other writes to the file still running end."
-            ]
+    /// Adopt a change whose followed write landed, or undo one whose write failed.
+    fn end_late_change(
+        &mut self,
+        result: &Result<(), String>,
+        follow_up: LateSaveFollowUp,
+        record_key: &str,
+        reactions: &mut Vec<EventReaction>,
+    ) -> LateEnd {
+        match (result, follow_up) {
+            (Ok(()), LateSaveFollowUp::Providers(save)) => {
+                match self.adopt_late_provider_save(*save) {
+                    Ok(()) => LateEnd::Saved,
+                    Err(error) => LateEnd::ProvidersNotAdopted(error),
+                }
+            }
+            (
+                Ok(()),
+                LateSaveFollowUp::PutBackProviders {
+                    error,
+                    removed_note,
+                },
+            ) => LateEnd::PutBack(format!(
+                "Could not save provider settings because committing stored provider \
+                 references failed ({error}). The provider settings in config.toml were put \
+                 back{removed_note}. Check disk space and permissions, then try again."
+            )),
+            (Ok(()), _) => LateEnd::Saved,
+            (Err(error), follow_up) => {
+                self.undo_late_change(follow_up, error.clone(), record_key, reactions)
+            }
         }
     }
 
     /// Undo a change whose followed write failed, so nothing writes it later, and
-    /// say what came of it.
+    /// set its records' notes to what is still created or removed.
     fn undo_late_change(
         &mut self,
         follow_up: LateSaveFollowUp,
-        subject: &StatusText,
-        error: &str,
+        error: String,
+        record_key: &str,
         reactions: &mut Vec<EventReaction>,
-    ) -> (StatusText, Option<OperationState>) {
-        let after: StatusText = match follow_up {
-            LateSaveFollowUp::Reload | LateSaveFollowUp::Providers(_) => {
-                "Nothing changed; make the change again once the file can be written.".into()
-            }
+    ) -> LateEnd {
+        let (after, state) = match follow_up {
+            LateSaveFollowUp::Reload | LateSaveFollowUp::Providers(_) => (
+                "Nothing changed; make the change again once the file can be written.".into(),
+                None,
+            ),
             LateSaveFollowUp::PutBackProviders {
                 error: commit_error,
                 ..
             } => {
-                return (
-                    StatusText::plain(super::providers_save::put_back_failed_sentence(
-                        &commit_error,
-                        error,
-                    )),
-                    Some(OperationState::Partial),
-                );
+                return LateEnd::PutBackFailed {
+                    commit_error,
+                    restore_error: error,
+                };
             }
             LateSaveFollowUp::Project(change) => match *change {
                 LateProjectChange::Added { project_id } => {
                     reactions.push(EventReaction::RebuildLeftItems);
-                    self.undo_late_project_add(&project_id)
+                    (self.undo_late_project_add(&project_id, record_key), None)
                 }
-                LateProjectChange::Removed { .. } => {
-                    "config.toml still lists the project, so it comes back when dux reloads \
-                     config.toml now, without the agents the removal deleted; remove it again \
-                     once the file can be written."
-                        .into()
+                LateProjectChange::Removed { project_id } => {
+                    return LateEnd::ProjectBack { error, project_id };
                 }
                 LateProjectChange::Setting { action } => {
                     reactions.push(EventReaction::RebuildLeftItems);
@@ -574,18 +585,14 @@ impl Engine {
                 }
             },
         };
-        (
-            crate::status_text![
-                "dux could not write ",
-                subject,
-                format!(" to config.toml: {error}. "),
-                after
-            ],
-            None,
-        )
+        LateEnd::NotWritten {
+            error,
+            after,
+            state,
+        }
     }
 
-    fn undo_late_project_add(&mut self, project_id: &str) -> StatusText {
+    fn undo_late_project_add(&mut self, project_id: &str, record_key: &str) -> StatusText {
         if self
             .sessions
             .iter()
@@ -598,9 +605,12 @@ impl Engine {
         let removed = self.session_store.delete_project(project_id);
         self.remove_project_from_runtime(project_id);
         match removed {
-            Ok(()) => "dux took the project back out, so nothing changed; add it again once the \
-                       file can be written."
-                .into(),
+            Ok(()) => {
+                self.operations.retract_created(record_key, project_id);
+                "dux took the project back out, so nothing changed; add it again once the file \
+                 can be written."
+                    .into()
+            }
             Err(database_error) => StatusText::plain(format!(
                 "dux took the project out of the list, but removing it from the session \
                  database failed too ({database_error:#}), so it can come back and be written \
@@ -611,7 +621,11 @@ impl Engine {
 
     /// Put the setting back as memory's `config.projects` still has it: no other
     /// change to the project was let through while this one was being written.
-    fn undo_late_project_setting(&mut self, action: &ProjectPersistenceAction) -> StatusText {
+    /// Where the database keeps the change, the change is partly applied.
+    fn undo_late_project_setting(
+        &mut self,
+        action: &ProjectPersistenceAction,
+    ) -> (StatusText, Option<OperationState>) {
         let project_id = action_project_id(action);
         let revert = self
             .config
@@ -620,16 +634,22 @@ impl Engine {
             .find(|entry| entry.id == project_id)
             .and_then(|before| reverting(action, before));
         let Some(revert) = revert else {
-            return "dux could not tell what the setting was before, so the session database \
-                    keeps the change and dux can write it to config.toml later."
-                .into();
+            return (
+                "dux could not tell what the setting was before, so the session database keeps \
+                 the change and dux can write it to config.toml later."
+                    .into(),
+                Some(OperationState::Partial),
+            );
         };
         if let Err(database_error) = super::write_project_action(&self.session_store, &revert) {
-            return StatusText::plain(format!(
-                "Putting the setting back in the session database failed too \
-                 ({database_error:#}), so the database keeps the change and dux can write it \
-                 to config.toml later."
-            ));
+            return (
+                StatusText::plain(format!(
+                    "Putting the setting back in the session database failed too \
+                     ({database_error:#}), so the database keeps the change and dux can write \
+                     it to config.toml later."
+                )),
+                Some(OperationState::Partial),
+            );
         }
         if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
             match &revert {
@@ -649,9 +669,171 @@ impl Engine {
             }
         }
         self.refresh_project_defaults();
-        "dux put the setting back as it was, so nothing changed; make the change again once \
-         the file can be written."
-            .into()
+        (
+            "dux put the setting back as it was, so nothing changed; make the change again once \
+             the file can be written."
+                .into(),
+            None,
+        )
+    }
+}
+
+/// How a followed change ended once adopted or undone, before the reload after it.
+#[derive(Debug)]
+enum LateEnd {
+    /// The file holds it and memory takes it with the reload.
+    Saved,
+    /// The file holds the provider settings, and the agents' stored references failed.
+    ProvidersNotAdopted(String),
+    /// The provider settings were put back; the sentence says why the save failed.
+    PutBack(String),
+    /// Committing the stored provider references failed, and so did putting the file back.
+    PutBackFailed {
+        commit_error: String,
+        restore_error: String,
+    },
+    /// Not written: why, what came of the undo, and the state where notes cannot tell it.
+    NotWritten {
+        error: String,
+        after: StatusText,
+        state: Option<OperationState>,
+    },
+    /// A project removal not written, which `config.toml` still lists.
+    ProjectBack { error: String, project_id: String },
+}
+
+impl LateEnd {
+    /// Its tone, its sentence given `reload`, and the state where notes cannot tell it.
+    fn told(
+        self,
+        subject: &StatusText,
+        reload: &OwnReload,
+    ) -> (StatusTone, StatusText, Option<OperationState>) {
+        match self {
+            Self::Saved => (StatusTone::Info, late_saved_sentence(subject, reload), None),
+            Self::ProvidersNotAdopted(error) => (
+                StatusTone::Error,
+                StatusText::plain(format!(
+                    "{error}. {}; check each agent's provider before starting it again.",
+                    reload_clause(reload)
+                )),
+                Some(OperationState::Partial),
+            ),
+            Self::PutBack(sentence) => (
+                StatusTone::Error,
+                StatusText::plain(sentence),
+                Some(OperationState::Failed),
+            ),
+            Self::PutBackFailed {
+                commit_error,
+                restore_error,
+            } => (
+                StatusTone::Error,
+                StatusText::plain(super::providers_save::put_back_failed_sentence(
+                    &commit_error,
+                    &restore_error,
+                    reload,
+                )),
+                Some(OperationState::Partial),
+            ),
+            Self::NotWritten {
+                error,
+                after,
+                state,
+            } => (StatusTone::Error, not_written(subject, &error, after), state),
+            Self::ProjectBack { error, .. } => {
+                let after = match reload {
+                    OwnReload::NotStarted(why) => format!(
+                        "config.toml still lists the project, so it comes back when config.toml \
+                         is next reloaded, without the agents the removal deleted; dux could not \
+                         start that reload now ({why}), so reload the config, then remove the \
+                         project again once the file can be written."
+                    ),
+                    _ => format!(
+                        "config.toml still lists the project, so it comes back {}, without the \
+                         agents the removal deleted; remove it again once the file can be \
+                         written.",
+                        reload_when(reload)
+                    ),
+                };
+                (
+                    StatusTone::Error,
+                    not_written(subject, &error, after.into()),
+                    None,
+                )
+            }
+        }
+    }
+}
+
+fn not_written(subject: &StatusText, error: &str, after: StatusText) -> StatusText {
+    crate::status_text![
+        "dux could not write ",
+        subject,
+        format!(" to config.toml: {error}. "),
+        after
+    ]
+}
+
+/// When dux reloads `config.toml`, as a clause, for a reload that will run.
+fn reload_when(reload: &OwnReload) -> &'static str {
+    match reload {
+        OwnReload::Started => "when dux reloads config.toml now",
+        OwnReload::NotStarted(_) => "when config.toml is next reloaded",
+        OwnReload::AfterTheRunningOne => {
+            "when dux reloads config.toml right after the reload already running"
+        }
+        OwnReload::AfterOtherWrites => {
+            "when dux reloads config.toml once the other writes to the file still running end"
+        }
+    }
+}
+
+/// What dux does about reloading `config.toml`, as a clause that starts with "dux".
+pub(super) fn reload_clause(reload: &OwnReload) -> String {
+    match reload {
+        OwnReload::Started => "dux is reloading config.toml".to_string(),
+        OwnReload::AfterTheRunningOne => {
+            "dux reloads config.toml right after the reload already running".to_string()
+        }
+        OwnReload::AfterOtherWrites => {
+            "dux reloads config.toml once the other writes to the file still running end"
+                .to_string()
+        }
+        OwnReload::NotStarted(why) => format!(
+            "dux could not start reloading config.toml ({why}), so reload the config to run \
+             with what the file holds"
+        ),
+    }
+}
+
+fn late_saved_sentence(subject: &StatusText, reload: &OwnReload) -> StatusText {
+    match reload {
+        OwnReload::Started => crate::status_text![
+            "dux finished writing ",
+            subject,
+            " to config.toml and is reloading it, so the change is in use now."
+        ],
+        OwnReload::AfterTheRunningOne => crate::status_text![
+            "dux finished writing ",
+            subject,
+            " to config.toml. The change is in use once dux reloads config.toml, which it does \
+             right after the reload already running."
+        ],
+        OwnReload::AfterOtherWrites => crate::status_text![
+            "dux finished writing ",
+            subject,
+            " to config.toml. The change is in use once dux reloads config.toml, which it does \
+             when the other writes to the file still running end."
+        ],
+        OwnReload::NotStarted(why) => crate::status_text![
+            "dux finished writing ",
+            subject,
+            format!(
+                " to config.toml, but could not start reloading it ({why}), so the change is not \
+                 in use yet. Reload the config to use it."
+            )
+        ],
     }
 }
 
@@ -770,7 +952,8 @@ mod tests {
     use crate::statusline::StatusTone;
     use crate::worker::WorkerEvent;
 
-    /// Reads `config.toml` through the real loader, as the web server's surface does.
+    /// Reads `config.toml` through the real loader and brings the session
+    /// database's projects to it, as the web server's surface does.
     #[derive(Debug)]
     struct FileReloadSurface;
 
@@ -781,9 +964,17 @@ mod tests {
 
         fn reload(&self, paths: crate::config::DuxPaths, worker_tx: mpsc::Sender<WorkerEvent>) {
             let guard = crate::engine::ReloadCompletionGuard::new(worker_tx);
-            guard.complete(
-                crate::config::load_config_for_reload(&paths).map_err(|error| error.to_string()),
-            );
+            let reloaded = crate::config::load_config_for_reload(&paths)
+                .map_err(|error| error.to_string())
+                .and_then(|mut config| {
+                    let store = crate::storage::SessionStore::open_live(&paths.sessions_db_path)
+                        .map_err(|error| format!("{error:#}"))?;
+                    crate::config_sync::reconcile_config_projects(&mut config, &store, |_| Ok(()))
+                        .map_err(|error| format!("{error:#}"))?;
+                    let projects = crate::project_browser::reload_project_list(&store, &config);
+                    Ok(crate::worker::ReloadedConfig { config, projects })
+                });
+            guard.complete_with_projects(reloaded);
         }
 
         fn recover_render(&self, config: &Config) -> String {
@@ -1065,6 +1256,12 @@ mod tests {
             engine.sessions.iter().all(|s| s.id != "s-removed"),
             "the removal deleted the agent"
         );
+        assert!(
+            engine.projects.iter().any(|p| p.id == "p1"),
+            "the reload brought the project back"
+        );
+        assert!(!view.removed.contains(&"p1".to_string()), "{view:?}");
+        assert!(view.removed.contains(&"s-removed".to_string()), "{view:?}");
     }
 
     /// A project add whose late write fails while agents were created in it
@@ -1127,6 +1324,169 @@ mod tests {
             view.message
                 .contains("Agents were created in the project meanwhile, so dux kept it"),
             "{view:?}"
+        );
+    }
+
+    /// A project add whose late write fails and which dux takes back out read as
+    /// failed: it lists nothing as created, and its sentence says nothing changed.
+    #[test]
+    fn a_project_add_taken_back_out_after_its_late_write_fails_is_failed() {
+        let (mut engine, tmp) = slow_engine();
+        engine
+            .config_writer
+            .save_eager(engine.config.clone())
+            .expect("write the starting config");
+        let folder = tmp.path().join("gone-project");
+        std::fs::create_dir(&folder).unwrap();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let outcome = engine
+            .apply_wire_operation(
+                crate::wire::WireCommand::AddProject {
+                    path: folder.to_string_lossy().into_owned(),
+                    name: "gone".to_string(),
+                    checked: Some(crate::route_checks::AddProjectChecked {
+                        validated: folder.clone(),
+                        branch: Some("main".to_string()),
+                        base: "main".to_string(),
+                    }),
+                },
+                crate::operations::OperationKind::ProjectAdd,
+            )
+            .expect("accepted");
+        assert!(outcome.still_writing, "{outcome:?}");
+        let record = outcome.operation_id.expect("a record to wait on");
+        let ended = fail_the_write(&engine, &tmp, held);
+        engine.worker_tx.send(ended).unwrap();
+        let _ = settle(&mut engine);
+        let view = engine
+            .operations
+            .view(&record, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Failed,
+            "{view:?}"
+        );
+        assert!(view.created.is_empty(), "{view:?}");
+        assert!(
+            view.message.contains("took the project back out, so nothing changed"),
+            "{view:?}"
+        );
+    }
+
+    /// Releases `held` with the config folder read-only, so the write fails;
+    /// returns the write's end, to send once the folder is writable again.
+    fn fail_the_write(
+        engine: &Engine,
+        tmp: &crate::test_scratch::ScratchDir,
+        held: ConfigFileLock,
+    ) -> WorkerEvent {
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = next_event(engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        ended
+    }
+
+    /// The record of a `p1` startup command whose late write fails after
+    /// `prepare` ran, once the save and the reload after it have ended.
+    fn late_setting_failure(
+        prepare: impl FnOnce(&mut Engine),
+    ) -> (
+        Engine,
+        crate::operations::OperationView,
+        crate::test_scratch::ScratchDir,
+    ) {
+        let (mut engine, tmp) = engine_with_two_projects();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let crate::engine::ProjectSave::StillWriting(busy) =
+            save_setting(&mut engine, startup_command("p1", "late"))
+        else {
+            panic!("the setting is followed");
+        };
+        let record = busy.key.expect("a record to wait on");
+        prepare(&mut engine);
+        let ended = fail_the_write(&engine, &tmp, held);
+        engine.worker_tx.send(ended).unwrap();
+        let _ = settle(&mut engine);
+        let view = engine
+            .operations
+            .view(&record, std::time::Instant::now())
+            .expect("the record");
+        (engine, view, tmp)
+    }
+
+    /// A setting whose late write fails and which dux cannot put back in the
+    /// session database is partly applied: the database keeps the change.
+    #[test]
+    fn a_setting_the_database_keeps_after_its_late_write_fails_is_partly_applied() {
+        let (engine, view, _tmp) = late_setting_failure(|engine| {
+            let conn = rusqlite::Connection::open(&engine.paths.sessions_db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_project_update BEFORE UPDATE ON projects \
+                 BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Partial,
+            "{view:?}"
+        );
+        assert!(
+            view.message
+                .contains("Putting the setting back in the session database failed too"),
+            "{view:?}"
+        );
+        assert_eq!(stored_startup(&engine, "p1").as_deref(), Some("late"));
+        let (_, view, _other) = late_setting_failure(|engine| {
+            engine.config.projects.retain(|p| p.id != "p1");
+        });
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Partial,
+            "{view:?}"
+        );
+        assert!(
+            view.message.contains("could not tell what the setting was before"),
+            "{view:?}"
+        );
+    }
+
+    /// A save that lands while a config reload is already running says dux
+    /// reloads after that one, never that it is reloading now.
+    #[test]
+    fn a_late_save_landing_during_a_reload_says_when_dux_reloads() {
+        let (mut engine, _tmp) = slow_engine();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        engine
+            .apply_wire(crate::wire::WireCommand::SetSettings(
+                crate::wire::SettingsPatch {
+                    copy_on_select: Some(!engine.config.ui.copy_on_select),
+                    ..Default::default()
+                },
+            ))
+            .expect("accepted");
+        drop(held);
+        let ended = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        engine.reloading = true;
+        let status = flatten(engine.process_worker_event(ended))
+            .into_iter()
+            .find_map(|reaction| match reaction {
+                EventReaction::Status(status) => Some(status),
+                _ => None,
+            })
+            .expect("the save ends on a status");
+        assert_eq!(status.tone, StatusTone::Info, "{status:?}");
+        assert!(!status.message.contains("is reloading"), "{status:?}");
+        assert!(
+            status.message.contains("right after the reload already running"),
+            "{status:?}"
         );
     }
 
