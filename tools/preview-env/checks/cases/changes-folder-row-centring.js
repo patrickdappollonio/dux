@@ -1,52 +1,52 @@
-// A folder row carries a name, a file count, the selection checkbox and the ⋯,
-// all of which must sit on its row's vertical centre like a file row's do.
+// A folder row carries a name, a file count, a +N counter, the selection
+// checkbox and the ⋯. At the pane's default width the +N does not fit beside the
+// count and drops whole onto the line's hidden second line, where a screen
+// reader still reads it; the line a person sees must still sit on the row's
+// centre, and no figure may be left half shown.
 const C = require("../changesCentring.js")
 
-const FOLDER = "checks-centring"
-const WORKTREE = "/data/dux/worktrees/demo-api/fix-login-redirect"
+const FOLDER = "checks-centring/"
 
 module.exports = {
   protects:
-    "In the Changes pane a folder row's name, file count, checkbox and ⋯ sit on its row's vertical centre, at rest and pointed at, on a computer and at phone width.",
+    "In the Changes pane a folder row's name, figures, checkbox and ⋯ sit on its row's vertical centre with every letter drawn whole, and a figure that does not fit is hidden whole rather than half shown, at the pane's default width and a wider one, at rest and pointed at, on a computer and at phone width.",
   async run(ctx, H) {
     const by = await H.lib.agents()
     const session = by["fix-login-redirect"]
     H.expect(session, "the seeded workspace should have fix-login-redirect; it does not")
 
-    // An untracked directory with two binary files is the one way the listing
-    // shows a folder row without line counters beside its count; removing it and
-    // refreshing puts the workspace back.
-    ctx.after(async () => {
-      H.lib.containerSh(`rm -rf ${WORKTREE}/${FOLDER}`)
-      await H.lib.api("POST", `/api/v1/sessions/${session.id}/git/refresh-changes`).catch(() => {})
-    })
-    H.lib.containerSh(
-      `mkdir -p ${WORKTREE}/${FOLDER} && printf '\\000\\001' > ${WORKTREE}/${FOLDER}/one.bin && printf '\\000\\001' > ${WORKTREE}/${FOLDER}/two.bin`,
-    )
-    await H.lib.api("POST", `/api/v1/sessions/${session.id}/git/refresh-changes`)
-    await H.until(
-      async () => {
-        const changes = await H.lib.get(`/api/v1/sessions/${session.id}/changes`)
-        return (changes.unstaged || []).some((file) => file.path === FOLDER)
-      },
-      `the untracked folder ${FOLDER} to appear in the Changes pane`,
-      { timeout: 10000 },
+    // An untracked directory of text files shows as one folder row with a file
+    // count and a +N counter.
+    await C.addToWorkspace(
+      ctx,
+      session.id,
+      "mkdir -p checks-centring && printf 'a\\nb\\n' > checks-centring/one.txt && printf 'c\\n' > checks-centring/two.txt",
+      ["checks-centring"],
     )
 
-    for (const [where, options] of [
-      ["on a computer", { scale: 2 }],
-      ["at phone width", { width: 390, height: 844, scale: 2 }],
+    for (const [where, options, panePercent, wraps] of [
+      ["on a computer at the pane's default width", C.DEVICES[0][1], null, true],
+      ["on a computer with a wider pane", C.DEVICES[0][1], 40, false],
+      ["at phone width", C.DEVICES[1][1], null, false],
     ]) {
       const dev = await H.device(ctx, "computer", options)
-      await C.openChanges(dev, session.id, { panePercent: 40 })
-      const row = await H.waitFor(dev.page, C.fileRow, `the ${FOLDER}/ row in the Changes pane`, { arg: FOLDER })
-      await C.restRow(dev)
-      const rest = await C.centres(dev, row, C.folderParts)
-      C.expectCentred(`${where}, with the pointer off the row`, rest.row, rest.parts)
-      await C.hoverRow(dev, row.row)
-      const pointed = await H.waitFor(dev.page, C.fileRow, `the ${FOLDER}/ row while pointed at`, { arg: FOLDER })
-      const hovered = await C.centres(dev, pointed, C.folderParts)
-      C.expectCentred(`${where}, with the pointer over the row`, hovered.row, hovered.parts)
+      await C.openChanges(dev, session.id, { panePercent })
+      const row = await C.expectRow(dev, {
+        where,
+        read: C.fileRow,
+        arg: FOLDER,
+        label: `the ${FOLDER} row`,
+        parts: C.folderParts,
+      })
+      const hidden = row.figures.filter((f) => !f.shown).map((f) => f.text)
+      if (wraps) {
+        H.expect(
+          hidden.length > 0,
+          `${where}, the ${FOLDER} row was meant to wrap a figure onto its hidden line, but shows ${row.figures.map((f) => `"${f.text}"`).join(" and ")}; the check no longer covers a wrapped row`,
+        )
+      } else {
+        H.expect(hidden.length === 0, `${where}, the ${FOLDER} row hides ${hidden.join(" and ")}, which fits on its line`)
+      }
     }
   },
 }

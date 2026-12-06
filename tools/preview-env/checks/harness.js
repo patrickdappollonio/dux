@@ -2,7 +2,6 @@
 // check asks of a dialog. The browser, the REST client and the seeded workspace
 // are the screenshot scenes' own (../screens/lib.js); nothing here repeats them.
 const lib = require("../screens/lib.js")
-const { decodePng } = require("../screens/ink.js")
 
 const { BASE, sleep } = lib
 
@@ -729,65 +728,6 @@ const agentHash = (id) => `#/agent/${id}`
 const near = (a, b, slack = 1) => Math.abs(a - b) <= slack
 const rect = (b) => `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}`
 
-// The vertical centre of the ink a box holds, in CSS pixels, read off a
-// screenshot clipped around it: the clip's most common colour is the row's
-// background, and a pixel that differs from it is ink. The box holds only the
-// part being measured, so the measurement sees that part's glyphs alone.
-async function inkCentre(dev, box, { what = "text", pad = 6 } = {}) {
-  const clip = {
-    x: Math.max(0, Math.floor(box.x - pad)),
-    y: Math.max(0, Math.floor(box.y - pad)),
-    width: Math.ceil(box.width + pad * 2),
-    height: Math.ceil(box.height + pad * 2),
-  }
-  const image = decodePng(Buffer.from(await dev.page.screenshot({ clip })))
-  const { width, height, channels, pixels } = image
-  const scale = width / clip.width
-  const counts = new Map()
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const at = (y * width + x) * channels
-      const key = (pixels[at] << 16) | (pixels[at + 1] << 8) | pixels[at + 2]
-      counts.set(key, (counts.get(key) || 0) + 1)
-    }
-  }
-  let background = 0
-  let most = -1
-  for (const [key, n] of counts) {
-    if (n > most) {
-      most = n
-      background = key
-    }
-  }
-  const br = background >> 16
-  const bg = (background >> 8) & 0xff
-  const bb = background & 0xff
-  const left = Math.max(0, Math.round((box.x - clip.x) * scale))
-  const right = Math.min(width, Math.round((box.x + box.width - clip.x) * scale))
-  let top = Infinity
-  let bottom = -Infinity
-  for (let y = 0; y < height; y++) {
-    for (let x = left; x < right; x++) {
-      const at = (y * width + x) * channels
-      const differs =
-        Math.max(
-          Math.abs(pixels[at] - br),
-          Math.abs(pixels[at + 1] - bg),
-          Math.abs(pixels[at + 2] - bb),
-        ) > 24
-      if (!differs) continue
-      top = Math.min(top, y)
-      bottom = Math.max(bottom, y)
-    }
-  }
-  if (!Number.isFinite(top)) fail(`nothing is drawn in the ${what}, so its centre cannot be measured`)
-  return {
-    centre: (top + bottom + 1) / (2 * scale) + clip.y,
-    top: top / scale + clip.y,
-    bottom: (bottom + 1) / scale + clip.y,
-  }
-}
-
 module.exports = {
   BASE,
   CheckFailure,
@@ -806,7 +746,6 @@ module.exports = {
   frames,
   goto,
   hover,
-  inkCentre,
   lib,
   near,
   paneMenu,

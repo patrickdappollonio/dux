@@ -292,9 +292,15 @@ function ExpandToggle({
 // second line (remaining in the a11y tree) instead of ellipsizing mid-number.
 const ROW_LINE = "flex h-5 min-w-0 flex-1 flex-wrap items-center gap-x-2 overflow-hidden"
 // Reserves up to 8rem for the filename before trailing figures share the line.
-const ROW_NAME = "flex w-[min(8rem,100%)] grow basis-0"
-// Trimmed to the glyphs' ink so centring lands on what the eye sees; a browser
-// without the trim keeps the font's taller line box.
+// Its full line height keeps the first flex line 20px, so the line a person sees
+// stays centred and a wrapped figure lands wholly on the hidden second line.
+const ROW_NAME = "flex h-5 w-[min(8rem,100%)] grow basis-0 items-center"
+// Trimmed to the cap band so the name centres by its capitals whatever letters
+// it holds; it clips sideways only, so descenders and highlights stay whole.
+const ROW_NAME_TEXT =
+  "flex-1 font-mono text-sm text-foreground [text-box:trim-both_cap_alphabetic] overflow-x-clip overflow-y-visible"
+// Trimmed to the cap band like the name; a browser without the trim keeps the
+// font's taller line box, a pixel or two high but whole.
 const ROW_FIGURE = "shrink-0 whitespace-nowrap [text-box:trim-both_cap_alphabetic]"
 
 const DIFF_EXCLUDED_HINT =
@@ -463,7 +469,7 @@ const FileRow = memo(function FileRow({
           <span className={ROW_NAME}>
             <StartTruncatedText
               text={depth > 0 ? leafName(displayPath) : displayPath}
-              className="flex-1 font-mono text-sm text-foreground [text-box:trim-both_cap_alphabetic]"
+              className={ROW_NAME_TEXT}
               matches={depth > 0 ? undefined : matchCharRanges(file.path, [needle])}
             />
           </span>
@@ -691,7 +697,7 @@ function GroupHeader({
     >
       {/* Recap shrinks first (`shrink-[1000]` rather than lowering heading shrink
           below 1, since flex-shrink sums under 1 leave overflow unabsorbed). */}
-      <span className="min-w-0 grow truncate text-left [text-box:trim-both_cap_alphabetic]">{heading}</span>
+      <span className="min-w-0 grow truncate text-left">{heading}</span>
       <ChangesRecap scope={heading} recap={recap} className="shrink-[1000]" />
       <Badge variant="secondary">
         {filtering ? `${groupDigits(shown)} of ${groupDigits(total)}` : groupDigits(shown)}

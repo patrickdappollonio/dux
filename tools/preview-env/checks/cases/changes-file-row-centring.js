@@ -1,31 +1,32 @@
-// A changed file's name and line counters are text: their line boxes can sit
-// dead centre while the glyphs hang a pixel or two above it, beside a checkbox
-// and a ⋯ that really are centred. This measures the ink at rest and pointed
-// at, on a computer and at phone width.
+// A changed file's name and line counters are text: centred by their cap band,
+// beside a checkbox and a ⋯ centred by their boxes, and drawn whole. README.md
+// has no descenders and checks-centring_typing.py has an underscore, p, y and g,
+// so both kinds of name must land on the same line with nothing cut off.
 const C = require("../changesCentring.js")
+
+const NAMES = ["README.md", "checks-centring_typing.py"]
 
 module.exports = {
   protects:
-    "In the Changes pane a changed file's name, line counters, checkbox and ⋯ sit on its row's vertical centre, at rest and pointed at, on a computer and at phone width.",
+    "In the Changes pane a changed file's name, line counters, checkbox and ⋯ sit on its row's vertical centre, and every letter of the name, descenders and underscores included, is drawn whole, at rest and pointed at, on a computer and at phone width.",
   async run(ctx, H) {
     const by = await H.lib.agents()
     const session = by["fix-login-redirect"]
     H.expect(session, "the seeded workspace should have fix-login-redirect; it does not")
+    await C.addToWorkspace(ctx, session.id, "printf 'one\\n' > checks-centring_typing.py", [NAMES[1]])
 
-    for (const [where, options] of [
-      ["on a computer", { scale: 2 }],
-      ["at phone width", { width: 390, height: 844, scale: 2 }],
-    ]) {
+    for (const [where, options] of C.DEVICES) {
       const dev = await H.device(ctx, "computer", options)
       await C.openChanges(dev, session.id)
-      const row = await H.waitFor(dev.page, C.fileRow, "the README.md row in the Changes pane", { arg: "README.md" })
-      await C.restRow(dev)
-      const rest = await C.centres(dev, row, C.fileParts)
-      C.expectCentred(`${where}, with the pointer off the row`, rest.row, rest.parts)
-      await C.hoverRow(dev, row.row)
-      const pointed = await H.waitFor(dev.page, C.fileRow, "the README.md row while pointed at", { arg: "README.md" })
-      const hovered = await C.centres(dev, pointed, C.fileParts)
-      C.expectCentred(`${where}, with the pointer over the row`, hovered.row, hovered.parts)
+      for (const name of NAMES) {
+        await C.expectRow(dev, {
+          where,
+          read: C.fileRow,
+          arg: name,
+          label: `the ${name} row`,
+          parts: C.fileParts,
+        })
+      }
     }
   },
 }
