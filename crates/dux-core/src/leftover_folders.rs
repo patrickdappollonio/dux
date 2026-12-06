@@ -287,6 +287,29 @@ pub fn list_leftover_folders(
     ops: &WorktreeOps,
     busy: &[BusyFolder],
 ) -> Vec<LeftoverFolder> {
+    list_leftover_folders_with_origins(project, paths, ops, busy)
+        .into_iter()
+        .map(|listed| listed.folder)
+        .collect()
+}
+
+/// A left-over folder with where each branch a delete can remove came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedLeftoverFolder {
+    /// The folder.
+    pub folder: LeftoverFolder,
+    /// The origin of each of `folder.branches`, in the same order: `None` for
+    /// one the worktree manager's own removal kept.
+    pub branch_origins: Vec<Option<BranchProvenance>>,
+}
+
+/// [`list_leftover_folders`], with each deletable branch's own origin.
+pub fn list_leftover_folders_with_origins(
+    project: &Project,
+    paths: &DuxPaths,
+    ops: &WorktreeOps,
+    busy: &[BusyFolder],
+) -> Vec<ListedLeftoverFolder> {
     let store = match crate::storage::SessionStore::open_live(&paths.sessions_db_path) {
         Ok(store) => store,
         Err(err) => {
@@ -354,18 +377,21 @@ pub fn list_leftover_folders(
                 .map(|kept| kept.provenance)
                 .find(|provenance| !provenance.is_none_or(|p| p.dux_may_delete_branch()))
                 .unwrap_or(record.provenance);
-            Some(LeftoverFolder {
-                path,
-                folder_present,
-                branches: deletable.iter().map(|kept| kept.name.clone()).collect(),
-                undeletable,
-                provenance,
-                left_by: if record.provenance.is_some() {
-                    LeftBy::Agent
-                } else {
-                    LeftBy::Manager
+            Some(ListedLeftoverFolder {
+                branch_origins: deletable.iter().map(|kept| kept.provenance).collect(),
+                folder: LeftoverFolder {
+                    path,
+                    folder_present,
+                    branches: deletable.iter().map(|kept| kept.name.clone()).collect(),
+                    undeletable,
+                    provenance,
+                    left_by: if record.provenance.is_some() {
+                        LeftBy::Agent
+                    } else {
+                        LeftBy::Manager
+                    },
+                    busy,
                 },
-                busy,
             })
         })
         .collect()
@@ -1273,6 +1299,34 @@ mod tests {
         assert_eq!(rows[0].branches, ["feat-old"]);
         git(&fx.repo, &["branch", "-D", "feat-old"]);
         assert_eq!(listed(&fx), []);
+    }
+
+    /// A folder holding branches of different origins lists each branch with
+    /// its own, beside the one the delete dialog defaults its box from.
+    #[test]
+    fn each_deletable_branch_is_listed_with_its_own_origin() {
+        let fx = fixture();
+        let store = &fx.engine.session_store;
+        let mut record = store.load_leftover_folders("p1").unwrap().remove(0);
+        for kept in &mut record.branches {
+            if kept.name == "feat-old" {
+                kept.provenance = None;
+            }
+        }
+        store.record_leftover_folder(&record).unwrap();
+
+        let listed_with_origins = list_leftover_folders_with_origins(
+            &fx.engine.projects[0],
+            &fx.engine.paths,
+            &fx.engine.removal_coordination.ops,
+            &[],
+        );
+        assert_eq!(listed_with_origins[0].folder.branches, ["feat", "feat-old"]);
+        assert_eq!(
+            listed_with_origins[0].branch_origins,
+            [Some(BranchProvenance::CreatedByDux), None]
+        );
+        assert_eq!(listed_with_origins[0].folder, listed(&fx)[0]);
     }
 
     /// Each branch is reported for what happened to it: one deleted, one

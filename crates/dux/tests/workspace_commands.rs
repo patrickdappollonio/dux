@@ -927,8 +927,8 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
         asked.stderr().starts_with(&format!(
-            "Remove the worktree at {kept} of project hello and keep its branch feat-b \
-             (--delete-branch deletes the branch too) on this machine's dux?"
+            "Keep branch feat-b (--delete-branch deletes it too) and remove the worktree at \
+             {kept} from project hello on this machine's dux?"
         )),
         "{}",
         asked.stderr()
@@ -1025,7 +1025,7 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     assert!(listed.contains(&folder), "{listed}");
     assert!(listed.contains("feat-d"), "{listed}");
     // The worktree manager keeps no record of who made the branch.
-    assert!(listed.contains("not recorded"), "{listed}");
+    assert!(listed.contains("feat-d: not recorded"), "{listed}");
 
     // Every deletable branch is every one dux created, so this one is kept.
     let asked = dux(
@@ -1043,8 +1043,8 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
         asked.stderr().starts_with(&format!(
-            "Delete the left-over folder at {folder} of project hello, keeping feat-d, whose \
-             origin dux does not know (name it with --delete-branch to delete it too) on this \
+            "Keep branch feat-d (dux does not know its origin; --delete-branch feat-d deletes it \
+             too), and delete the left-over folder at {folder} of project hello on this \
              machine's dux?"
         )),
         "{}",
@@ -1063,8 +1063,8 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
         asked.stderr().starts_with(&format!(
-            "Delete the left-over folder at {folder} of project hello and its branch feat-d, \
-             whose origin dux does not know on this machine's dux?"
+            "Delete branch feat-d (dux does not know its origin), and delete the left-over folder \
+             at {folder} of project hello on this machine's dux?"
         )),
         "{}",
         asked.stderr()

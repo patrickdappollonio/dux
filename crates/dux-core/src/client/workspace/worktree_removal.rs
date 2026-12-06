@@ -2,8 +2,6 @@
 //! manager's removals, read from its listing and sent to its routes, which
 //! answer with what became of the folder and its branches.
 
-use std::fmt::Write as _;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -46,11 +44,50 @@ struct LeftoverEntry {
     #[serde(default)]
     branches: Vec<String>,
     #[serde(default)]
+    branch_origins: Vec<BranchOrigin>,
+    #[serde(default)]
     undeletable: Vec<UndeletableBranch>,
     #[serde(default)]
     in_use: Option<String>,
     #[serde(flatten)]
     rest: serde_json::Map<String, Value>,
+}
+
+/// Where one deletable branch of a left-over folder came from: `created`,
+/// `attached`, `adopted`, `unknown`, or `None` when the worktree manager kept it.
+#[derive(Clone, Deserialize, Serialize)]
+struct BranchOrigin {
+    name: String,
+    #[serde(default)]
+    provenance: Option<String>,
+}
+
+impl BranchOrigin {
+    /// Whether dux created the branch.
+    fn dux_created(&self) -> bool {
+        self.provenance.as_deref() == Some("created")
+    }
+
+    /// The branch's origin, in the words of the listing's table.
+    fn describe(&self) -> &'static str {
+        match self.provenance.as_deref() {
+            Some("created") => "created by dux",
+            Some("attached") => "existed before its agent",
+            Some("adopted") => "adopted with its worktree",
+            Some(_) => "unknown",
+            None => "not recorded",
+        }
+    }
+
+    /// What the question says of a branch dux did not create, or `None` for
+    /// one it did.
+    fn not_created_by_dux(&self) -> Option<&'static str> {
+        match self.provenance.as_deref() {
+            Some("created") => None,
+            Some("attached" | "adopted") => Some("dux did not create it"),
+            _ => Some("dux does not know its origin"),
+        }
+    }
 }
 
 /// A kept branch dux will not delete, and why.
@@ -65,37 +102,26 @@ struct UndeletableBranch {
 }
 
 impl LeftoverEntry {
-    /// Who made the branches the folder keeps, as the listing records it:
-    /// `created`, `attached`, `adopted`, `unknown`, or `None` when the worktree
-    /// manager kept them.
-    fn provenance(&self) -> Option<&str> {
-        self.rest.get("branch_provenance").and_then(Value::as_str)
+    /// The origin of deletable branch `name`; one the listing does not name
+    /// has an origin dux does not know.
+    fn origin_of(&self, name: &str) -> BranchOrigin {
+        self.branch_origins
+            .iter()
+            .find(|origin| origin.name == name)
+            .cloned()
+            .unwrap_or_else(|| BranchOrigin {
+                name: name.to_string(),
+                provenance: Some("unknown".to_string()),
+            })
     }
 
-    /// Whether dux created the branches the folder keeps.
-    fn dux_created(&self) -> bool {
-        self.provenance() == Some("created")
-    }
-
-    /// The branches' origin, in the words of the listing's table.
-    fn origin(&self) -> &'static str {
-        match self.provenance() {
-            Some("created") => "created by dux",
-            Some("attached") => "existed before its agent",
-            Some("adopted") => "adopted with its worktree",
-            Some(_) => "unknown",
-            None => "not recorded",
-        }
-    }
-
-    /// What the question says of a branch dux did not create, or `None` for
-    /// one it did.
-    fn not_created_by_dux(&self) -> Option<&'static str> {
-        match self.provenance() {
-            Some("created") => None,
-            Some("attached" | "adopted") => Some("which dux did not create"),
-            _ => Some("whose origin dux does not know"),
-        }
+    /// Each deletable branch with its origin, as the listing's table says it.
+    fn origins(&self) -> String {
+        self.branches
+            .iter()
+            .map(|branch| format!("{branch}: {}", self.origin_of(branch).describe()))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -216,31 +242,30 @@ pub fn worktrees_rm(
         "worktree",
         &name,
     )?;
-    let mut question = format!(
-        "Remove the worktree at {} of project {name}",
-        entry.worktree_path
-    );
-    let losing = if entry.dirty {
-        ", losing its uncommitted changes"
+    let changes = if entry.dirty {
+        " and its uncommitted changes"
     } else {
         ""
     };
+    let worktree = &entry.worktree_path;
     // The manager's listing records who made the branch of no worktree it
     // offers, so dux cannot tell whether it created one: it is kept.
     let delete = branch == BranchOnRemoval::Delete;
-    let comma = if entry.dirty { "," } else { "" };
-    let _ = match (&entry.branch, branch) {
-        (None, _) => write!(question, ", which is on no branch{losing}"),
-        (Some(kept), BranchOnRemoval::Keep) => {
-            write!(question, "{losing}{comma} and keep its branch {kept}")
-        }
-        (Some(kept), BranchOnRemoval::IfDuxCreatedIt) => write!(
-            question,
-            "{losing}{comma} and keep its branch {kept} (--delete-branch deletes the branch too)"
+    let question = match (&entry.branch, branch) {
+        (None, _) => format!(
+            "Remove the worktree at {worktree}, which is on no branch,{changes} from project {name}"
         ),
-        (Some(deleted), BranchOnRemoval::Delete) => {
-            write!(question, "{losing}{comma} and delete its branch {deleted}")
-        }
+        (Some(kept), BranchOnRemoval::Keep) => format!(
+            "Keep branch {kept} and remove the worktree at {worktree}{changes} from project {name}"
+        ),
+        (Some(kept), BranchOnRemoval::IfDuxCreatedIt) => format!(
+            "Keep branch {kept} (--delete-branch deletes it too) and remove the worktree at \
+             {worktree}{changes} from project {name}"
+        ),
+        (Some(deleted), BranchOnRemoval::Delete) => format!(
+            "Delete branch {deleted} and remove the worktree at {worktree}{changes} from project \
+             {name}"
+        ),
     };
     Ok(WorktreeRemoval {
         question,
@@ -351,7 +376,7 @@ pub fn leftovers_ls(client: &Client, project: &str, shape: Shape) -> Result<Stri
                     }
                     .to_string(),
                     folder.branches.join(", "),
-                    folder.origin().to_string(),
+                    folder.origins(),
                     kept.join(", "),
                     folder.in_use.clone().unwrap_or_default(),
                 ],
@@ -422,8 +447,13 @@ pub fn leftovers_rm(
         &name,
     )?;
     let deleted: Vec<String> = match branches {
-        LeftoverBranches::Deletable if entry.dux_created() => entry.branches.clone(),
-        LeftoverBranches::None | LeftoverBranches::Deletable => Vec::new(),
+        LeftoverBranches::None => Vec::new(),
+        LeftoverBranches::Deletable => entry
+            .branches
+            .iter()
+            .filter(|branch| entry.origin_of(branch).dux_created())
+            .cloned()
+            .collect(),
         LeftoverBranches::Named(named) => {
             if let Some(stray) = named.iter().find(|branch| !entry.branches.contains(branch)) {
                 let can =
@@ -446,55 +476,73 @@ pub fn leftovers_rm(
             named.clone()
         }
     };
-    // A folder already gone leaves only its record and its branches to clear.
-    let (mut question, its_branch) = if entry.folder_present {
-        (
-            format!(
-                "Delete the left-over folder at {} of project {name}",
-                entry.path
-            ),
-            " and its branch",
-        )
-    } else {
-        (
-            format!(
-                "Clear the left-over folder at {} of project {name}, which is already gone from \
-                 disk",
-                entry.path
-            ),
-            ", and delete its branch",
-        )
-    };
     let kept: Vec<&str> = entry
         .branches
         .iter()
         .filter(|branch| !deleted.contains(branch))
         .map(String::as_str)
         .collect();
-    let not_created = entry.not_created_by_dux();
-    let _ = match deleted.as_slice() {
-        [] => Ok(()),
-        [one] => write!(question, "{its_branch} {one}"),
-        many => write!(question, "{its_branch}es {}", many.join(", ")),
-    };
-    if let (false, Some(not_created)) = (deleted.is_empty(), not_created) {
-        let _ = write!(question, ", {not_created}");
-    }
-    if !kept.is_empty() {
-        let _ = write!(question, ", keeping {}", kept.join(", "));
-        // Kept only because dux did not create them: say how to delete them.
-        if let (LeftoverBranches::Deletable, Some(not_created)) = (branches, not_created) {
-            let each = if kept.len() == 1 { "it" } else { "each" };
-            let _ = write!(
-                question,
-                ", {not_created} (name {each} with --delete-branch to delete it too)"
-            );
+    // Each branch dux did not create is named for its origin; one kept only
+    // for that says how to delete it too.
+    let named = |branch: &str, hint: bool| {
+        let Some(origin) = entry.origin_of(branch).not_created_by_dux() else {
+            return branch.to_string();
+        };
+        if hint {
+            format!("{branch} ({origin}; --delete-branch {branch} deletes it too)")
+        } else {
+            format!("{branch} ({origin})")
         }
+    };
+    let hint = *branches == LeftoverBranches::Deletable;
+    let deleted_named: Vec<String> = deleted.iter().map(|branch| named(branch, false)).collect();
+    let kept_named: Vec<String> = kept.iter().map(|branch| named(branch, hint)).collect();
+    let mut clauses = Vec::new();
+    if let Some(clause) = branch_clause("delete", &deleted_named) {
+        clauses.push(clause);
     }
+    if let Some(clause) = branch_clause("keep", &kept_named) {
+        clauses.push(clause);
+    }
+    // A folder already gone leaves only its record and its branches to clear.
+    clauses.push(if entry.folder_present {
+        format!(
+            "delete the left-over folder at {} of project {name}",
+            entry.path
+        )
+    } else {
+        format!(
+            "clear the left-over folder at {}, which is already gone from disk, from project \
+             {name}",
+            entry.path
+        )
+    });
+    let question = capitalized(&match clauses.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, init)) => format!("{}, and {last}", init.join(", ")),
+        None => String::new(),
+    });
     Ok(LeftoverRemoval {
         question,
         path: format!("/api/v1/projects/{}/leftover-folders/delete", segment(&id)),
         body: json!({ "path": entry.path, "delete_branches": deleted }),
+    })
+}
+
+/// `delete branch a`, `keep branches a and b`; `None` for no branches.
+fn branch_clause(verb: &str, branches: &[String]) -> Option<String> {
+    match branches {
+        [] => None,
+        [one] => Some(format!("{verb} branch {one}")),
+        [init @ .., last] => Some(format!("{verb} branches {} and {last}", init.join(", "))),
+    }
+}
+
+/// `text` with its first letter in upper case.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
     })
 }
 
@@ -552,12 +600,24 @@ mod tests {
         ],
         "leftovers":[
             {"path":"/wt/app/old","folder_present":true,"branches":["old","older"],
+             "branch_origins":[{"name":"old","provenance":"created"},
+                               {"name":"older","provenance":"created"}],
              "undeletable":[{"name":"held","why":"checked_out","path":"/wt/app/feat"}],
              "branch_provenance":"created","left_by":"agent","offers_delete":true,"in_use":null},
             {"path":"/wt/app/gone","folder_present":false,"branches":["was","were"],
+             "branch_origins":[{"name":"was","provenance":null},{"name":"were","provenance":null}],
              "undeletable":[],"branch_provenance":null,"left_by":"manager","offers_delete":true},
             {"path":"/wt/app/theirs","folder_present":true,"branches":["mine"],
-             "undeletable":[],"branch_provenance":"attached","left_by":"agent","offers_delete":true}
+             "branch_origins":[{"name":"mine","provenance":"attached"}],
+             "undeletable":[],"branch_provenance":"attached","left_by":"agent","offers_delete":true},
+            {"path":"/wt/app/mixed","folder_present":true,"branches":["ours","pre"],
+             "branch_origins":[{"name":"ours","provenance":"created"},
+                               {"name":"pre","provenance":"attached"}],
+             "undeletable":[],"branch_provenance":"attached","left_by":"agent","offers_delete":true},
+            {"path":"/wt/app/merged","folder_present":true,"branches":["made","kept"],
+             "branch_origins":[{"name":"made","provenance":"created"},
+                               {"name":"kept","provenance":null}],
+             "undeletable":[],"branch_provenance":"created","left_by":"agent","offers_delete":true}
         ]
     }"#;
 
@@ -619,40 +679,31 @@ mod tests {
         let kept = worktrees_rm(c, "app", "feat", BranchOnRemoval::IfDuxCreatedIt).unwrap();
         assert_eq!(
             kept.question,
-            "Remove the worktree at /wt/app/feat of project app, losing its uncommitted changes, \
-             and keep its branch feat (--delete-branch deletes the branch too)"
+            "Keep branch feat (--delete-branch deletes it too) and remove the worktree at \
+             /wt/app/feat and its uncommitted changes from project app"
         );
         let kept = worktrees_rm(c, "app", "feat", BranchOnRemoval::Keep).unwrap();
         assert_eq!(
             kept.question,
-            "Remove the worktree at /wt/app/feat of project app, losing its uncommitted changes, \
-             and keep its branch feat"
-        );
-        assert_eq!(
-            kept.path,
-            "/api/v1/projects/p1/worktrees?path=%2Fwt%2Fapp%2Ffeat&delete_branch=false"
+            "Keep branch feat and remove the worktree at /wt/app/feat and its uncommitted \
+             changes from project app"
         );
         let deleted = worktrees_rm(c, "app", "/wt/app/feat/", BranchOnRemoval::Delete).unwrap();
         assert_eq!(
             deleted.question,
-            "Remove the worktree at /wt/app/feat of project app, losing its uncommitted changes, \
-             and delete its branch feat"
+            "Delete branch feat and remove the worktree at /wt/app/feat and its uncommitted \
+             changes from project app"
         );
         let clean = worktrees_rm(c, "app", "/wt/app/two", BranchOnRemoval::IfDuxCreatedIt).unwrap();
         assert_eq!(
             clean.question,
-            "Remove the worktree at /wt/app/two of project app and keep its branch feat-2 \
-             (--delete-branch deletes the branch too)"
-        );
-        assert!(
-            deleted.path.ends_with("&delete_branch=true"),
-            "{}",
-            deleted.path
+            "Keep branch feat-2 (--delete-branch deletes it too) and remove the worktree at \
+             /wt/app/two from project app"
         );
         let loose = worktrees_rm(c, "app", "loose", BranchOnRemoval::Delete).unwrap();
         assert_eq!(
             loose.question,
-            "Remove the worktree at /wt/app/loose of project app, which is on no branch"
+            "Remove the worktree at /wt/app/loose, which is on no branch, from project app"
         );
         assert!(
             loose.path.ends_with("&delete_branch=false"),
@@ -758,12 +809,17 @@ mod tests {
             "/wt/app/old",
             "present",
             "old, older",
-            "created by dux",
+            "old: created by dux, older: created by dux",
             "held (it is checked out at /wt/app/feat)",
         ] {
             assert!(row.contains(cell), "{cell}: {table}");
         }
-        for (line, origin) in [(2, "not recorded"), (3, "existed before its agent")] {
+        for (line, origin) in [
+            (2, "was: not recorded, were: not recorded"),
+            (3, "mine: existed before its agent"),
+            (4, "ours: created by dux, pre: existed before its agent"),
+            (5, "made: created by dux, kept: not recorded"),
+        ] {
             let row = table.lines().nth(line).unwrap_or_default();
             assert!(row.contains(origin), "{origin}: {table}");
         }
@@ -780,7 +836,8 @@ mod tests {
         let none = leftovers_rm(c, "app", "old", &LeftoverBranches::None).unwrap();
         assert_eq!(
             none.question,
-            "Delete the left-over folder at /wt/app/old of project app, keeping old, older"
+            "Keep branches old and older, and delete the left-over folder at /wt/app/old of \
+             project app"
         );
         assert_eq!(
             none.body,
@@ -789,7 +846,8 @@ mod tests {
         let all = leftovers_rm(c, "app", "/wt/app/old", &LeftoverBranches::Deletable).unwrap();
         assert_eq!(
             all.question,
-            "Delete the left-over folder at /wt/app/old of project app and its branches old, older"
+            "Delete branches old and older, and delete the left-over folder at /wt/app/old of \
+             project app"
         );
         let one = leftovers_rm(
             c,
@@ -800,8 +858,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             one.question,
-            "Delete the left-over folder at /wt/app/old of project app and its branch older, \
-             keeping old"
+            "Delete branch older, keep branch old, and delete the left-over folder at \
+             /wt/app/old of project app"
         );
         let held = leftovers_rm(
             c,
@@ -837,8 +895,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             gone.question,
-            "Clear the left-over folder at /wt/app/gone of project app, which is already gone \
-             from disk, and delete its branch was, whose origin dux does not know, keeping were"
+            "Delete branch was (dux does not know its origin), keep branch were (dux does not \
+             know its origin), and clear the left-over folder at /wt/app/gone, which is already \
+             gone from disk, from project app"
         );
         assert_eq!(changes(&dux), Vec::new());
     }
@@ -853,8 +912,8 @@ mod tests {
         let theirs = leftovers_rm(c, "app", "theirs", &LeftoverBranches::Deletable).unwrap();
         assert_eq!(
             theirs.question,
-            "Delete the left-over folder at /wt/app/theirs of project app, keeping mine, which \
-             dux did not create (name it with --delete-branch to delete it too)"
+            "Keep branch mine (dux did not create it; --delete-branch mine deletes it too), and \
+             delete the left-over folder at /wt/app/theirs of project app"
         );
         assert_eq!(
             theirs.body,
@@ -869,8 +928,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             named.question,
-            "Delete the left-over folder at /wt/app/theirs of project app and its branch mine, \
-             which dux did not create"
+            "Delete branch mine (dux did not create it), and delete the left-over folder at \
+             /wt/app/theirs of project app"
         );
         assert_eq!(
             named.body,
@@ -879,11 +938,76 @@ mod tests {
         let unrecorded = leftovers_rm(c, "app", "gone", &LeftoverBranches::Deletable).unwrap();
         assert_eq!(
             unrecorded.question,
-            "Clear the left-over folder at /wt/app/gone of project app, which is already gone \
-             from disk, keeping was, were, whose origin dux does not know (name each with \
-             --delete-branch to delete it too)"
+            "Keep branches was (dux does not know its origin; --delete-branch was deletes it too) \
+             and were (dux does not know its origin; --delete-branch were deletes it too), and \
+             clear the left-over folder at /wt/app/gone, which is already gone from disk, from \
+             project app"
         );
         assert_eq!(changes(&dux), Vec::new());
+    }
+
+    /// In a folder holding branches of different origins, each branch is
+    /// treated by its own: every deletable branch is exactly the ones dux
+    /// created, and the question names each other one for its origin.
+    #[test]
+    fn each_branch_of_a_folder_is_treated_by_its_own_origin() {
+        let dux = reads();
+        let c = &dux.client;
+        let mixed = leftovers_rm(c, "app", "mixed", &LeftoverBranches::Deletable).unwrap();
+        assert_eq!(
+            mixed.body,
+            json!({ "path": "/wt/app/mixed", "delete_branches": ["ours"] })
+        );
+        assert_eq!(
+            mixed.question,
+            "Delete branch ours, keep branch pre (dux did not create it; --delete-branch pre \
+             deletes it too), and delete the left-over folder at /wt/app/mixed of project app"
+        );
+        let merged = leftovers_rm(c, "app", "merged", &LeftoverBranches::Deletable).unwrap();
+        assert_eq!(
+            merged.body,
+            json!({ "path": "/wt/app/merged", "delete_branches": ["made"] })
+        );
+        assert_eq!(
+            merged.question,
+            "Delete branch made, keep branch kept (dux does not know its origin; --delete-branch \
+             kept deletes it too), and delete the left-over folder at /wt/app/merged of project \
+             app"
+        );
+        let named = leftovers_rm(
+            c,
+            "app",
+            "mixed",
+            &LeftoverBranches::Named(vec!["ours".to_string(), "pre".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(
+            named.question,
+            "Delete branches ours and pre (dux did not create it), and delete the left-over \
+             folder at /wt/app/mixed of project app"
+        );
+        assert_eq!(changes(&dux), Vec::new());
+    }
+
+    /// The branch choice sent with a worktree removal: only `--delete-branch`
+    /// deletes it, since the listing records no worktree's branch origin.
+    #[test]
+    fn a_worktree_removal_sends_the_branch_choice_it_was_given() {
+        let dux = reads();
+        for (choice, sent) in [
+            (BranchOnRemoval::IfDuxCreatedIt, "false"),
+            (BranchOnRemoval::Keep, "false"),
+            (BranchOnRemoval::Delete, "true"),
+        ] {
+            let removal = worktrees_rm(&dux.client, "app", "feat", choice).unwrap();
+            assert_eq!(
+                removal.path,
+                format!(
+                    "/api/v1/projects/p1/worktrees?path=%2Fwt%2Fapp%2Ffeat&delete_branch={sent}"
+                ),
+                "{choice:?}"
+            );
+        }
     }
 
     #[test]

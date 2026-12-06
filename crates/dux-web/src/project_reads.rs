@@ -178,6 +178,8 @@ struct LeftoverFolderView {
     folder_present: bool,
     /// The kept branches a delete can remove, by name.
     branches: Vec<String>,
+    /// Where each of `branches` came from, in the same order.
+    branch_origins: Vec<BranchOriginView>,
     /// The kept branches a delete would keep, each with why.
     undeletable: Vec<UndeletableBranchView>,
     /// The provenance the dialog warns by and defaults its box from (`created`,
@@ -191,6 +193,14 @@ struct LeftoverFolderView {
     /// What is using the folder now, as dux-core's sentence for both
     /// surfaces, or `null`. A row with it offers no delete.
     in_use: Option<String>,
+}
+
+/// A branch a delete can remove and its own origin: `created`, `attached`,
+/// `adopted`, `unknown`, or `null` when the worktree manager kept it.
+#[derive(Serialize)]
+struct BranchOriginView {
+    name: String,
+    provenance: Option<&'static str>,
 }
 
 /// A kept branch dux will not delete and why: `no_commit`, `checked_out` (with the
@@ -291,17 +301,27 @@ fn leftover_folder_views(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
     ops: &dux_core::worktree_ops::WorktreeOps,
 ) -> Vec<LeftoverFolderView> {
-    dux_core::leftover_folders::list_leftover_folders(
+    dux_core::leftover_folders::list_leftover_folders_with_origins(
         &inputs.project,
         &inputs.paths,
         ops,
         &inputs.busy,
     )
     .into_iter()
-    .map(|folder| LeftoverFolderView {
+    .map(|listed| (listed.folder, listed.branch_origins))
+    .map(|(folder, origins)| LeftoverFolderView {
         offers_delete: folder.offers_delete(),
         path: folder.path.to_string_lossy().into_owned(),
         folder_present: folder.folder_present,
+        branch_origins: folder
+            .branches
+            .iter()
+            .zip(origins)
+            .map(|(name, provenance)| BranchOriginView {
+                name: name.clone(),
+                provenance: provenance.map(|p| p.as_str()),
+            })
+            .collect(),
         branches: folder.branches,
         undeletable: folder
             .undeletable
