@@ -24,7 +24,12 @@ pub enum LateSaveFollowUp {
     /// A provider save, whose stored provider references follow it once it is written.
     Providers(Box<super::providers_save::LateProviderSave>),
     /// Putting the provider settings back after a provider save's database commit failed.
-    PutBackProviders,
+    PutBackProviders {
+        /// Why committing the stored provider references failed.
+        error: String,
+        /// What came back without comments, when providers were removed.
+        removed_note: &'static str,
+    },
     /// A change to the project list, which the session database already holds.
     Project(Box<LateProjectChange>),
 }
@@ -380,24 +385,43 @@ impl Engine {
             return EventReaction::Nothing;
         };
         let mut reactions = Vec::new();
-        let (tone, text) = match (result, follow_up) {
+        let (tone, text, state) = match (result, follow_up) {
             (Ok(()), LateSaveFollowUp::Providers(save)) => {
                 match self.adopt_late_provider_save(*save) {
-                    Ok(()) => (StatusTone::Info, self.late_saved_sentence(&subject)),
+                    Ok(()) => (
+                        StatusTone::Info,
+                        self.late_saved_sentence(&subject),
+                        OperationState::Succeeded,
+                    ),
                     Err(error) => (
                         StatusTone::Error,
                         StatusText::plain(format!(
                             "{error}. dux is reloading config.toml; check each agent's provider \
                              before starting it again."
                         )),
+                        OperationState::Partial,
                     ),
                 }
             }
-            (Ok(()), _) => (StatusTone::Info, self.late_saved_sentence(&subject)),
-            (Err(error), follow_up) => (
+            (Ok(()), LateSaveFollowUp::PutBackProviders { error, removed_note }) => (
                 StatusTone::Error,
-                self.undo_late_change(follow_up, &subject, error, &mut reactions),
+                StatusText::plain(format!(
+                    "Could not save provider settings because committing stored provider \
+                     references failed ({error}). The provider settings in config.toml were put \
+                     back{removed_note}. Check disk space and permissions, then try again."
+                )),
+                OperationState::Failed,
             ),
+            (Ok(()), _) => (
+                StatusTone::Info,
+                self.late_saved_sentence(&subject),
+                OperationState::Succeeded,
+            ),
+            (Err(error), follow_up) => {
+                let (text, state) =
+                    self.undo_late_change(follow_up, &subject, error, &mut reactions);
+                (StatusTone::Error, text, state)
+            }
         };
         let scope = op.scope().clone();
         let record_key = if stalled {
@@ -405,9 +429,9 @@ impl Engine {
         } else {
             key.to_string()
         };
-        self.operations.finish_by_key(
+        self.operations.finish_awaiting_as(
             &record_key,
-            tone,
+            state,
             text.message(),
             text.segments(),
             std::time::Instant::now(),
@@ -471,21 +495,24 @@ impl Engine {
         subject: &StatusText,
         error: &str,
         reactions: &mut Vec<EventReaction>,
-    ) -> StatusText {
-        let failed = crate::status_text![
-            "dux could not write ",
-            subject,
-            format!(" to config.toml: {error}. ")
-        ];
+    ) -> (StatusText, OperationState) {
         let after: StatusText = match follow_up {
             LateSaveFollowUp::Reload | LateSaveFollowUp::Providers(_) => {
                 "Nothing changed; make the change again once the file can be written.".into()
             }
-            LateSaveFollowUp::PutBackProviders => {
-                "config.toml keeps the provider settings the failed save wrote, but the agents' \
-                 stored providers were not updated; dux is reloading config.toml, so check each \
-                 agent's provider before starting it again."
-                    .into()
+            LateSaveFollowUp::PutBackProviders {
+                error: commit_error,
+                ..
+            } => {
+                return (
+                    StatusText::plain(format!(
+                        "Could not save provider settings because committing stored provider \
+                         references failed ({commit_error}), and putting the provider settings in \
+                         config.toml back also failed ({error}). Check config.toml and reload \
+                         configuration before trying again."
+                    )),
+                    OperationState::Partial,
+                );
             }
             LateSaveFollowUp::Project(change) => match *change {
                 LateProjectChange::Added { project_id } => {
@@ -504,7 +531,15 @@ impl Engine {
                 }
             },
         };
-        crate::status_text![failed, after]
+        (
+            crate::status_text![
+                "dux could not write ",
+                subject,
+                format!(" to config.toml: {error}. "),
+                after
+            ],
+            OperationState::Failed,
+        )
     }
 
     fn undo_late_project_add(&mut self, project_id: &str) -> StatusText {

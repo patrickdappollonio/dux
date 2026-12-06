@@ -3092,7 +3092,7 @@ impl EngineService {
                 }
                 return;
             }
-            ProjectPersistenceView::Added { .. } => dux_core::engine::WaitedSave::Saved,
+            ProjectPersistenceView::Added { .. } => dux_core::engine::ProjectSave::Saved,
             _ => {
                 let subject = match named {
                     Some((setting, project_name)) => {

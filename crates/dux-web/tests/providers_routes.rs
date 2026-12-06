@@ -722,6 +722,106 @@ async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands
     assert!(disk.contains("[providers.aider]"), "{disk}");
 }
 
+/// A provider write that lands while updating the stored references fails is
+/// partly applied: the record says so, naming the half that landed and the half
+/// that did not.
+#[tokio::test]
+async fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() {
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", Vec::new());
+        },
+        |engine| {
+            engine
+                .config_writer
+                .set_eager_wait(Duration::from_millis(50));
+        },
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+    let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
+        .expect("hold the write");
+
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/providers")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&payload).expect("serialize providers"),
+                ))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        response
+            .headers()
+            .get(dux_core::client::stated::FAILURE_HEADER)
+            .and_then(|value| value.to_str().ok()),
+        Some("still-writing")
+    );
+    let operation = response
+        .headers()
+        .get(dux_core::client::stated::OPERATION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .expect("the record to wait on")
+        .to_string();
+
+    {
+        let conn =
+            rusqlite::Connection::open(&h.paths.sessions_db_path).expect("open raw db");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_session_update BEFORE UPDATE ON agent_sessions \
+             BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
+        )
+        .expect("install failing trigger");
+    }
+    drop(held);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let record = loop {
+        let (_, record) = get_json(&h.app, &format!("/api/v1/operations/{operation}")).await;
+        if record["state"] != "running" && record["state"] != "unknown" {
+            break record;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the record never ended: {record}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(record["state"], "partial", "{record}");
+    let message = record["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("dux finished writing the provider settings to config.toml"),
+        "{record}"
+    );
+    assert!(
+        message.contains("updating the agents' stored provider references failed"),
+        "{record}"
+    );
+
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(!disk.contains("[providers.mytool]"), "{disk}");
+    let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
+    assert_eq!(
+        store.load_sessions().expect("sessions")[0].provider.as_str(),
+        "mytool",
+        "the stored reference did not move"
+    );
+}
+
 #[tokio::test]
 async fn put_providers_rejects_stale_version_with_409_changed_and_writes_nothing() {
     let h = harness_with("", |_, _| {}, |_| {});

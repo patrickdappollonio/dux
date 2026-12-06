@@ -468,7 +468,10 @@ enum ProviderSaveWritten {
     /// The commit failed and the write putting the file back is still running.
     PutBackStillWriting {
         pending: PendingConfigSave,
+        /// Why committing the stored provider references failed.
         error: String,
+        /// What came back without comments, when providers were removed.
+        removed_note: &'static str,
     },
 }
 
@@ -828,7 +831,20 @@ impl Engine {
 
         let updated_at = Utc::now();
         let holds = super::admission::config_admission(&self.config, &plan.candidate).takes;
-        match self.persist_provider_save(&plan, updated_at)? {
+        let written = self.persist_provider_save(&plan, updated_at)?;
+        self.answer_provider_save(plan, updated_at, written, &holds)
+    }
+
+    /// Answer a provider save as the persist step left it: saved, followed under
+    /// a keyed busy, or followed while the file is put back.
+    fn answer_provider_save(
+        &mut self,
+        plan: ProviderSavePlan,
+        updated_at: DateTime<Utc>,
+        written: ProviderSaveWritten,
+        holds: &[crate::operations::Hold],
+    ) -> anyhow::Result<WireStatus> {
+        match written {
             ProviderSaveWritten::Saved => {}
             ProviderSaveWritten::StillWriting(pending) => {
                 let writes = plan.candidate.clone();
@@ -840,24 +856,23 @@ impl Engine {
                         updated_at,
                     })),
                     writes,
-                    &holds,
+                    holds,
                 );
                 return Ok(WireStatus::from_update(&busy));
             }
-            ProviderSaveWritten::PutBackStillWriting { pending, error } => {
+            ProviderSaveWritten::PutBackStillWriting {
+                pending,
+                error,
+                removed_note,
+            } => {
                 let busy = self.follow_config_save(
                     pending,
                     "the provider settings as they were before this save",
-                    crate::engine::LateSaveFollowUp::PutBackProviders,
+                    crate::engine::LateSaveFollowUp::PutBackProviders { error, removed_note },
                     self.config.clone(),
-                    &holds,
+                    holds,
                 );
-                return Err(PersistenceError(format!(
-                    "Could not save provider settings because committing stored provider \
-                     references failed ({error}). {}",
-                    busy.message
-                ))
-                .into());
+                return Ok(WireStatus::from_update(&busy));
             }
         }
         let status_text = self.apply_provider_save_to_memory(plan, updated_at);
@@ -995,6 +1010,7 @@ impl Engine {
                     Ok(ProviderSaveWritten::PutBackStillWriting {
                         pending,
                         error: format!("{err:#}"),
+                        removed_note,
                     })
                 }
             };
@@ -1340,6 +1356,146 @@ mod tests {
         assert!(
             on_disk.providers.commands.contains_key("mytool"),
             "the rollback must put the deleted provider back:\n{text}"
+        );
+    }
+
+    /// An engine with `mytool` configured and one agent and project using it.
+    fn engine_with_mytool_in_use() -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = engine_with_mytool();
+        let mut session = sample_session("s1", "p1", "feat");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        (engine, tmp)
+    }
+
+    fn save_without_mytool(engine: &Engine) -> ProviderSavePlan {
+        build_provider_save_plan(&engine.config, &without_mytool(engine), None).expect("plan")
+    }
+
+    fn wait_for_the_late_save(engine: &mut Engine) {
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the write ends");
+            if matches!(event, crate::worker::WorkerEvent::ConfigSaveEnded { .. }) {
+                let _ = engine.process_worker_event(event);
+                return;
+            }
+        }
+    }
+
+    /// A provider save whose put-back is still being written answers with the
+    /// busy, names its record, and ends by the commit failure that started it.
+    #[test]
+    fn a_provider_save_whose_put_back_is_still_being_written_is_followed() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds = super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let config_path = engine.paths.config_path.clone();
+        let mut held = None;
+        let written = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| {
+                held = Some(ConfigFileLock::acquire(&config_path).expect("hold the put-back"));
+                Err(rusqlite::Error::InvalidQuery)
+            })
+            .expect("the put-back can still be writing");
+        assert!(
+            matches!(written, ProviderSaveWritten::PutBackStillWriting { .. }),
+            "the put-back is followed"
+        );
+
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+        assert_eq!(
+            engine
+                .operations
+                .view(&key, std::time::Instant::now())
+                .map(|view| view.state),
+            Some(OperationState::Running)
+        );
+
+        drop(held);
+        wait_for_the_late_save(&mut engine);
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Failed, "{view:?}");
+        assert!(
+            view.message
+                .contains("committing stored provider references failed"),
+            "the outcome names the commit failure: {view:?}"
+        );
+        assert!(view.message.contains("were put back"), "{view:?}");
+    }
+
+    /// A provider write that lands while its stored references fail is partly
+    /// applied: the file holds it, the agents' references do not.
+    #[test]
+    fn a_late_provider_write_whose_stored_references_fail_is_partly_applied() {
+        use crate::config_write::ConfigFileLock;
+        use crate::operations::OperationState;
+
+        let (mut engine, _tmp) = engine_with_mytool_in_use();
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let plan = save_without_mytool(&engine);
+        let holds = super::super::admission::config_admission(&engine.config, &plan.candidate).takes;
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).expect("hold the write");
+        let written = engine
+            .persist_provider_save(&plan, Utc::now())
+            .expect("the save is still writing");
+        assert!(matches!(written, ProviderSaveWritten::StillWriting(_)));
+        let answer = engine
+            .answer_provider_save(plan, Utc::now(), written, &holds)
+            .expect("answered with the busy");
+        assert_eq!(answer.tone, "busy", "{answer:?}");
+        let key = engine
+            .late_config_saves
+            .command_left_writing()
+            .expect("a record to wait on");
+
+        let conn = rusqlite::Connection::open(&engine.paths.sessions_db_path).expect("open db");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_session_update BEFORE UPDATE ON agent_sessions \
+             BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
+        )
+        .expect("install failing trigger");
+        drop(conn);
+
+        drop(held);
+        wait_for_the_late_save(&mut engine);
+        let view = engine
+            .operations
+            .view(&key, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(view.state, OperationState::Partial, "{view:?}");
+        assert!(
+            view.message
+                .contains("dux finished writing the provider settings to config.toml"),
+            "the outcome names the half that landed: {view:?}"
+        );
+        assert!(
+            view.message
+                .contains("updating the agents' stored provider references failed"),
+            "the outcome names the half that did not: {view:?}"
         );
     }
 
