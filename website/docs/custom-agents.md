@@ -32,8 +32,8 @@ hand. Open the cog menu and choose **Configuration → Edit agent providers…**
   their row in the list.
 - **Rename and delete:** each provider's `⋯` menu sits on its row in the list. Renaming a
   provider of your own carries every project, agent and tab using it onto the new name when
-  you save. Delete one with **Delete…** at the left of the bottom bar, or the same item in its
-  row's menu. Deleting one lists what uses it and moves
+  you save. Delete one with **Delete…** in the bottom bar, set apart from Cancel and Save, or
+  the same item in its row's menu. Deleting one lists what uses it and moves
   those references to the default provider for new agents on save (asking you to pick a new
   default first if you are deleting the current default); a moved agent starts a new
   conversation on the replacement provider, unless it has already used that provider in

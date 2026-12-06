@@ -192,8 +192,9 @@ phone's own Back, takes you to the list again.
   or `Both`; the editor says what each one means), and write its text.
 - **The `⋯` on a macro's row** duplicates the macro, moves it to the top, or deletes it.
   Delete asks first.
-- **Delete…** at the left of the bottom bar removes the selected macro, asking the same
-  question. On a phone it is there once a macro is open for editing, not on the list step.
+- **Delete…** in the bottom bar, set apart from Cancel and Save, removes the selected macro,
+  asking the same question. On a phone it is there once a macro is open for editing, not on
+  the list step.
 - **Drag a row** to reorder the list. On a touch screen, press and hold the row first.
 
 Nothing is written while you work. A dot marks every macro you changed, the dialog counts

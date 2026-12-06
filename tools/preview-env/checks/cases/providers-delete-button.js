@@ -1,6 +1,7 @@
 // The visible Delete button in the Providers dialog: a deletable selected
-// provider has one in the bottom bar on a computer and on a phone, a provider
-// dux ships does not, the phone's list step does not, and it deletes after its
+// provider has one in the bottom bar on a computer and on a phone, where it
+// has a row of its own above Cancel and Save side by side; a provider dux
+// ships does not, the phone's list step does not, and it deletes after its
 // confirmation.
 
 const CUSTOM_NAME = "checks-delete-button"
@@ -26,24 +27,28 @@ async function openProvidersFromMenu(H, dev) {
   await H.waitForDialog(dev, "^Providers$")
   await H.waitFor(
     dev.page,
-    () => document.querySelectorAll('[role="dialog"] [role="option"]').length > 0,
+    () => document.querySelectorAll('[role="dialog"] [role="row"]').length > 0,
     "the providers list to load",
   )
   await H.frames(dev.page)
 }
 
 async function selectProviderRow(H, dev, name) {
+  // The row is found by its menu button's name, and pressed on the cell that names the entry.
   const pos = await H.waitFor(
     dev.page,
     (want) => {
       const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)
       if (!dialog) return null
-      const row = [...dialog.querySelectorAll('[role="option"]')].find(
-        (opt) => opt.querySelector("div > div > span:last-child")?.textContent?.trim() === want,
+      const row = [...dialog.querySelectorAll('[role="row"]')].find((candidate) =>
+        [...candidate.querySelectorAll("button")].some(
+          (button) => window.__checkNameOf(button) === `Actions for ${want}`,
+        ),
       )
-      if (!row) return null
-      row.scrollIntoView({ block: "nearest" })
-      const r = row.getBoundingClientRect()
+      const cell = row && [...row.querySelectorAll('[role="gridcell"]')].find((c) => !c.querySelector("button"))
+      if (!cell) return null
+      cell.scrollIntoView({ block: "nearest" })
+      const r = cell.getBoundingClientRect()
       return r.width > 0 && r.height > 0 ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null
     },
     `the provider row "${name}"`,
@@ -87,6 +92,24 @@ async function hasDeleteButton(H, dev) {
   return Boolean(dialog && dialog.buttons.some((button) => button.name === "Delete…"))
 }
 
+// Where the bottom bar draws Delete…, Cancel and Save (whose label may count
+// the changes), as rectangles.
+async function bottomBarPlaces(dev) {
+  return dev.page.evaluate(() => {
+    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)
+    const footer = dialog?.querySelector('[data-slot="modal-footer"]')
+    const place = (pattern) => {
+      const button = [...(footer?.querySelectorAll("button") || [])].find((b) =>
+        new RegExp(pattern).test(window.__checkNameOf(b)),
+      )
+      if (!button) return null
+      const r = button.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }
+    }
+    return { remove: place("^Delete…$"), cancel: place("^Cancel$"), save: place("^Save") }
+  })
+}
+
 async function addNamedProvider(H, dev) {
   await H.press(dev, { name: "^New$", selector: "button", within: H.DIALOG })
   await fillLabeledField(H, dev, "Name", CUSTOM_NAME)
@@ -102,7 +125,7 @@ async function confirmDeleteAndWait(H, dev) {
     dev.page,
     (want) => {
       const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)
-      const rows = [...(dialog?.querySelectorAll('[role="option"]') || [])].map((row) =>
+      const rows = [...(dialog?.querySelectorAll('[role="row"]') || [])].map((row) =>
         (row.textContent || "").replace(/\s+/g, " ").trim(),
       )
       return rows.some((text) => text.includes(want))
@@ -126,7 +149,7 @@ async function closeAndDiscardIfAsked(H, dev) {
 
 module.exports = {
   protects:
-    "A deletable provider has a visible Delete… button in the Providers dialog's bottom bar on a computer and on a phone, the phone's list step and a provider dux ships do not, and it deletes after the confirmation.",
+    "A deletable provider has a visible Delete… button in the Providers dialog's bottom bar on a computer and on a phone, where Cancel and Save stay side by side at equal widths below it; the phone's list step and a provider dux ships do not, and it deletes after the confirmation.",
   async run(ctx, H) {
     const snapshot = await H.lib.get("/api/v1/providers")
     const shipped = snapshot.providers.find((provider) => provider.built_in)?.name
@@ -164,6 +187,15 @@ module.exports = {
     H.expect(
       await hasDeleteButton(H, phone),
       `on a phone the open provider "${CUSTOM_NAME}" should offer Delete… in the bottom bar`,
+    )
+    const bar = await bottomBarPlaces(phone)
+    H.expect(
+      bar.remove && bar.cancel && bar.save &&
+        bar.remove.bottom <= bar.cancel.top &&
+        Math.abs(bar.cancel.top - bar.save.top) <= 1 &&
+        bar.cancel.right <= bar.save.left &&
+        Math.abs(bar.cancel.width - bar.save.width) <= 1,
+      `on a phone Delete… should have a row of its own above Cancel and Save, which sit side by side at equal widths; got ${JSON.stringify(bar)}`,
     )
     await confirmDeleteAndWait(H, phone)
     await H.waitForDialog(phone, "^Providers$")
