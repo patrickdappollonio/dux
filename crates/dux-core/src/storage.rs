@@ -2268,10 +2268,13 @@ impl SessionStore {
             .context("failed to read the promoted tab's owning agent")?;
         match owner.as_deref() {
             Some(owner) if owner == session_id => {}
-            Some(other) => anyhow::bail!(
-                "tab {new_slot_tab_id} belongs to agent {other}, not {session_id}, so it cannot \
-                 take its slot"
-            ),
+            Some(_) => {
+                return Err(crate::answer::Refused::unknown(
+                    crate::answer::Subject::Tab,
+                    format!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}"),
+                )
+                .into());
+            }
             None => {
                 return Err(crate::answer::Refused::unknown(
                     crate::answer::Subject::Tab,
@@ -5679,10 +5682,17 @@ mod tests {
             .insert_agent_tab(&test_tab("foreign", "s2", 1))
             .unwrap();
 
-        assert!(
-            store
-                .promote_tab_to_slot("s1", "foreign", "slot-1", "codex", Utc::now())
-                .is_err()
+        let err = store
+            .promote_tab_to_slot("s1", "foreign", "slot-1", "codex", Utc::now())
+            .expect_err("not a tab of s1");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::Tab)
+            ),
+            "{err}"
         );
 
         let session = store.load_sessions().unwrap();
