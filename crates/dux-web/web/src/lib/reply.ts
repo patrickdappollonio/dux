@@ -679,34 +679,3 @@ export function acceptedOr(
 export function unansweredOutcome(outcome: Outcome<unknown>): boolean {
   return outcome.kind === "no-answer" && outcome.reply.status === 0
 }
-
-/** Follows an operation record until it is final or `rounds` long polls have
- * run out, and reads it as `readReply` reads a 202's record. A reply with no
- * reason that says the server could not answer, and `not-sent`, are asked again
- * within the rounds. */
-export async function followRecord(
-  id: string,
-  options: { rounds?: number; waitSeconds?: number } = {},
-): Promise<Outcome<OperationRecord>> {
-  const rounds = Math.max(1, options.rounds ?? 2)
-  const waitSeconds = options.waitSeconds ?? 25
-  let last: Outcome<OperationRecord> | null = null
-  for (let round = 0; round < rounds; round += 1) {
-    const outcome = await send<OperationRecord>(
-      "GET",
-      `/api/v1/operations/${encodeURIComponent(id)}?wait_seconds=${String(waitSeconds)}`,
-      { change: false },
-    )
-    if (outcome.kind === "done" && isOperationRecord(outcome.body)) {
-      last = byRecord(outcome, outcome.body) as Outcome<OperationRecord>
-      if (last.kind !== "running") return last
-      continue
-    }
-    const retry =
-      outcome.kind === "no-answer" &&
-      (outcome.reason === null || outcome.reason === "not-sent")
-    if (!retry) return outcome
-    last = outcome
-  }
-  return last as Outcome<OperationRecord>
-}

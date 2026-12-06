@@ -6,10 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   REASON_KINDS,
   SUBJECTS,
-  followRecord,
   readReply,
   send,
-  type Outcome,
 } from "./reply"
 
 interface FixtureReason {
@@ -337,66 +335,5 @@ describe("send", () => {
     })
     await vi.advanceTimersByTimeAsync(600_000)
     expect(settled).toBe(false)
-  })
-})
-
-describe("followRecord", () => {
-  function recordAnswers(states: Array<string | Response>) {
-    const queue = [...states]
-    return stubFetch(async () => {
-      const next = queue.shift()
-      if (next === undefined) throw new Error("asked more than expected")
-      if (next instanceof Response) return next
-      return json(200, { id: "op-1", state: next, created: ["s1"] })
-    })
-  }
-
-  it("follows a record to its end", async () => {
-    const fetchMock = recordAnswers(["running", "succeeded"])
-    const outcome = await followRecord("op-1")
-    expect(outcome).toMatchObject({ kind: "done", operation: "op-1" })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/operations/op-1?wait_seconds=25")
-  })
-
-  it("waits on a long poll as long as the server takes", async () => {
-    vi.useFakeTimers()
-    stubFetch(hangUntilAborted)
-    let settled = false
-    void followRecord("op-1").then(() => {
-      settled = true
-    })
-    await vi.advanceTimersByTimeAsync(600_000)
-    expect(settled).toBe(false)
-  })
-
-  it("reads a record that failed as failed", async () => {
-    recordAnswers(["failed"])
-    expect((await followRecord("op-1")).kind).toBe("failed")
-  })
-
-  it("stops when its rounds run out, still running", async () => {
-    const fetchMock = recordAnswers(["running", "running", "running"])
-    const outcome: Outcome = await followRecord("op-1", { rounds: 2 })
-    expect(outcome.kind).toBe("running")
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
-
-  it("asks again after a reasonless 503 within its rounds", async () => {
-    recordAnswers([reply(503, ""), "succeeded"])
-    expect((await followRecord("op-1")).kind).toBe("done")
-  })
-
-  it("returns an unknown record at once", async () => {
-    const fetchMock = recordAnswers([
-      json(404, { error: "unknown_operation" }),
-      "succeeded",
-    ])
-    expect(await followRecord("op-1")).toMatchObject({
-      kind: "wrong",
-      reason: "unknown",
-      subject: "operation",
-    })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

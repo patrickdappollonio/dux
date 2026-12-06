@@ -6903,10 +6903,6 @@ export function createAgent(
         (taken): ConfirmAnswer => tookIt(taken, making, waited),
         (e: unknown): ConfirmAnswer => {
           const conflict = existingBranchConflict(e)
-          // A late answer opens no prompt over what the person has since done.
-          if (conflict && waited.late()) {
-            return { kind: "refused", message: existingBranchRefusal(conflict), notice: "error" }
-          }
           if (conflict) {
             setState({
               existingBranchTarget: {
