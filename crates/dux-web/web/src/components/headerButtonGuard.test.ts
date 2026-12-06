@@ -49,12 +49,6 @@ const HEADERS: Record<string, string[] | "*"> = {
  * holds, used exactly once, with its reason. */
 const ALLOWED: Array<{ file: string; contains: string; reason: string }> = [
   {
-    file: "components/EditorBody.tsx",
-    contains: 'aria-label="Back"',
-    reason:
-      "the phone's Up control: navigation, so quieter than the acting buttons beside it (ghost), since navigation matches an action cluster on geometry and differs on weight",
-  },
-  {
     file: "components/MacroPopover.tsx",
     contains: 'aria-label="Run a macro"',
     reason:

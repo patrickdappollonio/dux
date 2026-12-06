@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ChevronDown, Code2, FileType, Laptop } from "lucide-react"
+import { Code2, FileType, Laptop } from "lucide-react"
 
-import { Spinner } from "@/components/Spinner"
 import { LanguagePickerList } from "@/components/LanguagePickerList"
 import { UnsavedDot } from "@/components/UnsavedDot"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { StartTruncatedText } from "@/components/StartTruncatedText"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -210,20 +209,18 @@ export function EditorStatusBar({
               <SimpleTooltip content={`File encoding: ${plan.encoding}`}>
                 <DropdownMenuTrigger
                   render={
-                    // Under 40px tall for fine pointers only: editor surface above
-                    // (inert caret move), 12px gap beside; coarse pointers get h-10.
-                    <Button
-                      variant="ghost"
+                    <ActionButton
+                      purpose="quiet"
+                      quietIn="controlStrip"
                       size="xs"
-                      className="h-5.5 font-normal text-muted-foreground pointer-coarse:h-10"
+                      icon={FileType}
+                      opensMenu
                       aria-label={`File encoding: ${plan.encoding}`}
-                    />
+                    >
+                      {plan.encoding}
+                    </ActionButton>
                   }
-                >
-                  <FileType />
-                  {plan.encoding}
-                  <ChevronDown />
-                </DropdownMenuTrigger>
+                />
               </SimpleTooltip>
               <DropdownMenuContent align="end" side="top">
                 {encodingItems}
@@ -239,20 +236,18 @@ export function EditorStatusBar({
               <SimpleTooltip content={`Syntax language: ${languageLabel}`}>
                 <PopoverTrigger
                   render={
-                    // Under 40px tall for fine pointers only: editor surface above,
-                    // 12px gap beside; coarse pointers get h-10.
-                    <Button
-                      variant="ghost"
+                    <ActionButton
+                      purpose="quiet"
+                      quietIn="controlStrip"
                       size="xs"
-                      className="h-5.5 font-normal text-muted-foreground pointer-coarse:h-10"
+                      icon={Code2}
+                      opensMenu
                       aria-label={`Syntax language: ${languageLabel}`}
-                    />
+                    >
+                      {languageLabel}
+                    </ActionButton>
                   }
-                >
-                  <Code2 />
-                  {languageLabel}
-                  <ChevronDown />
-                </PopoverTrigger>
+                />
               </SimpleTooltip>
               <PopoverContent
                 align="end"
@@ -280,25 +275,18 @@ export function EditorStatusBar({
               <SimpleTooltip content="Open this file in an editor on the machine dux runs on">
                 <DropdownMenuTrigger
                   render={
-                    // Under 40px tall for fine pointers only: editor surface above,
-                    // 12px gap beside; coarse pointers get h-10.
-                    <Button
-                      variant="ghost"
+                    <ActionButton
+                      purpose="quiet"
+                      quietIn="controlStrip"
                       size="xs"
-                      className="h-5.5 font-normal text-muted-foreground pointer-coarse:h-10"
-                      disabled={localEditor.opening}
-                      aria-busy={localEditor.opening}
-                    />
+                      icon={Laptop}
+                      opensMenu
+                      loading={localEditor.opening}
+                    >
+                      Open local editor
+                    </ActionButton>
                   }
-                >
-                  {localEditor.opening ? (
-                    <Spinner kind="ring" size="xs" />
-                  ) : (
-                    <Laptop />
-                  )}
-                  Open local editor
-                  <ChevronDown />
-                </DropdownMenuTrigger>
+                />
               </SimpleTooltip>
               <DropdownMenuContent align="end" side="top">
                 {localEditor.items}

@@ -275,21 +275,6 @@ export function ghostButtonUses(code: string): GhostUse[] {
  * the reason each is still here; an entry that no longer matches fails. */
 const ALLOWED: { file: string; words: string; reason: string }[] = [
   {
-    file: "components/EditorStatusBar.tsx",
-    words: "{plan.encoding}",
-    reason: "a control in the editor's status strip; it becomes a quiet ActionButton",
-  },
-  {
-    file: "components/EditorStatusBar.tsx",
-    words: "{languageLabel}",
-    reason: "a control in the editor's status strip; it becomes a quiet ActionButton",
-  },
-  {
-    file: "components/EditorStatusBar.tsx",
-    words: "Open local editor",
-    reason: "a control in the editor's status strip; it becomes a quiet ActionButton",
-  },
-  {
     file: "components/PaneActionCluster.tsx",
     words: "{summary.count}",
     reason: "the changed-files count is data beside an icon; it becomes a quiet ActionButton",

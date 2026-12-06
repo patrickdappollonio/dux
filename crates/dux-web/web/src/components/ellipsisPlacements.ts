@@ -43,7 +43,6 @@ const PILL_BOX =
 const PILL_REVEAL_CAP = "[--reveal-cap:--spacing(8)] max-md:max-w-none"
 
 export const BOX = {
-  toolbar: "shrink-0 max-md:size-10 pointer-coarse:size-10",
   banner: `${BANNER_STRIP_HEIGHT} w-9 rounded-none text-current pointer-coarse:w-10`,
   floating: "size-10 shrink-0 rounded-full",
   "tab-pill": PILL_BOX,

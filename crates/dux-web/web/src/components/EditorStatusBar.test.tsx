@@ -320,8 +320,8 @@ describe("the editor status bar", () => {
     expect(trigger.textContent).toContain("Windows-1252")
     expect(trigger.closest(".max-md\\:hidden")).toBeNull()
     // The bar's one control on a touch screen: it and the bar grow to the
-    // 40px floor under a coarse pointer, at any width.
-    expect(trigger.className).toContain("pointer-coarse:h-10")
+    // family's touch floor under a coarse pointer, at any width.
+    expect(trigger.className).toContain("pointer-coarse:min-h-11")
     fireEvent.click(trigger)
     expect(await screen.findByText("Reopen with encoding")).toBeTruthy()
   })

@@ -1,5 +1,6 @@
 import type * as React from "react"
 
+import { purposeLook } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -67,11 +68,14 @@ export function HeaderButton({
   ...props
 }: HeaderButtonProps) {
   const labelled = label !== undefined && label !== ""
+  // The family's purpose and size; the header owns its 40px touch box, which
+  // it shares with the header's `⋯`.
+  const look = purposeLook(primary ? "primary" : "standard", "md", !labelled)
   return (
     <Button
       {...props}
-      variant={primary ? "default" : "outline"}
-      size={labelled ? "default" : "icon"}
+      variant={look.variant}
+      size={look.size}
       toggle={toggle}
       className={cn(
         labelled ? "h-8 shrink-0 max-md:h-10 pointer-coarse:h-10" : HEADER_BOX,

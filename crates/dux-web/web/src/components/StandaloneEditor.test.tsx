@@ -298,10 +298,10 @@ describe("the standalone editor shell", () => {
     const back = screen.getByRole("button", { name: "Back" })
     // The same control every phone screen leads with, and a phone's alone.
     expect(back.className).toContain("size-10")
-    expect(back.className).toContain("md:hidden")
+    expect(back.parentElement!.className).toContain("md:hidden")
     expect(back.querySelector("svg.lucide-chevron-left")).toBeTruthy()
     const header = back.closest("div.border-b") as HTMLElement
-    expect(header.firstElementChild).toBe(back)
+    expect(header.firstElementChild).toBe(back.parentElement)
     const historyBack = vi.spyOn(history, "back")
     fireEvent.click(back)
     expect(leaveStandaloneEditor).toHaveBeenCalledWith(agentRoot(SESSION))

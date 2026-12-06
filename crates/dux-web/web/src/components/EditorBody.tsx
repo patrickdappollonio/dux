@@ -159,7 +159,7 @@ import { ImageZoomViewer } from "@/components/ImageZoomViewer"
 import { svgIntrinsicSize } from "@/lib/imageZoom"
 import { FileStatusIcon } from "@/components/FileStatusIcon"
 import { HeaderButton } from "@/components/HeaderButton"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { ButtonGroup } from "@/components/ui/button-group"
 import { ChunkBoundary } from "@/components/ChunkBoundary"
 import { FileTree } from "@/components/FileTree"
@@ -1580,15 +1580,17 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         {standalone && (
           // Ghost rather than outline: navigation, not a file action. Pushes the
           // target route instead of history.back(), which is empty in a new tab.
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-10 shrink-0 md:hidden"
-            aria-label="Back"
-            onClick={() => leaveStandaloneEditor(root)}
-          >
-            <ChevronLeft />
-          </Button>
+          <div className="shrink-0 md:hidden">
+            <ActionButton
+              purpose="quiet"
+              size="xl"
+              icon={ChevronLeft}
+              iconOnly
+              onClick={() => leaveStandaloneEditor(root)}
+            >
+              Back
+            </ActionButton>
+          </div>
         )}
         <SimpleTooltip
           content={
@@ -1678,16 +1680,16 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   hint={writeBlocked ?? "New file"}
                   className="rounded-md"
                 >
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label="New file"
-                    className="max-md:size-10 pointer-coarse:size-10"
+                  <ActionButton
+                    purpose="quiet"
+                    size="sm"
+                    icon={FilePlus}
+                    iconOnly
                     disabled={writeBlocked !== null}
                     onClick={() => setNewEntryTarget({ kind: "file", dir: "" })}
                   >
-                    <FilePlus />
-                  </Button>
+                    New file
+                  </ActionButton>
                 </ExplainedWhenDisabled>
                 <DropdownMenu>
                   <EllipsisMenuTrigger

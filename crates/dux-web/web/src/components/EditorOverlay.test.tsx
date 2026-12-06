@@ -3117,14 +3117,15 @@ describe("the explorer bar's controls", () => {
   })
 
   // jsdom cannot evaluate media queries, so the classes are what can be pinned.
-  it("grows both buttons to 40px under a coarse pointer and at phone width", async () => {
+  it("grows both buttons to the family's touch floor under a coarse pointer and at phone width", async () => {
     const { EditorOverlay } = await import("@/components/EditorOverlay")
     render(<EditorOverlay />)
 
     for (const name of ["New file", "Explorer actions"]) {
       const button = await screen.findByRole("button", { name })
-      expect(button.className).toContain("pointer-coarse:size-10")
-      expect(button.className).toContain("max-md:size-10")
+      for (const floor of ["pointer-coarse:min-h-11", "pointer-coarse:min-w-11", "max-md:min-h-11", "max-md:min-w-11"]) {
+        expect(button.className, name).toContain(floor)
+      }
     }
     // Clear of the explorer divider's 10px touch band on its right.
     const bar = screen.getByRole("button", { name: "Explorer actions" }).parentElement!

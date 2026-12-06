@@ -2,6 +2,7 @@ import type * as React from "react"
 import { Ellipsis } from "lucide-react"
 
 import { Spinner } from "@/components/Spinner"
+import { purposeLook } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import {
@@ -75,13 +76,22 @@ export function EllipsisMenuTrigger({
   ) : (
     <Ellipsis className={iconClass} />
   )
+  // The family's purpose and size; each placement owns its box and touch size,
+  // but a toolbar's, which is the family's own, as its neighbours there are.
+  const look = purposeLook(
+    placement === "header" ? "standard" : "quiet",
+    placement === "toolbar" ? "sm" : "md",
+    true,
+  )
   const box = pill
     ? BOX[placement]
     : placement === "row"
       ? ROW_BOX[fit ?? "standard"]
       : placement === "header"
         ? cn(HEADER_BOX, phoneOnly && "md:hidden")
-        : BOX[placement]
+        : placement === "toolbar"
+          ? look.className
+          : BOX[placement]
   const trigger = (
     <DropdownMenuTrigger
       {...props}
@@ -93,11 +103,7 @@ export function EllipsisMenuTrigger({
         pill ? (
           <button type="button" className={box} />
         ) : (
-          <Button
-            variant={placement === "header" ? "outline" : "ghost"}
-            size={placement === "toolbar" ? "icon-sm" : "icon"}
-            className={box}
-          />
+          <Button variant={look.variant} size={look.size} className={box} />
         )
       }
     >
