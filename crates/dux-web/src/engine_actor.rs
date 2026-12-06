@@ -4741,7 +4741,7 @@ fn read_raw_config(engine: &Engine) -> Result<RawConfig, String> {
             content: dux_core::config_write::render_config_plain(&engine.config),
             token: dux_core::config_write::read_token(None),
         }),
-        Err(error) => Err(format!("Could not read config.toml: {error}")),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -5375,7 +5375,7 @@ fn mark_version_seen(engine: &Engine, version: &str) -> Result<(), String> {
     engine
         .session_store
         .set_last_seen_version(version)
-        .map_err(|err| format!("could not record the version as seen: {err:#}"))
+        .map_err(|err| format!("{err:#}"))
 }
 
 /// Why the raw config editor refused an edit that sets, changes or clears the

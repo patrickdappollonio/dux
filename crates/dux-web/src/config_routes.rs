@@ -792,7 +792,8 @@ struct WriteRawConfigBody {
 }
 
 /// `GET /api/v1/config/raw`. Return the raw `config.toml` text for the editor; a read
-/// failure or a missing engine is a `503`, so the editor surfaces an error instead of blank content.
+/// failure is a `500` and a missing engine a `503`, so the editor surfaces an error
+/// instead of blank content.
 async fn read_raw_config(State(state): State<AppState>) -> Response {
     match state.engine.read_raw_config().await {
         Ok(raw) => Json(RawConfigBody {
@@ -800,9 +801,16 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
             token: raw.token,
         })
         .into_response(),
-        Err(crate::engine_actor::NotDone::Said(e)) => {
-            (StatusCode::SERVICE_UNAVAILABLE, e).into_response()
-        }
+        Err(crate::engine_actor::NotDone::Said(why)) => crate::answer::Answer::prose(
+            dux_core::answer::Reason::Failed,
+            dux_core::prose::Prose::new()
+                .text("dux could not read ")
+                .name("config.toml")
+                .text(format!(
+                    ": {why}. Check that the file can be read, then open the editor again."
+                )),
+        )
+        .into_response(),
         Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
         Err(crate::engine_actor::NotDone::NoAnswer) => crate::answer::no_answer().into_response(),
     }
@@ -1810,6 +1818,46 @@ mod tests {
         assert_eq!(
             done["message"],
             "Configuration reloaded. New settings are active now."
+        );
+    }
+
+    /// A `config.toml` the engine cannot read is answered as dux's failure, in
+    /// a sentence that names the file and says what to do.
+    #[tokio::test]
+    async fn an_unreadable_raw_config_answers_failed_with_a_sentence() {
+        let (tmp, app) = router_no_auth();
+        let config = tmp.path().join("config.toml");
+        let _ = std::fs::remove_file(&config);
+        std::fs::create_dir(&config).unwrap();
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/config/raw")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()["x-dux-reason"], "failed");
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"], "failed");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(message.starts_with("dux could not read config.toml: "), "{message}");
+        assert!(message.ends_with("then open the editor again."), "{message}");
+        assert!(
+            body["segments"]
+                .as_array()
+                .is_some_and(|segments| segments.iter().any(|s| s["name"] == "config.toml")),
+            "{body}"
         );
     }
 
