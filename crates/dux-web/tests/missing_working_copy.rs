@@ -361,7 +361,11 @@ async fn recreating_the_working_copy_puts_it_back_at_the_same_path() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.status(),
+        202,
+        "the checkout runs on under the recreate's record"
+    );
 
     let recreate_deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < recreate_deadline {
@@ -562,7 +566,11 @@ async fn recreating_one_working_copy_leaves_an_unreachable_sibling_alone() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.status(),
+        202,
+        "the checkout runs on under the recreate's record"
+    );
     wait_for_missing(addr, WorkingCopy::Present).await;
 
     std::fs::rename(&stashed, &sibling).expect("the sibling's mount comes back");

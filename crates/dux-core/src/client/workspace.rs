@@ -6722,8 +6722,8 @@ mod pull_request_tests {
     }
 
     /// One the setting hides because it is finished is asked about rather
-    /// than refused here, so the engine's own reason is what the command
-    /// prints, and the change it did not make ends the command as failed.
+    /// than refused here, so the engine's own reason, which dux refuses the
+    /// change with, is what the command prints, and it ends as failed.
     #[test]
     fn moving_or_showing_one_hidden_because_it_is_finished_fails_with_the_engines_reason() {
         const FINISHED: &str = "#390 on \"store-tab-rows\" is hidden because it is finished and \
@@ -6734,12 +6734,10 @@ mod pull_request_tests {
                 "POST",
                 "/api/v1/sessions/a1/pull-requests/move?operation=1"
                 | "/api/v1/sessions/a1/pull-requests/show?operation=1",
-            ) => Reply::json(
-                202,
-                &format!(
-                    r#"{{"id":"op-3","kind":"pr.move","state":"failed","message":{},"created":[],"removed":[],"parts":[]}}"#,
-                    json!(FINISHED)
-                ),
+            ) => Reply::with_headers(
+                422,
+                &[(crate::answer::REASON_HEADER, "refused".to_string())],
+                &json!({ "error": "refused", "message": FINISHED }).to_string(),
             ),
             _ => Reply::json(404, "{}"),
         });

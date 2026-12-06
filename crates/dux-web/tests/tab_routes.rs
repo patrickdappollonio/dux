@@ -232,9 +232,30 @@ async fn post_tabs_creates_and_returns_an_attachable_id() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 201);
+    let location = resp.headers()["location"].to_str().unwrap().to_string();
+    let start = resp
+        .headers()
+        .get("x-dux-operation")
+        .map(|value| value.to_str().unwrap().to_string())
+        .expect("the record of the start that continues");
     let body: serde_json::Value = resp.json().await.unwrap();
-    assert_ne!(body["tab_id"].as_str().unwrap(), "");
+    let tab_id = body["tab_id"].as_str().unwrap();
+    assert_ne!(tab_id, "");
     assert_eq!(body["provider"], "claude");
+    assert_eq!(location, format!("/api/v1/sessions/s1/tabs/{tab_id}"));
+    let record: serde_json::Value = client
+        .get(format!(
+            "http://{addr}/api/v1/operations/{start}?wait_seconds=20"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(record["kind"], "tab.create", "{record}");
+    assert_eq!(record["created"][0], tab_id, "{record}");
+    assert_eq!(record["state"], "succeeded", "{record}");
 
     // Followed as an operation, the create ends when the tab's launch reports,
     // on the launch's own sentence, and names the tab.
@@ -922,7 +943,11 @@ async fn patch_tab_retargets_to_a_valid_provider() {
         .send()
         .await
         .unwrap();
-    assert_eq!(kill_resp.status(), 200);
+    assert_eq!(
+        kill_resp.status(),
+        202,
+        "a stop still shutting tabs down answers its record"
+    );
     wait_for_session(&client, addr, "s1", |s| !tab_has_live_process(s, &tab)).await;
 
     let resp = client
@@ -1425,8 +1450,8 @@ async fn a_failed_launch_is_published_and_an_explicit_start_tries_again() {
 
     assert_eq!(
         start().await.unwrap().status(),
-        200,
-        "the press is accepted"
+        202,
+        "the press is accepted, with the record of the launch it started"
     );
     let session = wait_for_session(&client, addr, "s1", |s| {
         s["tabs"][0]["last_run_failed"] == true
@@ -1441,7 +1466,7 @@ async fn a_failed_launch_is_published_and_an_explicit_start_tries_again() {
     // The press is the way past the verdict: it is accepted again (the passive
     // socket path is what refuses), and the launch it dispatches fails again,
     // so the verdict comes back rather than being lost.
-    assert_eq!(start().await.unwrap().status(), 200);
+    assert_eq!(start().await.unwrap().status(), 202);
     let session = wait_for_session(&client, addr, "s1", |s| {
         s["tabs"][0]["last_run_failed"] == true
     })

@@ -1628,7 +1628,11 @@ default_provider = "mytool"
         )
         .await
         .expect("reconnect");
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.status(),
+        StatusCode::ACCEPTED,
+        "the launch runs on under the reconnect's record"
+    );
 }
 
 #[tokio::test]
@@ -1863,8 +1867,9 @@ async fn reconnect_with_missing_provider_completes_operation_and_resolves_busy()
         .expect("POST kill");
     assert_eq!(
         stop.status(),
-        reqwest::StatusCode::OK,
-        "agent admission hold must be released after missing-provider reconnect"
+        reqwest::StatusCode::ACCEPTED,
+        "agent admission hold must be released after missing-provider reconnect, so the stop \
+         is taken and runs on under its record"
     );
     drop(events_ws);
 }

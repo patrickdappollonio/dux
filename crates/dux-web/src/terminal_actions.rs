@@ -15,7 +15,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, post},
@@ -29,8 +29,9 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound, operation_accepted,
-    refusal, scope_from_headers, ticket_accepted, unknown_project, unknown_session,
+    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound,
+    recorded_answer, refusal, scope_from_headers, ticket_accepted, unknown_project,
+    unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 use std::sync::{Arc, OnceLock};
@@ -85,7 +86,7 @@ struct CreatedTerminal {
 async fn create_terminal(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -118,7 +119,7 @@ async fn create_terminal(
 async fn create_project_terminal(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
@@ -164,7 +165,7 @@ async fn create_project_terminal(
 /// user's home directory, owned by nothing, so the route is un-nested.
 async fn create_standalone_terminal(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
 ) -> Response {
     let (ticket, followed) = terminal_ticket(&operation);
     match state.engine.create_standalone_terminal(ticket).await {
@@ -199,8 +200,8 @@ async fn create_standalone_terminal(
 async fn delete_standalone_terminal(
     State(state): State<AppState>,
     Path(tid): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -245,8 +246,8 @@ async fn open_terminal_row(state: &AppState, row: &str) -> Result<(), Box<Respon
 async fn delete_terminal(
     State(state): State<AppState>,
     Path((id, tid)): Path<(String, String)>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -269,8 +270,8 @@ async fn delete_terminal(
 async fn delete_project_terminal(
     State(state): State<AppState>,
     Path((id, tid)): Path<(String, String)>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -300,21 +301,20 @@ struct ReorderTerminalsBody {
 async fn reorder_terminals(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ReorderTerminalsBody>,
+    DuxJson(body): DuxJson<ReorderTerminalsBody>,
 ) -> Response {
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::ReorderTerminals {
-                terminal_ids: body.terminal_ids,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    unrecorded_answer(
+        state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::ReorderTerminals {
+                    terminal_ids: body.terminal_ids,
+                },
+                scope_from_headers(&headers, &state.connections),
+            )
+            .await,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// Body for placing one terminal's row in the agents list: the terminal and the
@@ -331,22 +331,21 @@ struct PlaceTerminalBody {
 async fn place_terminal_in_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<PlaceTerminalBody>,
+    DuxJson(body): DuxJson<PlaceTerminalBody>,
 ) -> Response {
-    match state
-        .engine
-        .apply_wire_scoped(
-            WireCommand::PlaceTerminalInList {
-                terminal_id: body.terminal_id,
-                after_agent: body.after_agent,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => refusal(e),
-    }
+    unrecorded_answer(
+        state
+            .engine
+            .apply_wire_scoped(
+                WireCommand::PlaceTerminalInList {
+                    terminal_id: body.terminal_id,
+                    after_agent: body.after_agent,
+                },
+                scope_from_headers(&headers, &state.connections),
+            )
+            .await,
+        |_| StatusCode::OK.into_response(),
+    )
 }
 
 /// `POST /api/v1/terminal-rows/:row/terminals` adds a terminal as the row's last
@@ -354,7 +353,7 @@ async fn place_terminal_in_list(
 async fn add_terminal_row_tab(
     State(state): State<AppState>,
     Path(row): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
 ) -> Response {
     if let Err(response) = open_terminal_row(&state, &row).await {
         return *response;
@@ -405,12 +404,12 @@ async fn reorder_terminal_row_tabs(
     State(state): State<AppState>,
     Path(row): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<ReorderTerminalsBody>,
+    DuxJson(body): DuxJson<ReorderTerminalsBody>,
 ) -> Response {
     if let Err(response) = open_terminal_row(&state, &row).await {
         return *response;
     }
-    match state
+    let result = state
         .engine
         .apply_wire_scoped(
             WireCommand::ReorderTerminalRowTabs {
@@ -419,24 +418,21 @@ async fn reorder_terminal_row_tabs(
             },
             scope_from_headers(&headers, &state.connections),
         )
-        .await
-    {
-        Ok(_) => {
-            // Read after the engine applied the reorder: this document may not
-            // show it, and every later one does.
-            let published = state
-                .engine
-                .workspace_docs()
-                .borrow()
-                .as_ref()
-                .map_or(0, |doc| doc.rev);
-            Json(ReorderedRowTabs {
-                min_workspace_rev: published.saturating_add(1),
-            })
-            .into_response()
-        }
-        Err(e) => refusal(e),
-    }
+        .await;
+    unrecorded_answer(result, |_| {
+        // Read after the engine applied the reorder: this document may not
+        // show it, and every later one does.
+        let published = state
+            .engine
+            .workspace_docs()
+            .borrow()
+            .as_ref()
+            .map_or(0, |doc| doc.rev);
+        Json(ReorderedRowTabs {
+            min_workspace_rev: published.saturating_add(1),
+        })
+        .into_response()
+    })
 }
 
 /// `DELETE /api/v1/terminal-rows/:row` closes a row of project or standalone
@@ -444,8 +440,8 @@ async fn reorder_terminal_row_tabs(
 async fn delete_terminal_row(
     State(state): State<AppState>,
     Path(row): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force): DuxQuery<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
@@ -471,7 +467,8 @@ async fn dispatch_delete(
 }
 
 /// Close one terminal or one terminal row through the guarded dispatch:
-/// `204 No Content`, or the operation when the client follows it.
+/// `204 No Content` when the close ended at dispatch, else `202` with the
+/// record that follows it, and the record whenever the client follows it.
 async fn dispatch_close(
     state: &AppState,
     command: WireCommand,
@@ -494,11 +491,12 @@ async fn dispatch_close(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
-    match result.map(|guarded| operation.asked().then(|| guarded.followed().1)) {
-        Ok(Some(op)) => operation_accepted(&op),
-        Ok(None) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => refusal(e),
-    }
+    recorded_answer(
+        state,
+        result.map(|guarded| guarded.outcome),
+        operation,
+        |_| StatusCode::NO_CONTENT.into_response(),
+    )
 }
 
 /// A terminal create followed as an operation carries a ticket, and the route

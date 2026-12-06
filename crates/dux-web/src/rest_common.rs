@@ -240,9 +240,10 @@ pub(crate) fn refusal(failure: impl Into<crate::engine_actor::WireFailure>) -> R
     crate::answer::Answer::from(failure.into()).into_response()
 }
 
-/// The refusal a create or delete whose outcome came back as an error status
-/// rather than an engine error stands for, said in the status's sentence, by
-/// why the engine says it was not made. One it gives no why for is a failure.
+/// The refusal a change whose outcome came back as a status saying it was not
+/// made, rather than an engine error, stands for, said in the status's
+/// sentence, by why the engine says it was not made. One it gives no why for
+/// is a failure.
 pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::WireError {
     use dux_core::answer::Reason;
     use dux_core::wire::NotMade;
@@ -278,8 +279,8 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
     }
 }
 
-/// The answer to a delete whose outcome came back as an error status rather
-/// than an engine error: see [`not_made`].
+/// The answer to a change whose outcome came back as a status saying it was
+/// not made rather than an engine error: see [`not_made`].
 pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
     refusal(not_made(outcome))
 }
@@ -297,6 +298,49 @@ pub(crate) fn delete_answer(
         Ok(guarded) => settled_or_accepted(guarded.record.as_ref(), |_| {
             StatusCode::NO_CONTENT.into_response()
         }),
+        Err(failure) => refusal(failure),
+    }
+}
+
+/// The answer to a change dispatched under its record: the refusal when the
+/// engine declined it, whose record goes since nothing ran; `202` with the
+/// record when the client follows it; otherwise `done` when the record ended
+/// succeeded at dispatch, and `202` with the record while it runs or when it
+/// ended in a way only the record states.
+pub(crate) fn recorded_answer(
+    state: &crate::server::AppState,
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    operation: &OperationQuery,
+    done: impl FnOnce(WireCommandOutcome) -> Response,
+) -> Response {
+    match result {
+        Ok(outcome) if outcome.not_made.is_some() => {
+            if let Some(record) = &outcome.operation_id {
+                state.engine.operations().discard(record);
+            }
+            error_outcome(outcome)
+        }
+        Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
+        Ok(outcome) => {
+            let record = outcome.operation.clone();
+            settled_or_accepted(record.as_deref(), |_| done(outcome))
+        }
+        Err(failure) => refusal(failure),
+    }
+}
+
+/// The answer to a change dispatched with no record: `done` when it was made;
+/// the refusal by why the engine declined it, or dux's own failure in its
+/// status's sentence, when that status says it was not.
+pub(crate) fn unrecorded_answer(
+    result: Result<WireCommandOutcome, crate::engine_actor::WireFailure>,
+    done: impl FnOnce(WireCommandOutcome) -> Response,
+) -> Response {
+    match result {
+        Ok(outcome) if outcome.not_made.is_some() || outcome_is_error(&outcome) => {
+            error_outcome(outcome)
+        }
+        Ok(outcome) => done(outcome),
         Err(failure) => refusal(failure),
     }
 }
@@ -432,18 +476,6 @@ pub(crate) async fn dispatch_guarded(
     .await
 }
 
-/// [`dispatch_guarded`] for a change that keeps no record: the same refusal and
-/// force, held for as long as the engine decides.
-pub(crate) async fn dispatch_guarded_unrecorded(
-    state: &crate::server::AppState,
-    command: dux_core::wire::WireCommand,
-    headers: &HeaderMap,
-    force: &ForceConnectedQuery,
-    client: &crate::server::SocketClient,
-) -> Result<Result<Guarded, crate::engine_actor::WireFailure>, RouteRejection> {
-    dispatch_under_guard(state, command, headers, None, force, client).await
-}
-
 /// A change the client asked to follow (`?operation=1`) whose work outlives the
 /// request: `202` with the record its final ends, or the refusal.
 pub(crate) async fn followed_change(
@@ -511,14 +543,6 @@ pub(crate) struct Guarded {
     /// The change's record when it was dispatched under one and the record can
     /// be found.
     pub(crate) record: Option<OperationView>,
-}
-
-impl Guarded {
-    /// The outcome with its record, as a followed change answers it through
-    /// [`operation_accepted`]: `None` when the record cannot be found.
-    pub(crate) fn followed(self) -> (WireCommandOutcome, Option<OperationView>) {
-        (self.outcome, self.record)
-    }
 }
 
 /// A boxed error arm for helpers whose failure is a ready-made axum [`Response`];
@@ -1048,14 +1072,8 @@ mod tests {
         use dux_core::client::stated::{
             ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, OPERATION_HEADER,
         };
-        let followed = |record: Option<dux_core::operations::OperationView>| {
-            let (_, record) = Guarded {
-                outcome: WireCommandOutcome::default(),
-                record,
-            }
-            .followed();
-            operation_accepted(&record)
-        };
+        let followed =
+            |record: Option<dux_core::operations::OperationView>| operation_accepted(&record);
         for missing in [ticket_accepted(&std::sync::OnceLock::new()), followed(None)] {
             assert_eq!(missing.status(), StatusCode::ACCEPTED);
             assert_eq!(missing.headers()[ACCEPTED_HEADER], ACCEPTED_WITHOUT_RECORD);
