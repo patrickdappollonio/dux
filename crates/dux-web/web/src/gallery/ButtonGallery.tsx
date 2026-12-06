@@ -107,6 +107,13 @@ export function ButtonGallery() {
             {purpose}
           </h2>
           <p className="text-sm text-muted-foreground">{SAMPLE[purpose].forWhat}</p>
+          {purpose === "link" ? (
+            <p data-link-line className="mt-2 text-sm">
+              In a sentence, with an address and without one: read{" "}
+              <ActionButton purpose="link" href="https://example.com/docs">the docs</ActionButton>{" "}
+              or <ActionButton purpose="link">the notes</ActionButton> now.
+            </p>
+          ) : null}
           <div className="mt-2 w-full overflow-x-auto">
             <table className="min-w-max border-separate border-spacing-y-2">
               <StateHeads first="size" />

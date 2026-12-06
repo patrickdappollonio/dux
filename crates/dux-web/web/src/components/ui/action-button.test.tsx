@@ -67,17 +67,29 @@ describe("ActionButton", () => {
     expect(screen.getByRole("button", { name: "Open the docs" }).tagName).toBe("BUTTON")
   })
 
-  it("keeps a link on the line it sits in on a computer", () => {
-    for (const href of [undefined, "https://example.com/docs"]) {
+  it("keeps a link on the line it sits in, with or without an address", () => {
+    const tokensFor = (href: string | undefined) => {
       render(
         <p>
           Read <ActionButton purpose="link" href={href}>the docs</ActionButton> now.
         </p>,
       )
       const link = screen.getByRole(href === undefined ? "button" : "link", { name: "the docs" })
-      expect(link.className.split(/\s+/)).toContain("h-auto")
-      expect(link.className.split(/\s+/)).toContain("leading-[inherit]")
+      const tokens = link.className.split(/\s+/)
       cleanup()
+      return tokens
+    }
+    const without = tokensFor(undefined)
+    const withAddress = tokensFor("https://example.com/docs")
+    expect(withAddress.sort()).toEqual(without.sort())
+    for (const tokens of [without, withAddress]) {
+      expect(tokens).toContain("h-auto")
+      expect(tokens).toContain("leading-[inherit]")
+      expect(tokens.filter((t) => /^h-(?!auto$)/.test(t)), "fixed height").toEqual([])
+      expect(
+        tokens.filter((t) => /^(?:px|pl|pr)-/.test(t) && !/^p[xlr]-0$/.test(t)),
+        "side padding",
+      ).toEqual([])
     }
   })
 

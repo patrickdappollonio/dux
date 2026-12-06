@@ -36,6 +36,17 @@ describe("the button sample page", () => {
     }
   })
 
+  it("draws a link with an address and one without inside a line of text", () => {
+    const { container } = render(<ButtonGallery />)
+    const line = container.querySelector("[data-link-line]") as HTMLElement
+    expect(line.tagName).toBe("P")
+    const link = within(line).getByRole("link", { name: "the docs" })
+    const button = within(line).getByRole("button", { name: "the notes" })
+    expect(link.getAttribute("href")).toBe("https://example.com/docs")
+    expect(button.getAttribute("href")).toBeNull()
+    expect(link.className.split(/\s+/), "the address adds no fixed height").not.toContain("h-8")
+  })
+
   it("draws the split button in both its purposes at every size, with its arrow and disabled state", () => {
     const { container } = render(<ButtonGallery />)
     for (const purpose of ["primary", "standard"]) {

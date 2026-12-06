@@ -67,7 +67,7 @@ export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = fals
       <a
         data-slot="button"
         href={href}
-        className={buttonVariants({ variant: look.variant, size: look.size, className: look.className })}
+        className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className)}
         {...(props as ComponentProps<"a">)}
       >
         {icon}
