@@ -20,6 +20,8 @@ const successes: string[] = []
 // dux's own statuses that reached the page's notices, and the notices taken away.
 const statuses: string[] = []
 const dismissed: string[] = []
+// Error notices raised and notices taken away, in the order they happened.
+const errorLog: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
@@ -36,6 +38,7 @@ vi.mock("@/lib/notify", async (importOriginal) => {
     notifyError: (...args: Parameters<typeof actual.notifyError>) => {
       errors.push(actual.noticeText(args[0]))
       errorIds.push(args[1]?.id)
+      errorLog.push(`raised:${args[1]?.id}`)
       actual.notifyError(...args)
     },
     notifyStatus: (...args: Parameters<typeof actual.notifyStatus>) => {
@@ -44,6 +47,7 @@ vi.mock("@/lib/notify", async (importOriginal) => {
     },
     dismissNotification: (id: string) => {
       dismissed.push(id)
+      errorLog.push(`dismissed:${id}`)
       actual.dismissNotification(id)
     },
   }
@@ -136,6 +140,7 @@ beforeEach(() => {
   follows.length = 0
   statuses.length = 0
   dismissed.length = 0
+  errorLog.length = 0
   warnings.length = 0
   warningIds.length = 0
   errors.length = 0
@@ -303,6 +308,24 @@ describe("the New agent form's from-PR create", () => {
     return JSON.parse(String(creates()[0][1]?.body)).ask_id as string
   }
 
+  it("raises no warning of the app's wait beside the dialog dux's question reopened", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+      const button = await openFromPr()
+      fireEvent.click(button())
+      await waitFor(() => expect(creates()).toHaveLength(1))
+      question(JSON.parse(String(creates()[0][1]?.body)).ask_id as string)
+      await waitFor(() => expect(form()).not.toBeNull())
+      await act(async () => vi.advanceTimersByTimeAsync(45_000))
+      expect(warnings).toEqual([])
+      expect(screen.getByRole("checkbox", { name: "Create a review copy" })).not.toBeNull()
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
   it("opens again on dux's question about a review copy that comes after dux took the create past the app's wait", async () => {
     try {
       const askId = await fromPrPastTheWait()
@@ -409,8 +432,9 @@ describe("the New agent form's from-PR create", () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
 
-  // Every error notice raised for the failure was taken away again.
-  const noErrorLeft = () => errorIds.every((id) => id !== undefined && dismissed.includes(id))
+  // No error notice is on screen: each was taken away after it was raised.
+  const noErrorLeft = () =>
+    errorIds.every((id) => id !== undefined && errorLog.filter((e) => e.endsWith(`:${id}`)).pop() === `dismissed:${id}`)
 
   it.each([
     ["dux's late answer", true],

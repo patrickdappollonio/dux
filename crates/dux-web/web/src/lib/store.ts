@@ -7029,12 +7029,13 @@ interface Waited {
  * first: then the dialog is freed (`unanswered`), the notice `unanswered`
  * words is raised, and the request runs on. Its late answer takes that
  * notice's place: what it came to, or no notice when dux's status tells it.
- * The notices go under `noticeId` when one is given. A wait of 0 waits for
- * ever. */
+ * The notices go under `noticeId` when one is given. No warning is raised
+ * when `reopened()` is true as the wait passes. A wait of 0 waits for ever. */
 function outwaited(
   answer: (waited: Waited) => Promise<ConfirmAnswer>,
   unanswered: (seconds: string) => Prose,
   noticeId?: string,
+  reopened?: () => boolean,
 ): Promise<ConfirmAnswer> {
   const wait = newAgentRequestTimeoutMs()
   const id = noticeId ?? `create-wait:#${String(++createWaits)}`
@@ -7051,7 +7052,7 @@ function outwaited(
   return new Promise((resolve, reject) => {
     const deadline = setTimeout(() => {
       late = true
-      notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
+      if (!reopened?.()) notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
       // A fault after the wait is reported below, so whoever awaits the late
       // answer gets none rather than the fault a second time.
       resolve({ kind: "unanswered", later: answering.catch(() => new Promise<ConfirmAnswer>(() => {})) })
@@ -7103,9 +7104,10 @@ let unnamedNewAgentCreates = 0
  * wait for it passes: a create dux took closes the form, a branch that already
  * exists opens its prompt over the form as it was, and any other answer closes
  * the form and is raised as a notice. A create the form no longer waits for,
- * because the wait passed or another create was sent, is told as a notice
- * under the create's own id, and dux's late take closes the form only while it
- * still holds what was sent. */
+ * because the wait passed or another create was sent, is warned of under the
+ * create's own id; dux's late take removes that warning and closes the form
+ * only while it still holds what was sent, and dux's late refusal is told in
+ * its place. */
 function submitNewAgent(projectId: string, name: string, copyChanges: boolean): void {
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
@@ -7390,7 +7392,7 @@ export function createAgentFromPr(
           return answered
         },
       )
-  return outwaited(answer, makingUnanswered(making), noticeId).then((answered) => {
+  return outwaited(answer, makingUnanswered(making), noticeId, () => pending.asked).then((answered) => {
     if (answered.kind === "unanswered") pending.late = true
     return answered
   })
