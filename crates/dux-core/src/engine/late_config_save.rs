@@ -1811,7 +1811,10 @@ mod tests {
 
     /// Ends the followed save `ended` with a writer that cannot pause, so the
     /// reload after it cannot start; returns the save's final status.
-    fn end_without_a_reload(engine: &mut Engine, ended: WorkerEvent) -> crate::engine::StatusUpdate {
+    fn end_without_a_reload(
+        engine: &mut Engine,
+        ended: WorkerEvent,
+    ) -> crate::engine::StatusUpdate {
         engine.config_writer = crate::config_queue::ConfigWriteQueue::with_dead_writer();
         let status = flatten(engine.process_worker_event(ended))
             .into_iter()
@@ -1972,10 +1975,7 @@ mod tests {
                 _ => None,
             })
             .expect("the save ends on a status");
-        assert!(
-            !status.message.contains("without the agents"),
-            "{status:?}"
-        );
+        assert!(!status.message.contains("without the agents"), "{status:?}");
         let view = record_view(&engine, &record);
         assert!(view.removed.contains(&"p2".to_string()), "{view:?}");
         let ready = next_event(&engine, |e| matches!(e, WorkerEvent::ConfigReloadReady(_)));

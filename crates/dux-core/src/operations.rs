@@ -1007,7 +1007,9 @@ impl Operations {
             registry
                 .records
                 .iter()
-                .filter(|(_, record)| record.end.is_none() && record.awaiting.as_deref() == Some(key))
+                .filter(|(_, record)| {
+                    record.end.is_none() && record.awaiting.as_deref() == Some(key)
+                })
                 .map(|(id, _)| id.clone())
                 .collect()
         })
