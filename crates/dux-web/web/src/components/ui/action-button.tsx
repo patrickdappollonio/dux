@@ -74,8 +74,10 @@ export function purposeLook(
 const FILLED: readonly ButtonPurpose[] = ["primary", "danger"]
 
 // The spinner is the size of the icon it stands in for: a button's icon follows
-// its size, a standing-alone link's is always 16px.
+// its size, an icon-only button's is 16px from sm up, and a standing-alone
+// link's is always 16px.
 const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
+const ICON_ONLY_SPINNER = { xs: "xs", sm: "md", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
 const LINK_SPINNER: RingSize = "md"
 
 const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
@@ -93,7 +95,7 @@ export function loadingLead(
   loading: boolean | undefined,
   link = false,
 ): ReactNode {
-  const spinner = <Spinner kind="ring" size={link ? LINK_SPINNER : SPINNER[size]} />
+  const spinner = <Spinner kind="ring" size={link ? LINK_SPINNER : (iconOnly ? ICON_ONLY_SPINNER : SPINNER)[size]} />
   return loading
     ? Icon && !iconOnly
       ? // Marked as the icon it replaces, so the button keeps that icon's padding.

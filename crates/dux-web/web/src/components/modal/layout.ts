@@ -39,9 +39,6 @@ export const CARD_ANCHOR: Record<ModalAnchor, string> = {
 /** Bottom inset for a cover's footer (or body when footerless), clearing the home indicator. */
 export const COVER_BOTTOM_INSET = "pb-[max(env(safe-area-inset-bottom),1rem)]"
 
-/** How a button that stays focusable while it takes no press looks. */
-export const INERT_BUTTON = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
-
 /** Forces 16px input text under coarse pointers to prevent iOS Safari
  * auto-zoom on focus. */
 export const FIELD_TEXT_SIZE =

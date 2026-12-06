@@ -392,8 +392,8 @@ describe("ActionButton", () => {
       }
     })
 
-    it("keeps a button with an icon at its padding, the spinner taking the icon's size", () => {
-      for (const k of KINDS.filter((kind) => !kind.iconOnly)) {
+    it("keeps a button with an icon at its padding, the spinner taking the icon's size, icon-only too", () => {
+      for (const k of KINDS) {
         for (const size of BUTTON_SIZES) {
           render(draw(k, size, false, true))
           const icon = control(k).querySelector("svg")!

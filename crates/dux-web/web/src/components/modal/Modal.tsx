@@ -2,6 +2,7 @@ import { ChevronLeft, X } from "lucide-react"
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react"
 
 import { ConfirmDiscardEditsDialog } from "@/components/ConfirmDiscardEditsDialog"
+import { KEEPS_FOCUS } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -23,7 +24,6 @@ import {
   CARD_WIDTH,
   COVER_BOTTOM_INSET,
   FIELD_TEXT_SIZE,
-  INERT_BUTTON,
   modalPresentation,
 } from "./layout"
 import { ModalDoors, ModalFooter, type SafeButton } from "./ModalFooter"
@@ -439,7 +439,7 @@ function ModalParts(
             focusableWhenDisabled
             onClick={back.onSelect}
             className={cn(
-              INERT_BUTTON,
+              KEEPS_FOCUS,
               cover
                 ? "-ml-2 size-10 shrink-0"
                 : "-mt-1 -ml-1.5 h-8 self-start px-1.5 text-muted-foreground pointer-coarse:min-h-10",
@@ -466,7 +466,7 @@ function ModalParts(
             data-modal-close=""
             onClick={() => leave("close-control")}
             className={cn(
-              INERT_BUTTON,
+              KEEPS_FOCUS,
               cover
                 ? "size-10 shrink-0"
                 : "absolute top-2 right-2 after:absolute after:-inset-[7px] after:hidden max-md:after:block pointer-coarse:after:block",
