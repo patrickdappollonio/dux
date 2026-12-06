@@ -277,7 +277,7 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         onCancel={() => setDeleteKey(null)}
         onConfirm={confirmDelete}
         finalFocus={() => {
-          if (!deleted.current) return true
+          if (!deleted.current) return controller.current?.menuFocusTarget() ?? true
           deleted.current = false
           return controller.current?.listFocusTarget() ?? true
         }}

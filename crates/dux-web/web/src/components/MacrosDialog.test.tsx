@@ -497,6 +497,36 @@ describe("MacrosDialog editor", () => {
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "Review")
   })
 
+  it("returns focus to the row's menu button, or the bottom bar's Delete…, each time a confirmation it opened is cancelled", async () => {
+    seed(seedMacros)
+    render(<MacrosDialog />)
+    const trigger = screen.getByRole("button", { name: "Actions for Build" })
+    for (let round = 0; round < 2; round += 1) {
+      trigger.focus()
+      await click(trigger)
+      await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+      const confirm = await screen.findByRole("dialog", { name: "Delete this macro?" })
+      const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+      await waitFor(() => expect(document.activeElement).toBe(cancel))
+      await click(cancel)
+      await settle()
+      expect(document.activeElement).toBe(trigger)
+
+      // A press that does not focus the button it lands on, as Safari's does.
+      const footer = document.querySelector('[data-slot="modal-footer"]') as HTMLElement
+      const deleteButton = within(footer).getByRole("button", { name: "Delete…" })
+      await click(deleteButton)
+      const footerCancel = within(
+        await screen.findByRole("dialog", { name: "Delete this macro?" }),
+      ).getByRole("button", { name: "Cancel" })
+      await waitFor(() => expect(document.activeElement).toBe(footerCancel))
+      await click(footerCancel)
+      await settle()
+      expect(document.activeElement).toBe(deleteButton)
+    }
+    expect(listedNames()).toEqual(["Review", "Build", "Deploy"])
+  })
+
   it("offers a visible Delete… button for the selected macro that confirms and deletes it", async () => {
     seed(seedMacros)
     render(<MacrosDialog />)
