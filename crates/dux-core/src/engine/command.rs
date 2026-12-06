@@ -1609,6 +1609,13 @@ impl Engine {
                 if read_at.is_some_and(|read| read != global_env_version(&self.config.env)) {
                     return Err(StaleSet::GlobalEnv.into());
                 }
+                // Only what the set adds or changes is checked: a variable
+                // written by hand that dux would not take stays savable.
+                for (name, value) in &env {
+                    if self.config.env.get(name) != Some(value) {
+                        crate::config::check_global_env_var(name, value)?;
+                    }
+                }
                 (ConfigSetSave::Env(env), None)
             }
             ConfigSetChange::SetMacro { name, entry } => {

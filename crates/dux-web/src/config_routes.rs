@@ -1505,6 +1505,44 @@ mod tests {
         );
     }
 
+    /// A whole-set save of the global environment is checked only for what it
+    /// adds or changes: a variable `config.toml` already holds, sent back as
+    /// it is, and one the set leaves out never refuse it.
+    #[tokio::test]
+    async fn a_global_env_save_checks_only_the_variables_it_adds_or_changes() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        for (name, value) in [("1BY_HAND", "x"), ("DROPPED-ONE", "$1"), ("OLD", "1")] {
+            engine
+                .config
+                .env
+                .insert(name.to_string(), value.to_string());
+        }
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let (status, body) = answer(
+            &app,
+            json_req(
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"1BY_HAND":"x","OLD":"2"}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            bootstrap(&app).await["global_env"],
+            serde_json::json!({"1BY_HAND": "x", "OLD": "2"})
+        );
+        let (status, body) = answer(
+            &app,
+            json_req("PUT", "/api/v1/global-env", r#"{"env":{"1BY_HAND":"y"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a changed one is checked");
+        assert_eq!(body["error"], "invalid", "{body}");
+    }
+
     /// The per-entry routes change one macro or one variable, refuse what is
     /// not there, and answer an operation record when asked, finished inside
     /// the call.
