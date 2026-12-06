@@ -310,6 +310,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "what kind of thing an answer is about: its header token and the subject a token names",
     ),
     (
+        "dux_core::answer::Refused",
+        Vetted::Type("crates/dux-core/src/answer.rs", "Refused"),
+        "a change dux will not make, with the reason, subject and field a route answers it by",
+    ),
+    (
         "dux_core::answer::REASON_HEADER",
         Vetted::Data,
         "the name of the header that carries an answer's reason",

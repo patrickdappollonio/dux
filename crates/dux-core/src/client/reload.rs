@@ -27,9 +27,18 @@ pub enum ReloadAnswer {
     /// The running dux could not take the file on, so its settings are
     /// unchanged.
     Refused(String),
-    /// A dux is running but could not be asked, or did not answer the request.
+    /// Something else was in the way, so the reload did not run; nothing is
+    /// wrong with the file, and asking again in a moment can work.
+    InTheWay(String),
+    /// A dux is running but could not be asked, or did not take the request.
     NotReached(String),
-    /// The reload was still running when the wait ended.
+    /// The running dux accepted the reload but cannot say how it ends; the
+    /// sentence is its own.
+    Accepted(String),
+    /// Whether the running dux reloaded is not known: the reload was still
+    /// running when the wait ended, or dux stopped answering, answered with a
+    /// server error or an answer that could not be read, or was lost after it
+    /// accepted the reload.
     Unknown(String),
 }
 
@@ -51,15 +60,22 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
             };
         }
     };
-    let started = match client.change(Method::Post, RELOAD_PATH, None) {
+    let started = match client.try_change(Method::Post, RELOAD_PATH, None, None) {
         Ok(record) => record,
-        Err(error) if matches!(error.exit, Exit::Refused | Exit::Failed) => {
-            return ReloadAnswer::Refused(error.message);
+        Err(refused) if refused.accepted => return ReloadAnswer::Accepted(refused.error.message),
+        Err(refused) => {
+            let message = refused.error.message;
+            return match refused.error.exit {
+                Exit::Refused => ReloadAnswer::InTheWay(message),
+                Exit::Unknown => ReloadAnswer::Unknown(message),
+                Exit::NotRunning => ReloadAnswer::NotReached(message),
+                Exit::Failed | Exit::Usage | Exit::PasswordNeeded => ReloadAnswer::Refused(message),
+            };
         }
-        Err(error) => return ReloadAnswer::NotReached(error.message),
     };
-    let ended = client.wait(started, wait);
-    match ended {
+    // Once dux has accepted the reload, a wait that ends without its record
+    // leaves the reload's outcome unknown, however the wait ended.
+    match client.wait(started, wait) {
         Ok(record) => {
             let message = record.message;
             match record.state {
@@ -69,11 +85,7 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
                 RecordState::Running | RecordState::Unknown => ReloadAnswer::Unknown(message),
             }
         }
-        Err(CliError {
-            exit: Exit::Unknown,
-            message,
-        }) => ReloadAnswer::Unknown(message),
-        Err(error) => ReloadAnswer::NotReached(error.message),
+        Err(error) => ReloadAnswer::Unknown(error.message),
     }
 }
 
@@ -125,11 +137,19 @@ mod tests {
         asked: (u16, String),
         outcome: String,
     ) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
+        running_dux_replying(dir, move || Reply::json(asked.0, &asked.1), outcome)
+    }
+
+    fn running_dux_replying(
+        dir: &Path,
+        asked: impl Fn() -> Reply + Send + Sync + 'static,
+        outcome: String,
+    ) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
         let socket = dir.join("dux.sock");
         let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
             path if path.starts_with("/api/v1/operations/op-9") => Reply::json(200, &outcome),
-            "/api/v1/config/reload?operation=1" => Reply::json(asked.0, &asked.1),
+            "/api/v1/config/reload?operation=1" => asked(),
             _ => Reply::json(404, "{}"),
         });
         let lock_path = dir.join("dux.lock");
@@ -165,7 +185,8 @@ mod tests {
                 record("failed", "Config reload failed: bad toml"),
                 ReloadAnswer::Refused("Config reload failed: bad toml".to_string()),
             ),
-            // Refused as it was asked: the running dux answered, and said no.
+            // Refused as it was asked: the running dux answered, and said no,
+            // for the file or because something else was in the way.
             (
                 (
                     400,
@@ -180,7 +201,7 @@ mod tests {
                     r#"{"message":"another change is in the way"}"#.to_string(),
                 ),
                 String::new(),
-                ReloadAnswer::Refused("another change is in the way".to_string()),
+                ReloadAnswer::InTheWay("another change is in the way".to_string()),
             ),
         ];
         for (asked, outcome, expected) in cases {
@@ -207,6 +228,34 @@ mod tests {
             panic!("expected an unknown outcome, got {answer:?}");
         };
         assert!(message.contains("op-9"), "{message}");
+    }
+
+    /// dux's sentence here differs from the command line's fallback, so the
+    /// fallback cannot pass for it.
+    #[test]
+    fn a_reload_accepted_without_its_record_is_accepted_in_duxs_own_sentence() {
+        use crate::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
+        };
+        const SAID: &str = "This dux accepted the reload and lost its record.";
+        assert_ne!(SAID, ACCEPTED_WITHOUT_RECORD_SENTENCE);
+        let dir = private_dir();
+        let body = serde_json::json!({ "message": SAID }).to_string();
+        let (_fake, _lock) = running_dux_replying(
+            dir.path(),
+            move || {
+                Reply::with_headers(
+                    202,
+                    &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                    &body,
+                )
+            },
+            String::new(),
+        );
+        assert_eq!(
+            ask_to_reload(&dir.path().join("dux.lock"), Duration::from_secs(1)),
+            ReloadAnswer::Accepted(SAID.to_string())
+        );
     }
 
     #[test]

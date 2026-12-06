@@ -615,9 +615,10 @@ fn refused_env_step(
         .filter(|(other, _)| *other != index)
         .map(|(_, field)| field.clone())
         .collect();
+    let reason = dux_core::answer::reason_of(&error).reason;
     let message = with_the_other_fields(error.to_string(), &[], &others);
     Some(
-        Answer::new(Reason::Refused, message)
+        Answer::new(reason, message)
             .field(fields[index].clone())
             .not_tried(not_tried)
             .into_response(),
@@ -713,7 +714,8 @@ struct SetProjectEnvVarBody {
 }
 
 /// `PUT /api/v1/projects/{id}/env/{name}`: set one variable, merged into the
-/// saved ones by the save. Answers `200` once saved; the value is never echoed.
+/// saved ones by the save. Answers `200` once saved, and `400 invalid` naming `env`
+/// for a name or value dux will not take; the value is never echoed.
 async fn set_project_env_var(
     State(state): State<AppState>,
     Path((id, name)): Path<(String, String)>,
@@ -747,9 +749,16 @@ async fn change_project_env_var(
     if let Err(response) = require_project(state, &id).await {
         return *response;
     }
+    let changes = BTreeMap::from([(name, value)]);
+    if let Err(error) = dux_core::wire::check_project_env_changes(&changes) {
+        let reason = dux_core::answer::reason_of(&error).reason;
+        return Answer::new(reason, error.to_string())
+            .field("env".to_string())
+            .into_response();
+    }
     let command = WireCommand::ChangeProjectEnv {
         project_id: id,
-        changes: BTreeMap::from([(name, value)]),
+        changes,
     };
     let scope = scope_from_headers(headers, &state.connections);
     match state.engine.save_project_setting(command, scope).await {
@@ -2069,16 +2078,20 @@ mod tests {
             ("GOOD", "secret-first-line\nsecond-line"),
         ] {
             let refused = change_variable(&app, &id, name, Some(value)).await;
-            assert_eq!(
-                refused.status(),
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY
-            );
-            assert_eq!(
+            assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+            let header = |name: &str| {
                 refused
                     .headers()
-                    .get(dux_core::answer::REASON_HEADER)
-                    .and_then(|header| header.to_str().ok()),
-                Some("refused")
+                    .get(name)
+                    .and_then(|header| header.to_str().ok())
+                    .map(str::to_string)
+            };
+            assert_eq!(
+                (
+                    header(dux_core::answer::REASON_HEADER),
+                    header(dux_core::client::stated::FIELD_HEADER)
+                ),
+                (Some("invalid".to_string()), Some("env".to_string()))
             );
             let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
                 .await
@@ -2101,9 +2114,13 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(settings.status(), axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(
-            settings.status(),
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+            settings
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|header| header.to_str().ok()),
+            Some("invalid")
         );
         let bytes = axum::body::to_bytes(settings.into_body(), 64 * 1024)
             .await
@@ -2194,22 +2211,30 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            refused.status(),
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY
-        );
-        assert_eq!(
+        assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+        let header = |name: &str| {
             refused
                 .headers()
-                .get(dux_core::answer::REASON_HEADER)
-                .and_then(|header| header.to_str().ok()),
-            Some("refused")
+                .get(name)
+                .and_then(|header| header.to_str().ok())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            (
+                header(dux_core::answer::REASON_HEADER),
+                header(dux_core::client::stated::FIELD_HEADER),
+            ),
+            (Some("invalid".to_string()), Some("env".to_string()))
         );
         let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
             .await
             .unwrap();
         let body = String::from_utf8_lossy(&bytes);
         assert!(!body.contains("Already saved"), "{body}");
+        assert!(
+            body.contains("GOOD"),
+            "the refusal names the variable: {body}"
+        );
 
         // A later save lands, so the refused one had its chance to be written.
         patch_settings(&app, &id, serde_json::json!({ "env": { "LATER": "1" } })).await;

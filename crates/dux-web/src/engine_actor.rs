@@ -962,6 +962,39 @@ pub(crate) fn passing_through(
     handle
 }
 
+/// `handle` with every change the engine applies answered without its
+/// operation record, as when the record cannot be found.
+#[cfg(test)]
+pub(crate) fn answering_without_records(mut handle: EngineHandle) -> EngineHandle {
+    let engine = handle.req_tx.clone();
+    let (tx, mut rx) = mpsc::channel(REQ_CHANNEL_CAPACITY);
+    handle.req_tx = tx;
+    tokio::spawn(async move {
+        while let Some(request) = rx.recv().await {
+            let request = match request {
+                EngineRequest::ApplyWire(command, reply, origin, followed, asker) => {
+                    let (inner, answer) =
+                        oneshot::channel::<Result<WireCommandOutcome, WireError>>();
+                    tokio::spawn(async move {
+                        if let Ok(result) = answer.await {
+                            let _ = reply.send(result.map(|mut outcome| {
+                                outcome.operation = None;
+                                outcome
+                            }));
+                        }
+                    });
+                    EngineRequest::ApplyWire(command, inner, origin, followed, asker)
+                }
+                other => other,
+            };
+            if engine.send(request).await.is_err() {
+                return;
+            }
+        }
+    });
+    handle
+}
+
 /// The address admission `engine` keeps for its whole life, made the first
 /// time a serve asks for it.
 fn process_admission(engine: &Engine) -> Arc<crate::auth::admission::Admission> {
@@ -1429,25 +1462,35 @@ impl EngineHandle {
         origin: StatusScope,
         kind: OperationKind,
     ) -> Result<(WireCommandOutcome, OperationView), WireFailure> {
-        let outcome = self
-            .send_apply_wire(
-                command,
-                origin,
-                Some(Followed {
-                    kind: Some(kind),
-                    answered: true,
-                    force_connected: false,
-                    accepted_connected: None,
-                    requester: None,
-                }),
-            )
-            .await?;
+        let outcome = self.apply_wire_asked(command, origin, kind).await?;
         let record = outcome
             .operation
             .clone()
             .map(|record| *record)
             .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))?;
         Ok((outcome, record))
+    }
+
+    /// [`apply_wire_operation`](Self::apply_wire_operation) whose outcome carries
+    /// the record in `operation`, `None` when it cannot be found.
+    pub(crate) async fn apply_wire_asked(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        kind: OperationKind,
+    ) -> Result<WireCommandOutcome, WireFailure> {
+        self.send_apply_wire(
+            command,
+            origin,
+            Some(Followed {
+                kind: Some(kind),
+                answered: true,
+                force_connected: false,
+                accepted_connected: None,
+                requester: None,
+            }),
+        )
+        .await
     }
 
     /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), with the same answer,
@@ -4593,9 +4636,15 @@ pub enum RawWriteError {
     /// The file changed since the editor read it, so saving would undo that change;
     /// nothing was written and the browser may reload or keep editing.
     Changed(String),
-    /// Anything else: no token, invalid TOML, a change the editor may not
-    /// make, an IO failure.
+    /// The save carries no token, so it cannot say what it read.
+    NoToken(String),
+    /// A save dux will not make: invalid TOML, or a change the editor may not make.
     Refused(String),
+    /// Another write held the config file's lock for the whole wait, so
+    /// nothing was written; the same save can succeed once it ends.
+    InTheWay,
+    /// dux could not write the file; why, as the system said it.
+    NotWritten(String),
     /// The save never reached the engine, so nothing was written.
     NotSent,
     /// The engine took the save and stopped answering, so nobody knows if it
@@ -4606,11 +4655,28 @@ pub enum RawWriteError {
 impl std::fmt::Display for RawWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Changed(message) | Self::Refused(message) => f.write_str(message),
+            Self::Changed(message)
+            | Self::NoToken(message)
+            | Self::Refused(message)
+            | Self::NotWritten(message) => f.write_str(message),
+            Self::InTheWay => f.write_str(&raw_config_lock_held().plain()),
             Self::NotSent => std::fmt::Display::fmt(&WireFailure::NotSent, f),
             Self::NoAnswer => std::fmt::Display::fmt(&WireFailure::NoAnswer, f),
         }
     }
+}
+
+/// What a raw config save says when another write held the file's lock for
+/// the whole wait. That write may be this dux's, another dux's or the
+/// command line's, so the sentence does not say whose.
+pub(crate) fn raw_config_lock_held() -> dux_core::prose::Prose {
+    dux_core::prose::Prose::new()
+        .text("Another write to ")
+        .name("config.toml")
+        .text(
+            " was in progress the whole time this save waited, so nothing was saved. Save \
+             again in a moment; your edits are still here.",
+        )
 }
 
 /// Why the engine did not do what a request asked.
@@ -4641,6 +4707,27 @@ const RAW_CONFIG_CHANGED: &str = "config.toml changed on disk since you opened i
      config set`, a blocked address, or another editor), and saving would undo that change, \
      so nothing was saved. Reload the file to see it as it is now (your edits here are \
      discarded), or keep editing and copy what you need first.";
+
+/// Why a raw save's write stopped before it wrote anything, raised from inside
+/// the write so the save tells the cases apart by type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawEditStop {
+    /// The file moved since the editor read it.
+    Changed,
+    /// The edit sets, changes or clears the web password.
+    PasswordEdit,
+}
+
+impl std::fmt::Display for RawEditStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Changed => RAW_CONFIG_CHANGED,
+            Self::PasswordEdit => PASSWORD_EDIT_REFUSAL,
+        })
+    }
+}
+
+impl std::error::Error for RawEditStop {}
 
 fn read_raw_config(engine: &Engine) -> Result<RawConfig, String> {
     match std::fs::read_to_string(&engine.paths.config_path) {
@@ -5309,7 +5396,7 @@ fn write_raw_config_on_engine(
     config_disk_ahead: &mut bool,
 ) -> Result<(), RawWriteError> {
     let Some(token) = token else {
-        return Err(RawWriteError::Refused(
+        return Err(RawWriteError::NoToken(
             "This save carries no proof of what it read, so it could undo a change made since. \
              Reopen the config editor and save again."
                 .to_string(),
@@ -5357,26 +5444,32 @@ fn write_raw_config_checked(
         // The save carries proof of what it read; a file that moved since
         // (a `dux config set`, a ban, another editor) is not overwritten.
         if dux_core::config_write::read_token(current) != token {
-            anyhow::bail!(RAW_CONFIG_CHANGED);
+            return Err(RawEditStop::Changed.into());
         }
         let current_hash = current
             .and_then(|raw| dux_core::config::auth_section_of(raw).ok())
             .map_or(running_hash, |auth| auth.password_hash);
         if new_hash != current_hash {
-            anyhow::bail!(PASSWORD_EDIT_REFUSAL);
+            return Err(RawEditStop::PasswordEdit.into());
         }
         Ok((content.to_string(), ()))
     })
     // The absolute config-dir path never reaches the client: only the underlying error is
     // returned.
     .map_err(|e| {
-        let cause = e.root_cause().to_string();
-        if cause == RAW_CONFIG_CHANGED {
-            RawWriteError::Changed(cause)
-        } else if cause == PASSWORD_EDIT_REFUSAL {
-            refused(cause)
-        } else {
-            refused(format!("Could not write config.toml: {cause}"))
+        match e
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RawEditStop>())
+        {
+            Some(stop @ RawEditStop::Changed) => RawWriteError::Changed(stop.to_string()),
+            Some(stop @ RawEditStop::PasswordEdit) => refused(stop.to_string()),
+            None if e
+                .downcast_ref::<dux_core::config_write::ConfigLockHeld>()
+                .is_some() =>
+            {
+                RawWriteError::InTheWay
+            }
+            None => RawWriteError::NotWritten(e.root_cause().to_string()),
         }
     })?;
     // Persist-only: the file is on disk but nothing applies until an explicit reload.
@@ -7763,6 +7856,51 @@ mod tests {
             for_terminal: None,
             generations: std::collections::HashMap::new(),
         }
+    }
+
+    /// A change the command line made whose `config.toml` write failed is
+    /// answered as not made, and its sentence still reaches the terminal UI's
+    /// status line.
+    #[test]
+    fn a_command_line_change_whose_write_failed_still_reaches_the_terminal_ui() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let mut emitter = emitter_with_nobody_watching();
+        emitter.keep_for_terminal_from_now();
+        let (reload_tx, _reloads) = broadcast::channel::<()>(4);
+        let mut disk_ahead = false;
+        let (reply, mut answer) = oneshot::channel();
+        handle_apply_wire_request(
+            &mut engine,
+            WireCommand::SetGlobalEnvVar {
+                name: "NEW".to_string(),
+                value: "1".to_string(),
+            },
+            reply,
+            WireOrigin {
+                scope: StatusScope::All,
+                operation: None,
+                asker: RowAsker::default(),
+            },
+            &mut emitter,
+            &reload_tx,
+            &mut disk_ahead,
+        );
+        let outcome = answer.try_recv().expect("answered").expect("not refused");
+        assert_eq!(
+            outcome.not_made,
+            Some(dux_core::wire::NotMade::Failed),
+            "{outcome:?}"
+        );
+        let kept = emitter.take_for_terminal();
+        assert!(
+            kept.iter().any(|status| status.tone == "error"
+                && status
+                    .message
+                    .starts_with("The global environment variables were not saved")),
+            "{kept:?}"
+        );
     }
 
     #[test]
@@ -10858,7 +10996,7 @@ mod tests {
         let saved = handle
             .write_raw_config("[ui]\nleft_width_pct = 25\n".to_string(), None)
             .await;
-        assert!(matches!(saved, Err(RawWriteError::Refused(_))), "{saved:?}");
+        assert!(matches!(saved, Err(RawWriteError::NoToken(_))), "{saved:?}");
         assert!(
             std::fs::read_to_string(&paths.config_path)
                 .unwrap()

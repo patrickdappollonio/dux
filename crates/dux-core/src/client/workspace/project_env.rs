@@ -181,10 +181,14 @@ fn find_variable(
 pub(crate) fn check_project_env_var(name: &str, value: &str) -> anyhow::Result<()> {
     crate::config::check_global_env_var(name, value)?;
     if value.contains(['\n', '\r']) {
-        anyhow::bail!(
-            "The value for {name} was not saved: it holds a line break, and a project's \
-             variables are edited one per line. Nothing was changed."
-        );
+        return Err(crate::answer::Refused::invalid(
+            Some("env"),
+            format!(
+                "The value for {name} was not saved: it holds a line break, and a project's \
+                 variables are edited one per line. Nothing was changed."
+            ),
+        )
+        .into());
     }
     Ok(())
 }

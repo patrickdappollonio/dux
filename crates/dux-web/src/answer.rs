@@ -7,7 +7,10 @@
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use dux_core::answer::{REASON_HEADER, Reason, SUBJECT_HEADER, Subject};
-use dux_core::client::stated::{DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER, OPERATION_HEADER};
+use dux_core::client::stated::{
+    ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, DONE_HEADER, FIELD_HEADER, NOT_TRIED_HEADER,
+    OPERATION_HEADER,
+};
 use dux_core::prose::{Prose, ProseSegment};
 
 /// An answer that is not a 2xx, as [`IntoResponse`] writes it.
@@ -415,6 +418,25 @@ pub fn record(record: &dux_core::operations::OperationView) -> Response {
             (HeaderName::from_static(OPERATION_HEADER), record.id.clone()),
         ],
         axum::Json(record),
+    )
+        .into_response()
+}
+
+/// The sentence of an [`accepted_without_record`].
+pub use dux_core::client::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE;
+
+/// 202 for a change dux accepted whose operation record cannot be found: the
+/// change stands, so it is accepted, with no record and no reason, stated as
+/// `x-dux-accepted: without-record`, and only
+/// [`ACCEPTED_WITHOUT_RECORD_SENTENCE`] in the body.
+pub fn accepted_without_record() -> Response {
+    (
+        StatusCode::ACCEPTED,
+        [(
+            HeaderName::from_static(ACCEPTED_HEADER),
+            HeaderValue::from_static(ACCEPTED_WITHOUT_RECORD),
+        )],
+        axum::Json(serde_json::json!({ "message": ACCEPTED_WITHOUT_RECORD_SENTENCE })),
     )
         .into_response()
 }

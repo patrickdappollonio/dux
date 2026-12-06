@@ -108,6 +108,10 @@ pub struct Refused {
     pub changed: bool,
     /// The reason the dux stated for the refusal, when it stated one.
     pub reason: Option<crate::answer::Reason>,
+    /// Whether the dux accepted the change but cannot say how it ends, because
+    /// its operation record cannot be found; the error is then
+    /// [`Exit::Unknown`] with the dux's sentence.
+    pub accepted: bool,
 }
 
 impl From<CliError> for Refused {
@@ -117,6 +121,7 @@ impl From<CliError> for Refused {
             operation: None,
             changed: false,
             reason: None,
+            accepted: false,
         }
     }
 }
@@ -182,6 +187,19 @@ impl Client {
                 error: self.refusal(&reply),
                 operation,
                 reason: super::stated::Answered::read(&reply).map(|answered| answered.reason),
+                accepted: false,
+            });
+        }
+        if reply.header(super::stated::ACCEPTED_HEADER)
+            == Some(super::stated::ACCEPTED_WITHOUT_RECORD)
+        {
+            let sentence = serde_json::from_slice::<serde_json::Value>(&reply.body)
+                .ok()
+                .and_then(|json| json.get("message")?.as_str().map(str::to_string))
+                .unwrap_or_else(|| super::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string());
+            return Err(Refused {
+                accepted: true,
+                ..Refused::from(CliError::new(Exit::Unknown, sentence))
             });
         }
         self.parse(&reply).map_err(|error| {
@@ -667,6 +685,68 @@ mod tests {
         );
         let error = client.operation("op-7").unwrap_err();
         assert_eq!(error.exit, Exit::NotRunning, "{}", error.message);
+    }
+
+    /// The answer is known by its header alone: a 202 whose body is the same
+    /// without the header is a reply that could not be read. dux's sentence
+    /// here differs from the fallback said for an answer that carries none.
+    #[test]
+    fn a_change_accepted_without_its_record_is_unknown_in_duxs_own_sentence() {
+        use crate::client::stated::{
+            ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
+        };
+        const SAID: &str = "This dux accepted the macro and lost its record.";
+        assert_ne!(SAID, ACCEPTED_WITHOUT_RECORD_SENTENCE);
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let body = serde_json::json!({ "message": SAID }).to_string();
+        let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/macros/late?operation=1" => Reply::with_headers(
+                202,
+                &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                &body,
+            ),
+            "/api/v1/macros/silent?operation=1" => Reply::with_headers(
+                202,
+                &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                "{}",
+            ),
+            _ => Reply::json(202, &body),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let _lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        let error = client
+            .change(Method::Put, "/api/v1/macros/late", None)
+            .unwrap_err();
+        assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
+        assert_eq!(error.message, SAID);
+
+        let silent = client
+            .change(Method::Put, "/api/v1/macros/silent", None)
+            .unwrap_err();
+        assert_eq!(silent.exit, Exit::Unknown, "{}", silent.message);
+        assert_eq!(silent.message, ACCEPTED_WITHOUT_RECORD_SENTENCE);
+
+        let unmarked = client
+            .change(Method::Put, "/api/v1/macros/other", None)
+            .unwrap_err();
+        assert_eq!(unmarked.exit, Exit::Unknown, "{}", unmarked.message);
+        assert!(
+            unmarked.message.contains("its answer could not be read"),
+            "{}",
+            unmarked.message
+        );
     }
 
     #[test]

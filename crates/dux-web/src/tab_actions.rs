@@ -28,8 +28,8 @@ use dux_core::wire::WireCommand;
 use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound, operation_accepted,
-    refusal, scope_from_headers, ticket_accepted, unknown_session,
+    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound,
+    operation_accepted, refusal, scope_from_headers, ticket_accepted, unknown_session,
 };
 use crate::server::AppState;
 use std::sync::Arc;
@@ -91,8 +91,8 @@ struct SetFocusedTabBody {
 async fn create_tab(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    body: Option<Json<CreateTabBody>>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    body: Option<DuxJson<CreateTabBody>>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -100,7 +100,7 @@ async fn create_tab(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    let provider = body.and_then(|b| b.0.provider);
+    let provider = body.and_then(|DuxJson(body)| body.provider);
     // Recorded whether or not the client follows it; the answer is the
     // record only when it asked.
     let ticket = OperationTicket::new(OperationKind::TabCreate);

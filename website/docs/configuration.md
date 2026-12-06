@@ -177,27 +177,41 @@ It then says which of these happened:
 
 - **The reload applied.** The new settings are in force. If a changed setting is only read
   when dux starts or when a server binds, the same message says so and what to restart.
-- **The reload was refused.** The change is saved in `config.toml` but not in force, and
-  the message gives the reason. The running dux keeps its previous settings. `set` exits
+- **The reload was refused or failed.** dux refused the file, or took the reload and could
+  not apply it. The change is saved in `config.toml` but not in force, and the message
+  gives the reason. The running dux keeps its previous settings. `set` exits
   with status **1**. Fix the file and reload again, or use the reload command in dux.
 - **The reload applied, but one step failed.** The new settings are in force, the message
   names the step and says to fix it and reload again, and `set` exits with status **1**.
   The same goes when the change also started, stopped or moved a listener (the background
   web server, the Tailscale address) and that could not be done: `set` waits for the
   listener to answer, and the message names what it refused or why it failed.
+- **Something else was in the way.** The running dux was busy with another write to its
+  config, so the reload did not run. Nothing is wrong with the file, and dux keeps its
+  current settings. `set` prints "The edit is saved in config.toml, but the running dux did
+  not reload it because something else was in the way:" followed by dux's reason, and says
+  to reload again in a moment. Exit status **3**, the command line's code for a request dux
+  refused for now.
 - **dux is not running.** Nothing was asked. `set` prints "dux is not running, so the
   change applies the next time it starts." and exits with status **0**.
 - **dux is running but could not be asked.** The change is saved, and `set` prints "The
-  change is saved, but the running dux was not asked to reload it:" followed by why (for
-  example that dux is running without a control socket, is still starting, or does not
-  answer on it). dux keeps its current settings until you reload it from the app or restart
-  it. Exit status **0**.
-- **dux did not answer in time.** `set` waits up to `[cli] wait_timeout_seconds` (10
-  minutes by default). If none comes it prints "The change is saved, but the running dux
-  has not said whether the reload worked, so its outcome is unknown:" followed by the
-  operation it was following, which keeps running and can be looked up later with
-  `dux operations show`. Exit status **6**, the command line's code for an outcome that is
-  not known.
+  edit is saved in config.toml, but the running dux was not asked to reload it:" followed by
+  why (for example that dux is running without a control socket, is still starting, or
+  does not answer on it, or that it could not hand the request to its engine). dux keeps its
+  current settings until you reload it from the app or restart it. Exit status **0**.
+- **It is not known whether dux reloaded.** dux stopped answering after it was asked,
+  answered with a server error or with something `set` could not read, or was lost while
+  `set` waited for the reload it had accepted. `set` waits up to
+  `[cli] wait_timeout_seconds` (10 minutes by default) for the answer. `set` prints "The
+  edit is saved in config.toml, but it is not known whether the running dux reloaded it:"
+  followed by why; when the wait ran out, why names the operation it was following, which
+  keeps running and can be looked up later with `dux operations show`. Until that is known,
+  the running dux may still be on its current settings. Exit status **6**, the command
+  line's code for an outcome that is not known.
+- **dux accepted the reload but cannot say how it ends.** dux took the reload but could not
+  find the operation record that follows it. `set` prints that the edit is saved and the
+  running dux accepted the reload, but that it is not known whether it reloaded, followed by
+  dux's own sentence. Exit status **6**.
 
 The running dux also reports how the reload went in its status line, in the web UI's
 notifications and in `dux.log`; two `set`s in quick succession are both picked up.

@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -38,7 +38,9 @@ use serde::{Deserialize, Serialize};
 use dux_core::operations::OperationKind;
 use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
-use crate::rest_common::{OperationQuery, operation_accepted, refusal, scope_from_headers};
+use crate::rest_common::{
+    DuxJson, DuxQuery, OperationQuery, error_outcome, refusal, scope_from_headers,
+};
 use crate::server::AppState;
 
 /// The config-mutation routes.
@@ -117,7 +119,7 @@ struct UpdateMacrosBody {
 async fn update_macros(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<UpdateMacrosBody>,
+    DuxJson(body): DuxJson<UpdateMacrosBody>,
 ) -> Response {
     save_whole_set(
         &state,
@@ -142,9 +144,9 @@ struct SetMacroBody {
 async fn set_macro(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<SetMacroBody>,
+    DuxJson(body): DuxJson<SetMacroBody>,
 ) -> Response {
     change_one_entry(
         &state,
@@ -164,7 +166,7 @@ async fn set_macro(
 async fn remove_macro(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
     change_one_entry(
@@ -190,11 +192,14 @@ struct GlobalEnvBody {
 }
 
 /// `PUT /api/v1/global-env`: replace the whole table. Answers as
-/// `PUT /api/v1/macros` does.
+/// `PUT /api/v1/macros` does, and refuses a variable the set adds or changes
+/// that dux will not take as `400 invalid` naming `env`; a variable sent back
+/// as `config.toml` holds it, or one the set drops, is never refused for what
+/// it is.
 async fn persist_global_env(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<GlobalEnvBody>,
+    DuxJson(body): DuxJson<GlobalEnvBody>,
 ) -> Response {
     save_whole_set(
         &state,
@@ -217,9 +222,9 @@ struct SetGlobalEnvVarBody {
 async fn set_global_env_var(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<SetGlobalEnvVarBody>,
+    DuxJson(body): DuxJson<SetGlobalEnvVarBody>,
 ) -> Response {
     change_one_entry(
         &state,
@@ -239,7 +244,7 @@ async fn set_global_env_var(
 async fn remove_global_env_var(
     State(state): State<AppState>,
     Path(name): Path<String>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
     change_one_entry(
@@ -257,32 +262,40 @@ async fn remove_global_env_var(
 struct SetVersion {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
-    /// The sentence of a change still being written, which memory has not taken yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
 }
 
-/// A set's answer: `200 {"version"}`, or `202 {"version","message"}` while its
-/// `config.toml` write still runs, `version` then being the set's before the change.
-fn set_answer(outcome: dux_core::wire::WireCommandOutcome) -> Response {
+/// A set's answer: `200 {"version"}`, or, while its `config.toml` write still
+/// runs, [`still_writing`]'s.
+fn set_answer(state: &AppState, outcome: dux_core::wire::WireCommandOutcome) -> Response {
     if outcome.still_writing {
-        return crate::rest_common::still_writing(
-            (
-                StatusCode::ACCEPTED,
-                Json(SetVersion {
-                    version: outcome.version,
-                    message: outcome.status.map(|status| status.message),
-                }),
-            )
-                .into_response(),
+        return still_writing(
+            state.engine.operations(),
             outcome.still_writing_key.as_deref(),
         );
     }
     Json(SetVersion {
         version: outcome.version,
-        message: None,
     })
     .into_response()
+}
+
+/// `202` with the record that follows a change's `config.toml` write still
+/// running, which `key` names; [`crate::answer::accepted_without_record`] when
+/// there is no such record.
+fn still_writing(operations: &dux_core::operations::Operations, key: Option<&str>) -> Response {
+    accepted(
+        key.and_then(|key| operations.peek(key, std::time::Instant::now()))
+            .as_ref(),
+    )
+}
+
+/// `202` with `record`, or [`crate::answer::accepted_without_record`] when the
+/// record of a change dux accepted cannot be found.
+fn accepted(record: Option<&dux_core::operations::OperationView>) -> Response {
+    match record {
+        Some(record) => crate::answer::record(record),
+        None => crate::answer::accepted_without_record(),
+    }
 }
 
 /// Run a whole-set save: [`set_answer`]'s answer, or [`refusal`]'s.
@@ -292,7 +305,8 @@ async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand)
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
-        Ok(outcome) => set_answer(outcome),
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+        Ok(outcome) => set_answer(state, outcome),
         Err(e) => refusal(e),
     }
 }
@@ -308,17 +322,15 @@ async fn change_one_entry(
 ) -> Response {
     let scope = scope_from_headers(headers, &state.connections);
     if operation.asked() {
-        return match state.engine.apply_wire_operation(cmd, scope, kind).await {
-            Ok((outcome, record)) if outcome.still_writing => crate::rest_common::still_writing(
-                operation_accepted(&record),
-                outcome.still_writing_key.as_deref(),
-            ),
-            Ok((_, record)) => operation_accepted(&record),
+        return match state.engine.apply_wire_asked(cmd, scope, kind).await {
+            Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+            Ok(outcome) => accepted(outcome.operation.as_deref()),
             Err(e) => refusal(e),
         };
     }
     match state.engine.apply_wire_recorded(cmd, scope, kind).await {
-        Ok(outcome) => set_answer(outcome),
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+        Ok(outcome) => set_answer(state, outcome),
         Err(e) => refusal(e),
     }
 }
@@ -334,12 +346,10 @@ async fn config_listing<T: Serialize + Send + 'static>(
     let paths = state.engine.paths();
     match tokio::task::spawn_blocking(move || build(&paths)).await {
         Ok(Ok(listing)) => Json(listing).into_response(),
-        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "reading config.toml stopped before it finished",
-        )
-            .into_response(),
+        Ok(Err(error)) => {
+            crate::answer::Answer::new(dux_core::answer::Reason::Failed, error).into_response()
+        }
+        Err(error) => crate::answer::task_failed("read config.toml", &error).into_response(),
     }
 }
 
@@ -466,7 +476,7 @@ struct ChangesPaneBody {
 async fn set_changes_pane(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ChangesPaneBody>,
+    DuxJson(body): DuxJson<ChangesPaneBody>,
 ) -> Response {
     dispatch(
         &state,
@@ -480,27 +490,24 @@ async fn set_changes_pane(
 
 // ── Reload ─────────────────────────────────────────────────────────────────────
 
-/// `POST /api/v1/config/reload`, no body needed. With `?operation=1`, a `202` whose record ends
-/// when the reload's owner says how it went; without, a bare `200` once it is under way.
+/// `POST /api/v1/config/reload`, no body needed: a `202` whose record ends when the reload's
+/// owner says how it went, followed (`?operation=1`) or not.
 async fn reload_config(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !operation.asked() {
-        return dispatch(&state, &headers, WireCommand::ReloadConfig {}).await;
-    }
     let scope = scope_from_headers(&headers, &state.connections);
-    match state
-        .engine
-        .apply_wire_operation(
-            WireCommand::ReloadConfig {},
-            scope,
-            OperationKind::ConfigReload,
-        )
-        .await
-    {
-        Ok((_, record)) => operation_accepted(&record),
+    let command = WireCommand::ReloadConfig {};
+    let kind = OperationKind::ConfigReload;
+    let outcome = if operation.asked() {
+        state.engine.apply_wire_asked(command, scope, kind).await
+    } else {
+        state.engine.apply_wire_recorded(command, scope, kind).await
+    };
+    match outcome {
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
+        Ok(outcome) => accepted(outcome.operation.as_deref()),
         Err(e) => refusal(e),
     }
 }
@@ -534,13 +541,13 @@ struct AgentSortBody {
 }
 
 /// `POST /api/v1/ui/agent-sort`. Set the web agent-list sort mode (`ui.agent_sort`)
-/// to an explicit value; the engine rejects unknown modes. With `?operation=1`, a
-/// `202` whose record says what the engine did, failed for an unknown mode.
+/// to an explicit value: `200`, or with `?operation=1` a `202` whose record says what
+/// the engine did. An unknown mode is `400 invalid` naming `sort`, followed or not.
 async fn set_agent_sort(
     State(state): State<AppState>,
-    Query(operation): Query<OperationQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(body): Json<AgentSortBody>,
+    DuxJson(body): DuxJson<AgentSortBody>,
 ) -> Response {
     let command = WireCommand::SetAgentSort { sort: body.sort };
     if !operation.asked() {
@@ -549,22 +556,23 @@ async fn set_agent_sort(
     let scope = scope_from_headers(&headers, &state.connections);
     match state
         .engine
-        .apply_wire_operation(command, scope, OperationKind::SidebarSort)
+        .apply_wire_asked(command, scope, OperationKind::SidebarSort)
         .await
     {
-        Ok((_, record)) => operation_accepted(&record),
+        Ok(outcome) => accepted(outcome.operation.as_deref()),
         Err(e) => refusal(e),
     }
 }
 
 /// `POST /api/v1/ui/toggle-github-integration`. Flip GitHub PR integration
-/// (`ui.github_integration`) and its engine-side PR-sync side effects.
+/// (`ui.github_integration`) and its engine-side PR-sync side effects, answered as
+/// [`dispatch`] answers; a write that failed is `500 failed` and leaves the switch as it was.
 async fn toggle_github_integration(State(state): State<AppState>, headers: HeaderMap) -> Response {
     dispatch(&state, &headers, WireCommand::ToggleGithubIntegration {}).await
 }
 
 /// `POST /api/v1/github/recheck`. Ask `gh` again right now; it writes no config and
-/// answers the routed status, while a change in availability separately nudges clients.
+/// answers as [`dispatch`] does, `200` with no record once asked, while a change in availability separately nudges clients.
 async fn recheck_github(State(state): State<AppState>, headers: HeaderMap) -> Response {
     dispatch(&state, &headers, WireCommand::RecheckGithub {}).await
 }
@@ -611,11 +619,11 @@ struct InstanceIdentityBody {
 }
 
 /// `POST /api/v1/config/instance-identity`. Persist this instance's browser tab title
-/// and favicon color, a bare `200` or a plain-text `400` for an unknown favicon color.
+/// and favicon color: a bare `200`, or `400 invalid` naming `favicon` for an unknown color.
 async fn set_instance_identity(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<InstanceIdentityBody>,
+    DuxJson(body): DuxJson<InstanceIdentityBody>,
 ) -> Response {
     dispatch(
         &state,
@@ -707,20 +715,12 @@ struct SettingsBody {
 }
 
 /// `PATCH /api/v1/config/settings`. Set the Settings modal's fields in one request; an omitted
-/// field is untouched, an empty body a no-op `200`, and a validation error a plain-text `400`.
+/// field is untouched, an empty body a no-op `200`, and a bad body or value `400 invalid`.
 async fn set_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Result<Json<SettingsBody>, axum::extract::rejection::JsonRejection>,
+    DuxJson(body): DuxJson<SettingsBody>,
 ) -> Response {
-    // Deliberately unlike `set_instance_identity`, which lets axum answer a bad body with 422:
-    // this route maps a deserialize rejection to the same plain-text 400 its validation uses.
-    let Json(body) = match body {
-        Ok(json) => json,
-        Err(rejection) => {
-            return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response();
-        }
-    };
     dispatch(
         &state,
         &headers,
@@ -808,31 +808,52 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
 }
 
 /// `PUT /api/v1/config/raw`. Write the raw `config.toml` verbatim over the file the editor
-/// read: `409 config_changed` if it changed since, `400` otherwise; persists, then reload applies.
+/// read; persists, then reload applies. A file that changed since is `409 changed`/`config-file`,
+/// no token `400 invalid`, an edit dux will not make `422 refused`, another write holding the
+/// file's lock throughout `409 in-the-way`, a failed write `500 failed`.
 async fn write_raw_config(
     State(state): State<AppState>,
-    Json(body): Json<WriteRawConfigBody>,
+    DuxJson(body): DuxJson<WriteRawConfigBody>,
 ) -> Response {
+    use crate::answer::Answer;
+    use crate::engine_actor::RawWriteError;
+    use dux_core::answer::{Reason, Subject};
     match state
         .engine
         .write_raw_config(body.content, body.token)
         .await
     {
         Ok(()) => StatusCode::OK.into_response(),
-        Err(crate::engine_actor::RawWriteError::Changed(message)) => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "config_changed", "message": message })),
-        )
+        Err(RawWriteError::Changed(message)) => Answer::new(Reason::Changed, message)
+            .subject(Subject::ConfigFile)
             .into_response(),
-        Err(crate::engine_actor::RawWriteError::NotSent) => {
-            crate::answer::not_sent().into_response()
+        Err(RawWriteError::NoToken(message)) => Answer::new(Reason::Invalid, message)
+            .field("token")
+            .into_response(),
+        Err(RawWriteError::Refused(message)) => {
+            Answer::new(Reason::Refused, message).into_response()
         }
-        Err(crate::engine_actor::RawWriteError::NoAnswer) => {
-            crate::answer::no_answer().into_response()
+        Err(RawWriteError::InTheWay) => Answer::prose(
+            Reason::InTheWay,
+            crate::engine_actor::raw_config_lock_held(),
+        )
+        .into_response(),
+        Err(RawWriteError::NotWritten(why)) => {
+            let why = why.trim_end_matches('.');
+            Answer::prose(
+                Reason::Failed,
+                dux_core::prose::Prose::new()
+                    .text("dux could not write ")
+                    .name("config.toml")
+                    .text(format!(
+                        ": {why}. Nothing was saved; check that the file and its folder can be \
+                         written, then save again."
+                    )),
+            )
+            .into_response()
         }
-        Err(crate::engine_actor::RawWriteError::Refused(message)) => {
-            (StatusCode::BAD_REQUEST, message).into_response()
-        }
+        Err(RawWriteError::NotSent) => crate::answer::not_sent().into_response(),
+        Err(RawWriteError::NoAnswer) => crate::answer::no_answer().into_response(),
     }
 }
 
@@ -862,10 +883,11 @@ struct TailscaleModeReply {
 
 /// `POST /api/v1/server/tailscale-mode`. Save `[server] tailscale`, then apply it to the
 /// listener; a browser choosing `no` on the Tailscale leg gets its reply before the unbind.
+/// A mode saved that the listener could not follow is `500 failed` with `x-dux-done: mode`.
 async fn set_tailscale_mode(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<TailscaleModeBody>,
+    DuxJson(body): DuxJson<TailscaleModeBody>,
 ) -> Response {
     if let Err(e) = state
         .engine
@@ -888,6 +910,15 @@ async fn set_tailscale_mode(
     };
     let report = outcome.report(mode);
     let (message, segments) = report.message.into_parts();
+    if outcome.failed() {
+        let answer = crate::answer::Answer::new(dux_core::answer::Reason::Failed, message);
+        return match segments {
+            Some(segments) => answer.segments(segments),
+            None => answer,
+        }
+        .done(["mode"])
+        .into_response();
+    }
     Json(TailscaleModeReply {
         mode: mode.as_str().to_string(),
         warning: report.warning,
@@ -900,24 +931,19 @@ async fn set_tailscale_mode(
 // ── Shared dispatch ─────────────────────────────────────────────────────────────
 
 /// Dispatch a config-mutating wire command, scoping its status toasts to the
-/// originating connection: `200 OK` on success, `202` with the busy's sentence while its
-/// `config.toml` write is still running, and otherwise the refusal by its reason.
+/// originating connection: `200 OK` on success, `202` with the record of its `config.toml`
+/// write while that is still running, and otherwise the refusal by its reason.
 async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
-        Ok(outcome) if outcome.still_writing => crate::rest_common::still_writing(
-            (
-                StatusCode::ACCEPTED,
-                outcome
-                    .status
-                    .map_or_else(String::new, |status| status.message),
-            )
-                .into_response(),
+        Ok(outcome) if outcome.still_writing => still_writing(
+            state.engine.operations(),
             outcome.still_writing_key.as_deref(),
         ),
+        Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => refusal(e),
     }
@@ -969,6 +995,19 @@ mod tests {
                 "message": "Could not save provider settings.",
             })
         );
+    }
+
+    /// The reason and the field an answer names in its headers.
+    fn reason_and_field(resp: &Response) -> (Option<&str>, Option<&str>) {
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap())
+        };
+        (
+            header(dux_core::answer::REASON_HEADER),
+            header(dux_core::client::stated::FIELD_HEADER),
+        )
     }
 
     fn json_req(method: &str, uri: &str, body: &str) -> Request<axum::body::Body> {
@@ -1024,6 +1063,26 @@ mod tests {
         assert_eq!(providers[0]["settings"]["command"], "my-cli");
         assert_eq!(providers[1]["name"], "claude");
         assert_eq!(providers[1]["source"], "built in");
+
+        std::fs::write(tmp.path().join("config.toml"), "this = = not toml\n").unwrap();
+        for uri in [
+            "/api/v1/config/providers",
+            "/api/v1/config/keys",
+            "/api/v1/config/themes",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(reason_and_field(&resp), (Some("failed"), None), "{uri}");
+        }
     }
 
     /// Followed, the sort answers a record that says what the engine did; a
@@ -1056,11 +1115,24 @@ mod tests {
             }
         };
 
-        let (status, _, body) = sort("/api/v1/ui/agent-sort?operation=1", "manual").await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        let record: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let (status, operation, stated, record) = accepted(
+            &app,
+            json_req(
+                "POST",
+                "/api/v1/ui/agent-sort?operation=1",
+                r#"{"sort":"manual"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert!(!stated, "{record}");
         assert_eq!(record["kind"], "sidebar.sort", "{record}");
         assert_eq!(record["state"], "succeeded", "{record}");
+        assert_eq!(
+            operation.as_deref(),
+            record["id"].as_str(),
+            "the record is named as every followed config change names it"
+        );
 
         for uri in ["/api/v1/ui/agent-sort?operation=1", "/api/v1/ui/agent-sort"] {
             let (status, stated, body) = sort(uri, "mystery").await;
@@ -1222,6 +1294,8 @@ mod tests {
         serde_json::from_slice(&body).unwrap()
     }
 
+    /// A mode saved that the listener could not follow is dux's failure, with
+    /// the mode named as done, since it was saved.
     #[tokio::test]
     async fn a_run_started_with_no_tailscale_answers_the_route_with_its_refusal() {
         // The flag outranks the config for as long as the run lasts, so the
@@ -1230,9 +1304,26 @@ mod tests {
             dux_core::config::TailscaleModeOutcome::RefusedForcedNo,
             crate::serve_legs::NoTailscaleFlag::Given,
         );
-        let reply = reply_of(app.clone(), "yes").await;
-        assert_eq!(reply["mode"], "yes");
-        assert_eq!(reply["warning"], true, "{reply}");
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/server/tailscale-mode",
+                r#"{"mode":"yes"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(resp.headers()[dux_core::answer::REASON_HEADER], "failed");
+        assert_eq!(
+            resp.headers()[dux_core::client::stated::DONE_HEADER],
+            "mode"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["error"], "failed", "{reply}");
         let message = reply["message"].as_str().expect("a sentence");
         assert!(message.contains("--no-tailscale"), "{message}");
         assert!(
@@ -1300,12 +1391,16 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()[dux_core::client::stated::FIELD_HEADER],
+            "mode"
+        );
         let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["error"], "refused", "{body}");
+        assert_eq!(body["error"], "invalid", "{body}");
         let message = body["message"].as_str().unwrap_or_default().to_string();
         assert!(message.contains("maybe"), "{message}");
         assert!(
@@ -1430,6 +1525,95 @@ mod tests {
         );
     }
 
+    /// A whole-set save of the global environment is checked only for what it
+    /// adds or changes: a variable `config.toml` already holds, sent back as
+    /// it is, and one the set leaves out never refuse it.
+    #[tokio::test]
+    async fn a_global_env_save_checks_only_the_variables_it_adds_or_changes() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        for (name, value) in [("1BY_HAND", "x"), ("DROPPED-ONE", "$1"), ("OLD", "1")] {
+            engine
+                .config
+                .env
+                .insert(name.to_string(), value.to_string());
+        }
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let (status, body) = answer(
+            &app,
+            json_req(
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"1BY_HAND":"x","OLD":"2"}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            bootstrap(&app).await["global_env"],
+            serde_json::json!({"1BY_HAND": "x", "OLD": "2"})
+        );
+        let (status, body) = answer(
+            &app,
+            json_req("PUT", "/api/v1/global-env", r#"{"env":{"1BY_HAND":"y"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a changed one is checked");
+        assert_eq!(body["error"], "invalid", "{body}");
+    }
+
+    /// While a config reload is under way, a whole-set environment save that
+    /// adds a variable dux will not take is refused at once, naming `env`,
+    /// and one that only sends a stored variable back as it is goes through.
+    #[tokio::test]
+    async fn a_global_env_save_during_a_reload_is_checked_at_once() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config
+            .env
+            .insert("1BY_HAND".to_string(), "x".to_string());
+        engine.reloading = true;
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"1BY_HAND":"x","2BAD":"y"}}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), Some("env")));
+        let (status, body) = answer(
+            &app,
+            json_req("PUT", "/api/v1/global-env", r#"{"env":{"1BY_HAND":"x"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A whole-set environment save that is both out of date and adds a
+    /// variable dux will not take is refused for the variable.
+    #[tokio::test]
+    async fn a_stale_global_env_save_with_a_bad_variable_is_invalid() {
+        let (_tmp, app) = router_no_auth();
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"2BAD":"y"},"version":"not-the-version"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), Some("env")));
+    }
+
     /// The per-entry routes change one macro or one variable, refuse what is
     /// not there, and answer an operation record when asked, finished inside
     /// the call.
@@ -1498,9 +1682,36 @@ mod tests {
         global_env_routes_change_one_variable(&app).await;
     }
 
-    /// A change whose config.toml write outlasts the wait: followed (a macro),
-    /// its record settles on how the write ended, not on the busy; unfollowed (a
-    /// variable), a 202 with the sentence, never a plain 200.
+    /// Send `req` and answer what a client reads of an accepted change: its
+    /// status, the record id `x-dux-operation` names, whether any reason or
+    /// legacy failure header came with it, and the body.
+    async fn accepted(
+        app: &Router,
+        req: Request<axum::body::Body>,
+    ) -> (StatusCode, Option<String>, bool, serde_json::Value) {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        let operation = header(dux_core::client::stated::OPERATION_HEADER);
+        let stated = header(dux_core::answer::REASON_HEADER).is_some()
+            || header(dux_core::client::stated::FAILURE_HEADER).is_some();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()));
+        (status, operation, stated, body)
+    }
+
+    /// A change whose config.toml write outlasts the wait is accepted with the
+    /// record that follows it, named in `x-dux-operation`: followed (a macro),
+    /// its own record, which settles on how the write ended, not on the busy;
+    /// unfollowed (a variable, the GitHub switch), the write's record. Never a
+    /// plain 200, and never with a reason.
     #[tokio::test]
     async fn a_macro_change_still_being_written_ends_its_record_with_the_write() {
         let tmp = ScratchDir::new();
@@ -1512,7 +1723,7 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
-        let (status, record) = answer(
+        let (status, operation, stated, record) = accepted(
             &app,
             json_req(
                 "PUT",
@@ -1523,19 +1734,25 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{record}");
         assert_eq!(record["state"], "running", "{record}");
+        assert!(!stated, "{record}");
         let id = record["id"].as_str().unwrap().to_string();
-        let (status, body) = answer(
-            &app,
-            json_req("PUT", "/api/v1/global-env/LATER", r#"{"value":"1"}"#),
-        )
-        .await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .is_some_and(|m| m.starts_with("dux is still writing")),
-            "{body}"
-        );
+        assert_eq!(operation.as_deref(), Some(id.as_str()));
+        for (uri, body) in [
+            ("/api/v1/global-env/LATER", r#"{"value":"1"}"#),
+            ("/api/v1/ui/toggle-github-integration", ""),
+        ] {
+            let method = if body.is_empty() { "POST" } else { "PUT" };
+            let (status, operation, stated, record) =
+                accepted(&app, json_req(method, uri, body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{uri}: {record}");
+            assert!(!stated, "{uri}: {record}");
+            assert_eq!(record["kind"], "config.write", "{uri}: {record}");
+            assert_eq!(record["state"], "running", "{uri}: {record}");
+            assert_eq!(
+                operation.as_ref(),
+                record["id"].as_str().map(str::to_string).as_ref()
+            );
+        }
         drop(held);
         let (status, record) = answer(
             &app,
@@ -1553,6 +1770,212 @@ mod tests {
                 .starts_with("dux finished writing the macros"),
             "{record}"
         );
+    }
+
+    /// A change dux accepted whose record cannot be found is still answered as
+    /// accepted, with a sentence and no reason, never as dux's failure.
+    #[tokio::test]
+    async fn an_accepted_change_whose_record_is_gone_is_still_accepted() {
+        let resp = still_writing(
+            &dux_core::operations::Operations::default(),
+            Some("no-such-record"),
+        );
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert!(
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .is_none(),
+            "{:?}",
+            resp.headers()
+        );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::client::stated::ACCEPTED_HEADER)
+                .map(|value| value.to_str().unwrap()),
+            Some(dux_core::client::stated::ACCEPTED_WITHOUT_RECORD)
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            body["message"].as_str().unwrap().contains("accepted"),
+            "{body}"
+        );
+    }
+
+    /// A change dux accepted whose record cannot be found is answered the same
+    /// way followed (`?operation=1`) or not: `202`, no reason, no record id,
+    /// and the sentence that dux accepted it and cannot say how it ends.
+    #[tokio::test]
+    async fn an_accepted_change_answered_without_its_record_is_accepted_followed_or_not() {
+        let tmp = ScratchDir::new();
+        let engine = crate::test_support::unstarted_test_engine(tmp.path());
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(crate::engine_actor::answering_without_records(handle));
+        for (method, uri, body) in [
+            (
+                "PUT",
+                "/api/v1/macros/late?operation=1",
+                r#"{"text":"echo late","surface":"agent"}"#,
+            ),
+            (
+                "PUT",
+                "/api/v1/global-env/LATER?operation=1",
+                r#"{"value":"1"}"#,
+            ),
+            ("DELETE", "/api/v1/macros/late?operation=1", ""),
+            ("POST", "/api/v1/config/reload?operation=1", ""),
+            ("POST", "/api/v1/config/reload", ""),
+            (
+                "POST",
+                "/api/v1/ui/agent-sort?operation=1",
+                r#"{"sort":"manual"}"#,
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req(method, uri, body))
+                .await
+                .unwrap();
+            let header = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .map(|value| value.to_str().unwrap().to_string())
+            };
+            assert_eq!(resp.status(), StatusCode::ACCEPTED, "{uri}");
+            assert_eq!(
+                header(dux_core::client::stated::ACCEPTED_HEADER).as_deref(),
+                Some(dux_core::client::stated::ACCEPTED_WITHOUT_RECORD),
+                "{uri}"
+            );
+            assert_eq!(header(dux_core::answer::REASON_HEADER), None, "{uri}");
+            assert_eq!(
+                header(dux_core::client::stated::FAILURE_HEADER),
+                None,
+                "{uri}"
+            );
+            assert_eq!(
+                header(dux_core::client::stated::OPERATION_HEADER),
+                None,
+                "{uri}"
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                answer,
+                serde_json::json!({ "message": crate::answer::ACCEPTED_WITHOUT_RECORD_SENTENCE }),
+                "{uri}"
+            );
+        }
+    }
+
+    /// A save of the macros, the global environment, one macro or one variable,
+    /// or a flip of the GitHub switch whose `config.toml` write failed is dux's
+    /// failure, answered so, followed or not; and memory holds what it held
+    /// before every one of them.
+    #[tokio::test]
+    async fn a_config_save_dux_could_not_write_is_its_failure_and_changes_nothing() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config
+            .env
+            .insert("KEEP".to_string(), "1".to_string());
+        engine.config.macros.entries.insert(
+            "kept".to_string(),
+            dux_core::config::MacroEntry {
+                text: "echo kept".to_string(),
+                surface: dux_core::config::MacroSurface::Agent,
+            },
+        );
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let before = bootstrap(&app).await;
+        for (method, uri, body, said) in [
+            (
+                "PUT",
+                "/api/v1/macros",
+                r#"{"entries":[{"name":"new","text":"echo new","surface":"agent"}]}"#,
+                "The macros were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/macros/new",
+                r#"{"text":"echo new","surface":"agent"}"#,
+                "The macros were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/macros/new?operation=1",
+                r#"{"text":"echo new","surface":"agent"}"#,
+                "The macros were not saved",
+            ),
+            (
+                "DELETE",
+                "/api/v1/macros/kept",
+                "",
+                "The macros were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"NEW":"1"}}"#,
+                "The global environment variables were not saved",
+            ),
+            (
+                "PUT",
+                "/api/v1/global-env/NEW",
+                r#"{"value":"1"}"#,
+                "The global environment variables were not saved",
+            ),
+            (
+                "DELETE",
+                "/api/v1/global-env/KEEP?operation=1",
+                "",
+                "The global environment variables were not saved",
+            ),
+            (
+                "POST",
+                "/api/v1/ui/toggle-github-integration",
+                "",
+                "GitHub integration was not turned",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req(method, uri, body))
+                .await
+                .unwrap();
+            let status = resp.status();
+            let reason = resp
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .map(|value| value.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{method} {uri}: {text}"
+            );
+            assert_eq!(reason.as_deref(), Some("failed"), "{method} {uri}");
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "failed", "{method} {uri}");
+            assert!(
+                body["message"].as_str().unwrap().starts_with(said),
+                "{method} {uri}: {body}"
+            );
+        }
+        let after = bootstrap(&app).await;
+        for held in ["macros", "global_env", "github_integration"] {
+            assert_eq!(after[held], before[held], "{held}");
+        }
     }
 
     /// Set and remove one global variable through its per-entry routes, and check
@@ -1574,44 +1997,64 @@ mod tests {
             !record.to_string().contains("secret"),
             "a value is never echoed: {record}"
         );
-        let (status, refusal) = answer(
-            app,
-            json_req("PUT", "/api/v1/global-env/1BAD", r#"{"value":"x"}"#),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "not a variable name"
-        );
-        assert!(
-            !refusal.to_string().contains("1BAD"),
-            "a name that is no variable name is never echoed: {refusal}"
-        );
         let (status, refusal) =
             answer(app, json_req("DELETE", "/api/v1/global-env/zz%20LEAK", "")).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!refusal.to_string().contains("LEAK"), "{refusal}");
-        for bad in ["nul\u{0}inside", "${1UNCLOSED}"] {
-            let body = serde_json::json!({ "value": bad }).to_string();
-            let (status, refusal) =
-                answer(app, json_req("PUT", "/api/v1/global-env/BAD_VALUE", &body)).await;
-            assert_eq!(
-                status,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "{bad:?}: {refusal}"
+        let before = bootstrap(app).await["global_env"].clone();
+        for (name, value, secret) in [
+            ("1BAD", "x", "1BAD"),
+            ("BAD_VALUE", "nul\u{0}inside", "inside"),
+            ("BAD_VALUE", "${1UNCLOSED}", "UNCLOSED"),
+        ] {
+            let one = json_req(
+                "PUT",
+                &format!("/api/v1/global-env/{name}"),
+                &serde_json::json!({ "value": value }).to_string(),
             );
-            assert!(
-                !refusal.to_string().contains("inside")
-                    && !refusal.to_string().contains("UNCLOSED"),
-                "a refused value is never echoed: {refusal}"
+            let whole = json_req(
+                "PUT",
+                "/api/v1/global-env",
+                &serde_json::json!({ "env": { "FINE": "1", name: value } }).to_string(),
             );
+            for (route, req) in [("one", one), ("whole", whole)] {
+                let resp = app.clone().oneshot(req).await.unwrap();
+                let status = resp.status();
+                let header = |header: &str| {
+                    resp.headers()
+                        .get(header)
+                        .map(|value| value.to_str().unwrap().to_string())
+                };
+                let stated = (
+                    header(dux_core::answer::REASON_HEADER),
+                    header(dux_core::client::stated::FIELD_HEADER),
+                );
+                let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                let refusal: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {name}: {refusal}");
+                assert_eq!(
+                    stated,
+                    (Some("invalid".to_string()), Some("env".to_string())),
+                    "{route} {name}"
+                );
+                assert!(
+                    !refusal.to_string().contains(secret),
+                    "{route}: a refused name or value is never echoed: {refusal}"
+                );
+                if name == "BAD_VALUE" {
+                    assert!(
+                        refusal["message"].as_str().unwrap().contains("BAD_VALUE"),
+                        "{route}: the refusal names the variable: {refusal}"
+                    );
+                }
+            }
         }
-        assert!(
-            bootstrap(app).await["global_env"]
-                .get("BAD_VALUE")
-                .is_none(),
-            "a refused value is not kept"
+        assert_eq!(
+            bootstrap(app).await["global_env"],
+            before,
+            "a refused variable is not kept, nor any beside it"
         );
         let (status, record) = answer(
             app,
@@ -1763,7 +2206,20 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), Some("favicon")));
+
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "POST",
+                "/api/v1/config/instance-identity",
+                r#"{"favicon":7}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), None));
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(before, after, "a rejected favicon must not mutate config");
@@ -1786,14 +2242,36 @@ mod tests {
         assert_eq!(before, after, "an empty body must not mutate config");
     }
 
+    /// A reload under way answers its record, followed or not; one the config
+    /// writer is in the way of is refused as in the way, followed or not.
     #[tokio::test]
-    async fn reload_config_accepts_an_empty_body() {
+    async fn a_reload_answers_its_record_or_that_the_writer_is_in_the_way() {
         let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(json_req("POST", "/api/v1/config/reload", "{}"))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        let (status, operation, stated, record) =
+            accepted(&app, json_req("POST", "/api/v1/config/reload", "{}")).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert!(!stated, "{record}");
+        assert_eq!(record["kind"], "config.reload", "{record}");
+        assert_eq!(operation.as_deref(), record["id"].as_str(), "{record}");
+
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        for uri in ["/api/v1/config/reload", "/api/v1/config/reload?operation=1"] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("POST", uri, "{}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::CONFLICT, "{uri}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "in-the-way",
+                "{uri}"
+            );
+        }
     }
 
     /// Asked as an operation, a reload answers its record at once and the
@@ -1994,7 +2472,7 @@ mod tests {
             hash("orbit velvet quarry lantern cobalt")
         );
         let (status, said) = put(app.clone(), added).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
         assert!(said.contains("password"), "{said}");
         let on_disk = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap_or_default();
         assert!(!on_disk.contains("$argon2id$"), "{on_disk}");
@@ -2022,7 +2500,7 @@ mod tests {
             ("[ui]\n".to_string(), "section removed"),
         ] {
             let (status, said) = put(app.clone(), content).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {said}");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {said}");
             assert!(said.contains("current password"), "{what}: {said}");
             let on_disk = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
             assert!(on_disk.contains(&current), "{what}: nothing was written");
@@ -2099,11 +2577,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answer.status(), StatusCode::CONFLICT);
+        assert_eq!(answer.headers()[dux_core::answer::REASON_HEADER], "changed");
+        assert_eq!(
+            answer.headers()[dux_core::answer::SUBJECT_HEADER],
+            "config-file"
+        );
         let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
             .await
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed["error"], "config_changed");
+        assert_eq!(parsed["error"], "changed");
         assert!(
             parsed["message"]
                 .as_str()
@@ -2118,29 +2601,137 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(answer.headers()[dux_core::answer::REASON_HEADER], "invalid");
+        assert_eq!(
+            answer.headers()[dux_core::client::stated::FIELD_HEADER],
+            "token"
+        );
         assert!(std::fs::read_to_string(&path).unwrap().contains("= 22"));
     }
 
+    /// A raw save dux refuses on its merits is refused; one it could not write
+    /// is its failure; one over the route's size is too large. None writes.
     #[tokio::test]
-    async fn write_raw_config_rejects_invalid_toml_with_400() {
-        let (_tmp, app) = router_no_auth();
-        let resp = app
-            .oneshot(json_req(
-                "PUT",
-                "/api/v1/config/raw",
-                r#"{"content":"this is = = not valid toml"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    async fn a_raw_save_answers_why_it_was_not_written() {
+        let (tmp, app) = router_no_auth();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let send = |content: String, token: String| {
+            let app = app.clone();
+            async move {
+                let body = serde_json::json!({ "content": content, "token": token });
+                let resp = app
+                    .oneshot(json_req("PUT", "/api/v1/config/raw", &body.to_string()))
+                    .await
+                    .unwrap();
+                let reason = resp
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .map(|value| value.to_str().unwrap().to_string());
+                (resp.status(), reason)
+            }
+        };
+        let token = raw_token_from(&app, None).await;
+        assert_eq!(
+            send("this is = = not valid toml".to_string(), token.clone()).await,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused".to_string())
+            )
+        );
+        assert_eq!(
+            send("# ".repeat(200 * 1024), token.clone()).await,
+            (StatusCode::PAYLOAD_TOO_LARGE, Some("too-large".to_string()))
+        );
+        let mode = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        let unwritable = send("[ui]\nleft_width_pct = 25\n".to_string(), token).await;
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        assert_eq!(
+            unwritable,
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("failed".to_string())
+            )
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
+    }
+
+    /// A raw save another write holds the config file's lock against for the
+    /// whole wait is in the way, and one with a `[server.auth]` problem is
+    /// refused; neither is dux's failure, neither names a path, and neither writes.
+    #[tokio::test]
+    async fn a_raw_save_behind_the_lock_is_in_the_way_and_an_auth_problem_is_refused() {
+        let (tmp, app) = router_no_auth();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[ui]\nleft_width_pct = 20\n").unwrap();
+        let send = |content: &str, token: String| {
+            let app = app.clone();
+            let body = serde_json::json!({ "content": content, "token": token }).to_string();
+            async move {
+                let resp = app
+                    .oneshot(json_req("PUT", "/api/v1/config/raw", &body))
+                    .await
+                    .unwrap();
+                let stated = (
+                    resp.status(),
+                    resp.headers()
+                        .get(dux_core::answer::REASON_HEADER)
+                        .map(|value| value.to_str().unwrap().to_string()),
+                );
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                (stated, body)
+            }
+        };
+        let token = raw_token_from(&app, None).await;
+        // A password hash where dux does not read one, which the write itself
+        // would refuse too.
+        let (stated, body) = send("[ui]\npassword_hash = \"x\"\n", token.clone()).await;
+        assert_eq!(
+            stated,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("refused".to_string())
+            ),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains(&tmp.path().display().to_string()),
+            "{message}"
+        );
+
+        let held = dux_core::config_write::ConfigFileLock::acquire(&path).unwrap();
+        let (stated, body) = send("[ui]\nleft_width_pct = 25\n", token).await;
+        drop(held);
+        assert_eq!(
+            stated,
+            (StatusCode::CONFLICT, Some("in-the-way".to_string())),
+            "{body}"
+        );
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains(&tmp.path().display().to_string()),
+            "{message}"
+        );
+        // The holder may be this dux, another one or the command line.
+        assert!(!message.contains("dux process"), "{message}");
+        assert_eq!(
+            message,
+            crate::engine_actor::RawWriteError::InTheWay.to_string()
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("= 20"));
     }
 
     // ── Settings PATCH (grouped Settings modal) ──────────────────────────────
 
-    /// Preferences whose config.toml write outlasts the wait are accepted with the
-    /// sentence that says so and the record that ends with the write, never
-    /// answered as failed; a second change to them meanwhile is refused as in
-    /// the way; and they are then written.
+    /// Preferences whose config.toml write outlasts the wait are accepted with
+    /// the record that ends with the write, never answered as failed; a second
+    /// change to them meanwhile is refused as in the way; and they are then
+    /// written.
     #[tokio::test]
     async fn set_settings_still_being_written_is_accepted_and_then_written() {
         let tmp = ScratchDir::new();
@@ -2159,28 +2750,18 @@ mod tests {
                 r#"{"ui":{"status_clear_seconds":9}}"#,
             )
         };
-        let resp = app.clone().oneshot(patch()).await.unwrap();
         let header = |resp: &Response, name: &str| {
             resp.headers()
                 .get(name)
                 .map(|value| value.to_str().unwrap().to_string())
         };
-        let status = resp.status();
-        assert_eq!(
-            header(&resp, dux_core::client::stated::FAILURE_HEADER).as_deref(),
-            Some("still-writing")
-        );
-        let record = header(&resp, dux_core::client::stated::OPERATION_HEADER)
-            .expect("the record that ends with the write");
-        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let body = String::from_utf8_lossy(&body);
+        let (status, record, stated, body) = accepted(&app, patch()).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        assert!(
-            body.starts_with("dux is still writing your Preferences to config.toml"),
-            "{body}"
-        );
+        assert!(!stated, "{body}");
+        let record = record.expect("the record that ends with the write");
+        assert_eq!(body["id"], record.as_str(), "{body}");
+        assert_eq!(body["kind"], "config.write", "{body}");
+        assert_eq!(body["state"], "running", "{body}");
         let again = app.clone().oneshot(patch()).await.unwrap();
         assert_eq!(again.status(), StatusCode::CONFLICT);
         assert_eq!(
@@ -2490,7 +3071,11 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reason_and_field(&resp),
+            (Some("invalid"), Some("defaults.provider"))
+        );
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
@@ -2513,18 +3098,24 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reason_and_field(&resp),
+            (Some("invalid"), Some("ui.pr_banner_position"))
+        );
 
-        let resp = app
-            .clone()
-            .oneshot(json_req(
-                "PATCH",
-                "/api/v1/config/settings",
-                r#"{"ui":{"extended_keys":"kitty"}}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        for (body, field) in [
+            (r#"{"ui":{"extended_keys":"kitty"}}"#, "ui.extended_keys"),
+            (r#"{"ui":{"compose_bar":"sometimes"}}"#, "ui.compose_bar"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("PATCH", "/api/v1/config/settings", body))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(reason_and_field(&resp), (Some("invalid"), Some(field)));
+        }
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(
@@ -2597,6 +3188,7 @@ mod tests {
         // `deny_unknown_fields` rejects a "server" group outright: title/favicon
         // stay on the dedicated instance-identity endpoint, not this one.
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), None));
     }
 
     #[tokio::test]
@@ -2712,7 +3304,11 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reason_and_field(&resp),
+            (Some("invalid"), Some("defaults.provider"))
+        );
 
         let after = read_raw_config_text(&app).await;
         assert_eq!(

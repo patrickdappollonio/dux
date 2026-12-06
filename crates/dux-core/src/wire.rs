@@ -133,7 +133,11 @@ pub enum WireCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delete_folder: Option<bool>,
     },
-    /// Replace the global `[env]` table with these variables.
+    /// Replace the global `[env]` table with these variables. The engine
+    /// checks each variable the set adds or changes against the table it holds
+    /// when it takes the command, before a configuration reload can defer the
+    /// save and before its version is compared, and does not check them again
+    /// when a deferred save runs; a variable sent back unchanged is not checked.
     PersistGlobalEnv {
         /// Every global environment variable, by name.
         env: BTreeMap<String, String>,
@@ -2038,12 +2042,18 @@ fn validate_settings_patch(
     mut patch: SettingsPatch,
     config: &crate::config::Config,
 ) -> anyhow::Result<SettingsPatch> {
+    use crate::answer::Refused;
     patch.pr_banner_position = patch
         .pr_banner_position
         .map(|raw| {
             crate::config_effective::PrBannerPosition::parse(&raw)
                 .map(|position| position.as_str().to_string())
-                .ok_or_else(|| anyhow::anyhow!("unknown PR banner position \"{raw}\""))
+                .ok_or_else(|| {
+                    Refused::invalid(
+                        Some("ui.pr_banner_position"),
+                        format!("unknown PR banner position \"{raw}\""),
+                    )
+                })
         })
         .transpose()?;
     patch.compose_bar = patch
@@ -2051,7 +2061,12 @@ fn validate_settings_patch(
         .map(|raw| {
             crate::config::ComposeBarMode::parse(&raw)
                 .map(|mode| mode.as_str().to_string())
-                .ok_or_else(|| anyhow::anyhow!("unknown compose bar mode \"{raw}\""))
+                .ok_or_else(|| {
+                    Refused::invalid(
+                        Some("ui.compose_bar"),
+                        format!("unknown compose bar mode \"{raw}\""),
+                    )
+                })
         })
         .transpose()?;
     patch.extended_keys = patch
@@ -2059,13 +2074,22 @@ fn validate_settings_patch(
         .map(|raw| {
             crate::config::ExtendedKeysMode::parse(&raw)
                 .map(|mode| mode.as_str().to_string())
-                .ok_or_else(|| anyhow::anyhow!("unknown extended keys mode \"{raw}\""))
+                .ok_or_else(|| {
+                    Refused::invalid(
+                        Some("ui.extended_keys"),
+                        format!("unknown extended keys mode \"{raw}\""),
+                    )
+                })
         })
         .transpose()?;
     if let Some(provider) = &patch.default_provider
         && !config.providers.commands.contains_key(provider.as_str())
     {
-        anyhow::bail!("{}", crate::provider::provider_not_configured(provider));
+        return Err(Refused::invalid(
+            Some("defaults.provider"),
+            crate::provider::provider_not_configured(provider),
+        )
+        .into());
     }
     Ok(patch)
 }
@@ -2308,6 +2332,17 @@ impl Engine {
     }
 
     fn apply_wire_inner(&mut self, command: WireCommand) -> anyhow::Result<WireCommandOutcome> {
+        // Checked against the config as the request finds it, before a reload
+        // can defer the save, and before its version is: only what the set
+        // adds or changes, so a variable written by hand that dux would not
+        // take stays savable.
+        if let WireCommand::PersistGlobalEnv { env, .. } = &command {
+            for (name, value) in env {
+                if self.config.env.get(name) != Some(value) {
+                    crate::config::check_global_env_var(name, value)?;
+                }
+            }
+        }
         // A move that carries the list it was computed from is checked and
         // applied whole here, before the commands that only know the new order.
         let command = match command {
@@ -2717,10 +2752,7 @@ impl Engine {
                 Ok(WireDispatch::handled(WireCommandOutcome::quiet()))
             }
             WireCommand::ToggleGithubIntegration {} => {
-                let status = self.toggle_github_integration()?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    status,
-                )))
+                Ok(WireDispatch::handled(self.toggle_github_integration()?))
             }
             WireCommand::RecheckGithub {} => {
                 let update = self.request_gh_recheck();
@@ -2883,8 +2915,12 @@ impl Engine {
         let title = title.map(|raw| crate::config_effective::effective_server_title(&raw));
         let favicon = match favicon {
             Some(raw) => Some(
-                crate::config_effective::parse_server_favicon(&raw)
-                    .ok_or_else(|| anyhow::anyhow!("unknown favicon color \"{raw}\""))?,
+                crate::config_effective::parse_server_favicon(&raw).ok_or_else(|| {
+                    crate::answer::Refused::invalid(
+                        Some("favicon"),
+                        format!("unknown favicon color \"{raw}\""),
+                    )
+                })?,
             ),
             None => None,
         };
@@ -3110,7 +3146,10 @@ impl Engine {
         mode: &str,
     ) -> anyhow::Result<crate::config::TailscaleMode> {
         let parsed = crate::config::TailscaleMode::parse(mode).ok_or_else(|| {
-            anyhow::anyhow!("Unknown Tailscale mode \"{mode}\". Expected one of: auto, yes, no.")
+            crate::answer::Refused::invalid(
+                Some("mode"),
+                format!("Unknown Tailscale mode \"{mode}\". Expected one of: auto, yes, no."),
+            )
         })?;
         if self.config.server.tailscale_mode() != parsed {
             self.config.server.tailscale = parsed.as_str().to_string();
@@ -3182,7 +3221,7 @@ impl Engine {
     /// Flip `ui.github_integration` and persist it. Disabling clears cached statuses and disarms
     /// sync; enabling launches the `gh` host probe and nothing else, whose completion arms the
     /// work. The eager save runs first, so a failed write leaves nothing mutated.
-    fn toggle_github_integration(&mut self) -> anyhow::Result<WireStatus> {
+    fn toggle_github_integration(&mut self) -> anyhow::Result<WireCommandOutcome> {
         let next = !self.github_integration_enabled;
         let state = if next { "enabled" } else { "disabled" };
         // Persist a candidate config first; only mutate runtime state + PR sync
@@ -3192,17 +3231,27 @@ impl Engine {
         match self.save_config_waited(candidate, "the GitHub integration switch") {
             crate::engine::WaitedSave::Saved => {}
             crate::engine::WaitedSave::NotSaved(err) => {
-                let verb = if next { "enable" } else { "disable" };
-                return Ok(WireStatus::new(
-                    "error",
-                    format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
-                ));
+                let on = if next { "on" } else { "off" };
+                let err = err.trim_end_matches('.');
+                return Ok(WireCommandOutcome {
+                    not_made: Some(NotMade::Failed),
+                    ..WireCommandOutcome::with_status(WireStatus::new(
+                        "error",
+                        format!(
+                            "GitHub integration was not turned {on}: saving to config failed: \
+                             {err}. Nothing changed; check that config.toml can be written, \
+                             then try again."
+                        ),
+                    ))
+                });
             }
             crate::engine::WaitedSave::InTheWay(refusal) => {
                 return Err(BusyRefusal(refusal.to_string()).into());
             }
             crate::engine::WaitedSave::StillWriting(busy) => {
-                return Ok(WireStatus::from_update(&busy));
+                return Ok(WireCommandOutcome::with_status(WireStatus::from_update(
+                    &busy,
+                )));
             }
         }
         self.github_integration_enabled = next;
@@ -3220,10 +3269,10 @@ impl Engine {
         } else {
             "Background PR syncing stopped and cached statuses cleared. Turn it back on in Preferences."
         };
-        Ok(WireStatus::new(
+        Ok(WireCommandOutcome::with_status(WireStatus::new(
             "info",
             format!("GitHub integration {state}. {detail}"),
-        ))
+        )))
     }
 
     /// Force-kill one running agent's PTY without deleting its session or worktree: drop the

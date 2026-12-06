@@ -381,19 +381,23 @@ pub(crate) fn run_set(
     )
 }
 
-/// Say how the running dux answered the reload: no answer exits with the unknown
-/// code (6); a refusal or failed step fails on stderr, with `note` after the sentence.
+/// Say how the running dux answered the reload: an outcome nobody knows exits
+/// with the unknown code (6) and one something was in the way of with the
+/// refused code (3); a refusal or failed step fails on stderr, with `note`
+/// after the sentence.
 fn say_reload(
     answer: &ReloadAnswer,
     remaining: Remaining,
     note: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<()> {
+    use dux_core::client::{CliError, Exit};
     let sentence = reload_sentence(answer, remaining);
     match answer {
-        ReloadAnswer::Unknown(_) => {
-            Err(dux_core::client::CliError::new(dux_core::client::Exit::Unknown, sentence).into())
+        ReloadAnswer::Unknown(_) | ReloadAnswer::Accepted(_) => {
+            Err(CliError::new(Exit::Unknown, sentence).into())
         }
+        ReloadAnswer::InTheWay(_) => Err(CliError::new(Exit::Refused, sentence).into()),
         ReloadAnswer::Refused(_) | ReloadAnswer::PartlyApplied(_) => match note {
             Some(note) => bail!("{sentence}\n{note}"),
             None => bail!("{sentence}"),
@@ -722,16 +726,39 @@ fn reload_sentence(answer: &ReloadAnswer, remaining: Remaining) -> String {
         ReloadAnswer::NotRunning => {
             "dux is not running, so the change applies the next time it starts.".to_string()
         }
+        ReloadAnswer::InTheWay(said) => format!(
+            "The edit is saved in config.toml, but the running dux did not reload it because \
+             something else was in the way: {}. This was not caused by the file, and the running \
+             dux keeps its current settings, the old web UI password and its signed-in sessions \
+             included. Reload again in a moment: run a command that reloads, or use Reload \
+             config in dux.{then}",
+            clause(said)
+        ),
         ReloadAnswer::NotReached(why) => format!(
-            "The change is saved, but the running dux was not asked to reload it: {why}. Until \
-             it is reloaded (Reload config in dux) or restarted it keeps its current settings, \
-             the old web UI password and its signed-in sessions included.{then}"
+            "The edit is saved in config.toml, but the running dux was not asked to reload it: \
+             {}. Until it is reloaded (Reload config in dux) or restarted it keeps its current \
+             settings, the old web UI password and its signed-in sessions included.{then}",
+            clause(why)
         ),
         ReloadAnswer::Unknown(why) => format!(
-            "The change is saved, but the running dux has not said whether the reload worked, so its outcome is unknown: \
-             {why}. Until it has, it may still be on its current settings.{then}"
+            "The edit is saved in config.toml, but it is not known whether the running dux \
+             reloaded it: {}. Until that is known, the running dux may still be on its current \
+             settings.{then}",
+            clause(why)
+        ),
+        ReloadAnswer::Accepted(said) => format!(
+            "The edit is saved in config.toml and the running dux accepted the reload, but it is \
+             not known whether the running dux reloaded it. dux said: {}. Until that is known, \
+             the running dux may still be on its current settings.{then}",
+            clause(said)
         ),
     }
+}
+
+/// `said` without the full stops and space at its end, to stand as the
+/// clause before a sentence's own full stop.
+fn clause(said: &str) -> &str {
+    said.trim_end().trim_end_matches('.')
 }
 
 /// What a new web UI password does to a running dux, judged from its reload
@@ -1847,6 +1874,285 @@ port = 3890
         assert!(said.contains("dux is not running"), "{said}");
     }
 
+    /// A reload the running dux accepted without saying how it ends is said
+    /// as accepted, in dux's own sentence, and ends the command with the
+    /// unknown code (6).
+    #[test]
+    fn a_reload_accepted_without_its_record_is_said_accepted_and_unknown() {
+        use dux_core::client::stated::ACCEPTED_WITHOUT_RECORD_SENTENCE as SAID;
+        let mut out = Vec::new();
+        let error = say_reload(
+            &ReloadAnswer::Accepted(SAID.into()),
+            Remaining::Clean,
+            None,
+            &mut out,
+        )
+        .expect_err("an outcome nobody knows ends the command");
+        let unknown = error
+            .downcast_ref::<dux_core::client::CliError>()
+            .expect("carries the CLI's own error");
+        assert_eq!(unknown.exit.code(), 6);
+        assert!(
+            unknown.message.starts_with(
+                "The edit is saved in config.toml and the running dux accepted the reload, but \
+                 it is not known whether the running dux reloaded it."
+            ),
+            "{}",
+            unknown.message
+        );
+        assert!(unknown.message.contains(SAID), "{}", unknown.message);
+        assert!(
+            unknown
+                .message
+                .contains("may still be on its current settings"),
+            "{}",
+            unknown.message
+        );
+        assert!(
+            !unknown.message.contains("not asked") && !unknown.message.contains(".."),
+            "{}",
+            unknown.message
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            password_sentence(&ReloadAnswer::Accepted(SAID.into())),
+            None
+        );
+    }
+
+    /// A whole HTTP reply with `status`, `headers` and a JSON `body`.
+    fn http_reply(status: u16, headers: &[(&str, &str)], body: &str) -> String {
+        let head: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
+        format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{head}content-length: {}\r\n\
+             connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A running dux on a control socket in `dir` that answers the reload with
+    /// `asked` and every read of the reload's record with `record`, each a
+    /// whole HTTP reply; an empty reply closes the connection unanswered.
+    fn dux_answering(
+        dir: &std::path::Path,
+        asked: String,
+        record: String,
+    ) -> dux_core::lockfile::SingleInstanceLock {
+        use std::io::{BufRead, BufReader};
+        let socket = dir.join("dux.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let header = header.trim_end();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let reply = if line.contains("/api/v1/build") {
+                    http_reply(200, &[], r#"{"version":"v1","process":"p","api":1}"#)
+                } else if line.contains("/api/v1/config/reload") {
+                    asked.clone()
+                } else {
+                    record.clone()
+                };
+                let mut stream = reader.into_inner();
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let lock_path = dir.join("dux.lock");
+        let lock = dux_core::lockfile::SingleInstanceLock::acquire(&lock_path).expect("lock");
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .expect("lock contents");
+        lock
+    }
+
+    /// What `dux config` says, and the code it exits with, after asking a
+    /// running dux that answers the reload with `asked` and its record with
+    /// `record`.
+    fn said_after_reload(asked: String, record: String) -> (String, i32) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("private");
+        let _lock = dux_answering(dir.path(), asked, record);
+        let answer = dux_core::client::reload::ask_to_reload(
+            &dir.path().join("dux.lock"),
+            std::time::Duration::from_secs(2),
+        );
+        let mut out = Vec::new();
+        match say_reload(&answer, Remaining::Clean, None, &mut out) {
+            Ok(()) => (String::from_utf8(out).expect("utf-8"), 0),
+            Err(error) => match error.downcast_ref::<dux_core::client::CliError>() {
+                Some(cli) => (cli.message.clone(), cli.exit.code()),
+                None => (error.to_string(), 1),
+            },
+        }
+    }
+
+    fn reload_record(state: &str, message: &str) -> String {
+        http_reply(
+            200,
+            &[],
+            &format!(
+                r#"{{"id":"op-9","kind":"config.reload","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
+            ),
+        )
+    }
+
+    fn reload_running() -> String {
+        http_reply(
+            202,
+            &[],
+            r#"{"id":"op-9","kind":"config.reload","state":"running","message":"","created":[],"removed":[],"parts":[]}"#,
+        )
+    }
+
+    /// Every answer whose outcome nobody knows says it is not known whether
+    /// the running dux reloaded, never that it was not asked, and exits with
+    /// the unknown code (6).
+    #[test]
+    fn a_reload_nobody_knows_the_outcome_of_is_said_unknown() {
+        let no_answer = http_reply(
+            503,
+            &[("x-dux-reason", "no-answer")],
+            r#"{"error":"no-answer","message":"The engine stopped answering."}"#,
+        );
+        let cases = [
+            ("no-answer", no_answer, String::new()),
+            (
+                "a server error with no reason",
+                http_reply(500, &[], r#"{"message":"Internal error."}"#),
+                String::new(),
+            ),
+            (
+                "an accepted reload whose answer cannot be read",
+                http_reply(202, &[], "not json"),
+                String::new(),
+            ),
+            ("no reply to the request", String::new(), String::new()),
+            (
+                "a refused read of the accepted reload's record",
+                reload_running(),
+                http_reply(
+                    429,
+                    &[("x-dux-reason", "rate-limited"), ("retry-after", "4")],
+                    r#"{"error":"rate_limited","message":"Wait 4 seconds."}"#,
+                ),
+            ),
+        ];
+        for (case, asked, record) in cases {
+            let (said, code) = said_after_reload(asked, record);
+            assert_eq!(code, 6, "{case}: {said}");
+            assert!(
+                said.starts_with(
+                    "The edit is saved in config.toml, but it is not known whether the running \
+                     dux reloaded it:"
+                ),
+                "{case}: {said}"
+            );
+            assert!(!said.contains("not asked"), "{case}: {said}");
+            assert!(!said.contains(".."), "{case}: {said}");
+        }
+    }
+
+    /// A reload something else was in the way of did not run, and says the
+    /// file is not why and to reload again, exiting as refused (3).
+    #[test]
+    fn a_reload_something_was_in_the_way_of_says_to_reload_again() {
+        let (said, code) = said_after_reload(
+            http_reply(
+                409,
+                &[("x-dux-reason", "in-the-way")],
+                r#"{"error":"in-the-way","message":"Another config write is in progress."}"#,
+            ),
+            String::new(),
+        );
+        assert_eq!(code, 3, "{said}");
+        assert!(
+            said.contains("Another config write is in progress"),
+            "{said}"
+        );
+        assert!(said.contains("not caused by the file"), "{said}");
+        assert!(said.contains("Reload again in a moment"), "{said}");
+        assert!(!said.contains("Fix the file"), "{said}");
+    }
+
+    /// The answers whose outcome is known keep their sentence and code: a
+    /// reload that ended well (0), one refused because of the file or that
+    /// failed (1), and one dux never took (0, saved and not asked).
+    #[test]
+    fn a_reload_whose_outcome_is_known_says_it() {
+        let cases = [
+            (
+                reload_running(),
+                reload_record("succeeded", "Configuration reloaded."),
+                0,
+                "Configuration reloaded.",
+            ),
+            (
+                reload_running(),
+                reload_record("failed", "Config reload failed: bad toml"),
+                1,
+                "Config reload failed: bad toml. Fix the file",
+            ),
+            (
+                http_reply(
+                    422,
+                    &[("x-dux-reason", "refused")],
+                    r#"{"error":"refused","message":"The file is not valid TOML."}"#,
+                ),
+                String::new(),
+                1,
+                "The file is not valid TOML. Fix the file",
+            ),
+            (
+                http_reply(
+                    503,
+                    &[("x-dux-reason", "not-sent")],
+                    r#"{"error":"not-sent","message":"Gone."}"#,
+                ),
+                String::new(),
+                0,
+                "was not asked to reload it",
+            ),
+        ];
+        for (asked, record, code, sentence) in cases {
+            let (said, exit) = said_after_reload(asked, record);
+            assert_eq!(exit, code, "{said}");
+            assert!(said.contains(sentence), "{said}");
+            assert!(!said.contains(".."), "{said}");
+        }
+    }
+
     /// A password reaches browsers only through a dux that has the new file in
     /// force, and only the answer of that dux says so: nothing is claimed when
     /// no dux ran, could not be asked, or refused the file.
@@ -1864,6 +2170,7 @@ port = 3890
             ReloadAnswer::NotReached("why".into()),
             ReloadAnswer::Unknown("op-1".into()),
             ReloadAnswer::Refused("no".into()),
+            ReloadAnswer::InTheWay("busy".into()),
         ] {
             assert_eq!(password_sentence(&answer), None, "{answer:?}");
             assert!(
