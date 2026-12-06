@@ -417,7 +417,7 @@ impl Engine {
                     Ok(()) => (
                         StatusTone::Info,
                         self.late_saved_sentence(&subject),
-                        OperationState::Succeeded,
+                        None,
                     ),
                     Err(error) => (
                         StatusTone::Error,
@@ -425,7 +425,7 @@ impl Engine {
                             "{error}. dux is reloading config.toml; check each agent's provider \
                              before starting it again."
                         )),
-                        OperationState::Partial,
+                        Some(OperationState::Partial),
                     ),
                 }
             }
@@ -442,13 +442,9 @@ impl Engine {
                      references failed ({error}). The provider settings in config.toml were put \
                      back{removed_note}. Check disk space and permissions, then try again."
                 )),
-                OperationState::Failed,
+                Some(OperationState::Failed),
             ),
-            (Ok(()), _) => (
-                StatusTone::Info,
-                self.late_saved_sentence(&subject),
-                OperationState::Succeeded,
-            ),
+            (Ok(()), _) => (StatusTone::Info, self.late_saved_sentence(&subject), None),
             (Err(error), follow_up) => {
                 let (text, state) =
                     self.undo_late_change(follow_up, &subject, error, &mut reactions);
@@ -461,13 +457,23 @@ impl Engine {
         } else {
             key.to_string()
         };
-        self.operations.finish_awaiting_as(
-            &record_key,
-            state,
-            text.message(),
-            text.segments(),
-            std::time::Instant::now(),
-        );
+        let now = std::time::Instant::now();
+        match state {
+            Some(state) => self.operations.finish_awaiting_as(
+                &record_key,
+                state,
+                text.message(),
+                text.segments(),
+                now,
+            ),
+            None => self.operations.finish_by_key(
+                &record_key,
+                tone,
+                text.message(),
+                text.segments(),
+                now,
+            ),
+        }
         if stalled {
             let status = match tone {
                 StatusTone::Info => StatusUpdate::info(text),
@@ -527,7 +533,7 @@ impl Engine {
         subject: &StatusText,
         error: &str,
         reactions: &mut Vec<EventReaction>,
-    ) -> (StatusText, OperationState) {
+    ) -> (StatusText, Option<OperationState>) {
         let after: StatusText = match follow_up {
             LateSaveFollowUp::Reload | LateSaveFollowUp::Providers(_) => {
                 "Nothing changed; make the change again once the file can be written.".into()
@@ -543,7 +549,7 @@ impl Engine {
                          config.toml back also failed ({error}). Check config.toml and reload \
                          configuration before trying again."
                     )),
-                    OperationState::Partial,
+                    Some(OperationState::Partial),
                 );
             }
             LateSaveFollowUp::Project(change) => match *change {
@@ -570,7 +576,7 @@ impl Engine {
                 format!(" to config.toml: {error}. "),
                 after
             ],
-            OperationState::Failed,
+            None,
         )
     }
 
@@ -1003,6 +1009,120 @@ mod tests {
         );
         let text = std::fs::read_to_string(&engine.paths.config_path).unwrap();
         assert!(!text.contains("late-project"), "{text}");
+    }
+
+    /// A project removal whose late write fails is partly applied: the project
+    /// already left the workspace and deleted its agents, so only the reload
+    /// that follows brings the project itself back.
+    #[test]
+    fn a_project_removal_whose_late_write_fails_is_partly_applied() {
+        let (mut engine, tmp) = engine_with_two_projects();
+        let mut session = crate::engine::test_support::sample_session("s-removed", "p1", "gone");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().join("p1-wt").to_string_lossy().into_owned();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let outcome = engine
+            .apply_wire_operation(
+                crate::wire::WireCommand::RemoveProject {
+                    project_id: "p1".to_string(),
+                },
+                crate::operations::OperationKind::ProjectRemove,
+            )
+            .expect("accepted");
+        assert!(outcome.still_writing, "{outcome:?}");
+        let record = outcome.operation_id.expect("a record to wait on");
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        engine.worker_tx.send(ended).unwrap();
+        let _ = settle(&mut engine);
+        let view = engine
+            .operations
+            .view(&record, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Partial,
+            "{view:?}"
+        );
+        assert!(
+            view.message
+                .contains("comes back when dux reloads config.toml now"),
+            "{view:?}"
+        );
+        assert!(
+            engine.sessions.iter().all(|s| s.id != "s-removed"),
+            "the removal deleted the agent"
+        );
+    }
+
+    /// A project add whose late write fails while agents were created in it
+    /// meanwhile kept the project, so the record is partly applied, not failed.
+    #[test]
+    fn a_project_add_kept_for_agents_made_meanwhile_is_partly_applied() {
+        let (mut engine, tmp) = slow_engine();
+        engine
+            .config_writer
+            .save_eager(engine.config.clone())
+            .expect("write the starting config");
+        let folder = tmp.path().join("kept-project");
+        std::fs::create_dir(&folder).unwrap();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let outcome = engine
+            .apply_wire_operation(
+                crate::wire::WireCommand::AddProject {
+                    path: folder.to_string_lossy().into_owned(),
+                    name: "kept".to_string(),
+                    checked: Some(crate::route_checks::AddProjectChecked {
+                        validated: folder.clone(),
+                        branch: Some("main".to_string()),
+                        base: "main".to_string(),
+                    }),
+                },
+                crate::operations::OperationKind::ProjectAdd,
+            )
+            .expect("accepted");
+        assert!(outcome.still_writing, "{outcome:?}");
+        let record = outcome.operation_id.expect("a record to wait on");
+        let project_id = engine
+            .projects
+            .iter()
+            .find(|project| project.path == folder.to_string_lossy())
+            .expect("the added project")
+            .id
+            .clone();
+        let session =
+            crate::engine::test_support::sample_session("s-kept", &project_id, "kept-branch");
+        engine.sessions.push(session);
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        engine.worker_tx.send(ended).unwrap();
+        let _ = settle(&mut engine);
+        let view = engine
+            .operations
+            .view(&record, std::time::Instant::now())
+            .expect("the record");
+        assert_eq!(
+            view.state,
+            crate::operations::OperationState::Partial,
+            "{view:?}"
+        );
+        assert!(
+            view.message
+                .contains("Agents were created in the project meanwhile, so dux kept it"),
+            "{view:?}"
+        );
     }
 
     /// Projects `p1` and `p2` in the workspace, the database and `config.toml`,
