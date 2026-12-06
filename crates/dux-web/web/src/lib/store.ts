@@ -5321,9 +5321,8 @@ export function setAttachPullRequestDraft(raw: string): void {
 }
 
 /** Asks dux to attach `pr` to the agent, giving it the app's wait for a new
- * agent; the lookup runs on and its end rides the status stream. An answer
- * after the wait says what dux did: attached it, or is attaching it while its
- * record runs; a record that ended partly done is dux's status to tell. */
+ * agent; the lookup runs on and its end rides the status stream, which also
+ * tells an attach dux took after the wait. */
 export function attachPullRequest(sessionId: string, pr: string): Promise<ConfirmAnswer> {
   const agent = agentNamed(sessionId)
   const attaching = prose`the pull request ${chip(pr)} to ${lowerFirst(agent)}`
@@ -5332,9 +5331,6 @@ export function attachPullRequest(sessionId: string, pr: string): Promise<Confir
       sessionsApi.attachPullRequest(sessionId, pr).then(
         (taken): ConfirmAnswer => {
           if (taken.kind === "unrecorded") waited.unrecorded(taken.said)
-          if (!waited.late()) return { kind: "went" }
-          if (taken.kind === "made") return { kind: "went", made: prose`dux attached ${attaching}.` }
-          if (taken.kind === "running") return { kind: "went", made: prose`dux is attaching ${attaching}.` }
           return { kind: "went" }
         },
         (e: unknown): ConfirmAnswer => refusedChange(e, "attach the pull request", { session: agent }),
@@ -7015,11 +7011,13 @@ function createdChange(
 
 /** A create dux took, saying what dux did: made it, or is making it while its
  * record runs; how a record ends that is not over, or is over without wholly
- * making it, is dux's status to tell. One dux took without a record is told
- * at once in dux's sentence, which nothing else tells. */
+ * making it, is dux's status to tell, and so is all of a create dux took after
+ * the app's wait. One dux took without a record is told at once in dux's
+ * sentence, which nothing else tells. */
 function tookIt(taken: Accepted, { thing, done, doing }: Making, waited: Waited): ConfirmAnswer {
-  if (taken.kind === "made") return { kind: "went", made: prose`dux ${done} ${thing}.` }
   if (taken.kind === "unrecorded") waited.unrecorded(taken.said)
+  if (waited.late()) return { kind: "went" }
+  if (taken.kind === "made") return { kind: "went", made: prose`dux ${done} ${thing}.` }
   if (taken.kind !== "running") return { kind: "went" }
   return { kind: "went", made: prose`dux is ${doing} ${thing}.` }
 }

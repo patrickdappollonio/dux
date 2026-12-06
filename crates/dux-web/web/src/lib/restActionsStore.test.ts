@@ -626,6 +626,7 @@ describe("a create dux took names what it made, for a person who left the dialog
     } finally {
       vi.useRealTimers()
     }
+    return mod
   }
 
   // The request runs on past the app's wait; dux's answer to it takes the place
@@ -641,15 +642,17 @@ describe("a create dux took names what it made, for a person who left the dialog
     expect(raised).toEqual([])
   })
 
-  it.each(creates)("%s tells in its notice's place that dux took it, when that is dux's late answer", async (_, act, thing) => {
-    await lateCreate(act, thing, () => {
+  // dux's own status, keyed with the record's id and sent to the browser that
+  // asked, tells how the create goes and ends.
+  it.each(creates)("%s takes its notice away and says nothing of its own, when dux's late answer is that it took it", async (_, act, thing) => {
+    const mod = await lateCreate(act, thing, () => {
       actionAnswer = () => acceptedWith(record("running"))
     })
-    await vi.waitFor(() => expect(raised).toHaveLength(1))
-    expect(raised[0].tone).toBe("success")
-    expect(raised[0].text).toMatch(new RegExp(`^dux is (creating|adding) ${thing}\\.$`))
-    expect(raised[0].id).toBe(alerts[0].id)
-    expect(alerts).toHaveLength(1)
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "dismissed", text: "", id: alerts[0].id })
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "success", message: `dux made ${thing}.` })
+    expect(raised).toEqual([])
+    expect(vi.mocked(toast.success).mock.calls).toEqual([[`dux made ${thing}.`, expect.anything()]])
   })
 
   it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
@@ -989,42 +992,29 @@ describe("attaching a pull request that dux has not answered", () => {
     } finally {
       vi.useRealTimers()
     }
+    return mod
   }
 
-  it("says in the place of its notice that dux is attaching it when dux's late answer is that it took the attach", async () => {
-    await lateAttach(() => {
-      actionAnswer = () => acceptedWith(record("running", { kind: "pull-request.attach" }))
-    })
-    await vi.waitFor(() =>
-      expect(raised).toEqual([
-        { tone: "success", text: "dux is attaching the pull request #7 to the agent.", id: alerts[0].id },
-      ]),
-    )
-    expect(alerts).toHaveLength(1)
-  })
-
-  it("says in the place of its notice that dux attached it when dux's late answer is a record that already ended well", async () => {
-    await lateAttach(() => {
-      actionAnswer = () => acceptedWith(record("succeeded", { kind: "pull-request.attach" }))
-    })
-    await vi.waitFor(() =>
-      expect(raised).toEqual([
-        { tone: "success", text: "dux attached the pull request #7 to the agent.", id: alerts[0].id },
-      ]),
-    )
-    expect(alerts).toHaveLength(1)
-  })
-
-  // dux's own status tells what the record that ended partly done came to.
-  it("takes its notice away and says nothing of its own when dux's late answer is a record that ended partly done", async () => {
-    await lateAttach(() => {
-      actionAnswer = () =>
-        acceptedWith(record("partial", { kind: "pull-request.attach", message: "dux attached it but could not look it up." }))
-    })
-    await vi.waitFor(() => expect(alerts).toHaveLength(2))
-    expect(alerts[1]).toEqual({ tone: "dismissed", text: "", id: alerts[0].id })
-    expect(raised).toEqual([])
-  })
+  // dux's own status, keyed with the record's id and sent to the browser that
+  // asked, tells how the attach goes and ends.
+  it.each([
+    ["that it took the attach", "running", "success", "dux attached the pull request #7 to agent feat."],
+    ["a record that already ended well", "succeeded", "success", "dux attached the pull request #7 to agent feat."],
+    ["a record that ended partly done", "partial", "warning", "dux attached it but could not look it up."],
+  ] as const)(
+    "takes its notice away and says nothing of its own when dux's late answer is %s",
+    async (_, state, tone, said) => {
+      const mod = await lateAttach(() => {
+        actionAnswer = () => acceptedWith(record(state, { kind: "pull-request.attach" }))
+      })
+      await vi.waitFor(() => expect(alerts).toHaveLength(2))
+      expect(alerts[1]).toEqual({ tone: "dismissed", text: "", id: alerts[0].id })
+      mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone, message: said })
+      expect(raised).toEqual([])
+      const shown = vi.mocked(tone === "success" ? toast.success : toast.warning).mock.calls
+      expect(shown.filter(([text]) => typeof text === "string")).toEqual([[said, expect.anything()]])
+    },
+  )
 
   it("shows dux's sentence once, as information, when dux took the attach without a record", async () => {
     const mod = await loadStore()

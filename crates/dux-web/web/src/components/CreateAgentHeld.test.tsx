@@ -129,6 +129,17 @@ const started = () =>
     },
   })
 
+// dux's own status for the create it took, sent to the browser that asked.
+const duxCreated = () =>
+  act(() =>
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-1",
+      tone: "success",
+      message: "dux created the agent feature-old.",
+    } as never),
+  )
+
 async function openForm() {
   render(<Both />)
   act(() => store.openCreateAgent("p1"))
@@ -364,15 +375,18 @@ describe("the New agent form with its create unanswered", () => {
     expect(nameField().value).toBe("feature-old")
   })
 
-  it("closes the form as it was sent, and says in place of its warning that dux is creating the agent, when dux takes it after the wait", async () => {
+  it("closes the form as it was sent, takes its warning away and leaves the rest to dux's own status, when dux takes it after the wait", async () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
     await passDeadline()
     act(() => held[0](started()))
     await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
-    expect(successes).toEqual(["dux is creating the agent feature-old."])
-    expect(successIds[0]).toBe(warningIds[0])
+    expect(dismissed).toEqual([warningIds[0]])
+    duxCreated()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(statuses).toEqual(["dux created the agent feature-old."])
+    expect(successes).toEqual([])
     expect(warnings).toHaveLength(1)
     expect(errors).toEqual([])
   })
@@ -393,7 +407,7 @@ describe("the New agent form with its create unanswered", () => {
       "",
     ],
   ] as const)(
-    "leaves a form the person %s after the wait as they left it, and says dux is creating the agent, when dux takes it late",
+    "leaves a form the person %s after the wait as they left it, and takes its warning away for dux's own status, when dux takes it late",
     async (_how, change, value) => {
       await openForm()
       fireEvent.click(createButton())
@@ -401,11 +415,13 @@ describe("the New agent form with its create unanswered", () => {
       await passDeadline()
       await change()
       act(() => held[0](started()))
-      await waitFor(() => expect(successes).toEqual(["dux is creating the agent feature-old."]))
+      await waitFor(() => expect(dismissed).toEqual([warningIds[0]]))
+      duxCreated()
       await act(async () => {})
       expect(form()).not.toBeNull()
       expect(nameField().value).toBe(value)
-      expect(successIds[0]).toBe(warningIds[0])
+      expect(statuses).toEqual(["dux created the agent feature-old."])
+      expect(successes).toEqual([])
     },
   )
 
@@ -536,18 +552,21 @@ describe("the attach to existing branch prompt with its create unanswered", () =
     ])
   })
 
-  it("closes with the form under it once dux's late answer is that it took the create, and says so once in place of its warning", async () => {
+  it("closes with the form under it once dux's late answer is that it took the create, and takes its warning away for dux's own status", async () => {
     await attach()
     await passDeadline()
     await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
     act(() => held[1](started()))
     await waitFor(() => expect(question()).toBeNull())
     expect(store.getSnapshot().createAgentTarget).toBeNull()
-    expect(successes).toEqual(["dux is creating the agent feature-old."])
-    expect(successIds[0]).toBe(warningIds[0])
+    expect(dismissed).toEqual([warningIds[0]])
+    duxCreated()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(statuses).toEqual(["dux created the agent feature-old."])
+    expect(successes).toEqual([])
   })
 
-  it("leaves the form under it as the person left it, and says once that dux took the create, when they cancelled the prompt and typed another name after the app's wait", async () => {
+  it("leaves the form under it as the person left it, and takes its warning away for dux's own status, when they cancelled the prompt and typed another name after the app's wait", async () => {
     await attach()
     await passDeadline()
     await waitFor(() => expect(attachButton().getAttribute("aria-busy")).toBeNull())
@@ -555,11 +574,13 @@ describe("the attach to existing branch prompt with its create unanswered", () =
     await waitFor(() => expect(store.getSnapshot().existingBranchTarget).toBeNull())
     fireEvent.change(nameField(), { target: { value: "feature-new" } })
     act(() => held[1](started()))
-    await waitFor(() => expect(successes).toEqual(["dux is creating the agent feature-old."]))
+    await waitFor(() => expect(dismissed).toEqual([warningIds[0]]))
+    duxCreated()
     await act(async () => {})
     expect(store.getSnapshot().createAgentTarget).not.toBeNull()
     expect(nameField().value).toBe("feature-new")
-    expect(successes).toEqual(["dux is creating the agent feature-old."])
+    expect(statuses).toEqual(["dux created the agent feature-old."])
+    expect(successes).toEqual([])
   })
 
   it("says once that dux is creating the agent when the person left the prompt before dux took the create", async () => {

@@ -13,6 +13,7 @@ import { duxAnswer } from "@/test/duxAnswer"
 installBrowserHistory()
 
 const warnings: string[] = []
+const warningIds: Array<string | undefined> = []
 const errors: string[] = []
 const successes: string[] = []
 // dux's own statuses that reached the page's notices, and the notices taken away.
@@ -28,6 +29,7 @@ vi.mock("@/lib/notify", async (importOriginal) => {
     },
     notifyWarning: (...args: Parameters<typeof actual.notifyWarning>) => {
       warnings.push(actual.noticeText(args[0]))
+      warningIds.push(args[1]?.id)
       actual.notifyWarning(...args)
     },
     notifyError: (...args: Parameters<typeof actual.notifyError>) => {
@@ -95,6 +97,16 @@ const json = (body: unknown, status: number, headers: Record<string, string> = {
 const taken = (id = "op-1") =>
   json(record("running", { id }), 202, { location: `/api/v1/operations/${id}`, "x-dux-operation": id })
 const REFUSAL = ["The branch ", chip("feat"), " is checked out elsewhere."]
+// dux's own status for the create it took, sent to the browser that asked.
+const duxCreated = () =>
+  act(() =>
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-1",
+      tone: "success",
+      message: "dux created the agent feat.",
+    } as never),
+  )
 
 async function openFork() {
   render(<CreateAgentDialog />)
@@ -123,6 +135,7 @@ beforeEach(() => {
   statuses.length = 0
   dismissed.length = 0
   warnings.length = 0
+  warningIds.length = 0
   errors.length = 0
   successes.length = 0
   fetchMock.mockClear()
@@ -299,6 +312,8 @@ describe("the New agent form's from-PR create", () => {
       await new Promise((resolve) => setTimeout(resolve, 10))
       expect(statuses).toEqual([])
       expect(errors).toEqual([])
+      expect(successes).toEqual([])
+      expect(dismissed).toContain(warningIds[0])
     } finally {
       publishConnectionTiming(undefined)
       vi.useRealTimers()
@@ -323,9 +338,11 @@ describe("the New agent form's from-PR create", () => {
         const askId = await fromPrPastTheWait()
         await change()
         act(() => held[0](taken("op-late-lookup")))
-        await waitFor(() => expect(successes).toEqual(["dux is creating the agent feat."]))
+        await waitFor(() => expect(dismissed).toHaveLength(1))
         question(askId)
         await waitFor(() => expect(statuses).toEqual(["The branch feat is checked out elsewhere."]))
+        expect(successes).toEqual([])
+        expect(errors).toEqual([])
         expect(form()).not.toBeNull()
         expect(nameField().value).toBe(value)
         expect(screen.queryByRole("checkbox", { name: "Create a review copy" })).toBeNull()
@@ -527,12 +544,16 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     await waitFor(() => expect(warnings).toHaveLength(1))
   }
 
-  it("closes the form as it was sent, and says so once, when dux's late answer is that it took the create", async () => {
+  it("closes the form as it was sent, and takes its warning away for dux's own status, when dux's late answer is that it took the create", async () => {
     try {
       await pastTheWait()
       act(() => held[0](taken()))
       await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
-      expect(successes).toEqual(["dux is creating the agent feat."])
+      expect(dismissed).toHaveLength(1)
+      duxCreated()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(statuses).toEqual(["dux created the agent feat."])
+      expect(successes).toEqual([])
       expect(warnings).toHaveLength(1)
     } finally {
       publishConnectionTiming(undefined)
@@ -545,8 +566,11 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
       await pastTheWait()
       fireEvent.change(nameField(), { target: { value: "feat-two" } })
       act(() => held[0](taken()))
-      await waitFor(() => expect(successes).toEqual(["dux is creating the agent feat."]))
+      await waitFor(() => expect(dismissed).toHaveLength(1))
+      duxCreated()
       await act(async () => {})
+      expect(statuses).toEqual(["dux created the agent feat."])
+      expect(successes).toEqual([])
       expect(form()).not.toBeNull()
       expect(nameField().value).toBe("feat-two")
     } finally {
