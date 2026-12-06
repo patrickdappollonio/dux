@@ -6950,7 +6950,9 @@ function outwaited(
     const deadline = setTimeout(() => {
       late = true
       notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
-      resolve({ kind: "unanswered", later: answer })
+      // A fault after the wait is reported below, so whoever awaits the late
+      // answer gets none rather than the fault a second time.
+      resolve({ kind: "unanswered", later: answer.catch(() => new Promise<ConfirmAnswer>(() => {})) })
     }, wait)
     void answer.then(
       (answered) => {
@@ -6960,11 +6962,13 @@ function outwaited(
           notifySuccess(went, { id })
         } else raiseCreateAnswer(answered, id)
       },
-      // A fault in the app is no answer from dux: it goes on at once, or
-      // after the wait to whoever awaits `later`.
+      // A fault in the app is no answer from dux: it goes on to the dialog at
+      // once, or after the wait to the page's report of an unhandled rejection,
+      // whether or not anyone still awaits the late answer.
       (fault: unknown) => {
         clearTimeout(deadline)
         if (!late) reject(fault)
+        else throw fault
       },
     )
   })

@@ -564,6 +564,58 @@ describe("a create dux took names what it made, for a person who left the dialog
     }
   })
 
+  // A dialog the person left before the wait passed awaits no late answer;
+  // the fork form still open on the create does.
+  it.each(["a dialog the person left", "the fork form still open"])(
+    "reports a fault of the app's that comes after the app's wait has passed, once, for %s",
+    async (form) => {
+      bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+      const mod = await loadStore()
+      const { sessionsApi } = await import("./sessionsApi")
+      const fault = new Error("the app broke")
+      const unreadable = new Proxy(
+        {},
+        {
+          has() {
+            throw fault
+          },
+        },
+      )
+      let release: () => void = () => {}
+      const create = vi.spyOn(sessionsApi, "create").mockImplementation(
+        () => new Promise((resolve) => (release = () => resolve(unreadable as never))),
+      )
+      const reporters = process.listeners("unhandledRejection")
+      process.removeAllListeners("unhandledRejection")
+      const reported: unknown[] = []
+      process.on("unhandledRejection", (reason) => reported.push(reason))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        let answered: unknown = null
+        if (form === "the fork form still open") {
+          mod.openForkAgent("s1")
+          mod.submitNameDialog("otter")
+        } else {
+          void mod.forkAgent("s1", "otter").then((answer) => (answered = answer))
+        }
+        await vi.advanceTimersByTimeAsync(45_000)
+        await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
+        if (form === "a dialog the person left") {
+          await vi.waitFor(() => expect(answered).toMatchObject({ kind: "unanswered" }))
+        }
+        release()
+        await vi.waitFor(() => expect(reported).toEqual([fault]))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(reported).toEqual([fault])
+      } finally {
+        vi.useRealTimers()
+        process.removeAllListeners("unhandledRejection")
+        for (const reporter of reporters) process.on("unhandledRejection", reporter)
+        create.mockRestore()
+      }
+    },
+  )
+
   it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
     bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
     const mod = await loadStore()
