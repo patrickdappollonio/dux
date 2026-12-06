@@ -1,11 +1,5 @@
-// The old shared button's `ghost` look has no border or fill, so a screen still
-// on it will move to `ActionButton`. Until then this guard pins every ghost
-// button with words outside the shared primitives, so a screen's move removes
-// its entry and a new ghost button fails.
-//
-// "With words" is read from the markup: a literal text child, or a `{…}` that
-// could put text on screen. A button drawn by a trigger's `render` takes the
-// trigger's children. Icon-only buttons are not listed.
+// Pins every old ghost Button with words outside the shared primitives, so a
+// screen's move to ActionButton removes its entry and a new ghost button fails.
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -133,9 +127,8 @@ export function ghostButtonUses(code: string): GhostUse[] {
   return found
 }
 
-/** Ghost buttons that stay until their screen moves to the family, by file and
- * words, each with its reason. An entry that no longer matches fails, so a
- * moved button takes its entry along. */
+/** The ghost buttons that stay until their screen moves, by file and words, with
+ * the reason each is still here; an entry that no longer matches fails. */
 const ALLOWED: { file: string; words: string; reason: string }[] = [
   {
     file: "components/StandaloneAgentDialog.tsx",

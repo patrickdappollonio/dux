@@ -5,9 +5,8 @@
 //
 //   CHROME=<path-to-chrome> node buttons.js <page url> <output directory>
 //
-// It needs puppeteer-core installed in tools/preview-env and a server already
-// serving the page; buttons.sh does both. A picture with no visible menu, or
-// one that is blank, stops the run before it is written.
+// It needs puppeteer-core in tools/preview-env and a server serving the page;
+// buttons.sh does both. A blank or menu-less picture stops the run before it is written.
 const fs = require("fs")
 const path = require("path")
 const puppeteer = require("puppeteer-core")
