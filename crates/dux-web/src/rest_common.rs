@@ -282,7 +282,7 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
     crate::engine_actor::WireError {
         reason,
         operation,
-        segments,
+        segments: segments.map(Vec::into_boxed_slice),
         ..message.into()
     }
 }

@@ -101,7 +101,7 @@ pub(crate) struct WireError {
     pub(crate) message: String,
     /// The parts `message` was built from when it names things, so the browser
     /// draws each name as a chip.
-    pub(crate) segments: Option<Vec<dux_core::prose::ProseSegment>>,
+    pub(crate) segments: Option<Box<[dux_core::prose::ProseSegment]>>,
     pub(crate) reason: dux_core::answer::Reason,
     /// What kind of thing the reason is about, when it names one.
     pub(crate) subject: Option<dux_core::answer::Subject>,
@@ -1094,7 +1094,7 @@ impl From<WireFailure> for crate::answer::Answer {
         };
         let mut answer = Self::new(error.reason, error.message);
         if let Some(segments) = error.segments {
-            answer = answer.segments(segments);
+            answer = answer.segments(segments.into_vec());
         }
         if let Some(subject) = error.subject {
             answer = answer.subject(subject);

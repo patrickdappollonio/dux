@@ -2667,15 +2667,19 @@ mod tests {
         )
         .await;
 
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.headers()[dux_core::answer::REASON_HEADER],
-            "refused"
+            "unknown"
+        );
+        assert_eq!(
+            response.headers()[dux_core::answer::SUBJECT_HEADER],
+            "project"
         );
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(
-            body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        assert_eq!(
+            body["message"], "unknown project: nope",
             "the refusal must carry the engine's message: {body}"
         );
     }

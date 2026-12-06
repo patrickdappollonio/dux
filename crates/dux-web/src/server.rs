@@ -4755,7 +4755,7 @@ mod tests {
         assert_eq!(body["error"], "not-sent");
     }
 
-    /// A tab change the engine never answered is 503 no-answer, naming the field.
+    /// A tab change the engine never answered is 503 no-answer, blaming no field.
     #[tokio::test]
     async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4780,7 +4780,7 @@ mod tests {
         let (answered, body) = answered(&reply);
         let answered = answered.expect("a reason");
         assert_eq!(answered.reason, dux_core::answer::Reason::NoAnswer);
-        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.field.as_deref(), None);
         assert_eq!(body["error"], "no-answer");
     }
 
@@ -5463,7 +5463,7 @@ mod tests {
     }
 
     /// Bad input on the create routes is refused before any worker spawns: a
-    /// malformed create body is a 400, an unknown project the engine's refusal.
+    /// malformed create body is a 400, an unknown project the engine's 404.
     #[tokio::test]
     async fn create_routes_reject_bad_input() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
@@ -5481,7 +5481,7 @@ mod tests {
             .await,
             StatusCode::BAD_REQUEST,
         );
-        // Unknown project → the engine's refusal, 422 (wire bails before dispatch).
+        // Unknown project → the engine's unknown project, 404 (wire refuses before dispatch).
         assert_eq!(
             oneshot_status(
                 &app,
@@ -5490,7 +5490,7 @@ mod tests {
                 Some(r#"{"kind":"new","project_id":"nope"}"#)
             )
             .await,
-            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::NOT_FOUND,
         );
         // Add project with a non-repo path → 400.
         assert_eq!(
