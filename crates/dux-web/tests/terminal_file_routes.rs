@@ -401,5 +401,6 @@ async fn placing_a_terminal_in_the_list_moves_its_anchor_and_refuses_an_agents_o
         serde_json::json!({ "terminal_id": own["terminal_id"], "after_agent": "s1" }),
     )
     .await;
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 422);
+    assert_eq!(resp.headers()["x-dux-reason"], "refused");
 }
