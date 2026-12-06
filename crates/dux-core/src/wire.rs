@@ -3638,6 +3638,15 @@ impl Engine {
                     self.pending_web_launch_ops
                         .insert(session_id.to_string(), op);
                     Ok(Some(pending))
+                } else if view.failed {
+                    Err(crate::answer::Failed(anyhow::anyhow!(
+                        "{}",
+                        view.status.map_or_else(
+                            || "The agent could not be launched.".to_string(),
+                            |status| status.message,
+                        )
+                    ))
+                    .into())
                 } else {
                     Ok(view.status.as_ref().map(WireStatus::from_update))
                 }
@@ -15473,6 +15482,38 @@ mod tests {
             busy_key,
             "the busy key must match the stashed op's opaque id"
         );
+    }
+
+    /// A reconnect whose launch worker cannot start is dux's own failure, not
+    /// a refusal of what was asked.
+    #[test]
+    fn a_reconnect_whose_launch_cannot_start_is_a_failure() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/repo"));
+        let mut session = sample_session("s1", "p1", "feat");
+        let wt = tmp.path().join("wt-s1-spawn");
+        std::fs::create_dir_all(&wt).unwrap();
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = wt.to_string_lossy().to_string();
+        engine.sessions.push(session);
+
+        crate::engine::fail_next_worker_spawn();
+        let err = engine
+            .apply_wire(WireCommand::ReconnectSession {
+                session_id: "s1".to_string(),
+                force: false,
+            })
+            .map(|_| ())
+            .expect_err("the launch could not start");
+        assert_eq!(
+            crate::answer::reason_of(&err).reason,
+            crate::answer::Reason::Failed,
+            "{err}"
+        );
+        assert!(err.to_string().contains("injected test failure"), "{err}");
     }
 
     // ---- change agent provider ---------------------------------------------

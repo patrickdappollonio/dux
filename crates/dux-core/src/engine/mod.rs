@@ -6536,15 +6536,29 @@ impl Engine {
                     "failed to delete ghost extra tab {tab_id}: {err}",
                 )),
             }
-            let message = match reaction {
-                Ok(EventReaction::DispatchAgentLaunchView(view)) => view.status.map_or_else(
-                    || "the tab could not be launched".to_string(),
-                    |s| s.message,
-                ),
-                Err(err) => err.to_string(),
-                Ok(_) => "the tab could not be launched".to_string(),
-            };
-            anyhow::bail!("could not start tab: {message}");
+            return Err(match reaction {
+                Ok(EventReaction::DispatchAgentLaunchView(view)) => {
+                    let error = anyhow::anyhow!(
+                        "could not start tab: {}",
+                        view.status.map_or_else(
+                            || "the tab could not be launched".to_string(),
+                            |s| s.message,
+                        )
+                    );
+                    if view.failed {
+                        crate::answer::Failed(error).into()
+                    } else {
+                        error
+                    }
+                }
+                // Refused before it ran (in the way, driven, attached): the
+                // refusal keeps its type under the sentence.
+                Err(err) => {
+                    let message = format!("could not start tab: {err}");
+                    err.context(message)
+                }
+                Ok(_) => anyhow::anyhow!("could not start tab: the tab could not be launched"),
+            });
         }
 
         Ok(tab_id)

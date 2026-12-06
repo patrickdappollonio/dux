@@ -5601,6 +5601,9 @@ fn dispatch_launch(engine: &mut Engine, request: AgentLaunchRequest) -> Result<(
             || "Agent launch was refused.".to_string(),
             |s| s.message.clone(),
         );
+        if view.failed {
+            return Err(WireError::failed(message));
+        }
         return Err(message.into());
     }
     Ok(())
@@ -6621,6 +6624,50 @@ mod tests {
             err.contains("being deleted"),
             "refusal message should be surfaced verbatim: {err}"
         );
+    }
+
+    /// A tab whose launch worker cannot start, made or started, is dux's own
+    /// failure and is answered 500, not as a refusal of what was asked.
+    #[test]
+    fn a_tab_whose_launch_cannot_start_is_a_failure() {
+        let (_tmp, paths) = temp_paths();
+        {
+            let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+            store
+                .create_session(&sample_session(
+                    "s1",
+                    "p1",
+                    "feat",
+                    paths.root.to_string_lossy().as_ref(),
+                ))
+                .unwrap();
+        }
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+        let slot = engine
+            .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
+            .to_string();
+        let answered = |error: WireError| {
+            let status = axum::response::IntoResponse::into_response(crate::answer::Answer::from(
+                WireFailure::from(error),
+            ))
+            .status();
+            status.as_u16()
+        };
+
+        dux_core::engine::fail_next_worker_spawn();
+        let made = create_agent_tab_inner(&mut engine, "s1", Some("claude".to_string()))
+            .expect_err("the new tab's launch could not start");
+        assert!(made.message.contains("injected test failure"), "{made:?}");
+        assert_eq!(answered(made), 500);
+
+        dux_core::engine::fail_next_worker_spawn();
+        let started = start_agent_tab_request(&mut engine, &slot, None)
+            .expect_err("the tab's launch could not start");
+        assert!(
+            started.message.contains("injected test failure"),
+            "{started:?}"
+        );
+        assert_eq!(answered(started), 500);
     }
 
     /// Opening a tab's PTY socket is what starts a dormant tab in one click, and

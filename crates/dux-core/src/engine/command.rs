@@ -1214,6 +1214,7 @@ impl Engine {
                 session_id,
                 tab_id: tab_id_view,
                 launched: false,
+                failed: false,
                 status: Some(status),
             }));
         }
@@ -1273,14 +1274,18 @@ impl Engine {
                     session_id,
                     tab_id: tab_id_view.clone(),
                     launched: true,
+                    failed: false,
                     status: None,
                 }))
             }
+            // The launch already in flight was refused above, so a status here
+            // is a worker thread that could not start.
             EventReaction::Status(status) => {
                 EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
                     session_id,
                     tab_id: tab_id_view,
                     launched: false,
+                    failed: true,
                     status: Some(status),
                 }))
             }

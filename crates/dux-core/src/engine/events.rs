@@ -1646,6 +1646,9 @@ pub struct DispatchAgentLaunchView {
     pub tab_id: String,
     /// Whether a launch worker was started.
     pub launched: bool,
+    /// Whether no launch started because of dux's own failure (its worker
+    /// thread could not start) rather than a refusal of the launch.
+    pub failed: bool,
     /// The status to show when no launch started.
     pub status: Option<StatusUpdate>,
 }
