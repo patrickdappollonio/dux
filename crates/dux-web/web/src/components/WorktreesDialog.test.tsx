@@ -606,8 +606,13 @@ describe("WorktreesDialog", () => {
     }
     // The pointer rule in index.css outranks the row's cursor, so a row button
     // it claimed would show the pointer over most of an unavailable row.
+    // A browser gives a button its own default cursor rather than its row's, so
+    // the disabled button asks for the not-allowed cursor itself.
     for (const name of [/acme-one/, /acme-two/]) {
-      expect(screen.getByRole("button", { name }).matches(pointerRuleSelector())).toBe(false)
+      const button = screen.getByRole("button", { name })
+      expect(button.matches(pointerRuleSelector())).toBe(false)
+      expect(button.matches(":disabled")).toBe(true)
+      expect(button.className.split(" ")).toContain("disabled:cursor-not-allowed")
     }
   })
 
