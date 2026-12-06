@@ -577,6 +577,19 @@ export async function send<T = unknown>(
   }
 }
 
+/** What a caller of an API module gets from an outcome: the body of any reply
+ * the server took, whatever came of the change it took, or else the error
+ * `toError` builds from the outcome. */
+export function bodyOr<T>(outcome: Outcome<T>, toError: (failed: Outcome<T>) => Error): T {
+  if (outcome.taken) return outcome.body as T
+  throw toError(outcome)
+}
+
+/** True when no reply came back at all. */
+export function unansweredOutcome(outcome: Outcome<unknown>): boolean {
+  return outcome.kind === "no-answer" && outcome.reply.status === 0
+}
+
 /** Follows an operation record until it is final or `rounds` long polls have
  * run out, and reads it as `readReply` reads a 202's record. A reply with no
  * reason that says the server could not answer, and `not-sent`, are asked again

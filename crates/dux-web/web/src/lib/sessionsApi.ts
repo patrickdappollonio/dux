@@ -3,6 +3,7 @@
 
 import { forceConnectedQuery } from "./attached"
 import { createJsonRequest } from "./jsonRequest"
+import { NO_TIMEOUT, type Reason, type Unanswered } from "./reply"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
 import type {
@@ -14,17 +15,25 @@ import type {
   StartupLogsList,
 } from "./types"
 
-// Failed sessions REST call: `status` is 0 on transport failure, and `body`
-// holds any parsed JSON payload (e.g. the existing-branch 409).
+// Failed sessions REST call: `status` is 0 on transport failure, `body`
+// holds any parsed JSON payload (e.g. the existing-branch 409), and `reason`
+// is the reason the reply was read as.
 export class SessionsApiError extends Error {
   readonly status: number
   readonly body: unknown
+  readonly reason: Reason | Unanswered | null
 
-  constructor(message: string, status: number, body: unknown = null) {
+  constructor(
+    message: string,
+    status: number,
+    body: unknown = null,
+    reason: Reason | Unanswered | null = null,
+  ) {
     super(message)
     this.name = "SessionsApiError"
     this.status = status
     this.body = body
+    this.reason = reason
   }
 }
 
@@ -76,7 +85,7 @@ export interface ExistingBranchConflict {
 export function existingBranchConflict(e: unknown): ExistingBranchConflict | null {
   if (
     e instanceof SessionsApiError &&
-    e.status === 409 &&
+    e.reason === "existing-branch" &&
     e.body !== null &&
     typeof e.body === "object" &&
     "existing_branch" in e.body
@@ -121,8 +130,13 @@ function parseJsonOrNull(text: string): unknown {
 const sessionUrl = (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`
 
 const request = createJsonRequest(
-  (message, status, responseText) =>
-    new SessionsApiError(message, status, parseJsonOrNull(responseText)),
+  (message, status, responseText, outcome) =>
+    new SessionsApiError(
+      message,
+      status,
+      parseJsonOrNull(responseText),
+      outcome?.reason ?? null,
+    ),
 )
 
 // Server resolution of a typed PR reference; `repository` omits the host
@@ -259,11 +273,17 @@ export const sessionsApi = {
     request<{ tabs: { id: string }[] }>("GET", sessionUrl(id)),
   // Returns 201 with `SessionView`, or 202 with `AcceptedOperation` to
   // correlate the outcome on the events socket.
+  // The server holds a create open while it waits for the agent to appear, and
+  // the create flows keep their own deadline, so neither has the client's.
   create: (body: CreateSessionBody) =>
-    request<SessionView | AcceptedOperation>("POST", "/api/v1/sessions", body),
+    request<SessionView | AcceptedOperation>("POST", "/api/v1/sessions", body, {
+      timeoutMs: NO_TIMEOUT,
+    }),
   // Dispatches create asynchronously (202); outcome arrives on the events socket.
   createFollowed: (body: CreateSessionBody) =>
-    request<AcceptedOperation>("POST", "/api/v1/sessions?operation=1", body),
+    request<AcceptedOperation>("POST", "/api/v1/sessions?operation=1", body, {
+      timeoutMs: NO_TIMEOUT,
+    }),
   // Read-only PR reference lookup; validation refusals return 400.
   resolvePullRequest: (reference: string) =>
     request<ResolvedPullRequestReference>(

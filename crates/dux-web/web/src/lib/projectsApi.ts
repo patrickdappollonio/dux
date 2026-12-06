@@ -1,5 +1,6 @@
 import { forceConnectedQuery } from "./attached"
 import { createJsonRequest } from "./jsonRequest"
+import { NO_TIMEOUT, READ_TIMEOUT_MS } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   AcceptedOperation,
@@ -64,12 +65,18 @@ export const projectsApi = {
     review_copy?: boolean
     review_copy_reason?: string
     review_copy_branch?: string
-  }) => request<ProjectView | AcceptedOperation>("POST", "/api/v1/projects", body),
+  }) =>
+    // The server holds the add open while it waits for the project to appear.
+    request<ProjectView | AcceptedOperation>("POST", "/api/v1/projects", body, {
+      timeoutMs: NO_TIMEOUT,
+    }),
   // Long-polls until the operation settles or `waitSeconds` elapses (server caps at 25s).
   operation: (opId: string, waitSeconds: number) =>
     request<OperationView>(
       "GET",
       `/api/v1/operations/${encodeURIComponent(opId)}?wait_seconds=${waitSeconds}`,
+      undefined,
+      { timeoutMs: waitSeconds * 1000 + READ_TIMEOUT_MS },
     ),
   remove: (id: string, accepted: readonly string[] | null = null) =>
     request<void>(
@@ -96,7 +103,8 @@ export const projectsApi = {
       branches: BranchChoiceView[]
       fetched: boolean
       fetch_error?: string
-    }>("GET", `${projectUrl(id)}/branches`),
+      // The origin fetch alone may take as long as a read's own deadline.
+    }>("GET", `${projectUrl(id)}/branches`, undefined, { timeoutMs: 2 * READ_TIMEOUT_MS }),
   // Accepted immediately; outcome arrives on the status stream (400 carries the refusal reason).
   changeBaseBranch: (id: string, branch: string) =>
     request<void>(
@@ -118,6 +126,9 @@ export const projectsApi = {
     request<DeleteWorktreeReply>(
       "DELETE",
       `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
+      undefined,
+      // Answered once the folder is gone, after waiting for whatever holds it.
+      { timeoutMs: NO_TIMEOUT },
     ),
   // Decided outcomes (including refusals) return 200 with details; 404/400 carries a plain reason.
   deleteLeftoverFolder: (id: string, path: string, deleteBranches: string[]) =>
@@ -125,6 +136,8 @@ export const projectsApi = {
       "POST",
       `${projectUrl(id)}/leftover-folders/delete`,
       { path, delete_branches: deleteBranches },
+      // Answered once the folder is gone, however large it was.
+      { timeoutMs: NO_TIMEOUT },
     ),
   worktreeCounts: () =>
     request<{ counts: Record<string, number> }>(
