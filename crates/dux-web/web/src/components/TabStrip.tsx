@@ -12,6 +12,8 @@ import {
 } from "react"
 
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
+import { purposeLook } from "@/components/ui/action-button"
+import { Button } from "@/components/ui/button"
 import { DropdownMenu } from "@/components/ui/dropdown-menu"
 import type { usePillSort } from "@/hooks/use-pill-sort"
 import { REVEAL_ROW } from "@/lib/hoverReveal"
@@ -99,18 +101,20 @@ export function TabStrip({
   )
 }
 
-/** Trailing icon button for a `TabStrip` (40px tap area on tablets via 8px hit margin;
- * 44×36px on phones — vertical neighbours are the header and pane). */
+// The strip's box and tone: 24px, a 40px tap area on tablets via an 8px hit
+// margin, and 44×36px on phones, where the vertical neighbours are the header
+// and the pane. The hover repeats under `dark:` to outrank the quiet look's own.
+const STRIP_BUTTON =
+  "relative size-6 rounded-md text-muted-foreground after:absolute after:-inset-2 after:hidden hover:bg-background hover:text-foreground dark:hover:bg-background disabled:opacity-40 max-md:h-9 max-md:w-11 md:pointer-coarse:after:block"
+
+/** Trailing icon button for a `TabStrip`: its + and its arrows. */
 export function TabStripButton(
-  props: Omit<ComponentProps<"button">, "className" | "style" | "type">,
+  props: Omit<ComponentProps<typeof Button>, "className" | "style" | "variant" | "size" | "toggle">,
 ) {
-  return (
-    <button
-      type="button"
-      {...props}
-      className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors after:absolute after:-inset-2 after:hidden hover:bg-background hover:text-foreground disabled:pointer-events-none disabled:opacity-40 max-md:h-9 max-md:w-11 md:pointer-coarse:after:block"
-    />
-  )
+  // The family's purpose and size; the strip owns the box and tone its
+  // controls share.
+  const look = purposeLook("quiet", "xs", true)
+  return <Button {...props} variant={look.variant} size={look.size} className={STRIP_BUTTON} />
 }
 
 /** Wrapper hit-area classes for a disabled `TabStripButton` on tablets,

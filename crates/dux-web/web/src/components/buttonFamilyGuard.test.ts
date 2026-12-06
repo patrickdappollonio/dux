@@ -34,6 +34,8 @@ const DRAWS_WITH_BASE: Record<string, string> = {
     "the shared ⋯ menu trigger: its purpose and size come from the family, and each placement owns its box",
   "components/BannerButton.tsx":
     "a banner strip's shared icon control: its purpose and size come from the family, and the strip owns the squared box it shares with its ⋯",
+  "components/TabStrip.tsx":
+    "the tab strip's shared button, its + and its arrows: its purpose and size come from the family, and the strip owns the box and tone its controls share",
   "components/PaneActionCluster.tsx": "the floating button set: the action cluster in the phone's flap and the theater pill",
   "components/TheaterPill.tsx": "the floating button set: the theater pill's grip",
   "components/MacroPopover.tsx": "the floating button set: the macro button inside the flap and the pill",
@@ -99,11 +101,6 @@ const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = 
   { file: "components/PullRequestsDialog.tsx", contains: "group/hidden", what: "a list's section heading that opens and closes its section" },
   { file: "components/Sidebar.tsx", contains: 'data-sidebar="expand-handle"', what: "the sidebar's edge: the handle along it that opens it" },
   { file: "components/StackNewDialog.tsx", contains: "onClick={onActivate}", what: "a list row: a kind of tab to open" },
-  {
-    file: "components/TabStrip.tsx",
-    contains: "{...props}",
-    what: "a tab strip's own part: TabStripButton, the strip's + and its arrows, drawn in the strip's own tone",
-  },
   {
     file: "components/TaskManagerDialog.tsx",
     contains: "aria-expanded={expanded}",
