@@ -23,12 +23,15 @@ require_port DUX_PORT "$DUX_PORT"
 if [ -n "${DUX_TUI_PORT:-}" ]; then
   require_port DUX_TUI_PORT "$DUX_TUI_PORT"
 fi
+if [ -n "${DUX_BUTTONS_PORT:-}" ]; then
+  require_port DUX_BUTTONS_PORT "$DUX_BUTTONS_PORT"
+fi
 
-# The TUI-journey port rides along with the web port so a second stack that moves
-# DUX_PORT cannot collide; set DUX_TUI_PORT explicitly to break the pairing.
+# The TUI-journey and button-page ports ride along with the web port so a second
+# stack that moves DUX_PORT cannot collide; set either explicitly to break the
+# pairing. screens/buttons.sh derives the button port the same way.
 DUX_TUI_PORT="${DUX_TUI_PORT:-$((DUX_PORT + 208))}"
-DUX_BUTTONS_PORT="${DUX_BUTTONS_PORT:-8796}"
-require_port DUX_BUTTONS_PORT "$DUX_BUTTONS_PORT"
+DUX_BUTTONS_PORT="${DUX_BUTTONS_PORT:-$((DUX_PORT + 6))}"
 BASE_IMAGE="${BASE_IMAGE:-archlinux:latest}"
 # The button sample page is served from the same checkout this binary is built
 # from, mounted read-only into the container.

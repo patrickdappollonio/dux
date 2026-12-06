@@ -40,7 +40,8 @@ services:
       # derives it as DUX_PORT + 208) so a second stack collides on neither.
       - "127.0.0.1:${DUX_TUI_PORT:-8998}:8998"
       # The button sample page's Vite server, started only by screens/buttons.sh
-      # and stopped again when it is done. Loopback only, like its siblings.
+      # and stopped again when it is done. Loopback only, like its siblings, and
+      # it moves with DUX_PORT too (DUX_PORT + 6, so 8790 pairs with 8796).
       - "127.0.0.1:${DUX_BUTTONS_PORT:-8796}:8796"
     environment:
       - DUX_PORT=8790
