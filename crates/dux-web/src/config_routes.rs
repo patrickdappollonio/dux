@@ -259,32 +259,34 @@ async fn remove_global_env_var(
 struct SetVersion {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
-    /// The sentence of a change still being written, which memory has not taken yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
 }
 
-/// A set's answer: `200 {"version"}`, or `202 {"version","message"}` while its
-/// `config.toml` write still runs, `version` then being the set's before the change.
-fn set_answer(outcome: dux_core::wire::WireCommandOutcome) -> Response {
+/// A set's answer: `200 {"version"}`, or, while its `config.toml` write still
+/// runs, [`still_writing`]'s.
+fn set_answer(state: &AppState, outcome: dux_core::wire::WireCommandOutcome) -> Response {
     if outcome.still_writing {
-        return crate::rest_common::still_writing(
-            (
-                StatusCode::ACCEPTED,
-                Json(SetVersion {
-                    version: outcome.version,
-                    message: outcome.status.map(|status| status.message),
-                }),
-            )
-                .into_response(),
-            outcome.still_writing_key.as_deref(),
-        );
+        return still_writing(state, outcome.still_writing_key.as_deref());
     }
     Json(SetVersion {
         version: outcome.version,
-        message: None,
     })
     .into_response()
+}
+
+/// `202` with the record that follows a change's `config.toml` write still
+/// running, which `key` names; dux's own failure when there is no such record.
+fn still_writing(state: &AppState, key: Option<&str>) -> Response {
+    match key.and_then(|key| {
+        state
+            .engine
+            .operations()
+            .peek(key, std::time::Instant::now())
+    }) {
+        Some(record) => crate::answer::record(&record),
+        None => refusal(crate::engine_actor::WireError::failed(
+            crate::engine_actor::MISSING_OPERATION_RECORD,
+        )),
+    }
 }
 
 /// Run a whole-set save: [`set_answer`]'s answer, or [`refusal`]'s.
@@ -295,7 +297,7 @@ async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand)
         .await
     {
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
-        Ok(outcome) => set_answer(outcome),
+        Ok(outcome) => set_answer(state, outcome),
         Err(e) => refusal(e),
     }
 }
@@ -313,17 +315,13 @@ async fn change_one_entry(
     if operation.asked() {
         return match state.engine.apply_wire_operation(cmd, scope, kind).await {
             Ok((outcome, _)) if outcome.not_made.is_some() => error_outcome(outcome),
-            Ok((outcome, record)) if outcome.still_writing => crate::rest_common::still_writing(
-                operation_accepted(&record),
-                outcome.still_writing_key.as_deref(),
-            ),
-            Ok((_, record)) => operation_accepted(&record),
+            Ok((_, record)) => crate::answer::record(&record),
             Err(e) => refusal(e),
         };
     }
     match state.engine.apply_wire_recorded(cmd, scope, kind).await {
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
-        Ok(outcome) => set_answer(outcome),
+        Ok(outcome) => set_answer(state, outcome),
         Err(e) => refusal(e),
     }
 }
@@ -905,24 +903,17 @@ async fn set_tailscale_mode(
 // ── Shared dispatch ─────────────────────────────────────────────────────────────
 
 /// Dispatch a config-mutating wire command, scoping its status toasts to the
-/// originating connection: `200 OK` on success, `202` with the busy's sentence while its
-/// `config.toml` write is still running, and otherwise the refusal by its reason.
+/// originating connection: `200 OK` on success, `202` with the record of its `config.toml`
+/// write while that is still running, and otherwise the refusal by its reason.
 async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
         .apply_wire_scoped(cmd, scope_from_headers(headers, &state.connections))
         .await
     {
-        Ok(outcome) if outcome.still_writing => crate::rest_common::still_writing(
-            (
-                StatusCode::ACCEPTED,
-                outcome
-                    .status
-                    .map_or_else(String::new, |status| status.message),
-            )
-                .into_response(),
-            outcome.still_writing_key.as_deref(),
-        ),
+        Ok(outcome) if outcome.still_writing => {
+            still_writing(state, outcome.still_writing_key.as_deref())
+        }
         Ok(outcome) if outcome.not_made.is_some() => error_outcome(outcome),
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => refusal(e),
@@ -1504,9 +1495,36 @@ mod tests {
         global_env_routes_change_one_variable(&app).await;
     }
 
-    /// A change whose config.toml write outlasts the wait: followed (a macro),
-    /// its record settles on how the write ended, not on the busy; unfollowed (a
-    /// variable), a 202 with the sentence, never a plain 200.
+    /// Send `req` and answer what a client reads of an accepted change: its
+    /// status, the record id `x-dux-operation` names, whether any reason or
+    /// legacy failure header came with it, and the body.
+    async fn accepted(
+        app: &Router,
+        req: Request<axum::body::Body>,
+    ) -> (StatusCode, Option<String>, bool, serde_json::Value) {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        let operation = header(dux_core::client::stated::OPERATION_HEADER);
+        let stated = header(dux_core::answer::REASON_HEADER).is_some()
+            || header(dux_core::client::stated::FAILURE_HEADER).is_some();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()));
+        (status, operation, stated, body)
+    }
+
+    /// A change whose config.toml write outlasts the wait is accepted with the
+    /// record that follows it, named in `x-dux-operation`: followed (a macro),
+    /// its own record, which settles on how the write ended, not on the busy;
+    /// unfollowed (a variable, the GitHub switch), the write's record. Never a
+    /// plain 200, and never with a reason.
     #[tokio::test]
     async fn a_macro_change_still_being_written_ends_its_record_with_the_write() {
         let tmp = ScratchDir::new();
@@ -1518,7 +1536,7 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
-        let (status, record) = answer(
+        let (status, operation, stated, record) = accepted(
             &app,
             json_req(
                 "PUT",
@@ -1529,19 +1547,25 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{record}");
         assert_eq!(record["state"], "running", "{record}");
+        assert!(!stated, "{record}");
         let id = record["id"].as_str().unwrap().to_string();
-        let (status, body) = answer(
-            &app,
-            json_req("PUT", "/api/v1/global-env/LATER", r#"{"value":"1"}"#),
-        )
-        .await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .is_some_and(|m| m.starts_with("dux is still writing")),
-            "{body}"
-        );
+        assert_eq!(operation.as_deref(), Some(id.as_str()));
+        for (uri, body) in [
+            ("/api/v1/global-env/LATER", r#"{"value":"1"}"#),
+            ("/api/v1/ui/toggle-github-integration", ""),
+        ] {
+            let method = if body.is_empty() { "POST" } else { "PUT" };
+            let (status, operation, stated, record) =
+                accepted(&app, json_req(method, uri, body)).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{uri}: {record}");
+            assert!(!stated, "{uri}: {record}");
+            assert_eq!(record["kind"], "config.write", "{uri}: {record}");
+            assert_eq!(record["state"], "running", "{uri}: {record}");
+            assert_eq!(
+                operation.as_ref(),
+                record["id"].as_str().map(str::to_string).as_ref()
+            );
+        }
         drop(held);
         let (status, record) = answer(
             &app,
@@ -2249,10 +2273,10 @@ mod tests {
 
     // ── Settings PATCH (grouped Settings modal) ──────────────────────────────
 
-    /// Preferences whose config.toml write outlasts the wait are accepted with the
-    /// sentence that says so and the record that ends with the write, never
-    /// answered as failed; a second change to them meanwhile is refused as in
-    /// the way; and they are then written.
+    /// Preferences whose config.toml write outlasts the wait are accepted with
+    /// the record that ends with the write, never answered as failed; a second
+    /// change to them meanwhile is refused as in the way; and they are then
+    /// written.
     #[tokio::test]
     async fn set_settings_still_being_written_is_accepted_and_then_written() {
         let tmp = ScratchDir::new();
@@ -2271,28 +2295,18 @@ mod tests {
                 r#"{"ui":{"status_clear_seconds":9}}"#,
             )
         };
-        let resp = app.clone().oneshot(patch()).await.unwrap();
         let header = |resp: &Response, name: &str| {
             resp.headers()
                 .get(name)
                 .map(|value| value.to_str().unwrap().to_string())
         };
-        let status = resp.status();
-        assert_eq!(
-            header(&resp, dux_core::client::stated::FAILURE_HEADER).as_deref(),
-            Some("still-writing")
-        );
-        let record = header(&resp, dux_core::client::stated::OPERATION_HEADER)
-            .expect("the record that ends with the write");
-        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let body = String::from_utf8_lossy(&body);
+        let (status, record, stated, body) = accepted(&app, patch()).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        assert!(
-            body.starts_with("dux is still writing your Preferences to config.toml"),
-            "{body}"
-        );
+        assert!(!stated, "{body}");
+        let record = record.expect("the record that ends with the write");
+        assert_eq!(body["id"], record.as_str(), "{body}");
+        assert_eq!(body["kind"], "config.write", "{body}");
+        assert_eq!(body["state"], "running", "{body}");
         let again = app.clone().oneshot(patch()).await.unwrap();
         assert_eq!(again.status(), StatusCode::CONFLICT);
         assert_eq!(
