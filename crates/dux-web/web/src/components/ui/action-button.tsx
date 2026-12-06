@@ -86,11 +86,11 @@ type LinkBase = {
   iconOnly?: false
   icon?: ButtonIcon
   quietIn?: undefined
-  linkIn: LinkPlacement
 }
-type LinkWithAddress = AnchorPassed & Shared & LinkBase & { href: string; newTab?: boolean; disabled?: boolean }
-// Without an address the link is a button, so an anchor-only attribute would be ignored.
+type LinkWithAddress = AnchorPassed & Shared & LinkBase & { linkIn: LinkPlacement; href: string; newTab?: boolean; disabled?: boolean }
+// Without an address a link only stands alone, as a button, so anchor-only attributes would be ignored.
 type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
+  linkIn: "standalone"
   href?: undefined
   newTab?: undefined
   download?: undefined
@@ -180,6 +180,8 @@ function LinkAction({
         disabled={disabled}
         aria-disabled={disabled || undefined}
         onClick={onClick as ComponentProps<"button">["onClick"]}
+        onAuxClick={onAuxClick as ComponentProps<"button">["onAuxClick"]}
+        onKeyDown={onKeyDown as ComponentProps<"button">["onKeyDown"]}
       >
         {content}
       </button>

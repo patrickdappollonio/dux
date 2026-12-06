@@ -29,7 +29,7 @@ describe("ActionButton", () => {
     const press = vi.fn()
     render(
       purpose === "link" ? (
-        <ActionButton purpose="link" linkIn="text" icon={Trash2} onClick={press}>
+        <ActionButton purpose="link" linkIn="standalone" icon={Trash2} onClick={press}>
           Remove the folder
         </ActionButton>
       ) : (
@@ -76,8 +76,23 @@ describe("ActionButton", () => {
     expect(link.tagName).toBe("A")
     expect(link.getAttribute("href")).toBe("https://example.com/docs")
     cleanup()
-    render(<ActionButton purpose="link" linkIn="text">Open the docs</ActionButton>)
+    render(<ActionButton purpose="link" linkIn="standalone">Open the docs</ActionButton>)
     expect(screen.getByRole("button", { name: "Open the docs" }).tagName).toBe("BUTTON")
+  })
+
+  it("runs a standalone link's key and auxiliary-click handlers when it has no address", () => {
+    const key = vi.fn()
+    const aux = vi.fn()
+    render(
+      <ActionButton purpose="link" linkIn="standalone" onKeyDown={key} onAuxClick={aux}>
+        Do something
+      </ActionButton>,
+    )
+    const button = screen.getByRole("button", { name: "Do something" })
+    fireEvent.keyDown(button, { key: "Enter" })
+    button.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))
+    expect(key).toHaveBeenCalledTimes(1)
+    expect(aux).toHaveBeenCalledTimes(1)
   })
 
   it("cannot follow a disabled link by any means, looks disabled and says so", () => {
@@ -121,37 +136,20 @@ describe("ActionButton", () => {
     expect(sameTab.getAttribute("rel")).toBeNull()
   })
 
-  it("keeps an in-text link on its line with or without an address and with or without an icon", () => {
-    for (const href of [undefined, "https://example.com/docs"]) {
-      for (const Icon of [undefined, FolderOpen]) {
-        render(
-          <p>
-            Read <ActionButton purpose="link" linkIn="text" href={href} icon={Icon}>the docs</ActionButton> now.
-          </p>,
-        )
-        const link = screen.getByRole(href === undefined ? "button" : "link", { name: "the docs" })
-        const found = tokens(link)
-        expect(found.filter(forbiddenSize), `${href ?? "no address"} ${Icon ? "icon" : "no icon"}`).toEqual([])
-        expect(found).toContain("leading-[inherit]")
-        expect(link.querySelector("svg") !== null).toBe(Icon !== undefined)
-        cleanup()
-      }
-    }
-  })
-
-  it("keeps an in-text link with and without an address on the same classes", () => {
-    const withHref = (href: string | undefined) => {
+  it("keeps an in-text link on its line with or without an icon", () => {
+    for (const Icon of [undefined, FolderOpen]) {
       render(
         <p>
-          Read <ActionButton purpose="link" linkIn="text" href={href}>the docs</ActionButton> now.
+          Read <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" icon={Icon}>the docs</ActionButton> now.
         </p>,
       )
-      const link = screen.getByRole(href === undefined ? "button" : "link", { name: "the docs" })
-      const found = tokens(link).sort()
+      const link = screen.getByRole("link", { name: "the docs" })
+      const found = tokens(link)
+      expect(found.filter(forbiddenSize), Icon ? "icon" : "no icon").toEqual([])
+      expect(found).toContain("leading-[inherit]")
+      expect(link.querySelector("svg") !== null).toBe(Icon !== undefined)
       cleanup()
-      return found
     }
-    expect(withHref("https://example.com/docs")).toEqual(withHref(undefined))
   })
 
   it("keeps a standalone link at the touch floor", () => {
@@ -189,7 +187,7 @@ describe("ActionButton", () => {
     for (const purpose of BUTTON_PURPOSES) {
       render(
         purpose === "link" ? (
-          <ActionButton purpose="link" linkIn="text">Go</ActionButton>
+          <ActionButton purpose="link" linkIn="standalone">Go</ActionButton>
         ) : (
           <ActionButton purpose={purpose}>Go</ActionButton>
         ),

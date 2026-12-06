@@ -132,9 +132,8 @@ export function ButtonGallery() {
           {purpose === "link" ? (
             <>
               <p data-link-line className="mt-2 text-sm">
-                In a sentence, with an address, without one and with an icon: read{" "}
+                In a sentence, with an address and with an icon: read{" "}
                 <ActionButton purpose="link" linkIn="text" href="https://example.com/docs">the docs</ActionButton>{" "}
-                or <ActionButton purpose="link" linkIn="text">the notes</ActionButton>{" "}
                 and{" "}
                 <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" icon={BookOpen}>
                   the guide
@@ -145,7 +144,9 @@ export function ButtonGallery() {
                 On its own row:{" "}
                 <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">
                   Open the docs on its own
-                </ActionButton>
+                </ActionButton>{" "}
+                and a link that does something:{" "}
+                <ActionButton purpose="link" linkIn="standalone">Do something on its own</ActionButton>.
               </p>
             </>
           ) : null}

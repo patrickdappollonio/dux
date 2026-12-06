@@ -13,15 +13,16 @@ export function ActionButtonTypeContract() {
       <ActionButton purpose="quiet" icon={X} iconOnly>Close</ActionButton>
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs">Open the docs</ActionButton>
       <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs">Open the docs</ActionButton>
+      {/* @ts-expect-error a link in text always has an address */}
       <ActionButton purpose="link" linkIn="text">Open the notes</ActionButton>
       <ActionButton purpose="link" linkIn="standalone" icon={BookOpen}>Open the notes</ActionButton>
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" newTab>Open the docs</ActionButton>
       {/* @ts-expect-error a new tab is a named choice, never a raw target */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
       {/* @ts-expect-error a new tab needs an address to open */}
-      <ActionButton purpose="link" linkIn="text" newTab>Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" newTab>Open the docs</ActionButton>
       {/* @ts-expect-error without an address the link is a button, so an anchor-only attribute is ignored */}
-      <ActionButton purpose="link" linkIn="text" download>Open the notes</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" download>Open the notes</ActionButton>
       {/* @ts-expect-error a link says whether it sits in text or alone */}
       <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
       {/* @ts-expect-error the placement is one of the named kinds */}

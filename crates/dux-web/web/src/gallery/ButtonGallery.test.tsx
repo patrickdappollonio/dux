@@ -52,23 +52,25 @@ describe("the button sample page", () => {
     }
   })
 
-  it("draws both link kinds, with an address and without one, and an in-text link with an icon", () => {
+  it("draws an in-text link with an address and an icon, and both standalone link kinds", () => {
     const { container } = render(<ButtonGallery />)
     const line = container.querySelector("[data-link-line]") as HTMLElement
     expect(line.tagName).toBe("P")
     const link = within(line).getByRole("link", { name: "the docs" })
-    const button = within(line).getByRole("button", { name: "the notes" })
     const withIcon = within(line).getByRole("link", { name: "the guide" })
     expect(link.getAttribute("href")).toBe("https://example.com/docs")
-    expect(button.getAttribute("href")).toBeNull()
     expect(withIcon.querySelector("svg")).not.toBeNull()
-    for (const inText of [link, button, withIcon]) {
+    for (const inText of [link, withIcon]) {
       expect(tokens(inText).filter(forbiddenSize), "in-text link takes no size").toEqual([])
     }
     const alone = container.querySelector("[data-link-standalone]") as HTMLElement
     const standalone = within(alone).getByRole("link", { name: "Open the docs on its own" })
-    expect(tokens(standalone)).toContain("max-md:min-h-11")
-    expect(tokens(standalone)).toContain("pointer-coarse:min-h-11")
+    const standaloneButton = within(alone).getByRole("button", { name: "Do something on its own" })
+    expect(standaloneButton.getAttribute("href")).toBeNull()
+    for (const onItsOwn of [standalone, standaloneButton]) {
+      expect(tokens(onItsOwn)).toContain("max-md:min-h-11")
+      expect(tokens(onItsOwn)).toContain("pointer-coarse:min-h-11")
+    }
   })
 
   it("draws a disabled link with an address and says it is unavailable", () => {
