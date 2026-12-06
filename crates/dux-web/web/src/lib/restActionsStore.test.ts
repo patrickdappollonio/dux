@@ -488,7 +488,7 @@ describe("a create dux took names what it made, for a person who left the dialog
       expect(answered).toBeNull()
       expect(alerts).toEqual([])
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(answered).toMatchObject({ kind: "unanswered" })
+      expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) })
       expect(alerts).toHaveLength(1)
       expect(alerts[0].tone).toBe("warning")
       expect(alerts[0].text).toMatch(
@@ -562,7 +562,7 @@ describe("attaching a pull request that dux has not answered", () => {
       await vi.advanceTimersByTimeAsync(44_000)
       expect(answered).toBeNull()
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(answered).toMatchObject({ kind: "unanswered" })
+      expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) })
       expect(alerts).toEqual([
         {
           tone: "warning",
@@ -981,7 +981,10 @@ describe("a confirmed change answers the dialog that asked for it", () => {
 
     actionFails = false
     actionOkStatus = 202
-    expect(await mod.confirmCreateWithExistingBranch()).toMatchObject({ kind: "went" })
+    expect(await mod.confirmCreateWithExistingBranch()).toEqual({
+      kind: "went",
+      made: ["dux is creating the agent ", { name: "feat", quoted: false }, "."],
+    })
     expect(mod.getSnapshot().createAgentTarget).toBeNull()
   })
 
@@ -1011,7 +1014,10 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     mod.openCreateAgent("p1")
     const other = mod.getSnapshot().createAgentTarget
     answer!(new Response(null, { status: 202 }))
-    expect(await created).toMatchObject({ kind: "went" })
+    expect(await created).toEqual({
+      kind: "went",
+      made: ["dux is creating the agent ", { name: "feat", quoted: false }, "."],
+    })
     expect(mod.getSnapshot().createAgentTarget).toBe(other)
   })
 
