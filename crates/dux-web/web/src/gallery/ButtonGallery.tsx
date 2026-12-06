@@ -51,7 +51,11 @@ function Menu() {
 function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size: ButtonSize; iconOnly: boolean; state: State }) {
   const { words, icon } = SAMPLE[purpose]
   const button =
-    iconOnly && purpose !== "link" ? (
+    purpose === "link" ? (
+      <ActionButton purpose="link" size={size} icon={icon} disabled={state === "disabled"}>
+        {words}
+      </ActionButton>
+    ) : iconOnly ? (
       <ActionButton purpose={purpose} size={size} icon={icon ?? Plus} iconOnly disabled={state === "disabled"}>
         {words}
       </ActionButton>
@@ -103,34 +107,36 @@ export function ButtonGallery() {
             {purpose}
           </h2>
           <p className="text-sm text-muted-foreground">{SAMPLE[purpose].forWhat}</p>
-          <table className="mt-2 border-separate border-spacing-y-2">
-            <StateHeads first="size" />
-            <tbody>
-              {BUTTON_SIZES.map((size) => (
-                <Fragment key={size}>
-                  {[false, true].map((iconOnly) =>
-                    iconOnly && purpose === "link" ? null : (
-                      <tr key={String(iconOnly)} data-size={size} data-icon-only={iconOnly ? "" : undefined}>
-                        <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
-                          {iconOnly ? `${size}, icon only` : size}
-                        </th>
-                        {STATES.map((state) => (
-                          <td
-                            key={state}
-                            data-state={state}
-                            data-open-cell={state === "open" && OPENS.includes(purpose) ? `${purpose}-${size}${iconOnly ? "-icon" : ""}` : undefined}
-                            className="pr-4"
-                          >
-                            <Cell purpose={purpose} size={size} iconOnly={iconOnly} state={state} />
-                          </td>
-                        ))}
-                      </tr>
-                    ),
-                  )}
-                </Fragment>
-              ))}
-            </tbody>
-          </table>
+          <div className="mt-2 w-full overflow-x-auto">
+            <table className="min-w-max border-separate border-spacing-y-2">
+              <StateHeads first="size" />
+              <tbody>
+                {BUTTON_SIZES.map((size) => (
+                  <Fragment key={size}>
+                    {[false, true].map((iconOnly) =>
+                      iconOnly && purpose === "link" ? null : (
+                        <tr key={String(iconOnly)} data-size={size} data-icon-only={iconOnly ? "" : undefined}>
+                          <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
+                            {iconOnly ? `${size}, icon only` : size}
+                          </th>
+                          {STATES.map((state) => (
+                            <td
+                              key={state}
+                              data-state={state}
+                              data-open-cell={state === "open" && OPENS.includes(purpose) ? `${purpose}-${size}${iconOnly ? "-icon" : ""}` : undefined}
+                              className="pr-4"
+                            >
+                              <Cell purpose={purpose} size={size} iconOnly={iconOnly} state={state} />
+                            </td>
+                          ))}
+                        </tr>
+                      ),
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ))}
       {SPLITS.map((purpose) => (
@@ -139,44 +145,43 @@ export function ButtonGallery() {
             split button, {purpose}
           </h2>
           <p className="text-sm text-muted-foreground">
-            A main action and an arrow that opens a menu of further choices. The states show the main half; open is
-            the arrow's.
+            A main action and an arrow that opens a menu of further choices. The states show the main half; focus and
+            open are the arrow's.
           </p>
-          <table className="mt-2 border-separate border-spacing-y-2">
-            <StateHeads first="size" />
-            <tbody>
-              {BUTTON_SIZES.map((size) => (
-                <tr key={size} data-size={size}>
-                  <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
-                    {size}
-                  </th>
-                  {STATES.map((state) => (
-                    <td
-                      key={state}
-                      data-state={state}
-                      data-open-cell={state === "open" ? `split-${purpose}-${size}` : undefined}
-                      className="pr-4"
-                    >
-                      {state === "disabled" ? (
-                        <span className="text-xs text-muted-foreground">does not apply</span>
-                      ) : (
+          <div className="mt-2 w-full overflow-x-auto">
+            <table className="min-w-max border-separate border-spacing-y-2">
+              <StateHeads first="size" />
+              <tbody>
+                {BUTTON_SIZES.map((size) => (
+                  <tr key={size} data-size={size}>
+                    <th scope="row" className="pr-4 text-left text-xs font-normal text-muted-foreground">
+                      {size}
+                    </th>
+                    {STATES.map((state) => (
+                      <td
+                        key={state}
+                        data-state={state}
+                        data-open-cell={state === "open" ? `split-${purpose}-${size}` : undefined}
+                        className="pr-4"
+                      >
                         <SplitButton
                           purpose={purpose}
                           size={size}
                           icon={Plus}
+                          disabled={state === "disabled"}
                           onClick={() => {}}
                           menuLabel="More ways to start"
                           menu={<Menu />}
                         >
                           New agent…
                         </SplitButton>
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ))}
     </main>

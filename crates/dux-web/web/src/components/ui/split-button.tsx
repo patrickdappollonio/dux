@@ -32,6 +32,8 @@ export interface SplitButtonProps {
   menu: ReactNode
   /** `fill` stretches the main half across what holds the button. */
   width?: "fit" | "fill"
+  /** Both halves are disabled and the arrow opens nothing. */
+  disabled?: boolean
 }
 
 /** A main action joined to an arrow that opens a menu of further choices. */
@@ -44,18 +46,26 @@ export function SplitButton({
   menuLabel,
   menu,
   width = "fit",
+  disabled = false,
 }: SplitButtonProps) {
   const fill = width === "fill"
   const main = purposeLook(purpose, size, false)
   return (
     <ButtonGroup className={cn(fill && "w-full")}>
-      <Button variant={main.variant} size={main.size} className={cn(fill && "min-w-0 flex-1", TOUCH_HEIGHT)} onClick={onClick}>
+      <Button
+        variant={main.variant}
+        size={main.size}
+        className={cn(fill && "min-w-0 flex-1", TOUCH_HEIGHT)}
+        disabled={disabled}
+        onClick={onClick}
+      >
         {Icon ? <Icon /> : null}
         {children}
       </Button>
       <ButtonGroupSeparator className={cn(purpose === "primary" && "bg-primary-foreground/20")} />
       <DropdownMenu>
         <DropdownMenuTrigger
+          disabled={disabled}
           render={
             <Button
               variant={main.variant}

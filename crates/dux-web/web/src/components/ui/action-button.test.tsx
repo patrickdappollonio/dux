@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { Trash2, X } from "lucide-react"
+import { FolderOpen, Trash2, X } from "lucide-react"
 
 import {
   ActionButton,
@@ -51,6 +51,54 @@ describe("ActionButton", () => {
     )
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     expect(press).not.toHaveBeenCalled()
+  })
+
+  it("is a real link when the link purpose has an address, and a button without one", () => {
+    render(
+      <ActionButton purpose="link" href="https://example.com/docs">
+        Open the docs
+      </ActionButton>,
+    )
+    const link = screen.getByRole("link", { name: "Open the docs" })
+    expect(link.tagName).toBe("A")
+    expect(link.getAttribute("href")).toBe("https://example.com/docs")
+    cleanup()
+    render(<ActionButton purpose="link">Open the docs</ActionButton>)
+    expect(screen.getByRole("button", { name: "Open the docs" }).tagName).toBe("BUTTON")
+  })
+
+  it("keeps a link on the line it sits in on a computer", () => {
+    for (const href of [undefined, "https://example.com/docs"]) {
+      render(
+        <p>
+          Read <ActionButton purpose="link" href={href}>the docs</ActionButton> now.
+        </p>,
+      )
+      const link = screen.getByRole(href === undefined ? "button" : "link", { name: "the docs" })
+      expect(link.className.split(/\s+/)).toContain("h-auto")
+      expect(link.className.split(/\s+/)).toContain("leading-[inherit]")
+      cleanup()
+    }
+  })
+
+  // An old screen's leading icon switches on the button's tighter left padding;
+  // the family must draw the same markup, padding included, so a move is pixel-free.
+  it("draws the same markup as an old button with a leading icon", () => {
+    render(
+      <Button variant="outline" size="sm">
+        <FolderOpen data-icon="inline-start" />
+        Browse…
+      </Button>,
+    )
+    const old = document.body.innerHTML
+    cleanup()
+    render(
+      <ActionButton purpose="standard" size="sm" icon={FolderOpen}>
+        Browse…
+      </ActionButton>,
+    )
+    const next = document.body.innerHTML.replace(/ (?:max-md:min-h-11|pointer-coarse:min-h-11)/g, "")
+    expect(next).toBe(old)
   })
 
   it("underlines a link at rest, and nothing else", () => {

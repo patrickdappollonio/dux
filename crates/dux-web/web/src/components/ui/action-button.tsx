@@ -1,6 +1,6 @@
 import type { ComponentProps, ComponentType } from "react"
 
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 /** What a button is for; the look follows from it.
@@ -17,7 +17,7 @@ export const BUTTON_PURPOSES = ["primary", "standard", "quiet", "danger", "link"
 export type ButtonSize = "xs" | "sm" | "md" | "lg"
 export const BUTTON_SIZES = ["xs", "sm", "md", "lg"] as const satisfies readonly ButtonSize[]
 
-export type ButtonIcon = ComponentType<{ className?: string }>
+export type ButtonIcon = ComponentType<{ className?: string; "data-icon"?: string }>
 
 const VARIANT = {
   primary: "default",
@@ -32,8 +32,8 @@ const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon", lg: "icon-lg" } as
 
 export const TOUCH_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-11"
 const TOUCH_WIDTH = "max-md:min-w-11 pointer-coarse:min-w-11"
-// The words sit on the line they belong to, so the link takes no padding of its own.
-const LINK = "px-0 underline hover:decoration-2"
+// The words sit on the line they belong to, so the link takes no height, border or padding of its own.
+const LINK = "h-auto border-0 px-0 leading-[inherit] underline hover:decoration-2"
 
 /** The look of `purpose` at `size`, touch floor included, for the family's own pieces. */
 export function purposeLook(purpose: ButtonPurpose, size: ButtonSize, iconOnly: boolean) {
@@ -46,22 +46,38 @@ export function purposeLook(purpose: ButtonPurpose, size: ButtonSize, iconOnly: 
 
 type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
 
-type Words = { iconOnly?: false; icon?: ButtonIcon; purpose: ButtonPurpose }
-// An icon-only button says its words to a screen reader only; a link is words.
-type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link"> }
+type Words = { iconOnly?: false; icon?: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined }
+// A link is words, and an address makes it a real link.
+type Link = { iconOnly?: false; icon?: ButtonIcon; purpose: "link"; href?: string }
+// An icon-only button says its words to a screen reader only.
+type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined }
 
-export type ActionButtonProps = Passed & (Words | IconOnly) & {
+export type ActionButtonProps = Passed & (Words | Link | IconOnly) & {
   size?: ButtonSize
   /** What the button says: shown, or with `iconOnly` its accessible name. */
   children: string
 }
 
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
-export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, children, ...props }: ActionButtonProps) {
+export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, children, href, ...props }: ActionButtonProps) {
   const look = purposeLook(purpose, size, iconOnly)
+  const icon = Icon ? <Icon data-icon="inline-start" /> : null
+  if (purpose === "link" && href !== undefined) {
+    return (
+      <a
+        data-slot="button"
+        href={href}
+        className={buttonVariants({ variant: look.variant, size: look.size, className: look.className })}
+        {...(props as ComponentProps<"a">)}
+      >
+        {icon}
+        {children}
+      </a>
+    )
+  }
   return (
     <Button {...props} {...look} aria-label={iconOnly ? children : props["aria-label"]}>
-      {Icon ? <Icon /> : null}
+      {icon}
       {iconOnly ? null : children}
     </Button>
   )

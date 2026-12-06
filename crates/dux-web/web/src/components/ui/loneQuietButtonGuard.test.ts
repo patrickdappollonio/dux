@@ -13,14 +13,18 @@
 // - in a table row, or a host element laid out as a row (`flex` or
 //   `inline-flex`, not `flex-col`), the row is its children, and the button is
 //   alone when none of the others is a control;
+// - a neighbour that may not be shown (a condition with no control in one
+//   branch) does not count, so a button that can be alone is caught;
+// - a component that returns nothing but the button counts as lone when a
+//   dialog or form draws it;
 // - anywhere else (a column, a grid, a fragment, another component's children)
 //   each child is a row of its own, so the button is alone.
 //
 // Inside a toolbar, menu, tab strip or list (by role or by element) it passes.
 // It reads one file's markup at a time, so it cannot see:
 //
-// - a button that is all its component returns: where it is drawn is in
-//   another file, so it passes;
+// - a button returned by a component and drawn by a file that is neither a
+//   dialog nor a form;
 // - a row laid out by a class it cannot read (a variable, a stylesheet);
 // - a button whose look is chosen at run time (`variant={look}`);
 // - test files, which it skips.
@@ -186,6 +190,22 @@ function isRowLayout(node: Jsx): boolean {
   return (classes.includes("flex") || classes.includes("inline-flex")) && !classes.includes("flex-col")
 }
 
+/** A child that draws a control on every render, not only under a condition. */
+function definitelyControl(child: ts.JsxChild): boolean {
+  return ts.isJsxExpression(child) && child.expression !== undefined
+    ? definitelyControlExpression(child.expression)
+    : (ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child)) && hasControl(child)
+}
+
+function definitelyControlExpression(node: ts.Node): boolean {
+  if (ts.isParenthesizedExpression(node)) return definitelyControlExpression(node.expression)
+  if (ts.isConditionalExpression(node)) {
+    return definitelyControlExpression(node.whenTrue) && definitelyControlExpression(node.whenFalse)
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return false
+  return hasControl(node)
+}
+
 /** Whether the quiet button `node` is the only control on its row and not in a quiet place. */
 function aloneOnItsRow(node: Jsx): boolean {
   let cur: ts.Node = node
@@ -200,23 +220,98 @@ function aloneOnItsRow(node: Jsx): boolean {
   }
   if (row === null) return false
   if (!isRowLayout(row.parent)) return true
-  return !row.others.some(hasControl)
+  return !row.others.some(definitelyControl)
 }
 
-/** Each quiet button with words that is the only control on its row, in `code`. */
-export function loneQuietButtons(code: string): LoneQuiet[] {
-  const file = ts.createSourceFile("x.tsx", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-  const out: LoneQuiet[] = []
+/** The quiet button a return statement returns outright, through parentheses. */
+function returnedQuiet(expression: ts.Expression): Jsx | null {
+  let node: ts.Node = expression
+  while (ts.isParenthesizedExpression(node)) node = node.expression
+  if ((ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) && drawsQuiet(node)) return node
+  return null
+}
+
+/** Components whose whole return is a quiet button, and the button each returns. */
+function wholeQuietComponents(file: ts.SourceFile): { name: string; hit: LoneQuiet }[] {
+  const found: { name: string; hit: LoneQuiet }[] = []
+  const fromFunction = (name: ts.Identifier | undefined, body: ts.ConciseBody | undefined) => {
+    if (name === undefined || body === undefined) return
+    const add = (expression: ts.Expression) => {
+      const quiet = returnedQuiet(expression)
+      if (quiet === null || !ts.isJsxElement(quiet)) return
+      const words = visibleWords(quiet.children)
+      if (words !== "") {
+        found.push({ name: name.text, hit: { line: file.getLineAndCharacterOfPosition(quiet.getStart()).line + 1, words } })
+      }
+    }
+    if (ts.isBlock(body)) {
+      const visit = (n: ts.Node) => {
+        if (ts.isReturnStatement(n) && n.expression !== undefined) add(n.expression)
+        n.forEachChild(visit)
+      }
+      body.forEachChild(visit)
+    } else {
+      add(body)
+    }
+  }
   const visit = (n: ts.Node) => {
-    if ((ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) && drawsQuiet(n)) {
-      const words = ts.isJsxElement(n) ? visibleWords(n.children) : ""
-      if (words !== "" && aloneOnItsRow(n)) {
-        out.push({ line: file.getLineAndCharacterOfPosition(n.getStart()).line + 1, words })
+    if (ts.isFunctionDeclaration(n)) fromFunction(n.name, n.body)
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer !== undefined) {
+      if (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer)) {
+        fromFunction(n.name, n.initializer.body)
       }
     }
     n.forEachChild(visit)
   }
   visit(file)
+  return found
+}
+
+/** Whether `name` is drawn as a JSX element in `file`. */
+function drawsComponent(file: ts.SourceFile, name: string): boolean {
+  let drawn = false
+  const visit = (n: ts.Node) => {
+    if (
+      !drawn &&
+      (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) &&
+      n.tagName.getText() === name
+    ) {
+      drawn = true
+      return
+    }
+    n.forEachChild(visit)
+  }
+  visit(file)
+  return drawn
+}
+
+/** Each quiet button with words that is the only control on its row, in `code`. */
+export function loneQuietButtons(code: string, fileName = ""): LoneQuiet[] {
+  const file = ts.createSourceFile("x.tsx", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const out: LoneQuiet[] = []
+  const seen = new Set<string>()
+  const add = (hit: LoneQuiet) => {
+    const key = `${hit.line}:${hit.words}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(hit)
+    }
+  }
+  const visit = (n: ts.Node) => {
+    if ((ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) && drawsQuiet(n)) {
+      const words = ts.isJsxElement(n) ? visibleWords(n.children) : ""
+      if (words !== "" && aloneOnItsRow(n)) {
+        add({ line: file.getLineAndCharacterOfPosition(n.getStart()).line + 1, words })
+      }
+    }
+    n.forEachChild(visit)
+  }
+  visit(file)
+  if (/Dialog|Form/i.test(fileName)) {
+    for (const { name, hit } of wholeQuietComponents(file)) {
+      if (drawsComponent(file, name)) add(hit)
+    }
+  }
   return out
 }
 
@@ -243,6 +338,21 @@ const ALLOWED: { file: string; words: string; reason: string }[] = [
     words: "Open config.toml…",
     reason: "not on the button family yet: it becomes a standard button",
   },
+  {
+    file: "components/StoppedAgentParts.tsx",
+    words: "Last output",
+    reason: "not on the button family yet: it becomes a standard button",
+  },
+  {
+    file: "components/AddProjectDialog.tsx",
+    words: "New folder",
+    reason: "not on the button family yet: it becomes a standard button",
+  },
+  {
+    file: "components/EditorStatusBar.tsx",
+    words: "{languageLabel}",
+    reason: "the status bar's items appear and disappear with the file; it becomes a standard button",
+  },
 ]
 
 describe("a quiet button with words is never alone on its row (guard)", () => {
@@ -251,7 +361,7 @@ describe("a quiet button with words is never alone on its row (guard)", () => {
     const used = new Set<number>()
     for (const path of sourceFilesUnder(srcDir)) {
       const file = relative(srcDir, path)
-      for (const hit of loneQuietButtons(readFileSync(path, "utf8"))) {
+      for (const hit of loneQuietButtons(readFileSync(path, "utf8"), file)) {
         const allowed = ALLOWED.findIndex((a, i) => !used.has(i) && a.file === file && a.words === hit.words)
         if (allowed >= 0) used.add(allowed)
         else found.push(`${file}:${hit.line}: ${hit.words}`)
@@ -277,9 +387,34 @@ describe("a quiet button with words is never alone on its row (guard)", () => {
       `<div className="flex flex-col"><Popover><PopoverTrigger render={<Button variant="ghost" />}>Last output</PopoverTrigger><PopoverContent /></Popover><p>x</p></div>`,
       // the family's own quiet purpose
       `<div><ActionButton purpose="quiet" icon={Bot}>Edit providers…</ActionButton><p>x</p></div>`,
+      // the only other control is shown under a condition, so it can be alone
+      `<div className="flex items-center gap-2"><p>x</p>{withStart && slotTab ? <StartAgentButton>Start</StartAgentButton> : null}<Button variant="ghost">Last output</Button></div>`,
+      `<div className="flex items-center gap-2"><p>x</p>{withStart && <StartAgentButton>Start</StartAgentButton>}<Button variant="ghost">Last output</Button></div>`,
     ]
     for (const src of sees) expect(loneQuietButtons(src), src).toHaveLength(1)
     expect(loneQuietButtons(`<>\n<p />\n<Button variant="ghost">Go</Button></>`)).toEqual([{ line: 3, words: "Go" }])
+  })
+
+  // A component that returns nothing but a quiet button is a lone control when
+  // a dialog or form draws it, even though another file's row decides its place.
+  it("sees a quiet button that is all its component returns, drawn by a dialog", () => {
+    const dialog = `function NewFolderControl() {
+      if (!editing) {
+        return (
+          <Button variant="ghost">
+            <FolderPlus />
+            New folder
+          </Button>
+        )
+      }
+      return <div className="flex"><Input /><Button variant="outline">Create</Button></div>
+    }
+    function AddProjectBrowser() {
+      return <div className="flex items-center justify-between gap-2"><PathField /><NewFolderControl /></div>
+    }`
+    expect(loneQuietButtons(dialog, "components/AddProjectDialog.tsx")).toEqual([{ line: 4, words: "New folder" }])
+    // The same component drawn by an ordinary screen has its row decided there.
+    expect(loneQuietButtons(dialog, "components/Somewhere.tsx")).toEqual([])
   })
 
   it("passes quiet buttons that sit with other controls, in quiet places, or carry no words", () => {
@@ -288,6 +423,8 @@ describe("a quiet button with words is never alone on its row (guard)", () => {
       `<div className="flex items-center gap-2"><Button variant="outline">Create</Button><Button variant="ghost">Cancel</Button></div>`,
       // beside a field on one row
       `<div className="flex gap-1"><div><Input /></div><Button variant="ghost">New folder</Button></div>`,
+      // a conditional that always draws a control is a real neighbour
+      `<div className="flex items-center gap-2"><p>x</p>{withStart ? <StartAgentButton>Start</StartAgentButton> : <Button variant="outline">Stop</Button>}<Button variant="ghost">Last output</Button></div>`,
       // in a table row beside other buttons
       `<tr><td><Button variant="outline">Browse…</Button></td><td><Button variant="ghost">Edit…</Button></td></tr>`,
       // in a toolbar, a list, a tab strip

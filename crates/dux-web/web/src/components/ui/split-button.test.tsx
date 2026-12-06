@@ -78,6 +78,38 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
     expect(await screen.findByRole("menu")).toBeTruthy()
   })
 
+  it("disables both halves, says so to a screen reader, and opens no menu", async () => {
+    const main = vi.fn()
+    render(
+      <SplitButton
+        purpose={purpose}
+        disabled
+        onClick={main}
+        menuLabel="More ways to start"
+        menu={
+          <DropdownMenuContent>
+            <DropdownMenuItem>
+              <FolderOpen />
+              Open a folder…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        }
+      >
+        New agent…
+      </SplitButton>,
+    )
+    const action = screen.getByRole("button", { name: "New agent…" })
+    const more = screen.getByRole("button", { name: "More ways to start" })
+    for (const half of [action, more]) {
+      expect((half as HTMLButtonElement).disabled, "disabled half").toBe(true)
+    }
+    fireEvent.click(action)
+    fireEvent.click(more)
+    await settle()
+    expect(main).not.toHaveBeenCalled()
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+
   it("keeps both halves in one group, at every size, at the touch floor", () => {
     for (const size of BUTTON_SIZES) {
       render(

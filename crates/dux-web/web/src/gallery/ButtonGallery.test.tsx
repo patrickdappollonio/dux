@@ -36,15 +36,28 @@ describe("the button sample page", () => {
     }
   })
 
-  it("draws the split button in both its purposes at every size, with its arrow", () => {
+  it("draws the split button in both its purposes at every size, with its arrow and disabled state", () => {
     const { container } = render(<ButtonGallery />)
     for (const purpose of ["primary", "standard"]) {
       const section = container.querySelector(`[data-split="${purpose}"]`) as HTMLElement
       for (const size of BUTTON_SIZES) {
-        const open = section.querySelector(`tr[data-size="${size}"] [data-state="open"]`) as HTMLElement
+        const row = section.querySelector(`tr[data-size="${size}"]`) as HTMLElement
+        const open = row.querySelector('[data-state="open"]') as HTMLElement
         expect(within(open).getByRole("button", { name: "New agent…" })).toBeTruthy()
         expect(within(open).getByRole("button", { name: "More ways to start" }).getAttribute("aria-haspopup")).toBe("menu")
+        const disabled = within(row.querySelector('[data-state="disabled"]') as HTMLElement).getAllByRole("button")
+        expect(disabled, `${purpose} ${size} disabled`).toHaveLength(2)
+        for (const half of disabled) expect((half as HTMLButtonElement).disabled, `${purpose} ${size} disabled`).toBe(true)
       }
+    }
+  })
+
+  it("keeps each table in its own scroller so a phone page stays phone-wide", () => {
+    const { container } = render(<ButtonGallery />)
+    const tables = container.querySelectorAll("table")
+    expect(tables).toHaveLength(7)
+    for (const table of tables) {
+      expect(table.parentElement?.className.split(/\s+/)).toContain("overflow-x-auto")
     }
   })
 

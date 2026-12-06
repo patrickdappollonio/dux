@@ -10,6 +10,9 @@ export function ActionButtonTypeContract() {
     <>
       <ActionButton purpose="standard" icon={Plus}>Add</ActionButton>
       <ActionButton purpose="quiet" icon={X} iconOnly>Close</ActionButton>
+      <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
+      {/* @ts-expect-error only the link purpose takes an address */}
+      <ActionButton purpose="standard" href="https://example.com">Add</ActionButton>
       {/* @ts-expect-error the purpose decides the look, never a class */}
       <ActionButton purpose="standard" className="border-0">Add</ActionButton>
       {/* @ts-expect-error nor a style */}

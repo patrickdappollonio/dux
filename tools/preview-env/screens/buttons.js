@@ -2,6 +2,11 @@
 // page at a computer's width and at a phone's, with the hover, focus and pressed
 // columns forced through the DevTools protocol (a page cannot hover itself), and
 // then each menu the open column holds, opened by a click, one picture each.
+//
+//   node buttons.js <page url> <output directory>
+//
+// A picture with no visible menu, or one that is blank, stops the run.
+const fs = require("fs")
 const path = require("path")
 const puppeteer = require("puppeteer-core")
 
@@ -12,6 +17,8 @@ if (!url || !outDir) {
 }
 
 // As shot.js: the scale is a browser flag, never puppeteer's deviceScaleFactor.
+// The pointer flags are lib.js's FINE_POINTER: Tailwind's hover: asks the browser
+// whether it can hover, and headless Chromium otherwise says it cannot.
 const LAUNCH = [
   "--no-sandbox",
   "--disable-dev-shm-usage",
@@ -19,6 +26,7 @@ const LAUNCH = [
   "--hide-scrollbars",
   "--force-device-scale-factor=2",
   "--window-size=1440,900",
+  "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ]
 
 // A press is a hover held down, so pressed forces both.
@@ -28,6 +36,16 @@ const FORCED = {
   pressed: ["hover", "active"],
 }
 
+// The focus column belongs to the arrow half of a split button; every other
+// state belongs to its main half.
+const TARGETS = {
+  hover: 'td[data-state="hover"] button:first-of-type',
+  focus:
+    '[data-purpose] td[data-state="focus"] button:first-of-type, [data-split] td[data-state="focus"] button[aria-haspopup="menu"]',
+  pressed: 'td[data-state="pressed"] button:first-of-type',
+}
+
+const PAD = 8
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function open(browser, { width, height, mobile }) {
@@ -45,15 +63,11 @@ async function forceStates(cdp) {
   await cdp.send("DOM.enable")
   await cdp.send("CSS.enable")
   const { root } = await cdp.send("DOM.getDocument", { depth: -1 })
-  for (const [state, classes] of Object.entries(FORCED)) {
-    // The first button of a cell: the button itself, or a split button's main half.
-    const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
-      nodeId: root.nodeId,
-      selector: `td[data-state="${state}"] button:first-of-type`,
-    })
+  for (const [state, selector] of Object.entries(TARGETS)) {
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector })
     if (nodeIds.length === 0) throw new Error(`the page has no ${state} column`)
     for (const nodeId of nodeIds) {
-      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: classes })
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: FORCED[state] })
     }
   }
 }
@@ -68,6 +82,76 @@ async function wholePage(browser, name, viewport) {
   await page.close()
 }
 
+// Where the menu and the control that opened it sit on the whole page, not in
+// the window: a screenshot's clip starts at the page's top left.
+function framed(page, cell) {
+  return page.evaluate(
+    ({ id, pad }) => {
+      const cellEl = document.querySelector(`[data-open-cell="${id}"]`)
+      const menu = document.querySelector('[role="menu"]')
+      const trigger = cellEl?.querySelector('button[aria-haspopup="menu"]')
+      if (!cellEl || !menu || !trigger) return null
+      const at = (el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left + window.scrollX, top: r.top + window.scrollY, right: r.right + window.scrollX, bottom: r.bottom + window.scrollY }
+      }
+      const subject = at(trigger.closest('[role="group"]') ?? trigger)
+      const openMenu = at(menu)
+      const pageWidth = document.documentElement.scrollWidth
+      const pageHeight = document.documentElement.scrollHeight
+      const left = Math.max(0, Math.min(subject.left, openMenu.left) - pad)
+      const top = Math.max(0, Math.min(subject.top, openMenu.top) - pad)
+      const right = Math.min(pageWidth, Math.max(subject.right, openMenu.right) + pad)
+      const bottom = Math.min(pageHeight, Math.max(subject.bottom, openMenu.bottom) + pad)
+      const holdsMenu =
+        openMenu.left >= left && openMenu.right <= right && openMenu.top >= top && openMenu.bottom <= bottom
+      return { clip: { x: left, y: top, width: right - left, height: bottom - top }, menu: openMenu, holdsMenu }
+    },
+    { id: cell, pad: PAD },
+  )
+}
+
+// Reads the picture back in the browser: the page's background is its top-left
+// pixel, and the menu's own area must show pixels unlike it.
+async function inspect(page, buffer, clip, menu) {
+  return page.evaluate(
+    async ({ data, clip, menu }) => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const canvas = document.createElement("canvas")
+      canvas.width = image.width
+      canvas.height = image.height
+      const context = canvas.getContext("2d")
+      context.drawImage(image, 0, 0)
+      const pixels = context.getImageData(0, 0, image.width, image.height).data
+      const background = [pixels[0], pixels[1], pixels[2]]
+      const differs = (i) =>
+        Math.abs(pixels[i] - background[0]) +
+          Math.abs(pixels[i + 1] - background[1]) +
+          Math.abs(pixels[i + 2] - background[2]) >
+        18
+      let nonBackground = 0
+      for (let i = 0; i < pixels.length; i += 4) if (differs(i)) nonBackground++
+      const scale = image.width / clip.width
+      const left = Math.max(0, Math.round((menu.left - clip.x) * scale))
+      const top = Math.max(0, Math.round((menu.top - clip.y) * scale))
+      const right = Math.min(image.width, Math.round((menu.right - clip.x) * scale))
+      const bottom = Math.min(image.height, Math.round((menu.bottom - clip.y) * scale))
+      let menuPixels = 0
+      let menuNonBackground = 0
+      for (let y = top; y < bottom; y++) {
+        for (let x = left; x < right; x++) {
+          menuPixels++
+          if (differs((y * image.width + x) * 4)) menuNonBackground++
+        }
+      }
+      return { nonBackground, menuPixels, menuNonBackground }
+    },
+    { data: Buffer.from(buffer).toString("base64"), clip, menu },
+  )
+}
+
 async function openMenus(browser) {
   const { page } = await open(browser, { width: 1440, height: 900, mobile: false })
   const cells = await page.$$eval("[data-open-cell]", (els) => els.map((el) => el.getAttribute("data-open-cell")))
@@ -75,22 +159,21 @@ async function openMenus(browser) {
   for (const cell of cells) {
     const trigger = await page.$(`[data-open-cell="${cell}"] button[aria-haspopup="menu"]`)
     if (!trigger) throw new Error(`the open cell ${cell} has no menu trigger`)
-    await trigger.scrollIntoView()
+    await trigger.scrollIntoView({ block: "center" })
     await trigger.click()
     await page.waitForSelector('[role="menu"]', { visible: true, timeout: 5000 })
     await sleep(400)
-    const box = await page.evaluate((id) => {
-      const rects = [document.querySelector(`[data-open-cell="${id}"]`), document.querySelector('[role="menu"]')].map(
-        (el) => el.getBoundingClientRect(),
-      )
-      const left = Math.min(...rects.map((r) => r.left)) - 16
-      const top = Math.min(...rects.map((r) => r.top)) - 16
-      const right = Math.max(...rects.map((r) => r.right)) + 16
-      const bottom = Math.max(...rects.map((r) => r.bottom)) + 16
-      return { x: Math.max(0, left), y: Math.max(0, top), width: right - Math.max(0, left), height: bottom - Math.max(0, top) }
-    }, cell)
+    const frame = await framed(page, cell)
+    if (frame === null) throw new Error(`the open cell ${cell} lost its button or menu`)
+    if (!frame.holdsMenu) throw new Error(`the open cell ${cell} would be framed without its menu`)
     const file = path.join(outDir, `open-${cell}.png`)
-    await page.screenshot({ path: file, clip: box })
+    const buffer = await page.screenshot({ clip: frame.clip })
+    fs.writeFileSync(file, buffer)
+    const seen = await inspect(page, buffer, frame.clip, frame.menu)
+    if (seen.nonBackground < 500) throw new Error(`the picture ${file} is blank`)
+    if (seen.menuNonBackground < 200 || seen.menuNonBackground < seen.menuPixels * 0.2) {
+      throw new Error(`the picture ${file} does not show its menu`)
+    }
     console.log("wrote", file)
     await page.keyboard.press("Escape")
     await page.waitForSelector('[role="menu"]', { hidden: true, timeout: 5000 })
