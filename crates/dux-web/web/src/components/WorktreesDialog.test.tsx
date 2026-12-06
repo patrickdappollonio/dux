@@ -6,7 +6,7 @@ import type { ReactNode } from "react"
 import type { DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
-import { walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
+import { walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
 
 // Override `useDux` so the dialog reads our seeded state, and spy the actions a
 // test presses; the other store exports stay intact.
@@ -558,6 +558,40 @@ describe("WorktreesDialog", () => {
     ]
     for (const control of controls) expect(control.matches(":disabled")).toBe(true)
     expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
+  it("draws the rows as unavailable while dux has the adopt", () => {
+    attachWorktree.mockReset()
+    attachWorktree.mockReturnValueOnce(new Promise(() => {}))
+    seed([entry({ worktree_path: "/wt/acme-one" }), entry({ worktree_path: "/wt/acme-two" })])
+    render(<WorktreesDialog />)
+    const rows = () =>
+      [/acme-one/, /acme-two/].map((name) =>
+        screen.getByRole("button", { name }).parentElement!.className.split(" "),
+      )
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    for (const row of rows()) expect(row).not.toContain("opacity-50")
+    expect(rows()[1]).toContain("hover:bg-accent/60")
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }))
+    for (const row of rows()) {
+      expect(row).toEqual(expect.arrayContaining(["opacity-50", "cursor-not-allowed"]))
+      expect(row).not.toContain("hover:bg-accent/60")
+    }
+  })
+
+  it.each([
+    ["dux refuses it", { kind: "refused", message: "dux refused it.", notice: "error" }],
+    ["the app stops waiting", { kind: "unanswered", later: new Promise(() => {}) }],
+  ] as const)("puts the caret back in the display name when %s", async (_when, answer) => {
+    attachWorktree.mockReset()
+    seed([entry({ worktree_path: "/wt/acme-one" })])
+    render(<WorktreesDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /acme-one/ }))
+    await walkFocusBack({
+      field: () => screen.getByPlaceholderText("Display name"),
+      send: attachWorktree,
+      answer,
+    })
   })
 
   it("names the display-name box for a screen reader and reads what it takes with it", () => {

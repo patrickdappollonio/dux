@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 
 import { chip } from "@/lib/prose"
 import { installBrowserHistory } from "@/test/browserHistory"
+import { dropFocusUnheard, settleFirstFocus } from "@/test/confirmWaits"
 import { duxAnswer } from "@/test/duxAnswer"
 
 // The New agent form's fork and from-PR creates, on the real store, each held
@@ -187,6 +188,39 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     expect(nameField().matches(":disabled")).toBe(true)
     expect(nameField().value).toBe("feat")
     expect(within(form()!).getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+  })
+
+  it("puts the caret back in the name when dux refuses a create sent with Enter in it", async () => {
+    await open()
+    await settleFirstFocus(nameField())
+    const name = nameField()
+    act(() => name.focus())
+    window.addEventListener("keydown", () => dropFocusUnheard(name), { once: true })
+    fireEvent.keyDown(name, { key: "Enter" })
+    await waitFor(() => expect(name.matches(":disabled")).toBe(true))
+    expect(document.activeElement).toBe(document.body)
+    act(() => held[0](duxAnswer(422, { "x-dux-reason": "refused" }, REFUSAL)))
+    await waitFor(() => expect(document.activeElement).toBe(name))
+  })
+
+  it("puts the caret back in the name once the app's wait for a create sent with Enter in it has passed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+      await open()
+      await settleFirstFocus(nameField())
+      const name = nameField()
+      act(() => name.focus())
+      window.addEventListener("keydown", () => dropFocusUnheard(name), { once: true })
+      fireEvent.keyDown(name, { key: "Enter" })
+      await waitFor(() => expect(name.matches(":disabled")).toBe(true))
+      expect(document.activeElement).toBe(document.body)
+      await act(async () => vi.advanceTimersByTimeAsync(45_000))
+      await waitFor(() => expect(document.activeElement).toBe(name))
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
   })
 
   it.each([

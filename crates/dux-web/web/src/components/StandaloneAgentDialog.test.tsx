@@ -10,7 +10,7 @@ import {
 
 import { chip as nameChip } from "@/lib/prose"
 import type { ConfirmAnswer, DuxState } from "@/lib/store"
-import { deferred, walkConfirmAnswers, walkLateMade } from "@/test/confirmWaits"
+import { deferred, walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
 
 const successes: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
@@ -535,6 +535,8 @@ describe("StandaloneAgentDialog name step", () => {
 // and a create dux took after the person left is confirmed in a notice.
 describe("StandaloneAgentDialog while dux has the create", () => {
   const MADE = ["dux created the agent ", nameChip("brave-otter"), "."]
+  const REFUSED: ConfirmAnswer = { kind: "refused", message: "dux refused it.", notice: "error" }
+  const UNANSWERED: ConfirmAnswer = { kind: "unanswered", later: new Promise(() => {}) }
   // Let the generated name and the folder answers land.
   async function settle() {
     await act(async () => {
@@ -718,6 +720,50 @@ describe("StandaloneAgentDialog while dux has the create", () => {
       })
     },
   )
+
+  it("draws the name step's way to an existing folder as unavailable, and it leads nowhere", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    const useExisting = screen.getByRole("button", { name: "Use an existing folder or project…" })
+    expect(useExisting.getAttribute("aria-disabled")).toBeNull()
+    createStandaloneAgentInNewFolder.mockReturnValueOnce(deferred<ConfirmAnswer>().promise)
+    fireEvent.click(createButton())
+    expect(useExisting.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(useExisting)
+    expect(screen.getByRole("heading", { name: "New standalone agent" })).toBeTruthy()
+  })
+
+  it.each([
+    ["the name step", "dux refuses it", async () => {
+      render(<StandaloneAgentDialog />)
+      await settle()
+      return createStandaloneAgentInNewFolder
+    }, REFUSED],
+    ["the name step", "the app stops waiting", async () => {
+      render(<StandaloneAgentDialog />)
+      await settle()
+      return createStandaloneAgentInNewFolder
+    }, UNANSWERED],
+    ["the folder step", "dux refuses it", async () => {
+      renderOnFolderStep()
+      await pick(shortcutRows()[0])
+      return createStandaloneAgent
+    }, REFUSED],
+    ["the folder step", "the app stops waiting", async () => {
+      renderOnFolderStep()
+      await pick(shortcutRows()[0])
+      return createStandaloneAgent
+    }, UNANSWERED],
+  ] as const)("puts the caret back in the name on %s when %s", async (_step, _when, show, answer) => {
+    seed(SHORTCUTS)
+    const send = await show()
+    await walkFocusBack({
+      field: () => screen.getByRole("textbox", { name: "Agent name" }),
+      send,
+      answer,
+    })
+  })
 
   it("draws the folder step's Back as unavailable", async () => {
     seed(SHORTCUTS)

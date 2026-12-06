@@ -102,16 +102,17 @@ export function Modal(props: ModalProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, busy])
 
-  // A field a busy modal disables drops its focus to the page; once the modal
-  // is free and still open, focus goes back to that field, or to the modal.
-  // Under a finger it never goes into a text field, which would raise the
-  // keyboard.
+  // A field a busy modal, or a form whose submit is busy, disables drops its
+  // focus to the page; once free and still open, focus goes back to that
+  // field, or to the modal. Under a finger it never goes into a text field,
+  // which would raise the keyboard.
   const coarse = useIsCoarsePointer()
   const popup = useRef<HTMLDivElement | null>(null)
-  const busyBefore = useRef(busy)
+  const waiting = busy || (kind === "form" && props.submit.busy === true)
+  const waitingBefore = useRef(waiting)
   useEffect(() => {
-    const freed = busyBefore.current && !busy
-    busyBefore.current = busy
+    const freed = waitingBefore.current && !waiting
+    waitingBefore.current = waiting
     if (!freed || !open) return
     const now = document.activeElement
     if (now !== null && now !== document.body) return
@@ -125,7 +126,7 @@ export function Modal(props: ModalProps) {
         ? field
         : popup.current
     back?.focus({ preventScroll: true })
-  }, [busy, open, coarse])
+  }, [waiting, open, coarse])
 
   const presentation = modalPresentation(kind, phone)
   const frame = kind === "confirm" ? null : props
