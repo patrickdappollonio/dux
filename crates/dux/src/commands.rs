@@ -817,7 +817,11 @@ pub(crate) enum LeftoversSub {
         /// `dux projects leftovers ls` lists them.
         folder: String,
         /// Delete this branch the folder keeps too; repeat it for each one.
-        #[arg(long = "delete-branch", value_name = "NAME", conflicts_with = "delete_branches")]
+        #[arg(
+            long = "delete-branch",
+            value_name = "NAME",
+            conflicts_with = "delete_branches"
+        )]
         delete_branch: Vec<String>,
         /// Delete every branch the folder keeps that dux can delete.
         #[arg(long)]
@@ -2050,8 +2054,23 @@ these exit codes:
         &["projects", "env", "rm", "app", "T", "--yes"],
         &["projects", "env", "remove", "app", "T"],
         &["projects", "worktrees", "rm", "app", "feat"],
-        &["projects", "worktrees", "remove", "app", "/wt/feat", "--delete-branch", "--yes"],
-        &["projects", "worktrees", "rm", "app", "feat", "--keep-branch"],
+        &[
+            "projects",
+            "worktrees",
+            "remove",
+            "app",
+            "/wt/feat",
+            "--delete-branch",
+            "--yes",
+        ],
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "app",
+            "feat",
+            "--keep-branch",
+        ],
         &["projects", "leftovers", "ls", "app", "--format", "json"],
         &["projects", "leftovers", "rm", "app", "/wt/feat", "--yes"],
         &[
@@ -2065,7 +2084,14 @@ these exit codes:
             "--delete-branch",
             "b",
         ],
-        &["projects", "leftovers", "rm", "app", "feat", "--delete-branches"],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branches",
+        ],
     ];
 
     const REFUSED_CHANGES: &[&[&str]] = &[
@@ -2212,7 +2238,14 @@ these exit codes:
             "--keep-branch",
         ],
         &["projects", "worktrees", "rm", "app"],
-        &["projects", "worktrees", "rm", "app", "feat", "--dangerously-ignore-connected"],
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "app",
+            "feat",
+            "--dangerously-ignore-connected",
+        ],
         &[
             "projects",
             "leftovers",
@@ -2223,7 +2256,14 @@ these exit codes:
             "a",
             "--delete-branches",
         ],
-        &["projects", "leftovers", "rm", "app", "feat", "--delete-branch"],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branch",
+        ],
     ];
 
     #[test]

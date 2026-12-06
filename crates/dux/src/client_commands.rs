@@ -14,9 +14,10 @@ use std::io::Write;
 
 use crate::commands::{
     AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
-    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, LeftoversSub, ListFlags, MacrosSub, OperationsSub,
-    ProjectStartupSub, ProjectsSub, ProvidersSub, PrsSub, ReloadCmd, RemoteSource, RemoteSub,
-    ProjectEnvSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
+    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, LeftoversSub, ListFlags, MacrosSub,
+    OperationsSub, ProjectEnvSub, ProjectStartupSub, ProjectsSub, ProvidersSub, PrsSub, ReloadCmd,
+    RemoteSource, RemoteSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub,
+    WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -814,20 +815,36 @@ pub(crate) fn projects(
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::projects_set_base(client, &project, &branch, force)
         }),
-        ProjectsSub::Worktrees {
-            command: WorktreesSub::Ls { project, list },
+        ProjectsSub::Worktrees { command } => worktrees(command, selection),
+        ProjectsSub::Leftovers { command } => leftovers(command, selection),
+        ProjectsSub::Env { command } => project_env(command, selection),
+        ProjectsSub::Startup {
+            command: ProjectStartupSub::Logs { project, pick },
         } => read_on_dux(selection, |client| {
+            workspace::projects_startup_logs(client, &project, log_pick(&pick))
+        }),
+        ProjectsSub::Move {
+            project,
+            to,
+            change,
+        } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::projects_move(client, &project, to)
+        }),
+    }
+}
+
+/// `dux projects worktrees`.
+fn worktrees(command: WorktreesSub, selection: &Selection) -> Result<String, CliError> {
+    match command {
+        WorktreesSub::Ls { project, list } => read_on_dux(selection, |client| {
             workspace::worktrees_ls(client, &project, shape(&list))
         }),
-        ProjectsSub::Worktrees {
-            command:
-                WorktreesSub::Rm {
-                    project,
-                    worktree,
-                    delete_branch,
-                    keep_branch,
-                    confirm,
-                },
+        WorktreesSub::Rm {
+            project,
+            worktree,
+            delete_branch,
+            keep_branch,
+            confirm,
         } => {
             let branch = match (delete_branch, keep_branch) {
                 (true, _) => workspace::BranchOnRemoval::Delete,
@@ -844,20 +861,6 @@ pub(crate) fn projects(
             )?;
             workspace::perform_worktree_removal(&client, &removal)
         }
-        ProjectsSub::Leftovers { command } => leftovers(command, selection),
-        ProjectsSub::Env { command } => project_env(command, selection),
-        ProjectsSub::Startup {
-            command: ProjectStartupSub::Logs { project, pick },
-        } => read_on_dux(selection, |client| {
-            workspace::projects_startup_logs(client, &project, log_pick(&pick))
-        }),
-        ProjectsSub::Move {
-            project,
-            to,
-            change,
-        } => change_on_dux(selection, err, &change, |client, _| {
-            workspace::projects_move(client, &project, to)
-        }),
     }
 }
 

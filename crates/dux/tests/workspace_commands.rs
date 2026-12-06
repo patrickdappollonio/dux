@@ -434,19 +434,25 @@ fn project_environment_through_the_command_line(root: &Path, port: u16) {
 
     let refused = dux(
         root,
-        &["projects", "env", "set", "hello", "PORT", "--stdin", "--yes"],
+        &[
+            "projects", "env", "set", "hello", "PORT", "--stdin", "--yes",
+        ],
         "leak-${unclosed",
     );
     assert_eq!(refused.code(), 1, "{}", refused.stderr());
     assert!(!refused.stderr().contains("leak"), "{}", refused.stderr());
-    assert!(refused.stderr().contains("was not saved"), "{}", refused.stderr());
+    assert!(
+        refused.stderr().contains("was not saved"),
+        "{}",
+        refused.stderr()
+    );
 
     let asked = dux(root, &["projects", "env", "rm", "hello", "API_TOKEN"], "");
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
-        asked
-            .stderr()
-            .starts_with("Remove API_TOKEN from project hello's environment on this machine's dux?"),
+        asked.stderr().starts_with(
+            "Remove API_TOKEN from project hello's environment on this machine's dux?"
+        ),
         "{}",
         asked.stderr()
     );
@@ -881,7 +887,15 @@ fn a_project_terminal(root: &Path) {
 fn worktree_left_by(root: &Path, name: &str) -> String {
     let run = ok(dux(
         root,
-        &["agents", "add", "--project", "hello", "--name", name, "--yes"],
+        &[
+            "agents",
+            "add",
+            "--project",
+            "hello",
+            "--name",
+            name,
+            "--yes",
+        ],
         "",
     ));
     let agent = last_line(&run);
@@ -893,7 +907,10 @@ fn worktree_left_by(root: &Path, name: &str) -> String {
         .expect("the agent has a worktree")
         .to_string();
     ok(dux(root, &["agents", "rm", &agent, "--yes"], ""));
-    assert!(Path::new(&path).exists(), "deleting the agent alone keeps it");
+    assert!(
+        Path::new(&path).exists(),
+        "deleting the agent alone keeps it"
+    );
     path
 }
 
@@ -902,7 +919,11 @@ fn worktree_left_by(root: &Path, name: &str) -> String {
 /// the dux's words.
 fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
     let kept = worktree_left_by(root, "feat-b");
-    let asked = dux(root, &["projects", "worktrees", "rm", "hello", "feat-b"], "");
+    let asked = dux(
+        root,
+        &["projects", "worktrees", "rm", "hello", "feat-b"],
+        "",
+    );
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
     assert!(
         asked.stderr().starts_with(&format!(
@@ -911,7 +932,10 @@ fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
         "{}",
         asked.stderr()
     );
-    assert!(Path::new(&kept).exists(), "an unanswered question changes nothing");
+    assert!(
+        Path::new(&kept).exists(),
+        "an unanswered question changes nothing"
+    );
     let run = ok(dux(
         root,
         &["projects", "worktrees", "rm", "hello", &kept, "--yes"],
@@ -968,9 +992,10 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     let folder = worktree_left_by(root, "feat-d");
     // Something git cannot empty, so its removal leaves the folder.
     let held = Path::new(&folder).join(".astro");
-    std::fs::create_dir_all(&held).unwrap();
-    std::fs::write(held.join("lock"), "x").unwrap();
-    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::create_dir_all(&held).expect("make a folder in the worktree");
+    std::fs::write(held.join("lock"), "x").expect("write a file in it");
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555))
+        .expect("make the folder read-only");
     let unfinished = dux(
         root,
         &[
@@ -989,7 +1014,8 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
         return;
     }
     assert_eq!(unfinished.code(), 6, "{}", unfinished.stderr());
-    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755))
+        .expect("make the folder writable again");
 
     let listed = ok(dux(root, &["projects", "leftovers", "ls", "hello"], "")).stdout();
     assert!(listed.contains(&folder), "{listed}");
@@ -997,7 +1023,14 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
 
     let asked = dux(
         root,
-        &["projects", "leftovers", "rm", "hello", &folder, "--delete-branches"],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "hello",
+            &folder,
+            "--delete-branches",
+        ],
         "",
     );
     assert_eq!(asked.code(), 3, "{}", asked.stderr());
@@ -1029,7 +1062,12 @@ fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
     );
     assert!(!Path::new(&folder).exists());
     assert_eq!(git(repo, &["branch", "--list", "feat-d"]), "");
-    let listed = ok(dux(root, &["projects", "leftovers", "ls", "hello", "-q"], "")).stdout();
+    let listed = ok(dux(
+        root,
+        &["projects", "leftovers", "ls", "hello", "-q"],
+        "",
+    ))
+    .stdout();
     assert_eq!(listed, "");
 }
 

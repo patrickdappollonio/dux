@@ -2,6 +2,8 @@
 //! manager's removals, read from its listing and sent to its routes, which
 //! answer with what became of the folder and its branches.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -185,19 +187,18 @@ pub fn worktrees_rm(
     // The manager's listing records who made the branch of no worktree it
     // offers, so dux can never vouch for having created one: it is kept.
     let delete = branch == BranchOnRemoval::Delete;
-    match (&entry.branch, branch) {
-        (None, _) => question.push_str(", which is on no branch"),
-        (Some(kept), BranchOnRemoval::Keep) => {
-            question.push_str(&format!(" and keep its branch {kept}"));
-        }
-        (Some(kept), BranchOnRemoval::IfDuxCreatedIt) => question.push_str(&format!(
+    let _ = match (&entry.branch, branch) {
+        (None, _) => write!(question, ", which is on no branch"),
+        (Some(kept), BranchOnRemoval::Keep) => write!(question, " and keep its branch {kept}"),
+        (Some(kept), BranchOnRemoval::IfDuxCreatedIt) => write!(
+            question,
             " and keep its branch {kept}, which dux has no record of creating (--delete-branch \
              deletes it)"
-        )),
+        ),
         (Some(deleted), BranchOnRemoval::Delete) => {
-            question.push_str(&format!(" and delete its branch {deleted}"));
+            write!(question, " and delete its branch {deleted}")
         }
-    }
+    };
     Ok(WorktreeRemoval {
         question,
         path: format!(
@@ -316,7 +317,13 @@ pub fn leftovers_ls(client: &Client, project: &str, shape: Shape) -> Result<Stri
         .collect();
     Ok(output::render(
         &Listing {
-            headers: vec!["PATH", "FOLDER", "DELETABLE BRANCHES", "KEPT BRANCHES", "IN USE"],
+            headers: vec![
+                "PATH",
+                "FOLDER",
+                "DELETABLE BRANCHES",
+                "KEPT BRANCHES",
+                "IN USE",
+            ],
             rows,
         },
         shape,
@@ -407,20 +414,17 @@ pub fn leftovers_rm(
         .filter(|branch| !deleted.contains(branch))
         .map(String::as_str)
         .collect();
-    match deleted.as_slice() {
-        [] => {}
-        [one] => question.push_str(&format!(" and its branch {one}")),
-        many => question.push_str(&format!(" and its branches {}", many.join(", "))),
-    }
+    let _ = match deleted.as_slice() {
+        [] => Ok(()),
+        [one] => write!(question, " and its branch {one}"),
+        many => write!(question, " and its branches {}", many.join(", ")),
+    };
     if !kept.is_empty() {
-        question.push_str(&format!(", keeping {}", kept.join(", ")));
+        let _ = write!(question, ", keeping {}", kept.join(", "));
     }
     Ok(LeftoverRemoval {
         question,
-        path: format!(
-            "/api/v1/projects/{}/leftover-folders/delete",
-            segment(&id)
-        ),
+        path: format!("/api/v1/projects/{}/leftover-folders/delete", segment(&id)),
         body: json!({ "path": entry.path, "delete_branches": deleted }),
     })
 }
@@ -556,13 +560,21 @@ mod tests {
             "{}",
             deleted.question
         );
-        assert!(deleted.path.ends_with("&delete_branch=true"), "{}", deleted.path);
+        assert!(
+            deleted.path.ends_with("&delete_branch=true"),
+            "{}",
+            deleted.path
+        );
         let loose = worktrees_rm(c, "app", "loose", BranchOnRemoval::Delete).unwrap();
         assert_eq!(
             loose.question,
             "Remove the worktree at /wt/app/loose of project app, which is on no branch"
         );
-        assert!(loose.path.ends_with("&delete_branch=false"), "{}", loose.path);
+        assert!(
+            loose.path.ends_with("&delete_branch=false"),
+            "{}",
+            loose.path
+        );
     }
 
     #[test]
@@ -582,7 +594,7 @@ mod tests {
             "{}",
             several.message
         );
-        assert!(changes(&dux).is_empty());
+        assert_eq!(changes(&dux), Vec::new());
     }
 
     #[test]
@@ -633,7 +645,11 @@ mod tests {
         let held = worktrees_rm(c, "app", "feat", BranchOnRemoval::Keep).unwrap();
         let refused = perform_worktree_removal(c, &held).unwrap_err();
         assert_eq!(refused.exit, Exit::Refused);
-        assert!(refused.message.starts_with("an agent is working in that directory"));
+        assert!(
+            refused
+                .message
+                .starts_with("an agent is working in that directory")
+        );
         let loose = worktrees_rm(c, "app", "loose", BranchOnRemoval::Keep).unwrap();
         assert_eq!(
             perform_worktree_removal(c, &loose).unwrap_err().exit,
@@ -646,7 +662,12 @@ mod tests {
         let dux = reads();
         let table = leftovers_ls(&dux.client, "app", Shape::Table).unwrap();
         let row = table.lines().nth(1).unwrap_or_default();
-        for cell in ["/wt/app/old", "present", "old, older", "held (it is checked out at /wt/app/feat)"] {
+        for cell in [
+            "/wt/app/old",
+            "present",
+            "old, older",
+            "held (it is checked out at /wt/app/feat)",
+        ] {
             assert!(row.contains(cell), "{cell}: {table}");
         }
         let json: Value =
@@ -698,7 +719,7 @@ mod tests {
             "The left-over folder at /wt/app/old cannot have branch held deleted with it: dux \
              can delete old, older. Nothing was changed."
         );
-        assert!(changes(&dux).is_empty());
+        assert_eq!(changes(&dux), Vec::new());
     }
 
     #[test]

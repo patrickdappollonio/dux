@@ -70,7 +70,8 @@ impl ProjectVariable {
     ///
     /// Fails, without repeating the value, when an agent could not start with it.
     pub fn set(&self, value: &str) -> Result<AnsweredChange, CliError> {
-        crate::config::check_global_env_var(&self.name, value).map_err(refused_here)?;
+        crate::config::check_global_env_var(&self.name, value)
+            .map_err(|error| refused_here(&error))?;
         Ok(AnsweredChange::new(
             self.set_question(),
             Method::Put,
@@ -116,7 +117,11 @@ pub fn project_env_variable(
 ///
 /// Fails when `name` is no variable name or the project does not set it, the dux cannot be
 /// reached or refuses, or `query` names no single project.
-pub fn project_env_rm(client: &Client, query: &str, name: &str) -> Result<AnsweredChange, CliError> {
+pub fn project_env_rm(
+    client: &Client,
+    query: &str,
+    name: &str,
+) -> Result<AnsweredChange, CliError> {
     let (variable, set) = find_variable(client, query, name)?;
     if !set {
         return Err(CliError::new(
@@ -152,7 +157,7 @@ fn find_variable(
     query: &str,
     name: &str,
 ) -> Result<(ProjectVariable, bool), CliError> {
-    crate::config::check_global_env_var(name, "").map_err(refused_here)?;
+    crate::config::check_global_env_var(name, "").map_err(|error| refused_here(&error))?;
     let projects = projects(client)?;
     let project = find_project(&projects, query)?;
     Ok((
@@ -165,7 +170,7 @@ fn find_variable(
     ))
 }
 
-fn refused_here(error: anyhow::Error) -> CliError {
+fn refused_here(error: &anyhow::Error) -> CliError {
     CliError::new(Exit::Failed, format!("{error:#}"))
 }
 
@@ -227,11 +232,20 @@ mod tests {
     fn ls_names_the_variables_and_prints_values_only_with_show() {
         let dux = dux(|_| Reply::json(404, "{}"));
         let names = project_env_ls(&dux.client, "app", HeldBack::Masked, Shape::Table).unwrap();
-        assert!(names.contains("API_TOKEN") && names.contains("PORT"), "{names}");
-        assert!(!names.contains("s3cret") && !names.contains("8080"), "{names}");
+        assert!(
+            names.contains("API_TOKEN") && names.contains("PORT"),
+            "{names}"
+        );
+        assert!(
+            !names.contains("s3cret") && !names.contains("8080"),
+            "{names}"
+        );
 
         let shown = project_env_ls(&dux.client, "app", HeldBack::Shown, Shape::Table).unwrap();
-        assert!(shown.contains("s3cret") && shown.contains("8080"), "{shown}");
+        assert!(
+            shown.contains("s3cret") && shown.contains("8080"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -255,16 +269,20 @@ mod tests {
         );
 
         let rm = project_env_rm(&dux.client, "app", "API_TOKEN").unwrap();
-        assert_eq!(rm.question, "Remove API_TOKEN from project app's environment");
+        assert_eq!(
+            rm.question,
+            "Remove API_TOKEN from project app's environment"
+        );
         assert!(
             perform_answered(&dux.client, &rm)
                 .unwrap()
                 .starts_with("Removed API_TOKEN from project app's environment.")
         );
 
-        let sent = changes(&dux);
+        let requests = changes(&dux);
         assert_eq!(
-            sent.iter()
+            requests
+                .iter()
                 .map(|seen| (seen.method.as_str(), seen.path.as_str(), seen.body.as_str()))
                 .collect::<Vec<_>>(),
             [
@@ -293,7 +311,7 @@ mod tests {
             assert!(refused.message.contains("not"), "{}", refused.message);
             assert!(!refused.message.contains("ghp_"), "{}", refused.message);
         }
-        assert!(changes(&dux).is_empty(), "{:?}", changes(&dux));
+        assert_eq!(changes(&dux).len(), 0, "{:?}", changes(&dux));
     }
 
     #[test]
@@ -305,7 +323,7 @@ mod tests {
             refused.message,
             "Project app has no environment variable MISSING, so nothing was changed."
         );
-        assert!(changes(&dux).is_empty());
+        assert_eq!(changes(&dux).len(), 0, "{:?}", changes(&dux));
     }
 
     /// What the dux states decides the outcome: a save it never answered about

@@ -1702,7 +1702,9 @@ mod tests {
             Some(value) => request
                 .method("PUT")
                 .header("content-type", "application/json")
-                .body(Body::from(serde_json::json!({ "value": value }).to_string())),
+                .body(Body::from(
+                    serde_json::json!({ "value": value }).to_string(),
+                )),
             None => request.method("DELETE").body(Body::empty()),
         };
         app.clone().oneshot(request.unwrap()).await.unwrap()
@@ -1736,7 +1738,12 @@ mod tests {
         init_repo_with_commit(repo.path());
         let (tmp, app) = router_no_auth();
         let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
-        patch_settings(&app, &id, serde_json::json!({ "env": { "A": "1", "B": "2" } })).await;
+        patch_settings(
+            &app,
+            &id,
+            serde_json::json!({ "env": { "A": "1", "B": "2" } }),
+        )
+        .await;
 
         let set = change_variable(&app, &id, "C", Some("$HOME/3")).await;
         assert_eq!(set.status(), axum::http::StatusCode::OK);
@@ -1782,16 +1789,14 @@ mod tests {
         );
         let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
         for name in &names {
-            assert!(
-                config.contains(&format!("{name} = \"{name}\"")),
-                "{config}"
-            );
+            assert!(config.contains(&format!("{name} = \"{name}\"")), "{config}");
         }
         assert!(!config.contains("GONE"), "{config}");
-        let stored = dux_core::storage::SessionStore::open_live(&tmp.path().join("sessions.sqlite3"))
-            .unwrap()
-            .load_projects()
-            .unwrap();
+        let stored =
+            dux_core::storage::SessionStore::open_live(&tmp.path().join("sessions.sqlite3"))
+                .unwrap()
+                .load_projects()
+                .unwrap();
         let stored = stored.iter().find(|p| p.id == id).expect("stored");
         assert_eq!(stored.env.keys().cloned().collect::<Vec<_>>(), names);
     }
