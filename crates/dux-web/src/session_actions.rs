@@ -1064,6 +1064,25 @@ fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     )
 }
 
+/// [`partly_applied`] for a request whose first field in `unknown` the engine
+/// took and never answered, so whether it changed is not known, and whose
+/// later fields were never tried.
+fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
+    let Some((asked, untried)) = unknown.split_first().filter(|_| !changed.is_empty()) else {
+        return why.to_string();
+    };
+    let untried = if untried.is_empty() {
+        String::new()
+    } else {
+        format!(", and it did not change {}", untried.join(" or "))
+    };
+    format!(
+        "dux changed {} and that stays changed; it is not known whether it changed \
+         {asked}{untried}. What stopped it: {why}",
+        changed.join(" and "),
+    )
+}
+
 async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1231,7 +1250,11 @@ fn stopped_at(
         .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
     let reason = failure.reason();
     let why = failure.sentence();
-    crate::answer::Answer::new(reason, partly_applied(changed, unchanged, &why))
+    let message = match failure {
+        crate::engine_actor::WireFailure::NoAnswer => maybe_applied(changed, unchanged, &why),
+        _ => partly_applied(changed, unchanged, &why),
+    };
+    crate::answer::Answer::new(reason, message)
         .field(fields[applied].1)
         .done(named(&fields[..applied]))
         .not_tried(named(&fields[applied + 1..]))

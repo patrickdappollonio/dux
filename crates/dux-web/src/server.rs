@@ -4497,10 +4497,10 @@ mod tests {
         assert_eq!(body["error"], "no-answer");
         assert_eq!(
             body["message"],
-            "Only part of this request was applied. dux changed whether it reopens when dux \
-             starts and that stays changed; it did not change the provider. What stopped it: \
-             dux's engine stopped answering before it said whether the change was made, so it \
-             may or may not have been. Check what is set now before trying again."
+            "dux changed whether it reopens when dux starts and that stays changed; it is not \
+             known whether it changed the provider. What stopped it: dux's engine stopped \
+             answering before it said whether the change was made, so it may or may not have \
+             been. Check what is set now before trying again."
         );
     }
 
