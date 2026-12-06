@@ -7,6 +7,7 @@ import { MatchHighlight } from "@/components/MatchHighlight"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 import { EmptyState, ListLine } from "@/components/ui/empty"
+import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { useSearchPick } from "@/hooks/use-search-pick"
 import { sessionLabel, workspaceDirectory } from "@/lib/agentWorkspace"
 import { changeBaseBranchProse } from "@/lib/changeBaseBranch"
@@ -57,10 +58,16 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
     onPick: (branch) => setPicked(branch.name),
   })
 
-  function handleConfirm() {
+  const { pending, refusal, confirmChange } = useAttachedOverride(
+    open && picked !== null,
+    picked,
+  )
+
+  async function handleConfirm() {
     if (!project || picked === null) return
-    changeBaseBranch(project.id, picked)
-    closeChangeBaseBranch()
+    const projectId = project.id
+    const branch = picked
+    if (await confirmChange(() => changeBaseBranch(projectId, branch))) closeChangeBaseBranch()
   }
 
   function holder(path: string): ReactNode {
@@ -158,8 +165,15 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
             : null
         }
         cancelLabel="Cancel"
-        confirm={{ label: "Change base branch", tone: "primary", onSelect: handleConfirm }}
-      />
+        confirm={{
+          label: "Change base branch",
+          tone: "primary",
+          busy: pending,
+          onSelect: () => void handleConfirm(),
+        }}
+      >
+        {refusal !== null ? <ErrorLine announce="silent">{refusal}</ErrorLine> : null}
+      </Modal>
     </>
   )
 }

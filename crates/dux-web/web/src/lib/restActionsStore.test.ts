@@ -663,6 +663,62 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     expect(await act(mod)).toEqual({ kind: "refused", message: "Could not reach the server." })
   })
 
+  const projectChanges = [
+    ["changeBaseBranch", (m: Store) => m.changeBaseBranch("p1", "release")],
+    ["checkoutDefaultBranch", (m: Store) => m.checkoutDefaultBranch("p1")],
+  ] as const
+
+  it.each(projectChanges)("%s went when dux took it to run on", async (_, act) => {
+    const mod = await loadStore()
+    actionOkStatus = 202
+    expect(await act(mod)).toEqual({ kind: "went" })
+  })
+
+  it.each(projectChanges)("%s keeps dux's sentence when refused", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 422
+    actionReason = "refused"
+    expect(await act(mod)).toEqual({ kind: "refused", message: "the server said no" })
+    expect(alerts).toContainEqual({ tone: "error", text: "the server said no", id: undefined })
+  })
+
+  it.each(projectChanges)("%s says the project is gone when dux no longer knows it", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 404
+    actionReason = "unknown"
+    actionSubject = "project"
+    expect(await act(mod)).toEqual({ kind: "gone" })
+  })
+
+  // The New agent form under the prompt goes only with a create dux took.
+  it("confirmCreateWithExistingBranch closes the New agent form once the create went, and keeps it on a refusal", async () => {
+    const mod = await loadStore()
+    mod.openCreateAgent("p1")
+    actionFails = true
+    actionStatus = 409
+    actionReason = "existing-branch"
+    actionData = { existing_branch: { name: "feat", location: "local" } }
+    mod.createAgent("p1", "feat")
+    await vi.waitFor(() => expect(mod.getSnapshot().existingBranchTarget).not.toBeNull())
+
+    actionStatus = 422
+    actionReason = "refused"
+    actionData = {}
+    expect(await mod.confirmCreateWithExistingBranch()).toEqual({
+      kind: "refused",
+      message: "the server said no",
+    })
+    expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "new", projectId: "p1" })
+    expect(actionCalls.at(-1)?.body).toMatchObject({ use_existing_branch: true })
+
+    actionFails = false
+    actionOkStatus = 202
+    expect(await mod.confirmCreateWithExistingBranch()).toEqual({ kind: "went" })
+    expect(mod.getSnapshot().createAgentTarget).toBeNull()
+  })
+
   it.each([
     ["killSessionPty", (m: Store) => m.killSessionPty("s1", true)],
     ["reconnectSession", (m: Store) => m.reconnectSession("s1", true)],

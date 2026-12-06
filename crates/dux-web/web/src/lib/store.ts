@@ -4872,13 +4872,15 @@ export function closeDiscard(): void {
 }
 
 /** Discards working-tree changes for `row` (re-validated server-side) and confirms with a toast. */
-export function discardFile(sessionId: string, row: ChangedFileView): void {
-  git
-    .discard(sessionId, row.path, discardConfirmation(row))
-    .then((went) =>
-      notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
-    )
-    .catch((e) => notifyError(errorText(e, "discard failed")))
+export function discardFile(sessionId: string, row: ChangedFileView): Promise<ConfirmAnswer> {
+  return confirmedChange(
+    git
+      .discard(sessionId, row.path, discardConfirmation(row))
+      .then((went) =>
+        notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
+      ),
+    "discard failed",
+  )
 }
 
 export function openCommit(sessionId: string): void {
@@ -6361,12 +6363,8 @@ export function closeCheckoutDefaultBranch(): void {
   setState({ checkoutDefaultBranchTarget: null })
 }
 
-export function checkoutDefaultBranch(projectId: string): void {
-  projectsApi
-    .checkoutDefault(projectId)
-    .catch((e) =>
-      notifyError(errorText(e, "checkout failed"))
-    )
+export function checkoutDefaultBranch(projectId: string): Promise<ConfirmAnswer> {
+  return confirmedChange(projectsApi.checkoutDefault(projectId), "checkout failed")
 }
 
 // Bumped on every open/close so stale branch-listing replies from earlier opens are ignored.
@@ -6415,14 +6413,11 @@ export function closeChangeBaseBranch(): void {
   })
 }
 
-export function changeBaseBranch(projectId: string, branch: string): void {
-  projectsApi
-    .changeBaseBranch(projectId, branch)
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not change the base branch."),
-      ),
-    )
+export function changeBaseBranch(projectId: string, branch: string): Promise<ConfirmAnswer> {
+  return confirmedChange(
+    projectsApi.changeBaseBranch(projectId, branch),
+    "Could not change the base branch.",
+  )
 }
 
 export function openProjects(): void {
@@ -6740,8 +6735,8 @@ export function createAgent(
   name: string,
   copyUncommittedChanges?: boolean,
   useExistingBranch?: boolean,
-): void {
-  sessionsApi
+): Promise<ConfirmAnswer> {
+  return sessionsApi
     .create({
       kind: "new",
       project_id: projectId,
@@ -6749,30 +6744,37 @@ export function createAgent(
       copy_uncommitted_changes: copyUncommittedChanges,
       use_existing_branch: useExistingBranch,
     })
-    .catch((e) => {
-      const conflict = existingBranchConflict(e)
-      if (conflict) {
-        setState({
-          existingBranchTarget: {
-            projectId,
-            name,
-            copyChanges: copyUncommittedChanges,
-            location: conflict.location,
-          },
-        })
-        return
-      }
-      toastCreateError(e, "Could not create the agent.")
-    })
+    .then(
+      (): ConfirmAnswer => ({ kind: "went" }),
+      (e: unknown): ConfirmAnswer => {
+        const message = errorText(e, "Could not create the agent.")
+        const conflict = existingBranchConflict(e)
+        if (conflict) {
+          setState({
+            existingBranchTarget: {
+              projectId,
+              name,
+              copyChanges: copyUncommittedChanges,
+              location: conflict.location,
+            },
+          })
+          return { kind: "refused", message }
+        }
+        toastCreateError(e, "Could not create the agent.")
+        return answeredUnknown(e) ? { kind: "gone" } : { kind: "refused", message }
+      },
+    )
 }
 
-/** Confirms attaching to an existing branch and retries agent creation with `use_existing_branch: true`. */
-export function confirmCreateWithExistingBranch(): void {
+/** Confirms attaching to an existing branch and retries agent creation with
+ * `use_existing_branch: true`; the New agent form under the prompt closes once
+ * dux takes the create. */
+export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> {
   const target = state.existingBranchTarget
-  if (!target) return
-  setState({ existingBranchTarget: null })
-  if (state.createAgentTarget?.kind === "new") closeCreateAgent()
-  createAgent(target.projectId, target.name, target.copyChanges, true)
+  if (!target) return { kind: "gone" }
+  const answer = await createAgent(target.projectId, target.name, target.copyChanges, true)
+  if (answer.kind === "went" && state.createAgentTarget?.kind === "new") closeCreateAgent()
+  return answer
 }
 
 // Identity token for the active followed create; cleared on answer or request-timeout expiry.

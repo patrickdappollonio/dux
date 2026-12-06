@@ -1,5 +1,7 @@
+import { ErrorLine } from "@/components/ErrorLine"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
+import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { useEffect } from "react"
 
 import { countWords, deletableFileCount } from "@/lib/changedFiles"
@@ -38,10 +40,15 @@ export function ConfirmDiscardFileDialog() {
     "it",
   )
 
-  function handleConfirm() {
+  const { pending, refusal, confirmChange } = useAttachedOverride(
+    discardTarget !== null && live !== undefined,
+    discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`,
+  )
+
+  async function handleConfirm() {
     if (!discardTarget) return
-    discardFile(discardTarget.sessionId, discardTarget.row)
-    closeDiscard()
+    const { sessionId, row: confirmed } = discardTarget
+    if (await confirmChange(() => discardFile(sessionId, confirmed))) closeDiscard()
   }
 
   return (
@@ -67,7 +74,12 @@ export function ConfirmDiscardFileDialog() {
         )
       }
       cancelLabel="Cancel"
-      confirm={{ label: kind ? "Delete" : "Discard", tone: "destructive", onSelect: handleConfirm }}
+      confirm={{
+        label: kind ? "Delete" : "Discard",
+        tone: "destructive",
+        busy: pending,
+        onSelect: () => void handleConfirm(),
+      }}
     >
       <p className="text-sm text-destructive">
         {kind === "directory" ? (
@@ -120,6 +132,7 @@ export function ConfirmDiscardFileDialog() {
           </>
         )}
       </p>
+      <ErrorLine announce="silent">{refusal}</ErrorLine>
     </Modal>
   )
 }
