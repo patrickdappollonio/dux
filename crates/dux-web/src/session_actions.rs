@@ -455,7 +455,7 @@ async fn dispatch_create(
             command,
             scope,
             OperationKind::AgentCreate,
-            operation.asked(),
+            operation,
             keep_until,
         )
         .await?;

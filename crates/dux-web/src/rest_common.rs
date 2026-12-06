@@ -596,8 +596,12 @@ fn unreadable_body(rejection: &axum::extract::rejection::JsonRejection) -> crate
 /// as [`DuxJson`] answers it.
 pub(crate) fn body_as<T: serde::de::DeserializeOwned>(
     value: serde_json::Value,
-) -> Result<T, crate::answer::Answer> {
-    serde_json::from_value(value).map_err(|error| unreadable_request(&error.to_string()))
+) -> Result<T, RouteRejection> {
+    serde_json::from_value(value).map_err(|error| {
+        unreadable_request(&error.to_string())
+            .into_response()
+            .into()
+    })
 }
 
 /// 400 `invalid` for a request body or query axum could not read, saying why.

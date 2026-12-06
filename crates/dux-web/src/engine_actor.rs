@@ -1485,15 +1485,15 @@ impl EngineHandle {
         .await
     }
 
-    /// [`apply_wire_asked`](Self::apply_wire_asked) when `asked`, else
-    /// [`apply_wire_recorded`](Self::apply_wire_recorded), with the record kept
-    /// at least until `keep_until` from the moment it opens.
+    /// [`apply_wire_asked`](Self::apply_wire_asked) when `operation` asks to
+    /// follow the change, else [`apply_wire_recorded`](Self::apply_wire_recorded),
+    /// with the record kept at least until `keep_until` from the moment it opens.
     pub(crate) async fn apply_wire_kept(
         &self,
         command: WireCommand,
         origin: StatusScope,
         kind: OperationKind,
-        asked: bool,
+        operation: &crate::rest_common::OperationQuery,
         keep_until: Option<std::time::Instant>,
     ) -> Result<WireCommandOutcome, WireFailure> {
         self.send_apply_wire(
@@ -1501,7 +1501,7 @@ impl EngineHandle {
             origin,
             Some(Followed {
                 kind: Some(kind),
-                answered: asked,
+                answered: operation.asked(),
                 force_connected: false,
                 accepted_connected: None,
                 requester: None,
@@ -4492,10 +4492,16 @@ fn handle_apply_wire_request(
     let result = match origin.operation {
         Some(Followed {
             kind: Some(kind),
-            answered,
+            answered: true,
             keep_until: Some(until),
             ..
-        }) => engine.apply_wire_kept(cmd, kind, answered, until),
+        }) => engine.apply_wire_operation_kept(cmd, kind, until),
+        Some(Followed {
+            kind: Some(kind),
+            answered: false,
+            keep_until: Some(until),
+            ..
+        }) => engine.apply_wire_recorded_kept(cmd, kind, until),
         Some(Followed {
             kind: Some(kind),
             answered: true,

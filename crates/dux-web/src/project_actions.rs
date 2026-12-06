@@ -264,7 +264,7 @@ async fn add_project(
             cmd,
             scope,
             OperationKind::ProjectAdd,
-            operation.asked(),
+            &operation,
             keep_until,
         )
         .await;
@@ -791,14 +791,10 @@ fn with_the_other_fields(error: String, saved: &[&str], not_attempted: &[&str]) 
 /// What [`with_the_other_fields`] adds after the failure: empty, or a space
 /// and the sentences naming the fields saved before it and never tried.
 fn the_other_fields(saved: &[&str], not_attempted: &[&str]) -> String {
-    let mut said = String::new();
-    if let Some(saved) = the_settings(saved) {
-        said.push_str(&format!(" Already saved before that: {saved}."));
-    }
-    if let Some(not_attempted) = the_settings(not_attempted) {
-        said.push_str(&format!(" Not attempted: {not_attempted}."));
-    }
-    said
+    let saved = the_settings(saved).map(|saved| format!(" Already saved before that: {saved}."));
+    let not_attempted = the_settings(not_attempted)
+        .map(|not_attempted| format!(" Not attempted: {not_attempted}."));
+    saved.into_iter().chain(not_attempted).collect()
 }
 
 /// `the a`, `the a and b`, `the a, b and c`; `None` for no settings.

@@ -1354,27 +1354,35 @@ impl crate::engine::Engine {
         self.apply_wire_followed(command, kind, KeyStamp::Leave, None)
     }
 
-    /// [`Self::apply_wire_operation`] when `asked`, else [`Self::apply_wire_recorded`],
-    /// with the record kept at least until `until` from the moment it opens, so
-    /// a request sent again under the same idempotency key finds it however
-    /// soon the change ends.
+    /// [`Self::apply_wire_operation`] with the record kept at least until
+    /// `until` from the moment it opens, so a request sent again under the same
+    /// idempotency key finds it however soon the change ends.
     ///
     /// # Errors
     ///
     /// Fails as [`Self::apply_wire_operation`] does.
-    pub fn apply_wire_kept(
+    pub fn apply_wire_operation_kept(
         &mut self,
         command: crate::wire::WireCommand,
         kind: OperationKind,
-        asked: bool,
         until: Instant,
     ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
-        let stamp = if asked {
-            KeyStamp::Stamp
-        } else {
-            KeyStamp::Leave
-        };
-        self.apply_wire_followed(command, kind, stamp, Some(until))
+        self.apply_wire_followed(command, kind, KeyStamp::Stamp, Some(until))
+    }
+
+    /// [`Self::apply_wire_recorded`] with the record kept as
+    /// [`Self::apply_wire_operation_kept`] keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::apply_wire_operation`] does.
+    pub fn apply_wire_recorded_kept(
+        &mut self,
+        command: crate::wire::WireCommand,
+        kind: OperationKind,
+        until: Instant,
+    ) -> anyhow::Result<crate::wire::WireCommandOutcome> {
+        self.apply_wire_followed(command, kind, KeyStamp::Leave, Some(until))
     }
 
     fn apply_wire_followed(
