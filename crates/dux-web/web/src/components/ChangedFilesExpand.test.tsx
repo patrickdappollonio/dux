@@ -321,7 +321,7 @@ describe("expanding a folded folder", () => {
   it("gives every expand control the touch floor under a coarse pointer", async () => {
     render(<ChangedFiles />)
     const button = toggle("node_modules/")
-    expect(button.className).toContain("pointer-coarse:min-h-11")
+    expect(button.className).toContain("pointer-coarse:min-h-10")
     fireEvent.click(button)
     await act(async () => {
       answers[0]!.reject(new ChangesFetchError("the repository is busy", 409))

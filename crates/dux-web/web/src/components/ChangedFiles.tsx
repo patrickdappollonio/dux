@@ -150,9 +150,11 @@ const NO_RECAP: ChangedFilesRecap = {
   diffExcludedCount: 0,
 }
 
-// A section heading is a row, 44px on a phone as the tree's rows are and 40px
-// under a finger on a computer. Tailwind emits `pointer-coarse:` after
-// `max-md:`, so the combined class keeps a phone's at 44px.
+// A section heading is a row at least 44px on a phone and 40px under a finger on
+// a computer. Tailwind emits `pointer-coarse:` after `max-md:`, so the combined
+// class keeps a phone's at 44px. The tree's file and folder rows are one height
+// each way: 40px controls plus the row's padding and border on a phone or under
+// a finger, and the padded line with a mouse on a computer.
 const TOUCH_MIN_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-10 max-md:pointer-coarse:min-h-11"
 
 // Fixed 20px column so swapping marker and checkbox never shifts the path;
@@ -274,7 +276,7 @@ function ExpandToggle({
           onToggle()
         }}
         className={cn(
-          "flex min-w-0 flex-1 items-center gap-2 self-stretch rounded border border-transparent text-left max-md:min-h-11 pointer-coarse:min-h-11",
+          "flex min-w-0 flex-1 items-center gap-2 self-stretch rounded border border-transparent text-left max-md:min-h-10 pointer-coarse:min-h-10",
           FOCUS_RING,
         )}
       >
