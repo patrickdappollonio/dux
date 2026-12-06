@@ -592,6 +592,18 @@ pub enum WaitedSave {
     InTheWay(String),
 }
 
+/// How a save of the project list came out: project saves are never refused
+/// this way, because the command that asks for one is admitted before it runs.
+#[derive(Debug)]
+pub enum ProjectSave {
+    /// It is in `config.toml`.
+    Saved,
+    /// Nothing from it reached the file, nor will; why, as a clause.
+    NotSaved(String),
+    /// It is still being written; this status says so and its outcome follows on its key.
+    StillWriting(StatusUpdate),
+}
+
 impl Engine {
     /// [`crate::config_queue::ConfigWriteQueue::save_eager`] of `config`, which memory
     /// has not taken: refused while what it changes is still being written, and a
@@ -625,7 +637,7 @@ impl Engine {
         &mut self,
         change: ProjectChange<'_>,
         subject: impl Into<StatusText>,
-    ) -> WaitedSave {
+    ) -> ProjectSave {
         let before = self.config.projects.clone();
         let mut projects = self
             .projects
@@ -645,10 +657,10 @@ impl Engine {
         before: Vec<ProjectConfig>,
         change: ProjectChange<'_>,
         subject: impl Into<StatusText>,
-    ) -> WaitedSave {
+    ) -> ProjectSave {
         match self.config_writer.save_eager(self.config.clone()) {
-            Ok(()) => WaitedSave::Saved,
-            Err(EagerSaveError::NotSaved(why)) => WaitedSave::NotSaved(why),
+            Ok(()) => ProjectSave::Saved,
+            Err(EagerSaveError::NotSaved(why)) => ProjectSave::NotSaved(why),
             Err(EagerSaveError::StillWriting(pending)) => {
                 let late = change.late();
                 let mut was = self.config.clone();
@@ -659,7 +671,7 @@ impl Engine {
                 )));
                 let writes = std::mem::replace(&mut self.config, was);
                 let follow_up = LateSaveFollowUp::Project(Box::new(late));
-                WaitedSave::StillWriting(
+                ProjectSave::StillWriting(
                     self.follow_config_save(pending, subject, follow_up, writes, &holds),
                 )
             }
@@ -918,7 +930,7 @@ mod tests {
         assert!(
             matches!(
                 engine.persist_project_change(crate::engine::ProjectChange::Added("x"), "x"),
-                crate::engine::WaitedSave::Saved
+                crate::engine::ProjectSave::Saved
             ),
             "a later project save"
         );
@@ -964,7 +976,7 @@ mod tests {
     fn save_setting(
         engine: &mut Engine,
         action: crate::worker::ProjectPersistenceAction,
-    ) -> crate::engine::WaitedSave {
+    ) -> crate::engine::ProjectSave {
         engine
             .apply(Command::PersistProject {
                 action: Box::new(action),
@@ -1000,7 +1012,7 @@ mod tests {
         let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
         assert!(matches!(
             save_setting(&mut engine, startup_command("p1", "first")),
-            crate::engine::WaitedSave::StillWriting(_)
+            crate::engine::ProjectSave::StillWriting(_)
         ));
         let refused = engine
             .apply(Command::PersistProject {
@@ -1014,7 +1026,7 @@ mod tests {
         assert_eq!(stored_startup(&engine, "p1").as_deref(), Some("first"));
         assert!(matches!(
             save_setting(&mut engine, startup_command("p2", "other")),
-            crate::engine::WaitedSave::StillWriting(_)
+            crate::engine::ProjectSave::StillWriting(_)
         ));
         drop(held);
         for _ in 0..2 {
@@ -1037,7 +1049,7 @@ mod tests {
         let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
         assert!(matches!(
             save_setting(&mut engine, startup_command("p1", "late")),
-            crate::engine::WaitedSave::StillWriting(_)
+            crate::engine::ProjectSave::StillWriting(_)
         ));
         let mode = std::fs::Permissions::from_mode;
         std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();

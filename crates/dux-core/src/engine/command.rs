@@ -1834,9 +1834,8 @@ impl Engine {
             crate::engine::ProjectChange::Removed(project_id),
             crate::status_text!["the removal of project ", q(project_name)],
         ) {
-            crate::engine::WaitedSave::Saved => Ok(EventReaction::Status(removed_status)),
-            crate::engine::WaitedSave::NotSaved(error)
-            | crate::engine::WaitedSave::InTheWay(error) => Ok(EventReaction::Status(
+            crate::engine::ProjectSave::Saved => Ok(EventReaction::Status(removed_status)),
+            crate::engine::ProjectSave::NotSaved(error) => Ok(EventReaction::Status(
                 StatusUpdate::error(crate::status_text![
                     "Removed ",
                     q(project_name),
@@ -1847,7 +1846,7 @@ impl Engine {
                     )
                 ]),
             )),
-            crate::engine::WaitedSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
+            crate::engine::ProjectSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
                 EventReaction::Status(removed_status),
                 EventReaction::Status(busy),
             ])),
@@ -1964,17 +1963,16 @@ impl Engine {
             crate::engine::ProjectChange::Added(&project_id),
             crate::status_text!["project ", q(project.name.clone())],
         ) {
-            crate::engine::WaitedSave::Saved => {
+            crate::engine::ProjectSave::Saved => {
                 Ok(project_added_reaction(project, project_id, status_message))
             }
-            crate::engine::WaitedSave::NotSaved(error)
-            | crate::engine::WaitedSave::InTheWay(error) => Ok(self.rollback_project_add(
+            crate::engine::ProjectSave::NotSaved(error) => Ok(self.rollback_project_add(
                 &project_id,
                 previous_config_projects,
                 &anyhow::anyhow!(error),
             )),
             // Kept for now; taken back out of the database if the write then fails.
-            crate::engine::WaitedSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
+            crate::engine::ProjectSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
                 project_added_reaction(project, project_id, status_message),
                 EventReaction::Status(busy),
             ])),

@@ -27,7 +27,7 @@ use crate::statusline::StatusTone;
 use crate::theme::FocusState;
 use crate::{git, logger};
 use anyhow::Result;
-use dux_core::engine::{Engine, ProjectChange, WaitedSave};
+use dux_core::engine::{Engine, ProjectChange, ProjectSave, WaitedSave};
 use dux_core::ids::{SessionIdRef, TabId, TabIdRef};
 use dux_core::model::{TerminalOwner, TerminalOwnerRef};
 use dux_core::project_browser::leading_branch_for_project;
@@ -1840,12 +1840,12 @@ impl App {
             .engine
             .save_project_change_waited(before, change, "the project change")
         {
-            WaitedSave::Saved => {
+            ProjectSave::Saved => {
                 if !self.resolve_persist_op(status_op_id, &PersistFinalOutcome::Saved) {
                     self.set_info(success_message);
                 }
             }
-            WaitedSave::NotSaved(error) | WaitedSave::InTheWay(error) => {
+            ProjectSave::NotSaved(error) => {
                 if !self.resolve_persist_op(
                     status_op_id,
                     &PersistFinalOutcome::ConfigWriteFailed(error.clone()),
@@ -1854,7 +1854,7 @@ impl App {
                 }
             }
             // The save's own busy takes over from the operation's, which ends quietly.
-            WaitedSave::StillWriting(busy) => {
+            ProjectSave::StillWriting(busy) => {
                 self.resolve_persist_op(status_op_id, &PersistFinalOutcome::StillWriting);
                 self.apply_reaction(EventReaction::Status(busy));
             }

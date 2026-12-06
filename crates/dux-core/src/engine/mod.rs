@@ -112,7 +112,7 @@ pub use in_flight::{
 };
 pub use late_config_save::{
     LateConfigSave, LateConfigSaves, LateProjectChange, LateSaveFollowUp, ProjectChange,
-    WaitedSave, still_writing_sentence,
+    ProjectSave, WaitedSave, still_writing_sentence,
 };
 pub use lifecycle::{
     ClosedTabExit, DeferredWorktreeRemoval, DetachSessionOutcome, ForceDetachOutcome,

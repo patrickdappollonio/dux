@@ -3107,15 +3107,14 @@ impl EngineService {
             }
         };
         let e = match config_written {
-            dux_core::engine::WaitedSave::Saved => {
+            dux_core::engine::ProjectSave::Saved => {
                 if let Some(waiting) = waiting {
                     let _ = waiting.reply.send(Ok(()));
                 }
                 return;
             }
-            dux_core::engine::WaitedSave::NotSaved(e)
-            | dux_core::engine::WaitedSave::InTheWay(e) => e,
-            dux_core::engine::WaitedSave::StillWriting(busy) => {
+            dux_core::engine::ProjectSave::NotSaved(e) => e,
+            dux_core::engine::ProjectSave::StillWriting(busy) => {
                 let busy = WireStatus::from_update(&busy);
                 // The followed write's record is under the busy's key.
                 let operation = busy.key.clone();

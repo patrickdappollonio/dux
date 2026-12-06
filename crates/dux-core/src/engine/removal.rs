@@ -497,15 +497,14 @@ impl Engine {
             .is_some_and(|deletion| deletion.was_real);
         let mut still_writing = None;
         let config_failure = match was_real.then(|| self.persist_project_removal(project_id)) {
-            Some(
-                crate::engine::WaitedSave::NotSaved(error)
-                | crate::engine::WaitedSave::InTheWay(error),
-            ) => Some(("config.toml".to_string(), error)),
-            Some(crate::engine::WaitedSave::StillWriting(busy)) => {
+            Some(crate::engine::ProjectSave::NotSaved(error)) => {
+                Some(("config.toml".to_string(), error))
+            }
+            Some(crate::engine::ProjectSave::StillWriting(busy)) => {
                 still_writing = Some(busy);
                 None
             }
-            Some(crate::engine::WaitedSave::Saved) | None => None,
+            Some(crate::engine::ProjectSave::Saved) | None => None,
         };
         if let Some(deletion) = self
             .removal_coordination
@@ -526,7 +525,7 @@ impl Engine {
     }
 
     /// Save the project list without the project being deleted.
-    fn persist_project_removal(&mut self, project_id: &str) -> crate::engine::WaitedSave {
+    fn persist_project_removal(&mut self, project_id: &str) -> crate::engine::ProjectSave {
         let subject = self
             .removal_coordination
             .project_deletions
