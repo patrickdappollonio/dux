@@ -40,7 +40,7 @@ async function openProvidersFromMenu(H, dev) {
 }
 
 async function selectProviderRow(H, dev, name) {
-  // The row is found by its menu button's name, and pressed on the cell that names the entry.
+  // The row is found by its menu button's name, and pressed on the cell the row is named by.
   const pos = await H.waitFor(
     dev.page,
     (want) => {
@@ -51,7 +51,8 @@ async function selectProviderRow(H, dev, name) {
           (button) => window.__checkNameOf(button) === `Actions for ${want}`,
         ),
       )
-      const cell = row && [...row.querySelectorAll('[role="gridcell"]')].find((c) => !c.querySelector("button"))
+      const named = row?.getAttribute("aria-labelledby")
+      const cell = named ? document.getElementById(named) : null
       if (!cell) return null
       cell.scrollIntoView({ block: "nearest" })
       const r = cell.getBoundingClientRect()
