@@ -386,7 +386,7 @@ async fn checked_adopt_command(
     };
     if let Some(refused) = state.engine.wire_admission_refusal(unchecked).await {
         // The admission refuses only for a change in the way, never for a create.
-        return Err(create_refusal(refused.into(), None).into());
+        return Err(create_refusal(refused.into(), state, false).into());
     }
     let Some(inputs) = state
         .engine
@@ -465,23 +465,24 @@ async fn dispatch_create(
 }
 
 /// A refused create's answer; refused for another create running, it is
-/// `409 create-in-flight`, which names that create's operation record when
-/// `followed` (the server, for a client that follows its change) has one.
+/// `409 create-in-flight`, whose header names that create's operation record
+/// when it has one, and whose body names it too when `followed` (a client that
+/// follows its change).
 fn create_refusal(
     failure: crate::engine_actor::WireFailure,
-    followed: Option<&AppState>,
+    state: &AppState,
+    followed: bool,
 ) -> Response {
     if failure.refusal() == Some(dux_core::operations::CREATE_IN_FLIGHT_REFUSAL) {
         let mut answer = crate::answer::Answer::new(
             dux_core::answer::Reason::CreateInFlight,
             dux_core::operations::CREATE_IN_FLIGHT_REFUSAL,
         );
-        if let Some(operation) =
-            followed.and_then(|state| state.engine.operations().create_guard_record())
-        {
-            answer = answer
-                .operation(operation.clone())
-                .data("operation", operation);
+        if let Some(operation) = state.engine.operations().create_guard_record() {
+            answer = answer.operation(operation.clone());
+            if followed {
+                answer = answer.data("operation", operation);
+            }
         }
         return answer.into_response();
     }
@@ -532,7 +533,7 @@ async fn create_session(
                     crate::engine_actor::MISSING_OPERATION_RECORD,
                 )),
             },
-            Err(failure) => create_refusal(failure, Some(&state)),
+            Err(failure) => create_refusal(failure, &state, true),
         };
     }
 
@@ -553,7 +554,7 @@ async fn create_session(
 
     let outcome = match dispatch_create(&state, command, &headers, &operation).await {
         Ok(outcome) => outcome,
-        Err(failure) => return create_refusal(failure, None),
+        Err(failure) => return create_refusal(failure, &state, false),
     };
 
     resolve_created_session(&state, outcome, default_window, &pre, key).await
@@ -2807,10 +2808,11 @@ mod tests {
     }
 
     /// A create refused because another create is running keeps its sentence
-    /// and status for every caller; one that asked to follow the change as an
-    /// operation also learns which operation is in the way, when there is one.
+    /// and status for every caller, and names the operation in the way in its
+    /// header whether or not the caller follows it; one that follows it also
+    /// reads the operation in the body.
     #[tokio::test]
-    async fn a_create_refused_for_another_create_names_its_operation_only_when_following() {
+    async fn a_create_refused_for_another_create_names_its_operation() {
         let (_tmp, mut engine) = engine_with_project_and_branch("feature-x");
         engine.mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
         // An older create-kind record (a pull-request lookup, say) does not own the guard.
@@ -2828,11 +2830,9 @@ mod tests {
             plain.headers()[dux_core::answer::REASON_HEADER],
             "create-in-flight"
         );
-        assert!(
-            plain
-                .headers()
-                .get(dux_core::client::stated::OPERATION_HEADER)
-                .is_none()
+        assert_eq!(
+            plain.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-first"
         );
         let bytes = to_bytes(plain.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
