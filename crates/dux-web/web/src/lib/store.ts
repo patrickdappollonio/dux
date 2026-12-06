@@ -7100,6 +7100,7 @@ function raiseCreateAnswer(answer: ConfirmAnswer, id?: string): void {
     id === undefined ? tone(message) : tone(message, { id })
   if (answer.kind === "went" && answer.made !== undefined) raise(notifySuccess, answer.made)
   if (answer.kind === "gone" && answer.message !== null) raise(notifyWarning, answer.message)
+  if (answer.kind === "attached") raise(notifyWarning, answer.message)
   if (answer.kind === "refused" && answer.notice === "warning") raise(notifyWarning, answer.message)
   if (answer.kind === "refused" && answer.notice === "error") raise(notifyError, answer.message)
 }

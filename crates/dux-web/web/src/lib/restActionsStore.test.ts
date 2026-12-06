@@ -28,9 +28,10 @@ import { toast } from "sonner"
 import { type Prose, proseText } from "./prose"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
-// The confirmations the browser raises itself, read as their plain spelling.
-// The real raisers still run, so the sonner spies above see every toast.
-const raised: { tone: string; text: string }[] = []
+// The confirmations the browser raises itself, read as their plain spelling,
+// with the id one names when it takes another's place. The real raisers still
+// run, so the sonner spies above see every toast.
+const raised: { tone: string; text: string; id?: string }[] = []
 // Warnings, errors and dismissals, with the id each names.
 const alerts: { tone: string; text: string; id: string | undefined }[] = []
 vi.mock("./notify", async (importOriginal) => {
@@ -38,7 +39,7 @@ vi.mock("./notify", async (importOriginal) => {
   const spy =
     (tone: string, raise: typeof actual.notifyInfo) =>
     (...args: Parameters<typeof actual.notifyInfo>) => {
-      raised.push({ tone, text: actual.noticeText(args[0]) })
+      raised.push({ tone, text: actual.noticeText(args[0]), id: args[1]?.id })
       raise(...args)
     }
   const alert =
@@ -508,6 +509,35 @@ describe("a create dux took names what it made, for a person who left the dialog
     }
   })
 
+  it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+    const mod = await loadStore()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let release: () => void = () => {}
+      beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
+      void mod.forkAgent("s1", "otter")
+      await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(alerts).toHaveLength(1)
+      actionFails = true
+      actionStatus = 409
+      actionReason = "attached"
+      actionData = {
+        message: "Firefox is attached to Claude.",
+        segments: ["Firefox is attached to ", { name: "Claude", quoted: false }, "."],
+        blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
+      }
+      release()
+      await vi.waitFor(() => expect(alerts).toHaveLength(2))
+      // A create dux held back is one it did not make, said as a refusal.
+      expect(alerts[1]).toEqual({ tone: "error", text: "Firefox is attached to Claude.", id: alerts[0].id })
+      expect(raised).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(creates)("%s says dux is making it when dux took it to run on", async (_, act, thing) => {
     const mod = await loadStore()
     actionOkStatus = 202
@@ -543,6 +573,51 @@ describe("attaching a pull request that dux has not answered", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  // Holds the attach past the app's wait, then lets dux answer it.
+  async function lateAttach(answer: () => void) {
+    bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+    const mod = await loadStore()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let release: () => void = () => {}
+      beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
+      void mod.attachPullRequest("s1", "#7")
+      await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(alerts).toHaveLength(1)
+      answer()
+      release()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it("says in the place of its notice that dux is attaching it when dux's late answer is that it took the attach", async () => {
+    await lateAttach(() => {})
+    await vi.waitFor(() =>
+      expect(raised).toEqual([
+        { tone: "success", text: "dux is attaching the pull request #7 to the agent.", id: alerts[0].id },
+      ]),
+    )
+    expect(alerts).toHaveLength(1)
+  })
+
+  it("says in the place of its notice that somebody is attached when that is dux's late answer", async () => {
+    await lateAttach(() => {
+      actionFails = true
+      actionStatus = 409
+      actionReason = "attached"
+      actionData = {
+        message: "Firefox is attached to Claude.",
+        segments: ["Firefox is attached to ", { name: "Claude", quoted: false }, "."],
+        blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
+      }
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "warning", text: "Firefox is attached to Claude.", id: alerts[0].id })
+    expect(raised).toEqual([])
   })
 })
 
