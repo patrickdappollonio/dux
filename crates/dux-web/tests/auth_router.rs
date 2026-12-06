@@ -3203,7 +3203,7 @@ async fn reload_until(dux: &Dux, done: impl Fn(&Value) -> bool) -> bool {
             Req::new(Method::POST, "/api/v1/config/reload").json(json!({})),
         )
         .await;
-    assert_eq!(reload.status, StatusCode::OK, "{}", reload.body);
+    assert_eq!(reload.status, StatusCode::ACCEPTED, "{}", reload.body);
     for _ in 0..50 {
         let status = dux.status(THIS_MACHINE, None).await;
         if done(&status) {
