@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react"
 import type { ComponentProps, ComponentType, ReactNode } from "react"
 
 import { Spinner, type RingSize } from "@/components/Spinner"
@@ -210,7 +211,13 @@ export type ListRow = { height: number; indentRem: number }
 type Sizing =
   | { width?: ButtonWidth; touch?: ButtonTouch; listRow?: undefined }
   | { listRow: ListRow; width?: undefined; touch?: undefined }
-type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined } & Sizing
+type WordsBase = {
+  iconOnly?: false
+  icon?: ButtonIcon
+  linkIn?: undefined
+  /** It opens a menu of choices, so it ends in a down chevron. */
+  opensMenu?: boolean
+} & Sizing
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
 type OtherWords = WordsBase & {
   purpose: Exclude<ButtonPurpose, "link" | "quiet">
@@ -278,6 +285,7 @@ type IconOnly = {
   width?: undefined
   listRow?: undefined
   touch?: IconTouch
+  opensMenu?: undefined
   iconOnly: true
   icon: ButtonIcon
   purpose: Exclude<ButtonPurpose, "link">
@@ -306,6 +314,7 @@ export function ActionButton(props: ActionButtonProps) {
     width = "fit",
     touch = "grow",
     listRow,
+    opensMenu = false,
     href: _href,
     newTab: _newTab,
     children,
@@ -329,6 +338,7 @@ export function ActionButton(props: ActionButtonProps) {
     >
       {lead}
       {iconOnly ? null : words(children, listRow ? "row" : width)}
+      {opensMenu ? <ChevronDown data-icon="inline-end" /> : null}
     </Button>
   )
 }

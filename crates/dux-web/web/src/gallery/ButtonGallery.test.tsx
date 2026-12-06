@@ -195,6 +195,18 @@ describe("the button sample page", () => {
     expect(listRow.style.paddingLeft).not.toBe("")
   })
 
+  it("draws a button that opens a menu and a corner button with its press area around it", () => {
+    const { container } = render(<ButtonGallery />)
+    const menus = within(container.querySelector("[data-opens-menu]") as HTMLElement).getAllByRole("button")
+    expect(menus).toHaveLength(2)
+    for (const button of menus) {
+      expect(button.getAttribute("aria-haspopup")).toBe("menu")
+      expect(button.lastElementChild?.getAttribute("data-icon")).toBe("inline-end")
+    }
+    const corner = within(container.querySelector("[data-around]") as HTMLElement).getByRole("button", { name: "Close" })
+    expect(tokens(corner)).toContain("after:-inset-[7px]")
+  })
+
   it("keeps each table in its own scroller so a phone page stays phone-wide", () => {
     const { container } = render(<ButtonGallery />)
     const tables = container.querySelectorAll("table")

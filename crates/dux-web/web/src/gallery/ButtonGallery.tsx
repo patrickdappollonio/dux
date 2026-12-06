@@ -1,4 +1,4 @@
-import { BookOpen, Bot, ChevronDown, FolderOpen, Maximize2, Minimize2, Plus, Trash2, type LucideIcon } from "lucide-react"
+import { BookOpen, Bot, ChevronDown, FolderOpen, Maximize2, Minimize2, Plus, Trash2, X, type LucideIcon } from "lucide-react"
 import { Fragment } from "react"
 
 import {
@@ -403,6 +403,46 @@ export function ButtonGallery() {
               </div>
             </figure>
           ))}
+        </div>
+      </section>
+      <section data-placements aria-labelledby="placements" className="mt-8">
+        <h2 id="placements" className="text-base font-semibold">
+          menus and corners
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          A button that opens a menu ends in a chevron. An icon-only button in a surface's corner keeps its square and
+          reaches a finger's 40px around it, shown here by its dashed press area.
+        </p>
+        <div className="mt-2 flex flex-wrap items-start gap-6">
+          <div data-opens-menu className="flex items-center gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <ActionButton purpose="standard" icon={FolderOpen} opensMenu>
+                    Sort
+                  </ActionButton>
+                }
+              />
+              <Menu />
+            </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <ActionButton purpose="quiet" quietIn="controlStrip" size="xs" opensMenu>
+                    UTF-8
+                  </ActionButton>
+                }
+              />
+              <Menu />
+            </DropdownMenu>
+          </div>
+          <div data-around className="relative h-24 w-48 rounded-lg border bg-card">
+            <div className="absolute top-2 right-2 rounded-lg outline outline-1 outline-offset-[6px] outline-dashed outline-muted-foreground/50">
+              <ActionButton purpose="quiet" size="sm" icon={X} iconOnly touch="around">
+                Close
+              </ActionButton>
+            </div>
+          </div>
         </div>
       </section>
       <div data-gallery-tail aria-hidden="true" className="h-96" />

@@ -514,6 +514,28 @@ describe("ActionButton", () => {
     }
   })
 
+  it("ends a button that opens a menu in a chevron after its words, spaced as an icon at that end", () => {
+    render(
+      <>
+        <ActionButton purpose="standard" icon={FolderOpen} opensMenu>
+          Sort
+        </ActionButton>
+        <ActionButton purpose="quiet" quietIn="controlStrip" opensMenu>
+          UTF-8
+        </ActionButton>
+        <ActionButton purpose="standard">Plain</ActionButton>
+      </>,
+    )
+    for (const name of ["Sort", "UTF-8"]) {
+      const button = screen.getByRole("button", { name })
+      const last = button.lastElementChild!
+      expect(last.tagName.toLowerCase(), name).toBe("svg")
+      expect(last.getAttribute("data-icon"), name).toBe("inline-end")
+      expect(button.textContent, name).toBe(name)
+    }
+    expect(screen.getByRole("button", { name: "Plain" }).querySelector("svg")).toBeNull()
+  })
+
   it("stretches across its cell at its own height and touch floor, its words centred", () => {
     render(
       <>
