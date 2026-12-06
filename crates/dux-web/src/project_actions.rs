@@ -537,38 +537,8 @@ async fn patch_project(
         .collect();
     // The environment is checked before any field is saved, so a variable the
     // save would refuse leaves every field of this PATCH unwritten.
-    if let Some((index, error)) =
-        steps
-            .iter()
-            .enumerate()
-            .find_map(|(index, (.., command))| match command {
-                WireCommand::ChangeProjectEnv { changes, .. } => {
-                    dux_core::wire::check_project_env_changes(changes)
-                        .err()
-                        .map(|error| (index, error))
-                }
-                _ => None,
-            })
-    {
-        let others: Vec<&str> = settings
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != index)
-            .map(|(_, setting)| *setting)
-            .collect();
-        let stated = Stated {
-            failure: Failure::Refused,
-            field: Some(fields[index].clone()),
-            done: Vec::new(),
-            not_tried: fields
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-                .map(|(_, field)| field.clone())
-                .collect(),
-        };
-        let message = with_the_other_fields(error.to_string(), &[], &others);
-        return with_stated((StatusCode::BAD_REQUEST, message).into_response(), &stated);
+    if let Some(refused) = refused_env_step(&steps, &settings, &fields) {
+        return refused;
     }
     for (index, (.., command)) in steps.into_iter().enumerate() {
         if let Err(failure) = state
@@ -589,6 +559,49 @@ async fn patch_project(
     }
 
     StatusCode::OK.into_response()
+}
+
+/// The refusal of a PATCH whose environment step sets a variable the save
+/// would refuse, naming every other field as not tried; `None` when it sets none.
+fn refused_env_step(
+    steps: &[(&'static str, &'static str, WireCommand)],
+    settings: &[&'static str],
+    fields: &[String],
+) -> Option<Response> {
+    let (index, error) =
+        steps
+            .iter()
+            .enumerate()
+            .find_map(|(index, (.., command))| match command {
+                WireCommand::ChangeProjectEnv { changes, .. } => {
+                    dux_core::wire::check_project_env_changes(changes)
+                        .err()
+                        .map(|error| (index, error))
+                }
+                _ => None,
+            })?;
+    let others: Vec<&str> = settings
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, setting)| *setting)
+        .collect();
+    let stated = Stated {
+        failure: Failure::Refused,
+        field: Some(fields[index].clone()),
+        done: Vec::new(),
+        not_tried: fields
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, field)| field.clone())
+            .collect(),
+    };
+    let message = with_the_other_fields(error.to_string(), &[], &others);
+    Some(with_stated(
+        (StatusCode::BAD_REQUEST, message).into_response(),
+        &stated,
+    ))
 }
 
 /// The status, sentence and stated failure a project setting's failed save
