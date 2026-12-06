@@ -420,6 +420,11 @@ async fn remove_project(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
+    if let Err(error) = &result
+        && dux_core::operations::is_in_the_way(error)
+    {
+        return crate::rest_common::in_the_way(error.clone());
+    }
     // Not removed yet: config.toml still lists the project if its write then fails.
     if let Ok(guarded) = &result
         && guarded.outcome.still_writing
@@ -1757,7 +1762,9 @@ mod tests {
             .unwrap()
     }
 
-    fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
+    fn router_with_project_engine(
+        setup: impl FnOnce(&mut dux_core::engine::Engine),
+    ) -> (tempfile::TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
         let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
@@ -1799,13 +1806,59 @@ mod tests {
             .unwrap();
         drop(store);
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
-            engine
-                .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
-                .to_owned(),
-        ));
+        setup(&mut engine);
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
+    }
+
+    fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
+        router_with_project_engine(|engine| {
+            engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
+                engine
+                    .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
+                    .to_owned(),
+            ));
+        })
+    }
+
+    /// The removal route held by a followed change to `p1`, as a browser or the
+    /// command line would leave it.
+    fn router_with_p1_held_by_an_operation() -> (tempfile::TempDir, axum::Router) {
+        use dux_core::engine::InFlightKey;
+        use dux_core::operations::{Hold, OperationKind};
+        router_with_project_engine(|engine| {
+            engine.open_operation("op-remove", OperationKind::ProjectRemove);
+            engine
+                .operations
+                .admit(
+                    Some("op-remove"),
+                    &[],
+                    &[Hold::exclusive(InFlightKey::Project("p1".to_string()))],
+                )
+                .expect("hold p1");
+        })
+    }
+
+    #[tokio::test]
+    async fn a_project_removal_in_the_way_of_an_operation_is_stated_in_the_header() {
+        let (_tmp, app) = router_with_p1_held_by_an_operation();
+
+        let response = app.oneshot(delete_project_req("p1")).await.unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::client::stated::FAILURE_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some(dux_core::client::stated::Failure::InTheWay.token())
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Another change is still running here"), "{body}");
+        assert!(body.contains("op-remove"), "{body}");
     }
 
     #[tokio::test]
