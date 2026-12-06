@@ -5516,8 +5516,9 @@ const GLOBAL_ENV_LEFT_REFUSED =
   "The global environment changed after its dialog read it, so your edits were not saved. Open Global environment to edit it as it is now."
 
 /** Persists global env, one save at a time, while the dialog waits open: dux's
- * answer closes it, or keeps it with the conflict or the reason. The answer to
- * a save whose dialog was closed or opened again meanwhile is a notice. */
+ * answer closes it, or keeps it with the conflict or the reason. The refusal
+ * of a save whose dialog was closed or opened again meanwhile is a notice;
+ * that it saved, dux tells this browser itself. */
 export function saveGlobalEnv(env: Record<string, string>): void {
   if (state.globalEnvSaving) return
   const version = state.globalEnvVersion
@@ -5527,7 +5528,6 @@ export function saveGlobalEnv(env: Record<string, string>): void {
   configApi.persistGlobalEnv(env, version ?? undefined).then(
     () => {
       if (waiting()) closeGlobalEnv()
-      else notifySuccess("Saved the global environment. New agents and terminals start with it.")
     },
     (e) => {
       const stale = e instanceof SetChangedError
@@ -7815,8 +7815,9 @@ const MACROS_LEFT_REFUSED =
 
 /** Persists the full macro list with optimistic version check, one save at a
  * time, while the dialog waits open: dux's answer closes it, or keeps it with
- * the conflict or the reason. The answer to a save whose dialog was closed or
- * opened again meanwhile is a notice. */
+ * the conflict or the reason. The refusal of a save whose dialog was closed or
+ * opened again meanwhile is a notice; that it saved, dux tells this browser
+ * itself. */
 export function saveMacros(edit: MacrosEdit): void {
   // Refuse before bootstrap loads so a full-list write cannot wipe server macros.
   if (state.bootstrap === null) {
@@ -7831,7 +7832,6 @@ export function saveMacros(edit: MacrosEdit): void {
   configApi.updateMacros(macros, edit.version ?? undefined).then(
     () => {
       if (waiting()) closeMacrosDialog()
-      else notifySuccess("Saved the macros. Every Macros… button lists them now.")
     },
     (e) => {
       const stale = e instanceof SetChangedError

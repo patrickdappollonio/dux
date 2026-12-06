@@ -376,8 +376,32 @@ describe("store global environment dialog", () => {
     expect(mod.getSnapshot().globalEnvRefusal).toBe(said)
   })
 
+  // dux tells the browser that asked that it saved, in a status of its own.
   it.each([
-    ["saved", () => reply(200, { version: "v2" }), "success", "Saved the global environment. New agents and terminals start with it."],
+    ["saved", () => reply(200, { version: "v2" })],
+    ["is still writing", () => reply(202, { version: "v1", message: "Saving the global environment." })],
+  ] as const)(
+    "adds no notice of its own to a save dux %s after the person left, and leaves the dialog opened since alone",
+    async (_answer, answered) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const save = holdSave()
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+      await vi.waitFor(() => expect(save.saves()).toBe(1))
+      mod.closeGlobalEnv()
+      mod.openGlobalEnv()
+      save.answer(answered())
+      await new Promise((settled) => setTimeout(settled, 50))
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.info).not.toHaveBeenCalled()
+      expect(mod.getSnapshot().globalEnvOpen).toBe(true)
+      expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
+      expect(mod.getSnapshot().globalEnvConflict).toBeNull()
+    },
+  )
+
+  it.each([
     ["failed", () => reply(500, "dux could not write config.toml."), "error", "dux could not write config.toml."],
   ] as const)(
     "tells a save dux %s after the person left in a notice, once, and leaves the dialog opened since alone",
@@ -627,8 +651,34 @@ describe("store macros commands", () => {
     expect(toast.error).not.toHaveBeenCalledWith("macros rejected", expect.anything())
   })
 
+  // dux tells the browser that asked that it saved, in a status of its own.
   it.each([
-    ["saved", false, false, "success", "Saved the macros. Every Macros… button lists them now."],
+    ["saved", 200],
+    ["is still writing", 202],
+  ] as const)(
+    "adds no notice of its own to a save dux %s after the person left, and leaves the dialog opened since alone",
+    async (_answer, status) => {
+      bootstrapMacrosVersion = "v1"
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const held = heldReply()
+      answerFor = (url, init) =>
+        url.includes("/api/v1/macros") && init?.method === "PUT" ? held.promise : undefined
+      mod.openMacrosDialog()
+      mod.saveMacros(editOf([], [{ name: "Old", text: "earlier", surface: "both" }], "v1"))
+      mod.closeMacrosDialog()
+      mod.openMacrosDialog()
+      const current = mod.getSnapshot().macrosDraft
+      held.answer(reply(status, { version: "v1", message: "Saving 1 macro." }))
+      await new Promise((settled) => setTimeout(settled, 50))
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.info).not.toHaveBeenCalled()
+      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+      expect(mod.getSnapshot().macrosDraft).toBe(current)
+    },
+  )
+
+  it.each([
     ["refused", true, false, "error", "macros rejected"],
     [
       "refused as changed underneath",
