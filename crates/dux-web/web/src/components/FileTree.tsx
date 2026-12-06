@@ -592,21 +592,20 @@ export function FileTree({
               </li>
             ) : row.kind === "error" ? (
               <li key={row.path}>
-                <div
-                  className="flex items-center"
-                  style={{
-                    paddingLeft: `${row.depth * 0.75 + 0.25}rem`,
+                {/* The whole row is the button, at the tree's row height, below
+                    the 40px touch floor: its neighbours above and below are
+                    the tree's other rows, which are as tall. */}
+                <RetryButton
+                  size="treeRow"
+                  listRow={{
                     height: rowHeight,
+                    indentRem: row.depth * 0.75 + 0.25,
                   }}
-                >
-                  <RetryButton
-                    size="treeRow"
-                    label="Failed to load. Retry"
-                    onRetry={() =>
-                      fetchDir(row.path.slice(0, -"/__error__".length))
-                    }
-                  />
-                </div>
+                  label="Failed to load. Retry"
+                  onRetry={() =>
+                    fetchDir(row.path.slice(0, -"/__error__".length))
+                  }
+                />
               </li>
             ) : (
               <li key={row.path}>

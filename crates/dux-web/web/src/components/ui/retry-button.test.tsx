@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { RotateCw, TriangleAlert } from "lucide-react"
+import type { ReactNode } from "react"
 
 import { SimpleTooltip } from "@/components/SimpleTooltip"
+import { ActionButton } from "@/components/ui/action-button"
 
 import { FailedLoad, RetryButton } from "./retry-button"
 
@@ -27,16 +30,39 @@ describe("RetryButton", () => {
     expect(screen.getByRole("button").className).toContain("pointer-coarse:min-h-10")
   })
 
-  it("reads as a standard button in a cell and in a tree row, with no touch floor to outgrow the tree's row", () => {
-    render(<RetryButton onRetry={() => {}} size="cell" label="Couldn't refresh · Retry" />)
-    const cell = screen.getByRole("button", { name: "Couldn't refresh · Retry" }).className.split(" ")
-    expect(cell).toContain("border-border")
-    expect(cell).toEqual(expect.arrayContaining(["max-md:min-h-11", "pointer-coarse:min-h-11"]))
-    cleanup()
-    render(<RetryButton onRetry={() => {}} size="treeRow" label="Failed to load. Retry" />)
-    const row = screen.getByRole("button", { name: "Failed to load. Retry" }).className.split(" ")
-    expect(row).toContain("border-border")
-    expect(row.filter((t) => /min-h-/.test(t))).toEqual([])
+  // One change to the family reaches both: each is drawn exactly as the family
+  // draws its look.
+  it("is the family's standard button in a cell and in a tree row", () => {
+    const sorted = (el: Element) => el.className.split(/\s+/).filter(Boolean).sort()
+    const cases: [ReactNode, ReactNode][] = [
+      [
+        <RetryButton onRetry={() => {}} size="cell" warning label="Couldn't refresh · Retry" />,
+        <ActionButton purpose="standard" size="sm" icon={TriangleAlert}>Couldn't refresh · Retry</ActionButton>,
+      ],
+      [
+        <RetryButton onRetry={() => {}} size="treeRow" listRow={{ height: 28, indentRem: 1 }} label="Failed to load. Retry" />,
+        <ActionButton purpose="standard" size="sm" icon={RotateCw} listRow={{ height: 28, indentRem: 1 }}>Failed to load. Retry</ActionButton>,
+      ],
+    ]
+    for (const [retry, family] of cases) {
+      render(<>{retry}</>)
+      const drawn = screen.getByRole("button")
+      const [classes, inner] = [sorted(drawn), drawn.innerHTML]
+      cleanup()
+      render(<>{family}</>)
+      expect(classes).toEqual(sorted(screen.getByRole("button")))
+      expect(inner).toBe(screen.getByRole("button").innerHTML)
+      cleanup()
+    }
+  })
+
+  it("is the whole of a tree's row, its words indented as the row's, with no touch floor to outgrow it", () => {
+    render(<RetryButton onRetry={() => {}} size="treeRow" listRow={{ height: 32, indentRem: 1.75 }} label="Failed to load. Retry" />)
+    const row = screen.getByRole("button", { name: "Failed to load. Retry" })
+    expect(row.style.height).toBe("32px")
+    expect(row.style.paddingLeft).toBe("1.75rem")
+    expect(row.className.split(/\s+/)).toContain("w-full")
+    expect(row.className.split(/\s+/).filter((t) => /(^|:)min-h-|:h-/.test(t))).toEqual([])
   })
 
   it("receives a wrapper's trigger props and ref, so a tooltip around it opens", async () => {

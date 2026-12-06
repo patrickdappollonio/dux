@@ -56,13 +56,13 @@ export function purposeLook(
   purpose: Exclude<ButtonPurpose, "link">,
   size: ButtonSize,
   iconOnly: boolean,
-  touch: ButtonTouch = "grow",
+  touch: ButtonTouch | "listRow" = "grow",
 ) {
   return {
     variant: VARIANT[purpose],
     size: iconOnly ? ICON_SIZE[size] : WORDS_SIZE[size],
     className: cn(
-      touch === "grow" ? TOUCH_HEIGHT : cn(OVERHANG_AREA, OVERHANG[size]),
+      touch === "grow" ? TOUCH_HEIGHT : touch === "overhang" && cn(OVERHANG_AREA, OVERHANG[size]),
       iconOnly && TOUCH_WIDTH,
       // A fill stops inside its transparent border unless it paints the border
       // box, and would sit 2px shorter than an outlined button beside it.
@@ -170,7 +170,16 @@ type Shared = {
  * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall. */
 export type ButtonWidth = "fit" | "fill" | "row" | "rowWrap"
 
-type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth; touch?: ButtonTouch }
+/** A list's whole row: the button is as tall as the row, in pixels, and its
+ * words start `indentRem` from the row's start, as the list's other rows do.
+ * It has no touch floor of its own, being exactly as tall as the list's rows;
+ * the call site names those rows as its neighbours. */
+export type ListRow = { height: number; indentRem: number }
+
+type Sizing =
+  | { width?: ButtonWidth; touch?: ButtonTouch; listRow?: undefined }
+  | { listRow: ListRow; width?: undefined; touch?: undefined }
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined } & Sizing
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
 type OtherWords = WordsBase & {
   purpose: Exclude<ButtonPurpose, "link" | "quiet">
@@ -181,17 +190,22 @@ type OtherWords = WordsBase & {
 // An address makes the button an anchor that opens it, in the purpose's look.
 // It neither loads nor is disabled, so it never becomes another element: a
 // caller whose action becomes unavailable drops the address instead.
-type AddressWords = AnchorPassed &
-  WordsBase & {
-    purpose: Exclude<ButtonPurpose, "link" | "quiet">
-    size?: ButtonSize
-    children: string
-    quietIn?: undefined
-    href: string
-    newTab?: boolean
-    loading?: undefined
-    disabled?: undefined
-  }
+type AddressWords = AnchorPassed & {
+  iconOnly?: false
+  icon?: ButtonIcon
+  linkIn?: undefined
+  width?: ButtonWidth
+  touch?: ButtonTouch
+  listRow?: undefined
+  purpose: Exclude<ButtonPurpose, "link" | "quiet">
+  size?: ButtonSize
+  children: string
+  quietIn?: undefined
+  href: string
+  newTab?: boolean
+  loading?: undefined
+  disabled?: undefined
+}
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
   purpose: "link"
@@ -231,6 +245,7 @@ type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
 // An icon-only button says its words to a screen reader only.
 type IconOnly = {
   width?: undefined
+  listRow?: undefined
   touch?: undefined
   iconOnly: true
   icon: ButtonIcon
@@ -259,18 +274,20 @@ export function ActionButton(props: ActionButtonProps) {
     loading,
     width = "fit",
     touch = "grow",
+    listRow,
     href: _href,
     newTab: _newTab,
     children,
     ...rest
   } = props
-  const look = purposeLook(purpose, size, iconOnly, touch)
+  const look = purposeLook(purpose, size, iconOnly, listRow ? "listRow" : touch)
   const lead = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
-  const className = cn(look.className, WIDTH[width], keepsFocus && KEEPS_FOCUS)
+  const className = cn(look.className, WIDTH[listRow ? "row" : width], keepsFocus && KEEPS_FOCUS)
   return (
     <Button
       {...rest}
+      style={listRow ? { height: listRow.height, paddingLeft: `${listRow.indentRem}rem` } : undefined}
       variant={look.variant}
       size={look.size}
       className={className}
@@ -280,7 +297,7 @@ export function ActionButton(props: ActionButtonProps) {
       aria-label={iconOnly ? children : rest["aria-label"]}
     >
       {lead}
-      {iconOnly ? null : words(children, width)}
+      {iconOnly ? null : words(children, listRow ? "row" : width)}
     </Button>
   )
 }
@@ -294,6 +311,7 @@ function AddressButton({
   linkIn: _linkIn,
   width = "fit",
   touch = "grow",
+  listRow: _listRow,
   href,
   newTab = false,
   loading: _loading,
