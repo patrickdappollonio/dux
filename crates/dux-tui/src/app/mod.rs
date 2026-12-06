@@ -6300,6 +6300,17 @@ impl App {
             .set(Instant::now(), None, StatusTone::Error, message);
     }
 
+    /// Put an engine refusal on the status line; an in-the-way config write is
+    /// named by what it is saving, not by a record id the terminal UI cannot look up.
+    pub(crate) fn set_engine_error(&mut self, error: &anyhow::Error) {
+        if let Some(in_the_way) = error.downcast_ref::<dux_core::operations::InTheWay>() {
+            let sentence = self.engine.terminal_refusal(in_the_way);
+            self.set_error(sentence);
+        } else {
+            self.set_error(format!("{error:#}"));
+        }
+    }
+
     /// Show a status-line warning when a missing project is highlighted, or
     /// clear the warning when the selection moves away from one.
     pub(crate) fn update_missing_project_warning(&mut self) {
@@ -6877,8 +6888,8 @@ impl App {
             .save_config_waited(candidate, "the GitHub integration switch");
         // Still being written, it is taken on with the reload after the write.
         match saved {
-            WaitedSave::InTheWay(sentence) => {
-                self.set_error(sentence);
+            WaitedSave::InTheWay(refusal) => {
+                self.set_error(self.engine.terminal_refusal(&refusal));
                 return;
             }
             WaitedSave::StillWriting(busy) => {

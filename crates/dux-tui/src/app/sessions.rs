@@ -1980,7 +1980,7 @@ impl App {
             .engine
             .check_admission(&self.engine.inside_admission(&owner))
         {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let pty_size = self.pty_size_for_launch();
@@ -2241,7 +2241,7 @@ impl App {
                 .engine
                 .tab_admission(&request.session.id, request.tab_id.clone()),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return false;
         }
         let Some(applied) = self.row_dispatch_launch(request) else {
@@ -2368,7 +2368,7 @@ impl App {
                 .engine
                 .inside_admission(&TerminalOwner::Session(session.id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
@@ -2403,7 +2403,7 @@ impl App {
                 .engine
                 .inside_admission(&TerminalOwner::Project(project.id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
@@ -2545,7 +2545,7 @@ impl App {
                 .engine
                 .inside_admission(&TerminalOwner::Session(session.id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
@@ -3234,7 +3234,7 @@ impl App {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return;
             }
         };
@@ -3405,7 +3405,7 @@ impl App {
         if let Some(refusal) = self.engine.change_in_the_way(|config| {
             config.set_default_provider(selected.provider.as_str());
         }) {
-            self.set_error(refusal);
+            self.set_error(self.engine.terminal_refusal(&refusal));
             return;
         }
         if selected.is_current && !repairing {
@@ -3440,8 +3440,8 @@ impl App {
                 ));
                 return;
             }
-            WaitedSave::InTheWay(sentence) => {
-                self.set_error(sentence);
+            WaitedSave::InTheWay(refusal) => {
+                self.set_error(self.engine.terminal_refusal(&refusal));
                 return;
             }
             WaitedSave::StillWriting(busy) => {
@@ -3559,7 +3559,7 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return;
             }
         };
@@ -3618,7 +3618,7 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return Ok(());
             }
         };
@@ -3746,7 +3746,7 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return Ok(());
             }
         };
@@ -3816,6 +3816,13 @@ impl App {
         };
         self.prompt = PromptState::None;
         self.input_target = InputTarget::None;
+        if let Some(refusal) = self
+            .engine
+            .change_in_the_way(|config| config.env.clone_from(&env))
+        {
+            self.set_error(self.engine.terminal_refusal(&refusal));
+            return Ok(());
+        }
         // `PersistGlobalEnv` eager-saves and returns a final status synchronously,
         // so no trailing busy is set.
         let reaction = self.engine.apply(Command::PersistGlobalEnv { env })?;
@@ -3909,7 +3916,7 @@ impl App {
         }) {
             Ok(reaction) => reaction,
             Err(err) => {
-                self.set_error(format!("{err:#}"));
+                self.set_engine_error(&err);
                 return Ok(());
             }
         };
@@ -4504,7 +4511,7 @@ impl App {
             if let Some(previews) = self.theme_previews.take() {
                 self.theme = previews.original;
             }
-            self.set_error(refusal);
+            self.set_error(self.engine.terminal_refusal(&refusal));
             return;
         }
         let previews = self.theme_previews.take();
@@ -4544,8 +4551,11 @@ impl App {
             self.theme = theme;
             return;
         }
-        if let WaitedSave::InTheWay(sentence) = saved {
-            self.set_error(sentence);
+        if let WaitedSave::InTheWay(refusal) = saved {
+            if let Some(previews) = previews.as_ref() {
+                self.theme = previews.original;
+            }
+            self.set_error(self.engine.terminal_refusal(&refusal));
             return;
         }
         if let WaitedSave::NotSaved(err) = saved {
@@ -11359,6 +11369,36 @@ mod tests {
             .unwrap();
     }
 
+    /// Hold `config.toml` and begin a followed save that holds the project's
+    /// setting, so a change here is refused by a write still running.
+    fn hold_project_write(
+        app: &mut App,
+        project_id: &str,
+        subject: &str,
+    ) -> dux_core::config_write::ConfigFileLock {
+        app.engine
+            .config_writer
+            .set_eager_wait(Duration::from_millis(50));
+        let held = dux_core::config_write::ConfigFileLock::acquire(&app.engine.paths.config_path)
+            .expect("hold the write");
+        let candidate = app.engine.config.clone();
+        let pending = match app.engine.config_writer.save_eager(candidate.clone()) {
+            Err(dux_core::config_queue::EagerSaveError::StillWriting(pending)) => pending,
+            other => panic!("expected a save still running, got {other:?}"),
+        };
+        let holds = [dux_core::operations::Hold::exclusive(
+            dux_core::engine::InFlightKey::ProjectEntry(project_id.to_string()),
+        )];
+        app.engine.follow_config_save(
+            pending,
+            subject,
+            dux_core::engine::LateSaveFollowUp::Reload,
+            candidate,
+            &holds,
+        );
+        held
+    }
+
     fn assert_no_refused_project_change_was_left_behind(app: &App) {
         assert!(app.pending_persist_ops.is_empty(), "no save is waiting");
         assert_eq!(app.engine.live_status_keys.len(), 0, "no busy is left");
@@ -11400,6 +11440,77 @@ mod tests {
             .expect("the refusal is shown on the status line");
 
         assert_no_refused_project_change_was_left_behind(&app);
+    }
+
+    #[test]
+    fn a_project_change_refused_by_a_write_names_what_is_still_being_written() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let project = app.engine.projects[0].clone();
+        let subject = "the startup setting for project \"repo\"";
+        let held = hold_project_write(&mut app, &project.id, subject);
+
+        app.toggle_project_auto_reopen_agents_for(&project)
+            .expect("the refusal is shown on the status line");
+
+        let status = app.status.text();
+        assert!(!status.contains("operation "), "{status}");
+        assert!(!status.contains("op-"), "{status}");
+        assert!(status.contains(subject), "{status}");
+        assert!(status.contains("status line"), "{status}");
+        drop(held);
+    }
+
+    #[test]
+    fn a_theme_refused_by_a_write_in_the_way_leaves_the_running_theme_on_screen() {
+        use std::collections::HashMap;
+
+        let mut app = app_with_one_session();
+        let options = crate::theme::discover_available(&app.engine.paths);
+        let current = app.engine.config.ui.theme.clone();
+        let Some(target) = options.iter().position(|theme| theme.id != current) else {
+            return;
+        };
+        let loaded: HashMap<_, _> = options
+            .iter()
+            .map(|option| {
+                let theme = crate::theme::load(&option.id, &app.engine.paths)
+                    .map_err(|err| format!("{err:#}"));
+                (option.id.clone(), theme)
+            })
+            .collect();
+        let original = app.theme;
+        let preview = *loaded
+            .get(&options[target].id)
+            .and_then(|theme| theme.as_ref().ok())
+            .expect("the preview theme");
+        app.theme_previews = Some(crate::app::ThemePreviews { loaded, original });
+        app.theme = preview;
+
+        app.engine
+            .open_operation("op-held", dux_core::operations::OperationKind::SidebarSort);
+        app.engine
+            .operations
+            .admit(
+                Some("op-held"),
+                &[],
+                &[dux_core::operations::Hold::exclusive(
+                    dux_core::engine::InFlightKey::ConfigSetting("ui.theme".to_string()),
+                )],
+            )
+            .unwrap();
+
+        app.prompt = PromptState::ChangeTheme(ChangeThemePrompt {
+            options,
+            selected: target,
+            current,
+        });
+        app.apply_change_theme();
+
+        assert_eq!(
+            app.theme.app_bg, original.app_bg,
+            "the screen keeps the theme dux runs with"
+        );
+        assert_eq!(app.theme.text_fg, original.text_fg);
     }
 
     #[test]

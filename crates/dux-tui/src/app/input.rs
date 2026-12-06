@@ -7126,8 +7126,8 @@ impl App {
         );
         let subject = dux_core::status_text!["macro ", q(name.clone())];
         let saved = self.save_macros(candidate, subject);
-        if let WaitedSave::InTheWay(sentence) = &saved {
-            self.set_error(sentence.clone());
+        if let WaitedSave::InTheWay(refusal) = &saved {
+            self.set_error(self.engine.terminal_refusal(refusal));
             return;
         }
 
@@ -7240,8 +7240,8 @@ impl App {
         candidate.macros.entries.shift_remove(&name);
         let subject = dux_core::status_text!["macro ", q(name.clone())];
         let saved = self.save_macros(candidate, subject);
-        if let WaitedSave::InTheWay(sentence) = &saved {
-            self.set_error(sentence.clone());
+        if let WaitedSave::InTheWay(refusal) = &saved {
+            self.set_error(self.engine.terminal_refusal(refusal));
             return false;
         }
 
@@ -9502,7 +9502,7 @@ impl App {
             .engine
             .check_admission(&self.engine.agent_admission(&session_id))
         {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return false;
         }
         let scope = self.engine.agent_scope(&session_id);
@@ -9850,7 +9850,7 @@ impl App {
                 .engine
                 .tab_admission(&session_id, TabId::new(tab_id.clone())),
         ) {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return false;
         }
         // Judged against the whole row, reserving only the tab that ends.

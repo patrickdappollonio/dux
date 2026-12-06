@@ -11,7 +11,7 @@ use crate::config::ProjectConfig;
 use crate::config_queue::{EagerSaveError, PendingConfigSave};
 use crate::engine::{Engine, EventReaction, Final, HandlerStatusOp, ResolvedFinal, StatusUpdate};
 use crate::model::ProviderKind;
-use crate::operations::{Hold, OperationKind, OperationState};
+use crate::operations::{Hold, InTheWay, OperationKind, OperationState};
 use crate::status_text::StatusText;
 use crate::statusline::StatusTone;
 use crate::worker::{ProjectPersistenceAction, WorkerEvent};
@@ -322,15 +322,34 @@ impl Engine {
     /// The refusal for a change, made by `change`, when made to what a save still
     /// being written writes it changes something that save holds. For a change
     /// that may equal what memory has, which a save of it alone would not refuse.
-    pub fn change_in_the_way(&self, change: impl Fn(&mut crate::config::Config)) -> Option<String> {
+    pub fn change_in_the_way(
+        &self,
+        change: impl Fn(&mut crate::config::Config),
+    ) -> Option<InTheWay> {
         self.late_config_saves.saves.values().find_map(|save| {
             let mut changed = (*save.writes).clone();
             change(&mut changed);
             let admission = super::admission::config_admission(&save.writes, &changed);
-            self.check_admission(&admission)
-                .err()
-                .map(|in_the_way| in_the_way.to_string())
+            self.check_admission(&admission).err()
         })
+    }
+
+    /// The sentence the terminal UI shows for `refusal`: an earlier write is
+    /// named by what it saves, never by a record id it cannot look up.
+    pub fn terminal_refusal(&self, refusal: &InTheWay) -> String {
+        if refusal.kind == OperationKind::ConfigWrite
+            && let Some(save) = self.late_config_saves.saves.get(&refusal.id)
+        {
+            return crate::status_text![
+                "Another change is still running here: dux is still writing ",
+                &save.subject,
+                " to config.toml, so dux did not make this one. Try again once the status line \
+                 says that write has ended."
+            ]
+            .message()
+            .to_string();
+        }
+        refusal.to_string()
     }
 
     /// Keep each project whose change is still being written in `projects` as
@@ -623,8 +642,8 @@ pub enum WaitedSave {
     /// It is still being written; this status says so and its outcome follows on its key.
     StillWriting(StatusUpdate),
     /// Refused, nothing written: an earlier change to the same thing is still
-    /// being written; the sentence says so.
-    InTheWay(String),
+    /// being written; the refusal says so.
+    InTheWay(InTheWay),
 }
 
 /// How a save of the project list came out: project saves are never refused
@@ -650,7 +669,7 @@ impl Engine {
     ) -> WaitedSave {
         let admission = super::admission::config_admission(&self.config, &config);
         if let Err(in_the_way) = self.check_admission(&admission) {
-            return WaitedSave::InTheWay(in_the_way.to_string());
+            return WaitedSave::InTheWay(in_the_way);
         }
         match self.config_writer.save_eager(config.clone()) {
             Ok(()) => WaitedSave::Saved,

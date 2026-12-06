@@ -2744,7 +2744,7 @@ impl Engine {
         apply: impl Fn(&mut crate::config::Config) + Copy,
     ) -> anyhow::Result<crate::config::Config> {
         if let Some(refusal) = self.change_in_the_way(apply) {
-            return Err(BusyRefusal(refusal).into());
+            return Err(BusyRefusal(refusal.to_string()).into());
         }
         let mut candidate = self.config.clone();
         apply(&mut candidate);
@@ -2763,7 +2763,9 @@ impl Engine {
             crate::engine::WaitedSave::NotSaved(why) => {
                 Err(PersistenceError(format!("saving to config failed: {why}")).into())
             }
-            crate::engine::WaitedSave::InTheWay(sentence) => Err(BusyRefusal(sentence).into()),
+            crate::engine::WaitedSave::InTheWay(refusal) => {
+                Err(BusyRefusal(refusal.to_string()).into())
+            }
             crate::engine::WaitedSave::StillWriting(busy) => {
                 Ok(Some(WireStatus::from_update(&busy)))
             }
@@ -3112,8 +3114,8 @@ impl Engine {
                     format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
                 ));
             }
-            crate::engine::WaitedSave::InTheWay(sentence) => {
-                return Err(BusyRefusal(sentence).into());
+            crate::engine::WaitedSave::InTheWay(refusal) => {
+                return Err(BusyRefusal(refusal.to_string()).into());
             }
             crate::engine::WaitedSave::StillWriting(busy) => {
                 return Ok(WireStatus::from_update(&busy));

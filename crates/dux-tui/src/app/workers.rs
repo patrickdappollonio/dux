@@ -1107,8 +1107,9 @@ impl App {
                              updated: {error}"
                         ));
                     }
-                    WaitedSave::InTheWay(sentence) => self.set_error(format!(
-                        "Project branch was detected, but config.toml was not updated. {sentence}"
+                    WaitedSave::InTheWay(refusal) => self.set_error(format!(
+                        "Project branch was detected, but config.toml was not updated. {}",
+                        self.engine.terminal_refusal(&refusal)
                     )),
                     WaitedSave::StillWriting(busy) => {
                         self.apply_reaction(EventReaction::Status(busy));

@@ -1381,8 +1381,8 @@ impl Engine {
                     "Couldn't save global environment variables: {e}"
                 )));
             }
-            crate::engine::WaitedSave::InTheWay(sentence) => {
-                return EventReaction::Status(StatusUpdate::error(sentence));
+            crate::engine::WaitedSave::InTheWay(refusal) => {
+                return EventReaction::Status(StatusUpdate::error(refusal.to_string()));
             }
             crate::engine::WaitedSave::StillWriting(busy) => {
                 return EventReaction::Status(busy);
@@ -1547,8 +1547,8 @@ impl Engine {
                     "Macros updated this session, but saving to config failed: {e}"
                 )));
             }
-            crate::engine::WaitedSave::InTheWay(sentence) => {
-                return EventReaction::Status(StatusUpdate::error(sentence));
+            crate::engine::WaitedSave::InTheWay(refusal) => {
+                return EventReaction::Status(StatusUpdate::error(refusal.to_string()));
             }
             // Memory takes them once the write lands, so no other save writes them first.
             crate::engine::WaitedSave::StillWriting(busy) => {

@@ -144,7 +144,7 @@ impl App {
             .engine
             .check_admission(&self.engine.inside_admission(&owner))
         {
-            self.set_error(in_the_way.to_string());
+            self.set_error(self.engine.terminal_refusal(&in_the_way));
             return;
         }
         let (rows, cols) = self.pty_size_for_launch();
