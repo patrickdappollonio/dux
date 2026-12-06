@@ -616,6 +616,40 @@ describe("ListDetailDialog selection, New and per-entry menu", () => {
     expect(row("claude").getAttribute("aria-selected")).toBe("true")
   })
 
+  it("moves through the list from a row's menu button as from a row, and goes back to the button's row without selecting it", async () => {
+    render(<ToolHarness reorderable />)
+    await settle()
+
+    const grid = screen.getByRole("treegrid", { name: "Tools" })
+    const stops = () => [...grid.querySelectorAll<HTMLElement>("*")].filter((el) => el.tabIndex === 0)
+    const aiderMenu = screen.getByRole("button", { name: "Actions for aider" })
+    aiderMenu.focus()
+    await press(aiderMenu, "ArrowLeft")
+    expect(document.activeElement).toBe(row("aider"))
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+    expect(stops()).toEqual([row("aider")])
+
+    aiderMenu.focus()
+    await press(aiderMenu, "ArrowUp")
+    expect(document.activeElement).toBe(row("codex"))
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "codex")
+    expect(screen.queryByRole("menuitem")).toBeNull()
+
+    const codexMenu = screen.getByRole("button", { name: "Actions for codex" })
+    for (const [key, name] of [
+      ["End", "aider"],
+      ["Home", "claude"],
+      ["ArrowDown", "aider"],
+    ]) {
+      codexMenu.focus()
+      await press(codexMenu, key)
+      expect(document.activeElement).toBe(row(name))
+      expect(screen.getByLabelText("Name")).toHaveProperty("value", name)
+    }
+    expect(stops()).toEqual([row("aider")])
+  })
+
   it("creates a new entry on New, clears search, selects it and focuses its primary field", async () => {
     render(<ToolHarness />)
     await act(async () => {
@@ -1016,6 +1050,9 @@ describe("ListDetailDialog regressions and edge cases", () => {
     )
 
     expect(screen.queryByRole("button", { name: "Actions" })).toBeNull()
+    for (const el of screen.getAllByRole("row")) {
+      expect(within(el).getAllByRole("gridcell")).toHaveLength(1)
+    }
     const nameInput = screen.getByLabelText("Name")
     expect(nameInput.parentElement?.hasAttribute("data-form-control")).toBe(false)
     expect(nameInput.parentElement?.className).toBe("contents")
