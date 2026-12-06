@@ -3402,6 +3402,15 @@ impl App {
             .missing_default_provider
             .as_deref()
             .is_some();
+        if let Some(refusal) = self
+            .engine
+            .change_in_the_way(|config| {
+                config.set_default_provider(selected.provider.as_str());
+            })
+        {
+            self.set_error(refusal);
+            return;
+        }
         if selected.is_current && !repairing {
             self.set_info(format!(
                 "{} is already the global default provider. Pick a different one to change it.",
@@ -3421,24 +3430,24 @@ impl App {
             ));
             return;
         }
-        let previous = self.engine.config.clone();
-        self.engine
-            .config
-            .set_default_provider(selected.provider.as_str());
+        let mut candidate = self.engine.config.clone();
+        candidate.set_default_provider(selected.provider.as_str());
         match self
             .engine
-            .save_config_waited(self.engine.config.clone(), "the global default provider")
+            .save_config_waited(candidate.clone(), "the global default provider")
         {
-            WaitedSave::Saved => {}
+            WaitedSave::Saved => self.engine.config = candidate,
             WaitedSave::NotSaved(err) => {
-                self.engine.config = previous;
                 self.set_error(format!(
                     "Couldn't persist the global default provider change: {err}"
                 ));
                 return;
             }
+            WaitedSave::InTheWay(sentence) => {
+                self.set_error(sentence);
+                return;
+            }
             WaitedSave::StillWriting(busy) => {
-                self.engine.config = previous;
                 self.apply_reaction(EventReaction::Status(busy));
                 return;
             }
@@ -4473,6 +4482,16 @@ impl App {
             return;
         };
         self.prompt = PromptState::None;
+        if let Some(refusal) = self
+            .engine
+            .change_in_the_way(|config| config.ui.theme.clone_from(&selected.id))
+        {
+            if let Some(previews) = self.theme_previews.take() {
+                self.theme = previews.original;
+            }
+            self.set_error(refusal);
+            return;
+        }
         let previews = self.theme_previews.take();
         if selected.id == prompt.current {
             self.set_info(format!(
@@ -4502,19 +4521,19 @@ impl App {
                 return;
             }
         };
-        let previous = self.engine.config.ui.theme.clone();
-        self.engine.config.ui.theme.clone_from(&selected.id);
-        let saved = self
-            .engine
-            .save_config_waited(self.engine.config.clone(), "the theme");
+        let mut candidate = self.engine.config.clone();
+        candidate.ui.theme.clone_from(&selected.id);
+        let saved = self.engine.save_config_waited(candidate, "the theme");
         if let WaitedSave::StillWriting(busy) = saved {
-            self.engine.config.ui.theme = previous;
             self.apply_reaction(EventReaction::Status(busy));
             self.theme = theme;
             return;
         }
+        if let WaitedSave::InTheWay(sentence) = saved {
+            self.set_error(sentence);
+            return;
+        }
         if let WaitedSave::NotSaved(err) = saved {
-            self.engine.config.ui.theme = previous;
             self.set_error(format!(
                 "Couldn't persist the theme change: {err}. The new theme is loaded for this session only."
             ));
@@ -4523,6 +4542,7 @@ impl App {
             self.theme = theme;
             return;
         }
+        self.engine.config.ui.theme.clone_from(&selected.id);
         // No confirmation: every colour on screen changes, which is the biggest
         // visible change dux makes.
         self.theme = theme;

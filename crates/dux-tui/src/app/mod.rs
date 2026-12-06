@@ -6424,25 +6424,23 @@ impl App {
         self.engine.config.projects = projects;
     }
 
-    /// Rebuild `config.projects` from the runtime projects, stripping `leading_branch` for
-    /// portability, without writing to disk; the caller routes the save through the writer's queue.
-    pub(crate) fn rebuild_config_projects(&mut self) {
-        let existing_projects = self.engine.config.projects.clone();
+    /// `config.projects` rebuilt from the runtime projects, stripping `leading_branch` for
+    /// portability, for the caller to save through the writer's queue.
+    pub(crate) fn rebuilt_config_projects(&self) -> Vec<crate::config::ProjectConfig> {
+        let existing_projects = &self.engine.config.projects;
         let mut config_project_configs = self
             .engine
             .projects
             .iter()
             .map(|project| {
-                let mut config = runtime_project_to_config(project, &existing_projects);
+                let mut config = runtime_project_to_config(project, existing_projects);
                 config.leading_branch = None;
                 config
             })
             .collect::<Vec<_>>();
         self.engine
             .keep_late_project_changes_out(&mut config_project_configs);
-        if self.engine.config.projects != config_project_configs {
-            self.engine.config.projects = config_project_configs;
-        }
+        config_project_configs
     }
 
     /// The palette's matches, phrase hits first and the looser ones after, with everything the
@@ -6872,6 +6870,23 @@ impl App {
 
     /// Turn the GitHub integration on or off for this session and in the config.
     fn toggle_github_integration(&mut self) {
+        let mut candidate = self.engine.config.clone();
+        candidate.ui.github_integration = !self.engine.github_integration_enabled;
+        let saved = self
+            .engine
+            .save_config_waited(candidate, "the GitHub integration switch");
+        // Still being written, it is taken on with the reload after the write.
+        match saved {
+            WaitedSave::InTheWay(sentence) => {
+                self.set_error(sentence);
+                return;
+            }
+            WaitedSave::StillWriting(busy) => {
+                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
+                return;
+            }
+            WaitedSave::Saved | WaitedSave::NotSaved(_) => {}
+        }
         self.engine.github_integration_enabled = !self.engine.github_integration_enabled;
         self.engine.config.ui.github_integration = self.engine.github_integration_enabled;
         if self.engine.github_integration_enabled {
@@ -6888,17 +6903,11 @@ impl App {
         } else {
             "disabled"
         };
-        match self
-            .engine
-            .save_config_waited(self.engine.config.clone(), "the GitHub integration switch")
-        {
-            WaitedSave::Saved => self.set_info(format!("GitHub integration {state}.")),
+        match saved {
             WaitedSave::NotSaved(err) => self.set_error(format!(
                 "GitHub integration toggled this session, but saving to config failed: {err}"
             )),
-            WaitedSave::StillWriting(busy) => {
-                self.apply_reaction(dux_core::engine::EventReaction::Status(busy));
-            }
+            _ => self.set_info(format!("GitHub integration {state}.")),
         }
         // Browsers hold the switch, GitHub availability and the clone dialog's hosts in their
         // bootstrap document, and turning the integration off starts no probe, so they refetch it here.

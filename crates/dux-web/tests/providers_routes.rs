@@ -682,8 +682,9 @@ async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands
     let held = dux_core::config_write::ConfigFileLock::acquire(&h.paths.config_path)
         .expect("hold the write lock");
 
-    let (status, reply) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    let (status, reply, failure) = put_json_stated(&h.app, "/api/v1/providers", &payload).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+    assert_eq!(failure.as_deref(), Some("still-writing"));
     assert!(
         reply["message"]
             .as_str()
@@ -692,8 +693,9 @@ async fn put_providers_still_being_written_is_accepted_and_adopted_once_it_lands
     );
     let (_, meanwhile) = get_json(&h.app, "/api/v1/providers").await;
     assert_eq!(meanwhile["version"], initial["version"], "not adopted yet");
-    let (status, refused) = put_json(&h.app, "/api/v1/providers", &payload).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    let (status, refused, failure) = put_json_stated(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(failure.as_deref(), Some("in-the-way"));
     assert!(
         refused
             .as_str()

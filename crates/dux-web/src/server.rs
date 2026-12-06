@@ -4073,6 +4073,65 @@ mod tests {
         assert_eq!(record["state"], "succeeded", "{record}");
     }
 
+    /// While a project's setting is still being written, a second change to the
+    /// project is refused as in the way and written nowhere.
+    #[tokio::test]
+    async fn project_patch_while_one_is_still_being_written_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let app = router(handle);
+
+        let first = patch_as_a_program(
+            app.clone(),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make"}"#,
+        )
+        .await;
+        assert_eq!(first.status, 202);
+        let second = patch_as_a_program(
+            app.clone(),
+            "/api/v1/projects/p1",
+            r#"{"startup_command":"make other"}"#,
+        )
+        .await;
+        drop(held);
+
+        let message = String::from_utf8_lossy(&second.body).into_owned();
+        assert_eq!(second.status, 409, "{message}");
+        assert!(message.contains("still being written"), "{message}");
+        assert_eq!(
+            Stated::read(&second).map(|stated| stated.failure),
+            Some(Failure::InTheWay)
+        );
+        let operation = first
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("the record to wait on")
+            .to_string();
+        let record = app
+            .oneshot(
+                axum::http::Request::get(format!(
+                    "/api/v1/operations/{operation}?wait_seconds=20"
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(record.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(record["state"], "succeeded", "{record}");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(!text.contains("make other"), "{text}");
+    }
+
     /// A save the engine took and never answered is the browser's 503 with
     /// its advice, as it always was, and a program reads that its outcome is
     /// unknown and which field was saved before it.

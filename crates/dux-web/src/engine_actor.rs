@@ -961,6 +961,9 @@ pub(crate) enum ProjectSaveFailure {
     /// Nothing changed: the change was refused before it reached the worker,
     /// or the session database could not be written.
     NotSaved(String),
+    /// Nothing changed: an earlier change to the project is still being
+    /// saved or written, and the same change can succeed once it ends.
+    InTheWay(String),
     /// The session database holds the change and memory follows it, but
     /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
@@ -3098,14 +3101,13 @@ impl EngineService {
                 }
                 return;
             }
-            dux_core::engine::WaitedSave::NotSaved(e) => e,
+            dux_core::engine::WaitedSave::NotSaved(e) | dux_core::engine::WaitedSave::InTheWay(e) => {
+                e
+            }
             dux_core::engine::WaitedSave::StillWriting(busy) => {
                 let busy = WireStatus::from_update(&busy);
-                // A record under the busy's key ends with the write, for a client to wait on.
+                // The followed write's record is under the busy's key.
                 let operation = busy.key.clone();
-                if let Some(key) = &operation {
-                    engine.open_operation(key, dux_core::operations::OperationKind::ProjectSet);
-                }
                 let _ = self.status.send(busy.clone());
                 if let Some(waiting) = waiting {
                     let _ = waiting.reply.send(Err(ProjectSaveFailure::StillWriting {
@@ -3609,8 +3611,13 @@ impl EngineService {
                                 .insert(save_id, PendingProjectSave { reply });
                         }
                         Err(error) => {
-                            let _ =
-                                reply.send(Err(ProjectSaveFailure::NotSaved(error.to_string())));
+                            let error = error.to_string();
+                            let failure = if dux_core::operations::is_in_the_way(&error) {
+                                ProjectSaveFailure::InTheWay(error)
+                            } else {
+                                ProjectSaveFailure::NotSaved(error)
+                            };
+                            let _ = reply.send(Err(failure));
                         }
                     }
                 }
@@ -4540,7 +4547,8 @@ fn handle_apply_wire_request(
             internal: e
                 .downcast_ref::<dux_core::wire::PersistenceError>()
                 .is_some(),
-            busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some(),
+            busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some()
+                || e.downcast_ref::<dux_core::operations::InTheWay>().is_some(),
             stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
             message: e.to_string(),
         }

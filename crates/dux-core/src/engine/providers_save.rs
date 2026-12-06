@@ -459,11 +459,6 @@ impl std::fmt::Display for DefaultRemoved {
 
 impl std::error::Error for DefaultRemoved {}
 
-/// Why a provider save waits for the one before it, whose write outlasted the wait.
-const PROVIDERS_STILL_WRITING: &str = "The last provider settings save is still being written to \
-     config.toml, so these provider settings were not saved. Save again once dux says that \
-     write has ended.";
-
 /// How the `config.toml` write of a provider save ended within the wait.
 #[derive(Debug)]
 enum ProviderSaveWritten {
@@ -735,7 +730,9 @@ fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
         | InFlightKey::ProviderList
         | InFlightKey::Agent(_)
         | InFlightKey::Tab(_)
-        | InFlightKey::Project(_) => false,
+        | InFlightKey::Project(_)
+        | InFlightKey::ProjectEntry(_)
+        | InFlightKey::ConfigSetting(_) => false,
     }
 }
 
@@ -797,9 +794,7 @@ impl Engine {
         if self.reloading {
             return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
-        if self.provider_save_still_writing() {
-            return Err(PersistenceError(PROVIDERS_STILL_WRITING.into()).into());
-        }
+        self.check_admission(&Self::whole(super::InFlightKey::ProviderList))?;
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
@@ -820,9 +815,7 @@ impl Engine {
         if self.reloading {
             return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
-        if self.provider_save_still_writing() {
-            return Err(PersistenceError(PROVIDERS_STILL_WRITING.into()).into());
-        }
+        self.check_admission(&Self::whole(super::InFlightKey::ProviderList))?;
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
@@ -834,9 +827,11 @@ impl Engine {
         }
 
         let updated_at = Utc::now();
+        let holds = super::admission::config_admission(&self.config, &plan.candidate).takes;
         match self.persist_provider_save(&plan, updated_at)? {
             ProviderSaveWritten::Saved => {}
             ProviderSaveWritten::StillWriting(pending) => {
+                let writes = plan.candidate.clone();
                 let busy = self.follow_config_save(
                     pending,
                     "the provider settings",
@@ -844,6 +839,8 @@ impl Engine {
                         plan,
                         updated_at,
                     })),
+                    writes,
+                    &holds,
                 );
                 return Ok(WireStatus::from_update(&busy));
             }
@@ -852,6 +849,8 @@ impl Engine {
                     pending,
                     "the provider settings as they were before this save",
                     crate::engine::LateSaveFollowUp::PutBackProviders,
+                    self.config.clone(),
+                    &holds,
                 );
                 return Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \

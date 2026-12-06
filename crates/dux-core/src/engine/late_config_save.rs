@@ -1,7 +1,9 @@
 //! Following a `config.toml` save the writer had not finished when its caller
-//! stopped waiting: a keyed busy now, its outcome when the write ends, and then
-//! a reload, so dux runs with what the file holds. Until it ends, memory keeps
-//! what it had, so no other save writes the change, and a failed change is undone.
+//! stopped waiting: a keyed busy and an operation record now, its outcome when
+//! the write ends, and then a reload, so dux runs with what the file holds. The
+//! record holds what the save changes, so a second change to the same thing is
+//! refused until the write ends. Until then memory keeps what it had, so no
+//! other save writes the change, and a failed change is undone.
 
 use std::collections::HashMap;
 
@@ -9,6 +11,7 @@ use crate::config::ProjectConfig;
 use crate::config_queue::{EagerSaveError, PendingConfigSave};
 use crate::engine::{Engine, EventReaction, Final, HandlerStatusOp, ResolvedFinal, StatusUpdate};
 use crate::model::ProviderKind;
+use crate::operations::{Hold, OperationKind, OperationState};
 use crate::status_text::StatusText;
 use crate::statusline::StatusTone;
 use crate::worker::{ProjectPersistenceAction, WorkerEvent};
@@ -26,7 +29,8 @@ pub enum LateSaveFollowUp {
     Project(Box<LateProjectChange>),
 }
 
-/// A project change whose `config.toml` write is followed, with what undoes it.
+/// A project change whose `config.toml` write is followed. Memory's
+/// `config.projects` keeps the project as it was until the write ends.
 #[derive(Debug)]
 pub enum LateProjectChange {
     /// A project added to the database and the workspace.
@@ -36,15 +40,13 @@ pub enum LateProjectChange {
     },
     /// A project removed from the database and the workspace.
     Removed {
-        /// Its place and entry in `config.toml`'s list before the removal, when it had one.
-        kept: Option<(usize, ProjectConfig)>,
+        /// The project removed.
+        project_id: String,
     },
     /// One project setting changed in the database and the workspace.
     Setting {
         /// The change.
         action: Box<ProjectPersistenceAction>,
-        /// The project's entry in `config.toml`'s list before the change, when it had one.
-        before: Option<ProjectConfig>,
     },
 }
 
@@ -73,29 +75,23 @@ impl<'a> ProjectChange<'a> {
         }
     }
 
-    fn late(self, before: &[ProjectConfig]) -> LateProjectChange {
+    fn late(self) -> LateProjectChange {
         match self {
             Self::Added(id) => LateProjectChange::Added {
                 project_id: id.to_string(),
             },
             Self::Removed(id) => LateProjectChange::Removed {
-                kept: before
-                    .iter()
-                    .position(|entry| entry.id == id)
-                    .map(|index| (index, before[index].clone())),
+                project_id: id.to_string(),
             },
             Self::Setting(action) => LateProjectChange::Setting {
-                before: before
-                    .iter()
-                    .find(|entry| entry.id == action_project_id(action))
-                    .cloned(),
                 action: Box::new(action.clone()),
             },
         }
     }
 }
 
-fn action_project_id(action: &ProjectPersistenceAction) -> &str {
+/// The project `action` changes.
+pub(crate) fn action_project_id(action: &ProjectPersistenceAction) -> &str {
     match action {
         ProjectPersistenceAction::Add { project, .. } => &project.id,
         ProjectPersistenceAction::Remove { project_id, .. }
@@ -104,29 +100,6 @@ fn action_project_id(action: &ProjectPersistenceAction) -> &str {
         | ProjectPersistenceAction::UpdateAutoReopen { project_id, .. }
         | ProjectPersistenceAction::UpdateStartupCommand { project_id, .. }
         | ProjectPersistenceAction::UpdateEnv { project_id, .. } => project_id,
-    }
-}
-
-/// `entry`'s field that `action` changes, set back to `before`'s.
-fn restore_field(
-    entry: &mut ProjectConfig,
-    before: &ProjectConfig,
-    action: &ProjectPersistenceAction,
-) {
-    match action {
-        ProjectPersistenceAction::UpdateDefaultProvider { .. } => {
-            entry.default_provider.clone_from(&before.default_provider);
-        }
-        ProjectPersistenceAction::UpdateAutoReopen { .. } => {
-            entry.auto_reopen_agents = before.auto_reopen_agents;
-        }
-        ProjectPersistenceAction::UpdateStartupCommand { .. } => {
-            entry.startup_command.clone_from(&before.startup_command);
-        }
-        ProjectPersistenceAction::UpdateEnv { .. } => entry.env.clone_from(&before.env),
-        ProjectPersistenceAction::Add { .. }
-        | ProjectPersistenceAction::Remove { .. }
-        | ProjectPersistenceAction::Delete { .. } => {}
     }
 }
 
@@ -172,27 +145,27 @@ fn reverting(
 }
 
 impl LateProjectChange {
-    /// Leave this change out of `projects`, the list `config.toml` is saved from.
-    fn keep_out_of(&self, projects: &mut Vec<ProjectConfig>) {
+    fn project_id(&self) -> &str {
         match self {
-            Self::Added { project_id } => projects.retain(|entry| &entry.id != project_id),
-            Self::Removed {
-                kept: Some((index, kept)),
-            } => {
-                if !projects.iter().any(|entry| entry.id == kept.id) {
-                    projects.insert((*index).min(projects.len()), kept.clone());
-                }
-            }
-            Self::Setting {
-                action,
-                before: Some(before),
-            } => {
-                if let Some(entry) = projects.iter_mut().find(|entry| entry.id == before.id) {
-                    restore_field(entry, before, action);
-                }
-            }
-            Self::Removed { kept: None } | Self::Setting { before: None, .. } => {}
+            Self::Added { project_id } | Self::Removed { project_id } => project_id,
+            Self::Setting { action } => action_project_id(action),
         }
+    }
+}
+
+/// `projects` with `id`'s entry as `saved` has it, in its place there, or without one.
+fn keep_as_saved(projects: &mut Vec<ProjectConfig>, id: &str, saved: &[ProjectConfig]) {
+    let saved = saved
+        .iter()
+        .position(|entry| entry.id == id)
+        .map(|at| (at, saved[at].clone()));
+    match (projects.iter().position(|entry| entry.id == id), saved) {
+        (Some(at), Some((_, entry))) => projects[at] = entry,
+        (Some(at), None) => {
+            projects.remove(at);
+        }
+        (None, Some((at, entry))) => projects.insert(at.min(projects.len()), entry),
+        (None, None) => {}
     }
 }
 
@@ -202,6 +175,8 @@ pub struct LateConfigSave {
     op: HandlerStatusOp<()>,
     subject: StatusText,
     follow_up: LateSaveFollowUp,
+    /// The config the save writes.
+    writes: Box<crate::config::Config>,
     limit_seconds: u64,
     /// Its limit ran out with the write still running; its final has been shown.
     stalled: bool,
@@ -211,21 +186,34 @@ pub struct LateConfigSave {
 #[derive(Debug, Default)]
 pub struct LateConfigSaves {
     saves: HashMap<String, LateConfigSave>,
-    /// A followed save ended, and the reload after it waits for the others to end.
-    reload_owed: bool,
-    /// The busy key of a save followed since the wire command now running began.
+    /// The record of a save followed since the wire command now running began.
     left_writing: Option<String>,
+    /// Projects with a change on its way to the session database, and how many.
+    projects_saving: HashMap<String, usize>,
 }
 
 impl LateConfigSaves {
-    /// Whether the save under the busy `key` is still being written.
-    pub fn contains_key(&self, key: &str) -> bool {
-        self.saves.contains_key(key)
+    /// A change to `project` is on its way to the session database.
+    pub(crate) fn project_save_started(&mut self, project: &str) {
+        *self
+            .projects_saving
+            .entry(project.to_string())
+            .or_default() += 1;
     }
 
-    /// Whether no followed save is still running.
-    pub fn is_empty(&self) -> bool {
-        self.saves.is_empty()
+    /// The session database answered a change to `project`.
+    pub(crate) fn project_save_answered(&mut self, project: &str) {
+        if let Some(count) = self.projects_saving.get_mut(project) {
+            *count -= 1;
+            if *count == 0 {
+                self.projects_saving.remove(project);
+            }
+        }
+    }
+
+    /// Whether a change to `project` is on its way to the session database.
+    pub(crate) fn project_saving(&self, project: &str) -> bool {
+        self.projects_saving.contains_key(project)
     }
 
     /// Forget whether a save was followed, before a wire command runs.
@@ -255,13 +243,16 @@ pub fn still_writing_sentence(subject: &StatusText) -> StatusText {
 }
 
 impl Engine {
-    /// Follow a save the writer has not finished: register its keyed busy, wait on a
-    /// worker thread, and return the busy to show. Its end arrives as `ConfigSaveEnded`.
+    /// Follow a save of `writes` the writer has not finished: register its keyed
+    /// busy and a record under the same key holding `holds`, wait on a worker
+    /// thread, and return the busy to show. Its end arrives as `ConfigSaveEnded`.
     pub fn follow_config_save(
         &mut self,
         pending: PendingConfigSave,
         subject: impl Into<StatusText>,
         follow_up: LateSaveFollowUp,
+        writes: crate::config::Config,
+        holds: &[Hold],
     ) -> StatusUpdate {
         let subject = subject.into();
         let limit_seconds = pending.limit().as_secs();
@@ -270,6 +261,8 @@ impl Engine {
             .with_scope(self.current_origin.clone());
         let key = op.id().to_string();
         let busy = self.begin_status_op(&op);
+        self.open_operation(&key, OperationKind::ConfigWrite);
+        let _ = self.operations.admit(Some(&key), &[], holds);
         self.late_config_saves.left_writing = Some(key.clone());
         let tx = self.worker_tx.clone();
         let waiting_key = key.clone();
@@ -292,7 +285,7 @@ impl Engine {
             });
         if let Err(error) = spawned {
             self.retire_status_key(&key);
-            return StatusUpdate::warning(crate::status_text![
+            let sentence = crate::status_text![
                 "dux cannot tell whether ",
                 &subject,
                 format!(
@@ -300,8 +293,15 @@ impl Engine {
                      could not start the worker that waits for it ({error}). Reload the config \
                      in a few seconds to see what the file holds."
                 )
-            ])
-            .with_key(key);
+            ];
+            self.operations.finish_awaiting_as(
+                &key,
+                OperationState::Unknown,
+                sentence.message(),
+                sentence.segments(),
+                std::time::Instant::now(),
+            );
+            return StatusUpdate::warning(sentence).with_key(key);
         }
         self.late_config_saves.saves.insert(
             key,
@@ -309,6 +309,7 @@ impl Engine {
                 op,
                 subject,
                 follow_up,
+                writes: Box::new(writes),
                 limit_seconds,
                 stalled: false,
             },
@@ -316,21 +317,26 @@ impl Engine {
         busy
     }
 
-    /// Whether a provider save is still being written after its caller stopped waiting.
-    pub(crate) fn provider_save_still_writing(&self) -> bool {
-        self.late_config_saves.saves.values().any(|save| {
-            matches!(
-                save.follow_up,
-                LateSaveFollowUp::Providers(_) | LateSaveFollowUp::PutBackProviders
-            )
+    /// The refusal for a change, made by `change`, when made to what a save still
+    /// being written writes it changes something that save holds. For a change
+    /// that may equal what memory has, which a save of it alone would not refuse.
+    pub fn change_in_the_way(&self, change: impl Fn(&mut crate::config::Config)) -> Option<String> {
+        self.late_config_saves.saves.values().find_map(|save| {
+            let mut changed = (*save.writes).clone();
+            change(&mut changed);
+            let admission = super::admission::config_admission(&save.writes, &changed);
+            self.check_admission(&admission)
+                .err()
+                .map(|in_the_way| in_the_way.to_string())
         })
     }
 
-    /// Leave every project change still being written out of `projects`.
+    /// Keep each project whose change is still being written in `projects` as
+    /// memory's `config.projects` has it; called before memory takes `projects`.
     pub fn keep_late_project_changes_out(&self, projects: &mut Vec<ProjectConfig>) {
         for save in self.late_config_saves.saves.values() {
             if let LateSaveFollowUp::Project(change) = &save.follow_up {
-                change.keep_out_of(projects);
+                keep_as_saved(projects, change.project_id(), &self.config.projects);
             }
         }
     }
@@ -397,14 +403,19 @@ impl Engine {
             ),
         };
         let scope = op.scope().clone();
+        let record_key = if stalled {
+            stalled_key(key)
+        } else {
+            key.to_string()
+        };
+        self.operations.finish_by_key(
+            &record_key,
+            tone,
+            text.message(),
+            text.segments(),
+            std::time::Instant::now(),
+        );
         if stalled {
-            self.operations.finish_by_key(
-                &stalled_key(key),
-                tone,
-                text.message(),
-                None,
-                std::time::Instant::now(),
-            );
             let status = match tone {
                 StatusTone::Info => StatusUpdate::info(text),
                 _ => StatusUpdate::error(text),
@@ -422,9 +433,7 @@ impl Engine {
                     .into_reaction(),
             );
         }
-        self.late_config_saves.reload_owed = true;
         if self.late_config_saves.saves.is_empty() {
-            self.late_config_saves.reload_owed = false;
             reactions.push(
                 self.reload_after_own_config_write(|engine| {
                     engine.apply(crate::engine::Command::ReloadConfig)
@@ -492,9 +501,9 @@ impl Engine {
                      once the file can be written."
                         .into()
                 }
-                LateProjectChange::Setting { action, before } => {
+                LateProjectChange::Setting { action } => {
                     reactions.push(EventReaction::RebuildLeftItems);
-                    self.undo_late_project_setting(&action, before.as_ref())
+                    self.undo_late_project_setting(&action)
                 }
             },
         };
@@ -525,14 +534,17 @@ impl Engine {
         }
     }
 
-    fn undo_late_project_setting(
-        &mut self,
-        action: &ProjectPersistenceAction,
-        before: Option<&ProjectConfig>,
-    ) -> StatusText {
-        let Some((before, revert)) =
-            before.and_then(|before| Some((before, reverting(action, before)?)))
-        else {
+    /// Put the setting back as memory's `config.projects` still has it: no other
+    /// change to the project was let through while this one was being written.
+    fn undo_late_project_setting(&mut self, action: &ProjectPersistenceAction) -> StatusText {
+        let project_id = action_project_id(action);
+        let revert = self
+            .config
+            .projects
+            .iter()
+            .find(|entry| entry.id == project_id)
+            .and_then(|before| reverting(action, before));
+        let Some(revert) = revert else {
             return "dux could not tell what the setting was before, so the session database \
                     keeps the change and dux can write it to config.toml later."
                 .into();
@@ -544,7 +556,7 @@ impl Engine {
                  to config.toml later."
             ));
         }
-        if let Some(project) = self.projects.iter_mut().find(|p| p.id == before.id) {
+        if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
             match &revert {
                 ProjectPersistenceAction::UpdateDefaultProvider { provider, .. } => {
                     project.explicit_default_provider.clone_from(provider);
@@ -578,24 +590,36 @@ pub enum WaitedSave {
     NotSaved(String),
     /// It is still being written; this status says so and its outcome follows on its key.
     StillWriting(StatusUpdate),
+    /// Refused, nothing written: an earlier change to the same thing is still
+    /// being written; the sentence says so.
+    InTheWay(String),
 }
 
 impl Engine {
-    /// [`crate::config_queue::ConfigWriteQueue::save_eager`] of `config`, a save that
-    /// outlasts the wait followed under `subject` with a reload after it. A project
-    /// change still being written is left out of `config`'s projects.
+    /// [`crate::config_queue::ConfigWriteQueue::save_eager`] of `config`, which memory
+    /// has not taken: refused while what it changes is still being written, and a
+    /// save that outlasts the wait followed under `subject` with a reload after it.
     pub fn save_config_waited(
         &mut self,
-        mut config: crate::config::Config,
+        config: crate::config::Config,
         subject: impl Into<StatusText>,
     ) -> WaitedSave {
-        self.keep_late_project_changes_out(&mut config.projects);
-        match self.config_writer.save_eager(config) {
+        let admission = super::admission::config_admission(&self.config, &config);
+        if let Err(in_the_way) = self.check_admission(&admission) {
+            return WaitedSave::InTheWay(in_the_way.to_string());
+        }
+        match self.config_writer.save_eager(config.clone()) {
             Ok(()) => WaitedSave::Saved,
             Err(EagerSaveError::NotSaved(why)) => WaitedSave::NotSaved(why),
-            Err(EagerSaveError::StillWriting(pending)) => WaitedSave::StillWriting(
-                self.follow_config_save(pending, subject, LateSaveFollowUp::Reload),
-            ),
+            Err(EagerSaveError::StillWriting(pending)) => {
+                WaitedSave::StillWriting(self.follow_config_save(
+                    pending,
+                    subject,
+                    LateSaveFollowUp::Reload,
+                    config,
+                    &admission.takes,
+                ))
+            }
         }
     }
 
@@ -606,32 +630,41 @@ impl Engine {
         subject: impl Into<StatusText>,
     ) -> WaitedSave {
         let before = self.config.projects.clone();
-        self.config.projects = self
+        let mut projects = self
             .projects
             .iter()
             .map(super::project_to_project_config)
             .collect();
+        self.keep_late_project_changes_out(&mut projects);
+        self.config.projects = projects;
         self.save_project_change_waited(before, change, subject)
     }
 
-    /// Save `config.projects`, which holds `change` and was `before` without it. A
-    /// write that outlasts the wait puts `before` back until it ends.
+    /// Save `config.projects`, which holds `change` and was `before` without it,
+    /// each project whose change is still being written already kept as it was.
+    /// A write that outlasts the wait puts `before` back until it ends.
     pub fn save_project_change_waited(
         &mut self,
         before: Vec<ProjectConfig>,
         change: ProjectChange<'_>,
         subject: impl Into<StatusText>,
     ) -> WaitedSave {
-        let mut projects = std::mem::take(&mut self.config.projects);
-        self.keep_late_project_changes_out(&mut projects);
-        self.config.projects = projects;
         match self.config_writer.save_eager(self.config.clone()) {
             Ok(()) => WaitedSave::Saved,
             Err(EagerSaveError::NotSaved(why)) => WaitedSave::NotSaved(why),
             Err(EagerSaveError::StillWriting(pending)) => {
-                let follow_up = LateSaveFollowUp::Project(Box::new(change.late(&before)));
-                self.config.projects = before;
-                WaitedSave::StillWriting(self.follow_config_save(pending, subject, follow_up))
+                let late = change.late();
+                let mut was = self.config.clone();
+                was.projects = before;
+                let mut holds = super::admission::config_admission(&was, &self.config).takes;
+                holds.push(Hold::exclusive(super::InFlightKey::ProjectEntry(
+                    late.project_id().to_string(),
+                )));
+                let writes = std::mem::replace(&mut self.config, was);
+                let follow_up = LateSaveFollowUp::Project(Box::new(late));
+                WaitedSave::StillWriting(
+                    self.follow_config_save(pending, subject, follow_up, writes, &holds),
+                )
             }
         }
     }
@@ -894,6 +927,224 @@ mod tests {
         );
         let text = std::fs::read_to_string(&engine.paths.config_path).unwrap();
         assert!(!text.contains("late-project"), "{text}");
+    }
+
+    /// Projects `p1` and `p2` in the workspace, the database and `config.toml`,
+    /// saved with a wait long enough for a loaded disk; the wait is short after.
+    fn engine_with_two_projects() -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = slow_engine();
+        engine.config_writer.set_eager_wait(Duration::from_secs(20));
+        for id in ["p1", "p2"] {
+            let folder = tmp.path().join(id);
+            std::fs::create_dir(&folder).unwrap();
+            let project = crate::engine::test_support::sample_project(id, folder.to_str().unwrap());
+            engine
+                .apply(Command::PersistProject {
+                    action: Box::new(crate::worker::ProjectPersistenceAction::Add {
+                        project,
+                        status_message: "Added.".to_string().into(),
+                    }),
+                    status_op_id: None,
+                })
+                .expect("added");
+        }
+        engine
+            .config_writer
+            .set_eager_wait(Duration::from_millis(50));
+        (engine, tmp)
+    }
+
+    fn startup_command(project: &str, command: &str) -> crate::worker::ProjectPersistenceAction {
+        crate::worker::ProjectPersistenceAction::UpdateStartupCommand {
+            project_id: project.to_string(),
+            project_name: project.to_string(),
+            startup_command: Some(command.to_string()),
+        }
+    }
+
+    /// Saves a project setting as a surface does: the database first, then
+    /// `config.toml` once the database answers.
+    fn save_setting(
+        engine: &mut Engine,
+        action: crate::worker::ProjectPersistenceAction,
+    ) -> crate::engine::WaitedSave {
+        engine
+            .apply(Command::PersistProject {
+                action: Box::new(action),
+                status_op_id: None,
+            })
+            .expect("accepted");
+        let saved = next_event(engine, |e| {
+            matches!(e, WorkerEvent::ProjectPersistenceCompleted { .. })
+        });
+        let WorkerEvent::ProjectPersistenceCompleted { action, .. } = &saved else {
+            unreachable!()
+        };
+        let action = action.clone();
+        let _ = engine.process_worker_event(saved);
+        engine.persist_project_change(crate::engine::ProjectChange::of(&action), "the change")
+    }
+
+    fn stored_startup(engine: &Engine, project: &str) -> Option<String> {
+        engine
+            .session_store
+            .load_projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == project)
+            .and_then(|p| p.startup_command)
+    }
+
+    /// While a project's change is still being written, a second change to that
+    /// project is refused and written nowhere; a change to another project goes ahead.
+    #[test]
+    fn a_second_change_to_a_project_still_being_written_is_refused() {
+        let (mut engine, _tmp) = engine_with_two_projects();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        assert!(matches!(
+            save_setting(&mut engine, startup_command("p1", "first")),
+            crate::engine::WaitedSave::StillWriting(_)
+        ));
+        let refused = engine
+            .apply(Command::PersistProject {
+                action: Box::new(startup_command("p1", "second")),
+                status_op_id: None,
+            })
+            .expect_err("refused");
+        let sentence = refused.to_string();
+        assert!(sentence.contains("still being written"), "{sentence}");
+        assert!(crate::operations::is_in_the_way(&sentence), "{sentence}");
+        assert_eq!(stored_startup(&engine, "p1").as_deref(), Some("first"));
+        assert!(matches!(
+            save_setting(&mut engine, startup_command("p2", "other")),
+            crate::engine::WaitedSave::StillWriting(_)
+        ));
+        drop(held);
+        for _ in 0..2 {
+            let ended = next_event(&engine, |e| {
+                matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+            });
+            let _ = engine.process_worker_event(ended);
+        }
+        let text = std::fs::read_to_string(&engine.paths.config_path).unwrap();
+        assert!(text.contains("startup_command = \"first\""), "{text}");
+        assert!(text.contains("startup_command = \"other\""), "{text}");
+        assert!(!text.contains("\"second\""), "{text}");
+    }
+
+    /// A project setting whose late write fails is put back in the database and
+    /// the workspace as `config.toml` still has it.
+    #[test]
+    fn a_project_setting_whose_late_write_fails_is_put_back() {
+        let (mut engine, tmp) = engine_with_two_projects();
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        assert!(matches!(
+            save_setting(&mut engine, startup_command("p1", "late")),
+            crate::engine::WaitedSave::StillWriting(_)
+        ));
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        engine.worker_tx.send(ended).unwrap();
+        let ended = settle(&mut engine);
+        assert!(ended.message.contains("put the setting back"), "{ended:?}");
+        assert_eq!(stored_startup(&engine, "p1"), None);
+        let p1 = engine.projects.iter().find(|p| p.id == "p1").unwrap();
+        assert_eq!(p1.startup_command, None);
+    }
+
+    /// A second change to a project made before the database has the first is
+    /// refused the same way, so it can never land behind one still being written.
+    #[test]
+    fn a_second_change_to_a_project_still_being_saved_is_refused() {
+        let (mut engine, _tmp) = engine_with_two_projects();
+        engine
+            .apply(Command::PersistProject {
+                action: Box::new(startup_command("p1", "first")),
+                status_op_id: None,
+            })
+            .expect("accepted");
+        let refused = engine
+            .apply(Command::PersistProject {
+                action: Box::new(startup_command("p1", "second")),
+                status_op_id: None,
+            })
+            .expect_err("refused");
+        assert!(
+            crate::operations::is_in_the_way(&refused.to_string()),
+            "{refused}"
+        );
+        let saved = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ProjectPersistenceCompleted { .. })
+        });
+        let _ = engine.process_worker_event(saved);
+        assert_eq!(stored_startup(&engine, "p1").as_deref(), Some("first"));
+        engine
+            .apply(Command::PersistProject {
+                action: Box::new(startup_command("p1", "third")),
+                status_op_id: None,
+            })
+            .expect("accepted once the first has ended");
+    }
+
+    /// A preference still being written refuses a second change to itself, not
+    /// to another preference, and names a record that ends with the write.
+    #[test]
+    fn a_preference_still_being_written_refuses_only_a_change_to_itself() {
+        let (mut engine, _tmp) = slow_engine();
+        let copy = engine.config.ui.copy_on_select;
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        let set = |patch: crate::wire::SettingsPatch| crate::wire::WireCommand::SetSettings(patch);
+        let first = engine
+            .apply_wire(set(crate::wire::SettingsPatch {
+                copy_on_select: Some(!copy),
+                ..Default::default()
+            }))
+            .expect("accepted");
+        let record = first.still_writing_key.expect("a record to wait on");
+        assert_eq!(
+            engine
+                .operations
+                .view(&record, std::time::Instant::now())
+                .map(|view| view.state),
+            Some(crate::operations::OperationState::Running)
+        );
+        let refused = engine
+            .apply_wire(set(crate::wire::SettingsPatch {
+                copy_on_select: Some(copy),
+                ..Default::default()
+            }))
+            .expect_err("refused");
+        assert!(
+            crate::operations::is_in_the_way(&refused.to_string()),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains(&record), "{refused}");
+        let other = engine
+            .apply_wire(set(crate::wire::SettingsPatch {
+                mobile_accessory_bar: Some(!engine.config.ui.mobile_accessory_bar),
+                ..Default::default()
+            }))
+            .expect("another preference goes ahead");
+        assert!(other.still_writing, "{other:?}");
+        drop(held);
+        for _ in 0..2 {
+            let ended = next_event(&engine, |e| {
+                matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+            });
+            let _ = engine.process_worker_event(ended);
+        }
+        assert_eq!(
+            engine
+                .operations
+                .view(&record, std::time::Instant::now())
+                .map(|view| view.state),
+            Some(crate::operations::OperationState::Succeeded)
+        );
     }
 
     /// A followed save whose write does not end within its limit gets a final

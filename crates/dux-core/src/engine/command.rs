@@ -1371,19 +1371,20 @@ impl Engine {
         &mut self,
         env: std::collections::BTreeMap<String, String>,
     ) -> EventReaction {
-        // Eager save through the queue, with rollback: persist synchronously and
-        // restore the previous env if the write fails.
-        let previous = std::mem::replace(&mut self.config.env, env);
-        match self.save_config_waited(self.config.clone(), "the global environment variables") {
-            crate::engine::WaitedSave::Saved => {}
+        // Memory takes the variables only once they are written.
+        let mut candidate = self.config.clone();
+        candidate.env = env;
+        match self.save_config_waited(candidate.clone(), "the global environment variables") {
+            crate::engine::WaitedSave::Saved => self.config.env = candidate.env,
             crate::engine::WaitedSave::NotSaved(e) => {
-                self.config.env = previous;
                 return EventReaction::Status(StatusUpdate::error(format!(
                     "Couldn't save global environment variables: {e}"
                 )));
             }
+            crate::engine::WaitedSave::InTheWay(sentence) => {
+                return EventReaction::Status(StatusUpdate::error(sentence));
+            }
             crate::engine::WaitedSave::StillWriting(busy) => {
-                self.config.env = previous;
                 return EventReaction::Status(busy);
             }
         }
@@ -1535,18 +1536,22 @@ impl Engine {
     fn apply_update_macros(&mut self, macros: crate::config::MacrosConfig) -> EventReaction {
         // A failed write is reported as a possibly stale file rather than
         // reverting the user's change.
-        let previous = std::mem::replace(&mut self.config.macros, macros);
-        let count = self.config.macros.entries.len();
-        match self.save_config_waited(self.config.clone(), "the macros") {
-            crate::engine::WaitedSave::Saved => {}
+        let count = macros.entries.len();
+        let mut candidate = self.config.clone();
+        candidate.macros = macros;
+        match self.save_config_waited(candidate.clone(), "the macros") {
+            crate::engine::WaitedSave::Saved => self.config.macros = candidate.macros,
             crate::engine::WaitedSave::NotSaved(e) => {
+                self.config.macros = candidate.macros;
                 return EventReaction::Status(StatusUpdate::error(format!(
                     "Macros updated this session, but saving to config failed: {e}"
                 )));
             }
+            crate::engine::WaitedSave::InTheWay(sentence) => {
+                return EventReaction::Status(StatusUpdate::error(sentence));
+            }
             // Memory takes them once the write lands, so no other save writes them first.
             crate::engine::WaitedSave::StillWriting(busy) => {
-                self.config.macros = previous;
                 return EventReaction::Status(busy);
             }
         }
@@ -1830,7 +1835,8 @@ impl Engine {
             crate::status_text!["the removal of project ", q(project_name)],
         ) {
             crate::engine::WaitedSave::Saved => Ok(EventReaction::Status(removed_status)),
-            crate::engine::WaitedSave::NotSaved(error) => Ok(EventReaction::Status(
+            crate::engine::WaitedSave::NotSaved(error)
+            | crate::engine::WaitedSave::InTheWay(error) => Ok(EventReaction::Status(
                 StatusUpdate::error(crate::status_text![
                     "Removed ",
                     q(project_name),
@@ -1888,6 +1894,14 @@ impl Engine {
                 status_message,
             } => self.add_project_inline(project, status_message),
             action => {
+                let project_id = super::late_config_save::action_project_id(&action).to_string();
+                if self.late_config_saves.project_saving(&project_id) {
+                    return Err(crate::wire::BusyRefusal(
+                        crate::operations::project_change_still_saving(),
+                    )
+                    .into());
+                }
+                self.late_config_saves.project_save_started(&project_id);
                 self.spawn_project_persistence(action, status_op_id);
                 Ok(EventReaction::Nothing)
             }
@@ -1953,7 +1967,8 @@ impl Engine {
             crate::engine::WaitedSave::Saved => {
                 Ok(project_added_reaction(project, project_id, status_message))
             }
-            crate::engine::WaitedSave::NotSaved(error) => Ok(self.rollback_project_add(
+            crate::engine::WaitedSave::NotSaved(error)
+            | crate::engine::WaitedSave::InTheWay(error) => Ok(self.rollback_project_add(
                 &project_id,
                 previous_config_projects,
                 &anyhow::anyhow!(error),

@@ -114,9 +114,10 @@ pub enum OperationKind {
     /// Choosing how the sidebar sorts its rows.
     #[serde(rename = "sidebar.sort")]
     SidebarSort,
-    /// Changing a project's settings, followed while `config.toml` is still being written.
-    #[serde(rename = "project.set")]
-    ProjectSet,
+    /// A change whose `config.toml` write outlasted its caller's wait, followed
+    /// until that write ends.
+    #[serde(rename = "config.write")]
+    ConfigWrite,
 }
 
 impl OperationKind {
@@ -156,7 +157,7 @@ impl OperationKind {
             Self::ProjectMove => "moving a project",
             Self::TabMove => "moving a tab",
             Self::SidebarSort => "sorting the sidebar",
-            Self::ProjectSet => "changing a project's settings",
+            Self::ConfigWrite => "writing an earlier change to config.toml",
         }
     }
 }
@@ -241,6 +242,15 @@ const IN_THE_WAY_LEAD: &str = "Another change is still running here";
 
 impl std::fmt::Display for InTheWay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.kind == OperationKind::ConfigWrite {
+            return write!(
+                f,
+                "{IN_THE_WAY_LEAD}: an earlier change to the same thing is still being written to \
+                 config.toml (operation {}), so dux did not make this one. Try again once dux says \
+                 that write has ended.",
+                self.id
+            );
+        }
         write!(
             f,
             "{IN_THE_WAY_LEAD}: dux is still {} (operation {}), so it did not start this one. \
@@ -252,6 +262,15 @@ impl std::fmt::Display for InTheWay {
 }
 
 impl std::error::Error for InTheWay {}
+
+/// The refusal of a change to a project while an earlier change to it is still
+/// being saved, before any record follows that one.
+pub(crate) fn project_change_still_saving() -> String {
+    format!(
+        "{IN_THE_WAY_LEAD}: an earlier change to this project is still being saved, so dux did \
+         not make this one. Try again once dux says that change has ended."
+    )
+}
 
 /// Whether an engine error's text is an [`InTheWay`] refusal: engine errors
 /// reach the routes as text, and this one answers `409` rather than `400`.
@@ -672,7 +691,8 @@ impl Operations {
                         .iter()
                         .any(|hold| wants.iter().any(|want| want.conflicts_with(hold)))
                 })
-                .min_by_key(|(_, held)| held.started);
+                // A write still running is named over the change that started it.
+                .min_by_key(|(_, held)| (held.kind != OperationKind::ConfigWrite, held.started));
             if let Some((id, held)) = blocker {
                 return Err(InTheWay {
                     id: id.clone(),
@@ -800,16 +820,21 @@ impl Operations {
     }
 
     /// Move a record to a new id, before anybody was told the old one. A
-    /// record waiting on its own id waits on the new one.
-    pub(crate) fn rekey(&self, from: &str, to: &str) {
+    /// record waiting on its own id waits on the new one. `false`, moving
+    /// nothing, when a record already has the new id.
+    pub(crate) fn rekey(&self, from: &str, to: &str) -> bool {
         self.with(|registry| {
+            if registry.records.contains_key(to) {
+                return false;
+            }
             if let Some(mut record) = registry.records.remove(from) {
                 if record.awaiting.as_deref() == Some(from) {
                     record.awaiting = Some(to.to_string());
                 }
                 registry.records.insert(to.to_string(), record);
             }
-        });
+            true
+        })
     }
 
     /// Make the running record `id` wait on a final under `key` instead.
@@ -1405,8 +1430,10 @@ impl crate::engine::Engine {
         now: Instant,
     ) -> String {
         if let Some(key) = running {
-            let id = if may_rekey && crate::engine::status_op::is_minted_status_id(&key) {
-                self.operations.rekey(provisional, &key);
+            let id = if may_rekey
+                && crate::engine::status_op::is_minted_status_id(&key)
+                && self.operations.rekey(provisional, &key)
+            {
                 key.clone()
             } else {
                 self.operations.await_key(provisional, &key);

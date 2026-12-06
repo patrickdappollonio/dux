@@ -1844,6 +1844,7 @@ enum WireCommandMapping {
     Unhandled(WireCommand),
 }
 
+#[derive(Clone)]
 struct SettingsUiBehaviorPatch {
     copy_on_select: Option<bool>,
     compose_bar: Option<String>,
@@ -1897,6 +1898,7 @@ impl SettingsUiBehaviorPatch {
     }
 }
 
+#[derive(Clone)]
 struct SettingsUiDisplayPatch {
     status_clear_seconds: Option<u16>,
     attention_grace_seconds: Option<u64>,
@@ -1948,6 +1950,7 @@ impl SettingsUiDisplayPatch {
     }
 }
 
+#[derive(Clone)]
 struct SettingsDefaultsPatch {
     enable_randomized_pet_name_by_default: Option<bool>,
     default_provider: Option<String>,
@@ -1964,6 +1967,7 @@ impl SettingsDefaultsPatch {
     }
 }
 
+#[derive(Clone)]
 struct SettingsCapabilitiesPatch {
     web_notifications: Option<bool>,
     hyperlinks: Option<bool>,
@@ -2618,7 +2622,7 @@ impl Engine {
                 Ok(WireDispatch::handled(WireCommandOutcome::quiet()))
             }
             WireCommand::ToggleGithubIntegration {} => {
-                let status = self.toggle_github_integration();
+                let status = self.toggle_github_integration()?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     status,
                 )))
@@ -2745,6 +2749,7 @@ impl Engine {
             crate::engine::WaitedSave::NotSaved(why) => {
                 Err(PersistenceError(format!("saving to config failed: {why}")).into())
             }
+            crate::engine::WaitedSave::InTheWay(sentence) => Err(BusyRefusal(sentence).into()),
             crate::engine::WaitedSave::StillWriting(busy) => {
                 Ok(Some(WireStatus::from_update(&busy)))
             }
@@ -2764,14 +2769,27 @@ impl Engine {
         if title.is_none() && favicon.is_none() {
             return Ok(WireStatus::new("info", "Nothing to update."));
         }
+        let title = title.map(|raw| crate::config_effective::effective_server_title(&raw));
+        let favicon = match favicon {
+            Some(raw) => Some(
+                crate::config_effective::parse_server_favicon(&raw)
+                    .ok_or_else(|| anyhow::anyhow!("unknown favicon color \"{raw}\""))?,
+            ),
+            None => None,
+        };
+        let apply = |config: &mut crate::config::Config| {
+            if let Some(title) = &title {
+                config.server.title.clone_from(title);
+            }
+            if let Some(favicon) = &favicon {
+                config.server.favicon.clone_from(favicon);
+            }
+        };
+        if let Some(refusal) = self.change_in_the_way(&apply) {
+            return Err(BusyRefusal(refusal).into());
+        }
         let mut candidate = self.config.clone();
-        if let Some(raw) = title {
-            candidate.server.title = crate::config_effective::effective_server_title(&raw);
-        }
-        if let Some(raw) = favicon {
-            candidate.server.favicon = crate::config_effective::parse_server_favicon(&raw)
-                .ok_or_else(|| anyhow::anyhow!("unknown favicon color \"{raw}\""))?;
-        }
+        apply(&mut candidate);
         // Idempotent: skip the write (and the fan-out) when nothing changed.
         if candidate.server.title == self.config.server.title
             && candidate.server.favicon == self.config.server.favicon
@@ -2842,8 +2860,7 @@ impl Engine {
             terminal_font_size,
         } = patch;
 
-        let mut candidate = self.config.clone();
-        SettingsUiBehaviorPatch {
+        let behavior = SettingsUiBehaviorPatch {
             copy_on_select,
             compose_bar,
             mobile_accessory_bar,
@@ -2855,9 +2872,8 @@ impl Engine {
             hide_finished_pull_requests,
             tab_reaches_agent,
             extended_keys,
-        }
-        .apply_to(&mut candidate);
-        SettingsUiDisplayPatch {
+        };
+        let display = SettingsUiDisplayPatch {
             status_clear_seconds,
             attention_grace_seconds,
             attention_indicator,
@@ -2868,18 +2884,26 @@ impl Engine {
             terminal_font_family,
             terminal_font_size,
             nerd_font_icons,
-        }
-        .apply_to(&mut candidate);
-        SettingsDefaultsPatch {
+        };
+        let defaults = SettingsDefaultsPatch {
             enable_randomized_pet_name_by_default,
             default_provider,
-        }
-        .apply_to(&mut candidate);
-        SettingsCapabilitiesPatch {
+        };
+        let capabilities = SettingsCapabilitiesPatch {
             web_notifications,
             hyperlinks,
+        };
+        let apply = |config: &mut crate::config::Config| {
+            behavior.clone().apply_to(config);
+            display.clone().apply_to(config);
+            defaults.clone().apply_to(config);
+            capabilities.clone().apply_to(config);
+        };
+        if let Some(refusal) = self.change_in_the_way(&apply) {
+            return Err(BusyRefusal(refusal).into());
         }
-        .apply_to(&mut candidate);
+        let mut candidate = self.config.clone();
+        apply(&mut candidate);
 
         // Idempotent: skip the write and fan-out when nothing changed after clamping; the
         // whole-struct compare cannot go stale as fields are added. Config equality ignores a
@@ -3066,7 +3090,7 @@ impl Engine {
     /// Flip `ui.github_integration` and persist it. Disabling clears cached statuses and disarms
     /// sync; enabling launches the `gh` host probe and nothing else, whose completion arms the
     /// work. The eager save runs first, so a failed write leaves nothing mutated.
-    fn toggle_github_integration(&mut self) -> WireStatus {
+    fn toggle_github_integration(&mut self) -> anyhow::Result<WireStatus> {
         let next = !self.github_integration_enabled;
         let state = if next { "enabled" } else { "disabled" };
         // Persist a candidate config first; only mutate runtime state + PR sync
@@ -3077,13 +3101,16 @@ impl Engine {
             crate::engine::WaitedSave::Saved => {}
             crate::engine::WaitedSave::NotSaved(err) => {
                 let verb = if next { "enable" } else { "disable" };
-                return WireStatus::new(
+                return Ok(WireStatus::new(
                     "error",
                     format!("Could not {verb} GitHub integration: saving to config failed: {err}"),
-                );
+                ));
+            }
+            crate::engine::WaitedSave::InTheWay(sentence) => {
+                return Err(BusyRefusal(sentence).into());
             }
             crate::engine::WaitedSave::StillWriting(busy) => {
-                return WireStatus::from_update(&busy);
+                return Ok(WireStatus::from_update(&busy));
             }
         }
         self.github_integration_enabled = next;
@@ -3101,7 +3128,10 @@ impl Engine {
         } else {
             "Background PR syncing stopped and cached statuses cleared. Turn it back on in Preferences."
         };
-        WireStatus::new("info", format!("GitHub integration {state}. {detail}"))
+        Ok(WireStatus::new(
+            "info",
+            format!("GitHub integration {state}. {detail}"),
+        ))
     }
 
     /// Force-kill one running agent's PTY without deleting its session or worktree: drop the

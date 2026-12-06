@@ -18,6 +18,7 @@
 //! through [`Engine::check_admission`].
 
 use super::{Engine, InFlightKey};
+use crate::config::{Config, ProjectConfig};
 use crate::ids::TabId;
 use crate::model::TerminalOwner;
 use crate::operations::{Hold, InTheWay};
@@ -83,6 +84,12 @@ impl Engine {
                 | ConfigSetChange::SetEnvVar { .. }
                 | ConfigSetChange::RemoveEnvVar { .. },
             ) => Self::whole(InFlightKey::GlobalEnv),
+            Command::PersistProject { action, .. } => match action.as_ref() {
+                crate::worker::ProjectPersistenceAction::Add { .. } => return Ok(()),
+                action => Self::whole(InFlightKey::ProjectEntry(
+                    super::late_config_save::action_project_id(action).to_string(),
+                )),
+            },
             _ => return Ok(()),
         };
         self.check_admission(&admission)
@@ -217,7 +224,7 @@ impl Engine {
         }
     }
 
-    fn whole(key: InFlightKey) -> Admission {
+    pub(crate) fn whole(key: InFlightKey) -> Admission {
         let hold = vec![Hold::exclusive(key)];
         Admission {
             wants: hold.clone(),
@@ -254,9 +261,10 @@ impl Engine {
     }
 
     fn project_wants(&self, project_id: &str) -> Vec<Hold> {
-        let mut wants = vec![Hold::exclusive(InFlightKey::Project(
-            project_id.to_string(),
-        ))];
+        let mut wants = vec![
+            Hold::exclusive(InFlightKey::Project(project_id.to_string())),
+            Hold::exclusive(InFlightKey::ProjectEntry(project_id.to_string())),
+        ];
         for session in &self.sessions {
             if session.project_id() == Some(project_id) {
                 wants.extend(self.agent_subtree(&session.id));
@@ -299,6 +307,76 @@ impl Engine {
             .filter(|(_, terminal)| &terminal.owner == owner)
             .map(|(id, _)| Hold::exclusive(InFlightKey::Terminal(id.clone())))
             .collect()
+    }
+}
+
+/// A save of `candidate` over `memory`: each thing in `config.toml` it changes,
+/// wanted and held alone. Projects go by entry and the macros, global
+/// environment and providers as one thing each; every other setting by its path.
+pub(crate) fn config_admission(memory: &Config, candidate: &Config) -> Admission {
+    let mut keys: Vec<InFlightKey> = Vec::new();
+    for entry in memory.projects.iter().chain(&candidate.projects) {
+        let find = |projects: &[ProjectConfig]| projects.iter().find(|p| p.id == entry.id).cloned();
+        let key = InFlightKey::ProjectEntry(entry.id.clone());
+        if find(&memory.projects) != find(&candidate.projects) && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if memory.macros != candidate.macros {
+        keys.push(InFlightKey::MacroList);
+    }
+    if memory.env != candidate.env {
+        keys.push(InFlightKey::GlobalEnv);
+    }
+    if memory.providers != candidate.providers
+        || memory.defaults.provider != candidate.defaults.provider
+    {
+        keys.push(InFlightKey::ProviderList);
+    }
+    let settings = |config: &Config| {
+        let mut rest = config.clone();
+        rest.projects = Vec::new();
+        rest.macros = crate::config::MacrosConfig::default();
+        rest.env = std::collections::BTreeMap::new();
+        rest.providers = crate::config::ProvidersConfig::default();
+        rest.defaults.provider = String::new();
+        serde_json::to_value(rest).unwrap_or(serde_json::Value::Null)
+    };
+    changed_settings(&settings(memory), &settings(candidate), "", &mut keys);
+    let holds: Vec<Hold> = keys.into_iter().map(Hold::exclusive).collect();
+    Admission {
+        wants: holds.clone(),
+        takes: holds,
+    }
+}
+
+/// Push the dotted path of each value that differs between `a` and `b`.
+fn changed_settings(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    path: &str,
+    keys: &mut Vec<InFlightKey>,
+) {
+    use serde_json::Value;
+    if a == b {
+        return;
+    }
+    let (Value::Object(a), Value::Object(b)) = (a, b) else {
+        keys.push(InFlightKey::ConfigSetting(path.to_string()));
+        return;
+    };
+    for name in a.keys().chain(b.keys().filter(|name| !a.contains_key(*name))) {
+        let inner = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}.{name}")
+        };
+        changed_settings(
+            a.get(name).unwrap_or(&Value::Null),
+            b.get(name).unwrap_or(&Value::Null),
+            &inner,
+            keys,
+        );
     }
 }
 

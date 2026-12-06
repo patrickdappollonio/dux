@@ -2311,6 +2311,8 @@ impl Engine {
         status_op_id: Option<String>,
     ) -> ProjectPersistenceOutcome {
         self.project_writes_in_flight = self.project_writes_in_flight.saturating_sub(1);
+        self.late_config_saves
+            .project_save_answered(super::late_config_save::action_project_id(&action));
         if let Err(error) = result {
             return ProjectPersistenceOutcome {
                 action,

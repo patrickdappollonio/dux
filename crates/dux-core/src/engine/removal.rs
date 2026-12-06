@@ -497,7 +497,10 @@ impl Engine {
             .is_some_and(|deletion| deletion.was_real);
         let mut still_writing = None;
         let config_failure = match was_real.then(|| self.persist_project_removal(project_id)) {
-            Some(crate::engine::WaitedSave::NotSaved(error)) => {
+            Some(
+                crate::engine::WaitedSave::NotSaved(error)
+                | crate::engine::WaitedSave::InTheWay(error),
+            ) => {
                 Some(("config.toml".to_string(), error))
             }
             Some(crate::engine::WaitedSave::StillWriting(busy)) => {

@@ -1095,16 +1095,20 @@ impl App {
         }
         match saved {
             Some(Ok(BaseSaved::Saved)) => {
-                self.rebuild_config_projects();
+                let mut candidate = self.engine.config.clone();
+                candidate.projects = self.rebuilt_config_projects();
                 let subject = dux_core::status_text!["the branch of project ", q(project_name)];
-                match self
-                    .engine
-                    .save_config_waited(self.engine.config.clone(), subject)
-                {
-                    WaitedSave::Saved => {}
-                    WaitedSave::NotSaved(error) => self.set_error(format!(
-                        "Project branch was detected, but config.toml could not be updated: \
-                         {error}"
+                match self.engine.save_config_waited(candidate.clone(), subject) {
+                    WaitedSave::Saved => self.engine.config.projects = candidate.projects,
+                    WaitedSave::NotSaved(error) => {
+                        self.engine.config.projects = candidate.projects;
+                        self.set_error(format!(
+                            "Project branch was detected, but config.toml could not be \
+                             updated: {error}"
+                        ));
+                    }
+                    WaitedSave::InTheWay(sentence) => self.set_error(format!(
+                        "Project branch was detected, but config.toml was not updated. {sentence}"
                     )),
                     WaitedSave::StillWriting(busy) => {
                         self.apply_reaction(EventReaction::Status(busy));
@@ -1841,7 +1845,7 @@ impl App {
                     self.set_info(success_message);
                 }
             }
-            WaitedSave::NotSaved(error) => {
+            WaitedSave::NotSaved(error) | WaitedSave::InTheWay(error) => {
                 if !self.resolve_persist_op(
                     status_op_id,
                     &PersistFinalOutcome::ConfigWriteFailed(error.clone()),

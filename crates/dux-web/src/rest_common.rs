@@ -657,6 +657,39 @@ pub(crate) async fn await_session_for_op(
     }
 }
 
+/// `response`, which should be a `202`, stating that the change's
+/// `config.toml` write is still running and naming the record that ends with it.
+pub(crate) fn still_writing(response: Response, record: Option<&str>) -> Response {
+    let mut response = with_stated(
+        response,
+        &dux_core::client::stated::Stated {
+            failure: dux_core::client::stated::Failure::StillWriting,
+            field: None,
+            done: Vec::new(),
+            not_tried: Vec::new(),
+        },
+    );
+    if let Some(value) = record.and_then(|id| axum::http::HeaderValue::from_str(id).ok()) {
+        response
+            .headers_mut()
+            .insert(dux_core::client::stated::OPERATION_HEADER, value);
+    }
+    response
+}
+
+/// `409` with `sentence`, stating that another change is in the way.
+pub(crate) fn in_the_way(sentence: String) -> Response {
+    with_stated(
+        (StatusCode::CONFLICT, sentence).into_response(),
+        &dux_core::client::stated::Stated {
+            failure: dux_core::client::stated::Failure::InTheWay,
+            field: None,
+            done: Vec::new(),
+            not_tried: Vec::new(),
+        },
+    )
+}
+
 /// Poll until a session id not in `pre` appears, `watch_op` fails, or the timeout
 /// elapses: the fallback for the from-PR create. It can race another concurrent create.
 pub(crate) async fn await_new_session(

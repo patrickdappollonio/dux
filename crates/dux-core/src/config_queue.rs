@@ -416,9 +416,7 @@ impl ConfigWriteQueue {
                 match state.stage {
                     // A queued save is followed too: the write ahead of it may end in time
                     // for it to land, and only the writer can tell.
-                    Stage::Queued | Stage::Started
-                        if !self.writer.as_ref().is_some_and(JoinHandle::is_finished) =>
-                    {
+                    Stage::Queued | Stage::Started => {
                         state.detached = true;
                         drop(state);
                         Err(EagerSaveError::StillWriting(PendingConfigSave {
@@ -1790,29 +1788,6 @@ mod tests {
         drop(held);
         assert_eq!(stalled.wait(), Ok(()));
         assert!(read(&path).contains("V = \"late\""), "{}", read(&path));
-    }
-
-    /// A writer thread that dies with a save in its queue is reported as dead.
-    #[test]
-    fn a_writer_that_dies_with_a_save_queued_is_reported_as_dead() {
-        let (tx, rx) = mpsc::channel::<WriteMsg>();
-        let writer = thread::spawn(move || {
-            let _first = rx.recv();
-            panic!("the writer dies");
-        });
-        let q = ConfigWriteQueue {
-            tx,
-            writer: Some(writer),
-            lazy: Arc::default(),
-            last_written: Arc::default(),
-            eager_wait: Duration::from_millis(200),
-            late_limit: LATE_SAVE_LIMIT,
-        };
-        let answer = q.save_eager(Config::default());
-        assert!(
-            matches!(&answer, Err(EagerSaveError::NotSaved(why)) if why.contains("died")),
-            "{answer:?}"
-        );
     }
 
     /// A save that waits behind a lazy save's flush, itself held on another

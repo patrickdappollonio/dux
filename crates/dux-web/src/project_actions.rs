@@ -305,6 +305,10 @@ async fn add_project(
             )
             .await
         {
+            Ok((outcome, op)) if outcome.still_writing => crate::rest_common::still_writing(
+                operation_accepted(&op),
+                outcome.still_writing_key.as_deref(),
+            ),
             Ok((_, op)) => operation_accepted(&op),
             Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
         };
@@ -322,6 +326,20 @@ async fn add_project(
         Ok(outcome) => outcome,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    // Not created yet: the add is undone if its config.toml write then fails.
+    if outcome.still_writing {
+        let record = outcome.still_writing_key.clone();
+        return crate::rest_common::still_writing(
+            (
+                StatusCode::ACCEPTED,
+                Json(Accepted {
+                    op_id: record.clone(),
+                }),
+            )
+                .into_response(),
+            record.as_deref(),
+        );
+    }
 
     // A plain add resolves on the reactor and mints no keyed op, so there is
     // nothing to watch; the worker-backed adds final under the op watched here.
@@ -556,6 +574,7 @@ fn stopped_at(
     let mut operation = None;
     let (status, error, stated) = match failure {
         ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error, Failure::Refused),
+        ProjectSaveFailure::InTheWay(error) => (StatusCode::CONFLICT, error, Failure::InTheWay),
         ProjectSaveFailure::HalfSaved(error) => {
             (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
         }
@@ -990,6 +1009,50 @@ mod tests {
             review_copy_branch: None,
             review_copy_by_flag: false,
         }
+    }
+
+    /// A plain add whose config.toml write outlasts the wait is never answered
+    /// as created: it states that it is still being written, names the record
+    /// that ends with the write, and that record ends once the write lands.
+    #[tokio::test]
+    async fn a_project_add_still_being_written_is_accepted_not_created() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let config = engine.paths.config_path.clone();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+
+        let resp = app.clone().oneshot(post_add(&path)).await.unwrap();
+        drop(held);
+        assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        assert_eq!(
+            header(dux_core::client::stated::FAILURE_HEADER).as_deref(),
+            Some("still-writing")
+        );
+        let record = header(dux_core::client::stated::OPERATION_HEADER).expect("a record");
+        let ended = json_body(
+            app.oneshot(
+                Request::get(format!("/api/v1/operations/{record}?wait_seconds=20"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(ended["state"], "succeeded", "{ended}");
     }
 
     #[tokio::test]
