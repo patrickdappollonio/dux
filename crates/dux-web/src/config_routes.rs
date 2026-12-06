@@ -193,8 +193,10 @@ struct GlobalEnvBody {
 }
 
 /// `PUT /api/v1/global-env`: replace the whole table. Answers as
-/// `PUT /api/v1/macros` does; only a variable the set adds or changes can be
-/// refused, as `400 invalid` naming `env`.
+/// `PUT /api/v1/macros` does, and refuses a variable the set adds or changes
+/// that dux will not take as `400 invalid` naming `env`; a variable sent back
+/// as `config.toml` holds it, or one the set drops, is never refused for what
+/// it is.
 async fn persist_global_env(
     State(state): State<AppState>,
     headers: HeaderMap,
