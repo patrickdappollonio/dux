@@ -1,4 +1,4 @@
-import type { ReactElement } from "react"
+import { createElement, Fragment, type ReactElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import { BUSY_TOAST_MAX_MS } from "./notify"
+import { renderProse, type Prose } from "./prose"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Mock sonner before importing the store so the store's top-level
@@ -638,16 +639,20 @@ describe("an engine status that names things", () => {
 })
 
 describe("a refusal the browser raises itself", () => {
-  it("draws the provider it refuses as a chip", async () => {
+  it("hands the dialog the provider it refuses as a chip, sending nothing", async () => {
     const mod = await loadStoreWithBootstrap()
     const { toast } = await import("sonner")
+    const sent = fetchMock.mock.calls.length
 
     // The bootstrap configures no provider, so the pre-flight refuses.
-    expect(await mod.changeAgentProvider("s1", "nope")).toBe(false)
-    expect(toast.error).toHaveBeenCalledTimes(1)
-    const [body] = vi.mocked(toast.error).mock.calls[0]
-    expect(typeof body).not.toBe("string")
-    const html = renderToStaticMarkup(body as ReactElement)
+    const answer = await mod.changeAgentProvider("s1", "nope")
+    expect(fetchMock.mock.calls.length).toBe(sent)
+    expect(toast.error).not.toHaveBeenCalled()
+    if (answer.kind !== "refused") throw new Error(`expected a refusal, got ${answer.kind}`)
+    expect(answer.notice).toBe("error")
+    const html = renderToStaticMarkup(
+      createElement(Fragment, null, ...renderProse(answer.message as Prose)),
+    )
     expect(html).toMatch(/<code data-slot="inline-code"[^>]*>nope<\/code>/)
     expect(html).not.toContain("&quot;nope&quot;")
     expect(html).toContain("is not configured. Pick one of the configured providers.")

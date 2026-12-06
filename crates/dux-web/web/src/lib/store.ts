@@ -5411,22 +5411,19 @@ function providerNotConfigured(provider: string): Prose {
   return prose`Provider ${chip(provider)} is not configured. Pick one of the configured providers.`
 }
 
-/** Swaps a session's provider for its next launch; resolves false after toasting on refusal. */
-export async function changeAgentProvider(
-  sessionId: string,
-  provider: string,
-): Promise<boolean> {
+/** Swaps a session's provider for its next launch. A provider the bootstrap
+ * does not list is refused before anything is sent. */
+export function changeAgentProvider(sessionId: string, provider: string): Promise<ConfirmAnswer> {
   if (!providerIsConfigured(provider)) {
-    notifyError(providerNotConfigured(provider))
-    return false
+    return Promise.resolve({
+      kind: "refused",
+      message: providerNotConfigured(provider),
+      notice: "error",
+    })
   }
-  try {
-    await sessionsApi.patch(sessionId, { provider })
-    return true
-  } catch (e) {
-    notifyError(errorText(e, "Could not change the provider."))
-    return false
-  }
+  return confirmedChange(sessionsApi.patch(sessionId, { provider }), "change the provider", {
+    session: agentNamed(sessionId),
+  })
 }
 
 export function toggleSessionAutoReopen(

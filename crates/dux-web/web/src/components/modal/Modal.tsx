@@ -177,7 +177,7 @@ export function Modal(props: ModalProps) {
             {...parts}
             phone={phone}
             leave={leave}
-            leaveWhileBusy={busy && busyLong ? leaveWhileBusy : null}
+            closeWhileSaving={busy && busyLong ? leaveWhileBusy : null}
             onFocusTarget={(target) => {
               placeFocus.current = target
             }}
@@ -262,11 +262,11 @@ function ModalParts(
     phone: boolean
     leave: (reason: ModalCloseReason) => boolean
     /** Non-null while the safe button is "Close while saving". */
-    leaveWhileBusy: (() => void) | null
+    closeWhileSaving: (() => void) | null
     onFocusTarget: (target: () => HTMLElement | null) => void
   },
 ) {
-  const { kind, phone, leave, leaveWhileBusy, open, onFocusTarget } = props
+  const { kind, phone, leave, closeWhileSaving, open, onFocusTarget } = props
   const cover = modalPresentation(kind, phone) === "cover"
   const coarse = useIsCoarsePointer()
   const busy = props.busy === true
@@ -402,8 +402,8 @@ function ModalParts(
   const safe: SafeButton | null =
     safeLabel === null
       ? null
-      : leaveWhileBusy !== null
-        ? { label: "Close while saving", onSelect: leaveWhileBusy, inert: false }
+      : closeWhileSaving !== null
+        ? { label: "Close while saving", onSelect: closeWhileSaving, inert: false }
         : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
 
   const actions = footerActions(props)

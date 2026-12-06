@@ -1,8 +1,10 @@
 import { useState } from "react"
 
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ProviderSelect } from "@/components/ProviderSelect"
 import { InlineCode } from "@/components/ui/inline-code"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import {
   changeAgentProvider,
   closeChangeProvider,
@@ -31,14 +33,15 @@ function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () =>
   const place = session ? workspacePlace(session.workspace) : "worktree"
   const [provider, setProvider] = useState<string>(() => session?.provider ?? "")
   const unchanged = session === undefined || provider === session.provider
+  const { pending, refusal, confirm } = useConfirmWait(open, targetId, provider)
 
   async function handleSave() {
-    if (session === undefined) return
+    if (session === undefined || pending) return
     if (provider === session.provider) {
       closeChangeProvider()
       return
     }
-    if (await changeAgentProvider(session.id, provider)) closeChangeProvider()
+    if (await confirm(() => changeAgentProvider(session.id, provider))) closeChangeProvider()
   }
 
   return (
@@ -79,10 +82,12 @@ function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () =>
         label: "Change provider",
         tone: "primary",
         onSelect: () => void handleSave(),
+        busy: pending,
         disabledReason: unchanged ? "Pick a provider other than the one this agent uses." : null,
       }}
     >
-      <ProviderSelect provider={provider} onChange={setProvider} />
+      <ProviderSelect provider={provider} onChange={setProvider} disabled={pending} />
+      <ConfirmRefusal refusal={refusal} />
     </Modal>
   )
 }
