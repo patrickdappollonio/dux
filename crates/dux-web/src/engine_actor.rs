@@ -981,6 +981,18 @@ pub(crate) enum ProjectSaveFailure {
     NotSent,
 }
 
+impl ProjectSaveFailure {
+    /// The engine refused the change before it reached the worker.
+    fn refused(error: &anyhow::Error) -> Self {
+        let error = error.to_string();
+        if dux_core::operations::is_in_the_way(&error) {
+            Self::InTheWay(error)
+        } else {
+            Self::NotSaved(error)
+        }
+    }
+}
+
 /// Why a change sent to the engine did not succeed.
 #[derive(Debug)]
 pub(crate) enum WireFailure {
@@ -3101,9 +3113,8 @@ impl EngineService {
                 }
                 return;
             }
-            dux_core::engine::WaitedSave::NotSaved(e) | dux_core::engine::WaitedSave::InTheWay(e) => {
-                e
-            }
+            dux_core::engine::WaitedSave::NotSaved(e)
+            | dux_core::engine::WaitedSave::InTheWay(e) => e,
             dux_core::engine::WaitedSave::StillWriting(busy) => {
                 let busy = WireStatus::from_update(&busy);
                 // The followed write's record is under the busy's key.
@@ -3611,13 +3622,7 @@ impl EngineService {
                                 .insert(save_id, PendingProjectSave { reply });
                         }
                         Err(error) => {
-                            let error = error.to_string();
-                            let failure = if dux_core::operations::is_in_the_way(&error) {
-                                ProjectSaveFailure::InTheWay(error)
-                            } else {
-                                ProjectSaveFailure::NotSaved(error)
-                            };
-                            let _ = reply.send(Err(failure));
+                            let _ = reply.send(Err(ProjectSaveFailure::refused(&error)));
                         }
                     }
                 }

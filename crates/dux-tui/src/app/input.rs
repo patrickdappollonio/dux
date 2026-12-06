@@ -7125,16 +7125,10 @@ impl App {
             },
         );
         let subject = dux_core::status_text!["macro ", q(name.clone())];
-        let saved = self.save_macros(candidate.clone(), subject);
-        match &saved {
-            WaitedSave::Saved | WaitedSave::NotSaved(_) => {
-                self.engine.config.macros = candidate.macros;
-            }
-            WaitedSave::InTheWay(sentence) => {
-                self.set_error(sentence.clone());
-                return;
-            }
-            WaitedSave::StillWriting(_) => {}
+        let saved = self.save_macros(candidate, subject);
+        if let WaitedSave::InTheWay(sentence) = &saved {
+            self.set_error(sentence.clone());
+            return;
         }
 
         if self.macro_text_engaged() {
@@ -7178,19 +7172,24 @@ impl App {
 
     /// Save `candidate`, whose macros the editor changed, unless a macro save
     /// still being written is in the way, even of a list memory already holds.
+    /// Memory takes the macros unless the save is refused or still being written.
     fn save_macros(
         &mut self,
         candidate: crate::config::Config,
         subject: dux_core::status_text::StatusText,
     ) -> WaitedSave {
-        let macros = &candidate.macros;
-        match self
+        let macros = candidate.macros.clone();
+        let saved = match self
             .engine
-            .change_in_the_way(|config| config.macros.clone_from(macros))
+            .change_in_the_way(|config| config.macros.clone_from(&macros))
         {
             Some(refusal) => WaitedSave::InTheWay(refusal),
             None => self.engine.save_config_waited(candidate, subject),
+        };
+        if matches!(saved, WaitedSave::Saved | WaitedSave::NotSaved(_)) {
+            self.engine.config.macros = macros;
         }
+        saved
     }
 
     fn handle_confirm_delete_macro_key(&mut self, key: KeyEvent) -> bool {
@@ -7240,16 +7239,10 @@ impl App {
         let mut candidate = self.engine.config.clone();
         candidate.macros.entries.shift_remove(&name);
         let subject = dux_core::status_text!["macro ", q(name.clone())];
-        let saved = self.save_macros(candidate.clone(), subject);
-        match &saved {
-            WaitedSave::Saved | WaitedSave::NotSaved(_) => {
-                self.engine.config.macros = candidate.macros;
-            }
-            WaitedSave::InTheWay(sentence) => {
-                self.set_error(sentence.clone());
-                return false;
-            }
-            WaitedSave::StillWriting(_) => {}
+        let saved = self.save_macros(candidate, subject);
+        if let WaitedSave::InTheWay(sentence) = &saved {
+            self.set_error(sentence.clone());
+            return false;
         }
 
         let PromptState::EditMacros {

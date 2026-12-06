@@ -365,7 +365,10 @@ fn changed_settings(
         keys.push(InFlightKey::ConfigSetting(path.to_string()));
         return;
     };
-    for name in a.keys().chain(b.keys().filter(|name| !a.contains_key(*name))) {
+    for name in a
+        .keys()
+        .chain(b.keys().filter(|name| !a.contains_key(*name)))
+    {
         let inner = if path.is_empty() {
             name.clone()
         } else {

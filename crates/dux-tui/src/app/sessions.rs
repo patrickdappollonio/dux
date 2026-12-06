@@ -3402,12 +3402,9 @@ impl App {
             .missing_default_provider
             .as_deref()
             .is_some();
-        if let Some(refusal) = self
-            .engine
-            .change_in_the_way(|config| {
-                config.set_default_provider(selected.provider.as_str());
-            })
-        {
+        if let Some(refusal) = self.engine.change_in_the_way(|config| {
+            config.set_default_provider(selected.provider.as_str());
+        }) {
             self.set_error(refusal);
             return;
         }

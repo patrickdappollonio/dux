@@ -420,6 +420,18 @@ async fn remove_project(
         Ok(result) => result,
         Err(refused) => return refused.into_response(),
     };
+    // Not removed yet: config.toml still lists the project if its write then fails.
+    if let Ok(guarded) = &result
+        && guarded.outcome.still_writing
+    {
+        let record = guarded.outcome.still_writing_key.clone();
+        let accepted = if operation.asked() {
+            delete_operation_response(result.and_then(super::rest_common::Guarded::followed))
+        } else {
+            StatusCode::ACCEPTED.into_response()
+        };
+        return crate::rest_common::still_writing(accepted, record.as_deref());
+    }
     if operation.asked() {
         return delete_operation_response(result.and_then(super::rest_common::Guarded::followed));
     }

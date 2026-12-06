@@ -195,10 +195,7 @@ pub struct LateConfigSaves {
 impl LateConfigSaves {
     /// A change to `project` is on its way to the session database.
     pub(crate) fn project_save_started(&mut self, project: &str) {
-        *self
-            .projects_saving
-            .entry(project.to_string())
-            .or_default() += 1;
+        *self.projects_saving.entry(project.to_string()).or_default() += 1;
     }
 
     /// The session database answered a change to `project`.

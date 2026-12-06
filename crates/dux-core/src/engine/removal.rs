@@ -500,9 +500,7 @@ impl Engine {
             Some(
                 crate::engine::WaitedSave::NotSaved(error)
                 | crate::engine::WaitedSave::InTheWay(error),
-            ) => {
-                Some(("config.toml".to_string(), error))
-            }
+            ) => Some(("config.toml".to_string(), error)),
             Some(crate::engine::WaitedSave::StillWriting(busy)) => {
                 still_writing = Some(busy);
                 None

@@ -2737,6 +2737,20 @@ impl Engine {
         )
     }
 
+    /// The config with `apply`'s change, refused while it would change something
+    /// a save still being written holds, even to what memory has now.
+    fn settings_candidate(
+        &self,
+        apply: impl Fn(&mut crate::config::Config) + Copy,
+    ) -> anyhow::Result<crate::config::Config> {
+        if let Some(refusal) = self.change_in_the_way(apply) {
+            return Err(BusyRefusal(refusal).into());
+        }
+        let mut candidate = self.config.clone();
+        apply(&mut candidate);
+        Ok(candidate)
+    }
+
     /// Save a settings candidate memory has not taken: `None` once it is saved, the
     /// busy while it is still being written, and dux's own failure to write as one.
     fn save_settings_candidate(
@@ -2785,11 +2799,7 @@ impl Engine {
                 config.server.favicon.clone_from(favicon);
             }
         };
-        if let Some(refusal) = self.change_in_the_way(&apply) {
-            return Err(BusyRefusal(refusal).into());
-        }
-        let mut candidate = self.config.clone();
-        apply(&mut candidate);
+        let candidate = self.settings_candidate(apply)?;
         // Idempotent: skip the write (and the fan-out) when nothing changed.
         if candidate.server.title == self.config.server.title
             && candidate.server.favicon == self.config.server.favicon
@@ -2899,11 +2909,7 @@ impl Engine {
             defaults.clone().apply_to(config);
             capabilities.clone().apply_to(config);
         };
-        if let Some(refusal) = self.change_in_the_way(&apply) {
-            return Err(BusyRefusal(refusal).into());
-        }
-        let mut candidate = self.config.clone();
-        apply(&mut candidate);
+        let candidate = self.settings_candidate(apply)?;
 
         // Idempotent: skip the write and fan-out when nothing changed after clamping; the
         // whole-struct compare cannot go stale as fields are added. Config equality ignores a

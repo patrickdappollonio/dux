@@ -4073,6 +4073,33 @@ mod tests {
         assert_eq!(record["state"], "succeeded", "{record}");
     }
 
+    /// A project removal whose config.toml write is still running is never
+    /// answered as done: it states so and names the record that ends with it.
+    #[tokio::test]
+    async fn project_removal_still_being_written_is_accepted_not_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut engine = seeded_engine(tmp.path());
+        engine
+            .config_writer
+            .set_eager_wait(std::time::Duration::from_millis(50));
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let config = tmp.path().join("config.toml");
+        let held = dux_core::config_write::ConfigFileLock::acquire(&config).unwrap();
+        let reply = send_as_a_program(router(handle), "DELETE", "/api/v1/projects/p1", "").await;
+        drop(held);
+        let message = String::from_utf8_lossy(&reply.body).into_owned();
+        assert_eq!(reply.status, 202, "{message}");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::StillWriting)
+        );
+        assert!(
+            reply
+                .header(dux_core::client::stated::OPERATION_HEADER)
+                .is_some()
+        );
+    }
+
     /// While a project's setting is still being written, a second change to the
     /// project is refused as in the way and written nowhere.
     #[tokio::test]
@@ -4115,11 +4142,9 @@ mod tests {
             .to_string();
         let record = app
             .oneshot(
-                axum::http::Request::get(format!(
-                    "/api/v1/operations/{operation}?wait_seconds=20"
-                ))
-                .body(axum::body::Body::empty())
-                .unwrap(),
+                axum::http::Request::get(format!("/api/v1/operations/{operation}?wait_seconds=20"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
             )
             .await
             .unwrap();

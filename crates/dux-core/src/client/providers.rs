@@ -590,7 +590,12 @@ mod tests {
         for (state, message, wait, exit) in [
             ("succeeded", landed, WAIT, None),
             ("failed", failed, WAIT, Some(Exit::Failed)),
-            ("running", "", std::time::Duration::from_millis(600), Some(Exit::Unknown)),
+            (
+                "running",
+                "",
+                std::time::Duration::from_millis(600),
+                Some(Exit::Unknown),
+            ),
         ] {
             let dir = private_dir();
             let (_fake, _lock, client) = running(dir.path(), still_writing_then(state, message));
