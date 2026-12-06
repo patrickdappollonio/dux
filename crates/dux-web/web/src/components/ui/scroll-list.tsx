@@ -1,6 +1,8 @@
 import * as React from "react"
 
+import type { DraggableSyntheticListeners } from "@dnd-kit/core"
 import { useScrollEdgesOf } from "@/hooks/use-scroll-edges"
+import { rowDragTransform } from "@/lib/dragBounds"
 import { cn } from "@/lib/utils"
 
 /** Scrollable list container with [data-scroll-list-fade] edge masks.
@@ -311,12 +313,15 @@ export type ScrollListGridRowProps = {
   /** The row itself took the focus. */
   onFocus?: () => void
   rowRef?: (el: HTMLElement | null) => void
-  /** A sortable row's wiring: the entry's cell is where a drag starts, and the
-   * style carries the drag's transform. */
+  /** A sortable row's wiring: the entry's cell is where a drag starts, and
+   * the row moves along the list by `offsetY` pixels while it is dragged. */
   drag?: {
     nodeRef: (el: HTMLElement | null) => void
-    style: React.CSSProperties
-    listeners?: Record<string, unknown>
+    /** How far the drag has moved the row; null while it is not moved. */
+    offsetY: number | null
+    /** The drag library's transition for the row's settle. */
+    transition: string | undefined
+    listeners: DraggableSyntheticListeners
     dragging: boolean
   }
 }
@@ -343,7 +348,15 @@ export function ScrollListGridRow({
         drag?.nodeRef(el)
         rowRef?.(el)
       }}
-      style={drag?.style}
+      style={
+        drag === undefined
+          ? undefined
+          : {
+              // A vertical list: the row moves on the Y axis only.
+              transform: rowDragTransform(drag.offsetY === null ? null : { y: drag.offsetY }),
+              transition: drag.transition,
+            }
+      }
       role="row"
       {...{ [ROW_INDEX]: index }}
       aria-labelledby={entryId}

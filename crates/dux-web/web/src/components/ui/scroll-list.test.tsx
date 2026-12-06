@@ -370,6 +370,39 @@ describe("ScrollListRows as a grid of rows with an action", () => {
     expect(onMove).not.toHaveBeenCalled()
   })
 
+  // The caller hands over the drag's movement as data; the row moves itself
+  // along the list's one axis, and starts a drag from its entry only.
+  it("moves a dragged row by the offset it is given, and starts a drag from its entry", () => {
+    const start = vi.fn()
+    const row = (offsetY: number | null) => (
+      <ScrollListRows gap="tight" semantics="grid" label="Things">
+        <ScrollListGridRow
+          index={0}
+          selected
+          tabbable
+          disabled={false}
+          height="regular"
+          entry="One"
+          drag={{
+            nodeRef: () => {},
+            offsetY,
+            transition: "transform 200ms ease",
+            listeners: { onPointerDown: start },
+            dragging: offsetY !== null,
+          }}
+        />
+      </ScrollListRows>
+    )
+    const { rerender } = render(row(12.6))
+    const one = screen.getByRole("row", { name: "One" })
+    expect(one.style.transform).toBe("translate3d(0, 13px, 0)")
+    expect(one.style.transition).toBe("transform 200ms ease")
+    fireEvent.pointerDown(one.firstElementChild!)
+    expect(start).toHaveBeenCalledTimes(1)
+    rerender(row(null))
+    expect(one.style.transform).toBe("")
+  })
+
   it("presses a row with a click on its entry, and with Enter or Space when asked", () => {
     const onPress = vi.fn()
     render(<Grid onMove={() => {}} onPress={onPress} />)

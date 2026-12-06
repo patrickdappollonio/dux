@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react"
-import type { CSSProperties, ReactNode, Ref, RefObject } from "react"
+import type { ReactNode, Ref, RefObject } from "react"
 import {
   DndContext,
   MouseSensor,
@@ -56,7 +56,7 @@ import { SearchField } from "@/components/ui/search-field"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
-import { rowDragTransform, SORT_MODIFIERS } from "@/lib/dragBounds"
+import { SORT_MODIFIERS } from "@/lib/dragBounds"
 import { renderProse, type Prose } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { unsavedChangesLabel } from "@/lib/unsavedChanges"
@@ -1167,16 +1167,17 @@ function SortableEntryRow({
     id: dragId,
     disabled,
   })
-  const style: CSSProperties = {
-    // A vertical list: the drag is locked to the Y axis (see AgentFlatRow).
-    transform: rowDragTransform(transform),
-    transition,
-  }
   return (
     <EntryRowView
       {...rest}
       disabled={disabled}
-      drag={{ nodeRef: setNodeRef, style, listeners, dragging: isDragging }}
+      drag={{
+        nodeRef: setNodeRef,
+        offsetY: transform === null ? null : transform.y,
+        transition,
+        listeners,
+        dragging: isDragging,
+      }}
     />
   )
 }
