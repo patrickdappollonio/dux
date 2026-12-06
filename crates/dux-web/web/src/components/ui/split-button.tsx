@@ -35,8 +35,7 @@ export interface SplitButtonProps {
   width?: "fit" | "fill"
   /** Both halves are disabled and the arrow opens nothing. */
   disabled?: boolean
-  /** The main half shows ActionButton's loading state and the arrow opens
-   * nothing; pass it, `false` at rest, when the main action can load. */
+  /** The main half shows ActionButton's loading state and the arrow opens nothing. */
   loading?: boolean
 }
 
@@ -55,14 +54,14 @@ export function SplitButton({
 }: SplitButtonProps) {
   const fill = width === "fill"
   const main = purposeLook(purpose, size, false)
-  const { lead, room } = loadingLead(size, Icon, false, loading)
+  const lead = loadingLead(size, Icon, false, loading)
   const busy = loading === true
   return (
     <ButtonGroup className={cn(fill && "w-full")}>
       <Button
         variant={main.variant}
         size={main.size}
-        className={cn(main.className, room, busy && KEEPS_FOCUS, fill && "min-w-0 flex-1")}
+        className={cn(main.className, busy && KEEPS_FOCUS, fill && "min-w-0 flex-1")}
         disabled={disabled || busy}
         focusableWhenDisabled={busy || undefined}
         aria-busy={busy || undefined}

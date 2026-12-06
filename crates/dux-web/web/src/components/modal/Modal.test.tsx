@@ -771,6 +771,22 @@ describe("the footer", () => {
     }
   })
 
+  it("gives a main action that can load, at rest, the padding of Cancel beside it", () => {
+    at(COMPUTER)
+    render(
+      <Modal
+        kind="form"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={{ ...save, busy: false }}
+      />,
+    )
+    const padding = (name: string) => button(name).className.split(/\s+/).filter((t) => /^p[xlr]-/.test(t))
+    expect(padding("Save")).toEqual(padding("Cancel"))
+  })
+
   it("shows the family's loading state on a busy action, the main one and a leading one alike", () => {
     render(
       <Modal

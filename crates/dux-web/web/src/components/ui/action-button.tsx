@@ -78,31 +78,23 @@ const FILLED: readonly ButtonPurpose[] = ["primary", "danger"]
 const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
 const LINK_SPINNER: RingSize = "md"
 
-// A button without an icon that can load keeps room for the spinner at rest:
-// the size's own side padding plus half the spinner and its gap on each side,
-// which the spinner takes over while it shows, so the width never changes.
-// Button: xs 8px + (12px + 4px) / 2, sm 10px + (14px + 4px) / 2, md and lg 10px + (16px + 6px) / 2.
-const ROOM_FOR_SPINNER = { xs: "px-4", sm: "px-[19px]", md: "px-[21px]", lg: "px-[21px]" } as const satisfies Record<ButtonSize, string>
-// Link: its size's padding plus (16px + 4px) / 2.
-const LINK_ROOM_FOR_SPINNER = { xs: "px-[18px]", sm: "px-5", md: "px-5", lg: "px-5" } as const satisfies Record<ButtonSize, string>
+const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
 
 // A button that takes no press but keeps the keyboard focus: base-ui marks it
 // aria-disabled rather than disabled, so the dimming is keyed to that.
-const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
-
 export const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
 
-/** What a family button shows before its words, and the class that keeps its
- * width, for a `loading` state that is `undefined` on a button that never loads. */
+/** What a family button shows before its words. A button without an icon
+ * reserves nothing for the spinner: it grows by the spinner while it loads. */
 export function loadingLead(
   size: ButtonSize,
   Icon: ButtonIcon | undefined,
   iconOnly: boolean,
   loading: boolean | undefined,
   link = false,
-): { lead: ReactNode; room: string | false } {
+): ReactNode {
   const spinner = <Spinner kind="ring" size={link ? LINK_SPINNER : SPINNER[size]} />
-  const lead = loading
+  return loading
     ? Icon && !iconOnly
       ? // Marked as the icon it replaces, so the button keeps that icon's padding.
         <span data-icon="inline-start" className="contents">{spinner}</span>
@@ -110,8 +102,6 @@ export function loadingLead(
     : Icon
       ? <Icon data-icon="inline-start" />
       : null
-  const room = loading === false && !Icon && !iconOnly && (link ? LINK_ROOM_FOR_SPINNER : ROOM_FOR_SPINNER)[size]
-  return { lead, room }
 }
 
 /** Whether a link runs inside a line of text or stands alone on its own row. */
@@ -151,9 +141,8 @@ type AnchorPassed = Omit<ComponentProps<"a">, "className" | "style" | "children"
 type Shared = {
   size?: ButtonSize
   children: string
-  /** A spinner in place of the icon, no press, busy to a screen reader, and the
-   * keyboard focus kept. Pass it, `false` at rest, on any button that can load:
-   * one without an icon keeps the spinner's room at rest so its width holds. */
+  /** A spinner in place of the icon, or before the words when there is none, no
+   * press, busy to a screen reader, and the keyboard focus kept. */
   loading?: boolean
 }
 /** `fill` stretches the button across the cell that holds it and lets its
@@ -242,9 +231,9 @@ export function ActionButton(props: ActionButtonProps) {
     ...rest
   } = props
   const look = purposeLook(purpose, size, iconOnly, touch)
-  const { lead, room } = loadingLead(size, Icon, iconOnly, loading)
+  const lead = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
-  const className = cn(look.className, room, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)
+  const className = cn(look.className, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)
   if (href !== undefined && rest.disabled !== true && loading !== true) {
     return (
       <a
@@ -297,12 +286,12 @@ function LinkAction({
   ...anchor
 }: LinkProps) {
   const look = linkLook(linkIn, size ?? "md")
-  const standalone = loadingLead(size ?? "md", Icon, false, loading, true)
+  const standaloneLead = loadingLead(size ?? "md", Icon, false, loading, true)
   const icon =
     linkIn === "text" ? (
       Icon ? <Icon data-icon="inline-start" className="inline size-[1em] align-[-0.125em]" /> : null
     ) : (
-      standalone.lead
+      standaloneLead
     )
   const content = (
     <>
@@ -314,7 +303,6 @@ function LinkAction({
   const busy = loading === true
   const className = cn(
     look.className,
-    standalone.room,
     linkIn === "standalone" && width === "fill" && FILL,
     disabled && "opacity-50 cursor-not-allowed!",
     busy && KEEPS_FOCUS,

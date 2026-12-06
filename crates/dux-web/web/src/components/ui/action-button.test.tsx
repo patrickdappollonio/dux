@@ -371,14 +371,22 @@ describe("ActionButton", () => {
       return total
     }
 
-    it("keeps the width of a button without an icon as loading starts and ends", () => {
+    it("looks at rest like a button that cannot load, and grows by the spinner while it loads", () => {
       for (const k of KINDS.filter((kind) => !kind.iconOnly)) {
         for (const size of BUTTON_SIZES) {
+          render(draw(k, size, undefined, false))
+          const cannotLoad = control(k).className
+          cleanup()
           render(draw(k, size, false, false))
+          expect(control(k).className, label(k, size)).toBe(cannotLoad)
           const atRestWidth = width(control(k))
           cleanup()
           render(draw(k, size, true, false))
-          expect(width(control(k)), label(k, size)).toBe(atRestWidth)
+          const spinner = spinners(control(k))[0]
+          const grows = width(control(k)) - atRestWidth
+          const gap = atRest(control(k)).filter((t) => t.startsWith("gap-")).at(-1)!.slice("gap-".length)
+          const spinnerSize = atRest(spinner).find((t) => t.startsWith("size-"))!.slice("size-".length)
+          expect(grows, label(k, size)).toBe(PX(gap) + PX(spinnerSize))
           cleanup()
         }
       }
