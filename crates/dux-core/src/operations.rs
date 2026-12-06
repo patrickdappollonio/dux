@@ -447,8 +447,9 @@ pub struct OperationView {
     pub kind: OperationKind,
     /// Where it stands.
     pub state: OperationState,
-    /// The final's sentence; empty while running, and for a change that ended
-    /// without one.
+    /// The final's sentence; while the change runs, or past its unknown
+    /// threshold, what it said meanwhile, else empty; empty too for a change
+    /// that ended without one.
     pub message: String,
     /// The parts `message` was built from, as the status stream carries them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -544,6 +545,8 @@ struct Record {
     kept_until: Option<Instant>,
     /// What the record says while it runs, and the parts it was built from.
     said: Option<(String, Option<Vec<ProseSegment>>)>,
+    /// What the record's end says after its own sentence.
+    closing: Option<String>,
 }
 
 impl Record {
@@ -554,15 +557,40 @@ impl Record {
         segments: Option<&[ProseSegment]>,
         now: Instant,
     ) {
-        self.end = Some(End {
+        let mut end = End {
             state,
             message: message.to_string(),
             segments: segments.map(<[ProseSegment]>::to_vec),
             reason: None,
             at: now,
-        });
+        };
+        if let Some(closing) = &self.closing {
+            close_end(&mut end, self.said.as_ref(), closing);
+        }
+        self.end = Some(end);
         self.awaiting = None;
     }
+}
+
+/// `end` followed by `closing`, or, when `end` says nothing, by what the
+/// record said while it ran, which already carries the closing.
+fn close_end(end: &mut End, said: Option<&(String, Option<Vec<ProseSegment>>)>, closing: &str) {
+    if end.message.is_empty() {
+        if let Some((message, segments)) = said {
+            end.message.clone_from(message);
+            end.segments.clone_from(segments);
+        }
+        return;
+    }
+    if closing.is_empty() {
+        return;
+    }
+    end.message.push_str(closing);
+    end.segments = end.segments.take().map(|segments| {
+        crate::prose::Prose::from_segments(segments)
+            .text(closing)
+            .into_segments()
+    });
 }
 
 #[derive(Default)]
@@ -686,19 +714,34 @@ impl Operations {
                     removing: None,
                     kept_until: None,
                     said: None,
+                    closing: None,
                 },
             );
         });
     }
 
-    /// Have record `id`, while it runs, say `message`, built from `segments`;
-    /// its end, when it comes, says its own. A no-op for a record that ended.
-    pub fn say_while_running(&self, id: &str, message: &str, segments: Option<&[ProseSegment]>) {
+    /// Have record `id`, while it runs, say `message`, built from `segments`
+    /// and ending with `closing`; its end says its own sentence followed by
+    /// `closing`, or `message` when its own says nothing. A record that has
+    /// already ended takes the closing now.
+    pub fn say_with_closing(
+        &self,
+        id: &str,
+        message: &str,
+        segments: Option<&[ProseSegment]>,
+        closing: &str,
+    ) {
         self.with(|registry| {
-            if let Some(record) = registry.records.get_mut(id)
-                && record.end.is_none()
-            {
-                record.said = Some((message.to_string(), segments.map(<[ProseSegment]>::to_vec)));
+            let Some(record) = registry.records.get_mut(id) else {
+                return;
+            };
+            if record.closing.is_some() {
+                return;
+            }
+            record.said = Some((message.to_string(), segments.map(<[ProseSegment]>::to_vec)));
+            record.closing = Some(closing.to_string());
+            if let Some(end) = &mut record.end {
+                close_end(end, record.said.as_ref(), closing);
             }
         });
     }
@@ -1123,20 +1166,21 @@ impl Operations {
                     end.segments.clone(),
                     end.reason,
                 ),
-                None if now.saturating_duration_since(record.started)
-                    >= record.policy.unknown_after =>
-                {
-                    (OperationState::Unknown, String::new(), None, None)
+                None => {
+                    let state = if now.saturating_duration_since(record.started)
+                        >= record.policy.unknown_after
+                    {
+                        OperationState::Unknown
+                    } else {
+                        OperationState::Running
+                    };
+                    match &record.said {
+                        Some((message, segments)) => {
+                            (state, message.clone(), segments.clone(), None)
+                        }
+                        None => (state, String::new(), None, None),
+                    }
                 }
-                None => match &record.said {
-                    Some((message, segments)) => (
-                        OperationState::Running,
-                        message.clone(),
-                        segments.clone(),
-                        None,
-                    ),
-                    None => (OperationState::Running, String::new(), None, None),
-                },
             };
             Some(OperationView {
                 id: id.to_string(),

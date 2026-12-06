@@ -629,23 +629,26 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
 }
 
 /// The answer of a project setting's save that did not wholly succeed, for
-/// `field`, with the fields saved before it and the ones never tried. A save
-/// whose config.toml write still runs is accepted with the record that ends
-/// with the write, found in `operations`, as a configuration route answers it;
-/// that record says the save's sentence while it runs, to whoever follows it.
+/// `field`, with the fields saved before it and the ones never tried, which
+/// `closing` names after the failure's sentence. A save whose config.toml
+/// write still runs is accepted with the record that ends with the write,
+/// found in `operations`, as a configuration route answers it; that record
+/// says the save's sentence while it runs, and `closing` after its end.
 fn save_answer(
     operations: &dux_core::operations::Operations,
     stopped: SaveStopped,
+    closing: &str,
     field: String,
     done: Vec<String>,
     not_tried: Vec<String>,
 ) -> Response {
     let SaveStopped {
         reason,
-        message,
+        mut message,
         segments,
         operation,
     } = stopped;
+    message.push_str(closing);
     if let Some(reason) = reason {
         return Answer::new(reason, message)
             .field(field)
@@ -653,22 +656,17 @@ fn save_answer(
             .not_tried(not_tried)
             .into_response();
     }
-    let record = operation.and_then(|key| {
-        operations.say_while_running(&key, &message, segments.as_deref());
-        operations.peek(&key, std::time::Instant::now())
-    });
-    // A record that ended before it could say the sentence answers with its
-    // own end, unless that end says nothing.
-    let record = record.map(|record| {
-        if record.message.is_empty() {
-            dux_core::operations::OperationView {
-                message,
-                segments,
-                ..record
-            }
-        } else {
-            record
+    let segments = segments.map(|segments| {
+        if closing.is_empty() {
+            return segments;
         }
+        dux_core::prose::Prose::from_segments(segments)
+            .text(closing)
+            .into_segments()
+    });
+    let record = operation.and_then(|key| {
+        operations.say_with_closing(&key, &message, segments.as_deref(), closing);
+        operations.peek(&key, std::time::Instant::now())
     });
     let mut response = operation_accepted(record.as_ref());
     let stated = [
@@ -700,17 +698,12 @@ fn stopped_at(
     settings: &[&str],
     fields: &[String],
 ) -> Response {
-    let mut stopped = save_failure(failure, settings[index]);
+    let stopped = save_failure(failure, settings[index]);
     let others = the_other_fields(&settings[..index], &settings[index + 1..]);
-    stopped.message.push_str(&others);
-    stopped.segments = stopped.segments.map(|segments| {
-        dux_core::prose::Prose::from_segments(segments)
-            .text(&others)
-            .into_segments()
-    });
     save_answer(
         operations,
         stopped,
+        &others,
         fields[index].clone(),
         fields[..index].to_vec(),
         fields[index + 1..].to_vec(),
@@ -775,6 +768,7 @@ async fn change_project_env_var(
         Err(failure) => save_answer(
             state.engine.operations(),
             save_failure(failure, "environment"),
+            "",
             "env".to_string(),
             Vec::new(),
             Vec::new(),
@@ -1648,6 +1642,88 @@ mod tests {
                 dux_core::prose::ProseSegment::Name { name, .. } if name == "p1"
             )),
             "{answered}"
+        );
+        operations.finish(
+            "op-write",
+            dux_core::statusline::StatusTone::Info,
+            "Saved the startup command.",
+            None,
+            std::time::Instant::now(),
+        );
+        let ended = operations
+            .view("op-write", std::time::Instant::now())
+            .expect("the record is kept");
+        assert_eq!(
+            ended.message,
+            "Saved the startup command. Already saved before that: the default provider. \
+             Not attempted: the environment.",
+            "{ended:?}"
+        );
+    }
+
+    /// A save that stops at a field whose write ends just before the answer
+    /// is built still says, in its 202 and its record, what was already saved
+    /// and what was not attempted, after the write's own end.
+    #[tokio::test]
+    async fn a_save_whose_write_ended_first_still_says_what_was_not_attempted() {
+        use dux_core::operations::{OperationKind, OperationPolicy, Operations};
+
+        let operations = Operations::default();
+        operations.open(
+            "op-done",
+            OperationKind::ConfigWrite,
+            OperationPolicy {
+                unknown_after: std::time::Duration::from_secs(60),
+                retention: std::time::Duration::from_secs(60),
+            },
+            std::time::Instant::now(),
+        );
+        let end = dux_core::prose::Prose::new()
+            .text("Saved the startup command for project ")
+            .quoted("p1")
+            .text(".");
+        operations.finish(
+            "op-done",
+            dux_core::statusline::StatusTone::Info,
+            &end.plain(),
+            Some(end.segments()),
+            std::time::Instant::now(),
+        );
+        let response = super::stopped_at(
+            &operations,
+            crate::engine_actor::ProjectSaveFailure::StillWriting {
+                sentence: "Still writing the startup command.".to_string(),
+                segments: None,
+                operation: Some("op-done".to_string()),
+            },
+            1,
+            &["default provider", "startup command", "environment"],
+            &[
+                "provider".to_string(),
+                "startup_command".to_string(),
+                "env".to_string(),
+            ],
+        );
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+        let answered = json_body(response).await;
+        let expected = format!(
+            "{} Already saved before that: the default provider. Not attempted: the environment.",
+            end.plain()
+        );
+        assert_eq!(answered["message"], expected, "{answered}");
+        let followed = serde_json::to_value(
+            operations
+                .view("op-done", std::time::Instant::now())
+                .expect("the record is kept"),
+        )
+        .unwrap();
+        assert_eq!(followed["message"], expected, "{followed}");
+        assert_eq!(followed["segments"], answered["segments"], "{followed}");
+        let segments: Vec<dux_core::prose::ProseSegment> =
+            serde_json::from_value(followed["segments"].clone()).expect("the segments");
+        assert_eq!(
+            dux_core::prose::Prose::from_segments(segments).plain(),
+            expected
         );
     }
 
