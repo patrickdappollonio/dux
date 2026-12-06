@@ -704,7 +704,9 @@ open tab picks them up on its own within a moment, so you do not have to refresh
   replaces "unknown". A config reload applies it to the changes started after it.
 - **`operation_retention_seconds`**: so the program that asked for it can still look it up.
   Outcomes are kept in memory only, so restarting dux forgets them. A config reload applies
-  it to the changes started after it.
+  it to the changes started after it. An agent create or project add sent with an
+  `Idempotency-Key` keeps its outcome for at least 10 minutes whatever this says, so the same
+  request sent again within them answers what the first one made.
 - **`presence_grace_seconds`**: applies to a browser tab whose connection to a terminal was
   lost (not closed) while the tab was driving and showing it, such as a phone in a pocket. It is counted
   from the last moment the terminal was on screen, whether or not the phone is still
