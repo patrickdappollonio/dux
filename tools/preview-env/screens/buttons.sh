@@ -124,7 +124,7 @@ page_death() {
   local pid
   pid=$(compose exec -T dux cat "$PID_FILE" 2> /dev/null | tr -d '\r\n' || true)
   if [ -z "$pid" ]; then
-    printf 'the page server's process id never appeared, so it is not known to have started; it said:\n%s' "$(page_log)"
+    printf 'the process id of the page server never appeared, so it is not known to have started; it said:\n%s' "$(page_log)"
   else
     printf 'Vite stopped before it served %s; it said:\n%s' "$URL" "$(page_log)"
   fi
