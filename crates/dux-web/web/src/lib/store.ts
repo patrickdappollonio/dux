@@ -5751,6 +5751,7 @@ export function createStandaloneAgent(
     sessionsApi.create({ kind: "standalone", folder, name, provider }),
     agentToCreate(name),
     "created",
+    "creating",
     "create the standalone agent",
     {},
   )
@@ -5766,6 +5767,7 @@ export function createStandaloneAgentInNewFolder(
     sessionsApi.create({ kind: "standalone_new_folder", name, provider }),
     agentToCreate(name),
     "created",
+    "creating",
     "create the standalone agent",
     {},
   )
@@ -6285,6 +6287,7 @@ export function addProject(path: string, name: string): Promise<ConfirmAnswer> {
     projectsApi.create({ path, name }),
     projectToAdd(path, name),
     "added",
+    "adding",
     "add the project",
     {},
   )
@@ -6624,6 +6627,7 @@ export function attachWorktree(
     }),
     agentToCreate(name),
     "created",
+    "creating",
     "create the agent",
     { project: projectNamed(projectId) },
   )
@@ -6840,16 +6844,26 @@ function saidSentence(said: string | Prose | null): string | Prose | null {
   return /[.!?]$/.test(opened) ? opened : `${opened}.`
 }
 
-/** Sends a create and answers the dialog that asked for it. */
+/** Sends a create and answers the dialog that asked for it; a create dux took
+ * says what dux did ("dux created the agent `x`", or "dux is creating" it when
+ * the create runs on), for a person who left the dialog first. */
 function createdChange(
   request: Promise<unknown>,
   made: Prose,
   done: string,
+  doing: string,
   what: string,
   targets: GoneTargets,
 ): Promise<ConfirmAnswer> {
   return request.then(
-    (): ConfirmAnswer => ({ kind: "went" }),
+    (body): ConfirmAnswer => ({
+      kind: "went",
+      // A 201 holds what dux made; a 202 holds the operation that makes it.
+      made:
+        typeof body === "object" && body !== null && "id" in body
+          ? prose`dux ${done} ${made}.`
+          : prose`dux is ${doing} ${made}.`,
+    }),
     (e: unknown) => createAnswer(e, made, done, what, targets),
   )
 }
@@ -6985,11 +6999,11 @@ function noReplyCame(e: ReplyError): boolean {
   return e.reason === "network" || e.reason === "timeout" || e.reason === "aborted"
 }
 
-/** Raises what a create's failed request came to as a notice, under `id`
- * when it replaces one. */
+/** Raises what a create came to as a notice, under `id` when it replaces one. */
 function raiseCreateAnswer(answer: ConfirmAnswer, id?: string): void {
   const raise = (tone: typeof notifyError, message: Notice) =>
     id === undefined ? tone(message) : tone(message, { id })
+  if (answer.kind === "went" && answer.made !== undefined) raise(notifySuccess, answer.made)
   if (answer.kind === "gone" && answer.message !== null) raise(notifyWarning, answer.message)
   if (answer.kind === "refused" && answer.notice === "warning") raise(notifyWarning, answer.message)
   if (answer.kind === "refused" && answer.notice === "error") raise(notifyError, answer.message)
@@ -7064,6 +7078,7 @@ export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswe
     sessionsApi.create({ kind: "fork", session_id: sessionId, name }),
     agentToCreate(name),
     "created",
+    "creating",
     "fork the agent",
     { session: agentNamed(sessionId) },
   )
@@ -8898,9 +8913,10 @@ export function killSessionPty(
  * own when dux gave none; a `gone` one is raised as a notice, and is null when
  * the app found the target gone before asking. `notice` is how to raise a
  * refusal for a person who left the dialog before the answer came, or null
- * when the answer opened a prompt of its own. */
+ * when the answer opened a prompt of its own. A create's `made` says what dux
+ * did, raised as a notice for a person who left the dialog first. */
 export type ConfirmAnswer =
-  | { kind: "went" }
+  | { kind: "went"; made?: Notice }
   | { kind: "gone"; message: Notice | null }
   | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
   | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }

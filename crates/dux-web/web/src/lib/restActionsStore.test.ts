@@ -160,8 +160,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   return {
     ok: true,
     status: actionOkStatus,
-    json: async () => ({}),
-    text: async () => "",
+    json: async () => actionOkBody,
+    text: async () => JSON.stringify(actionOkBody),
     headers: { get: () => null },
   } as unknown as Response
 })
@@ -170,6 +170,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 // successful one answers with.
 let actionSubject: string | null = null
 let actionOkStatus = 200
+// The body a successful action answers with.
+let actionOkBody: unknown = {}
 // Route data a failing action's envelope carries beside its sentence.
 let actionData: Record<string, unknown> = {}
 // Every action's request fails without a reply, as a lost network does.
@@ -188,6 +190,7 @@ beforeEach(() => {
   actionReason = null
   actionSubject = null
   actionOkStatus = 200
+  actionOkBody = {}
   actionData = {}
   actionThrows = false
   actionCalls.length = 0
@@ -443,6 +446,39 @@ describe("store write actions route to REST", () => {
       name: "feat",
       copy_uncommitted_changes: false,
     })
+  })
+})
+
+// A create's dialog closes when dux took it; a person who left first is told in
+// a notice what dux did.
+describe("a create dux took names what it made, for a person who left the dialog", () => {
+  const creates = [
+    ["createStandaloneAgent", (m: Store) => m.createStandaloneAgent("/home/u/site", "otter"), "the agent otter"],
+    ["createStandaloneAgentInNewFolder", (m: Store) => m.createStandaloneAgentInNewFolder("otter"), "the agent otter"],
+    ["attachWorktree", (m: Store) => m.attachWorktree("p1", "/home/u/wt", "otter"), "the agent otter"],
+    ["forkAgent", (m: Store) => m.forkAgent("s1", "otter"), "the agent otter"],
+    ["addProject", (m: Store) => m.addProject("/home/u/site", "site"), "the project site"],
+  ] as const
+
+  it.each(creates)("%s says dux made it when dux answers with what it made", async (_, act, thing) => {
+    const mod = await loadStore()
+    actionOkStatus = 201
+    actionOkBody = { id: "x1" }
+    const answer = await act(mod)
+    expect(answer.kind).toBe("went")
+    expect(answer.kind === "went" && proseText(answer.made as Prose)).toMatch(
+      new RegExp(`^dux (created|added) ${thing}\\.$`),
+    )
+  })
+
+  it.each(creates)("%s says dux is making it when dux took it to run on", async (_, act, thing) => {
+    const mod = await loadStore()
+    actionOkStatus = 202
+    actionOkBody = { op_id: "op-1" }
+    const answer = await act(mod)
+    expect(answer.kind === "went" && proseText(answer.made as Prose)).toMatch(
+      new RegExp(`^dux is (creating|adding) ${thing}\\.$`),
+    )
   })
 })
 

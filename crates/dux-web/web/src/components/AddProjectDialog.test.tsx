@@ -11,8 +11,19 @@ import {
 
 import { ReplyError } from "@/lib/jsonRequest"
 import { chip } from "@/lib/prose"
-import type { DuxState } from "@/lib/store"
-import { walkConfirmAnswers } from "@/test/confirmWaits"
+import type { ConfirmAnswer, DuxState } from "@/lib/store"
+import { deferred, walkConfirmAnswers } from "@/test/confirmWaits"
+
+const successes: string[] = []
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return {
+    ...actual,
+    notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
+      successes.push(actual.noticeText(args[0]))
+    },
+  }
+})
 
 // Mock the store module: `useDux` reads seeded state, and every action the
 // dialog can fire is a spy so the test asserts routing without booting the
@@ -76,7 +87,10 @@ const plainInspection = (path: string) => ({
 })
 
 afterEach(() => cleanup())
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  successes.length = 0
+})
 
 describe("AddProjectDialog picker", () => {
   it("keeps the footer disabled until an explicit selection exists", () => {
@@ -429,6 +443,34 @@ describe("AddProjectDialog waits for dux", () => {
       kept: () => expect(nameBox.value).toBe("notes"),
     })
     expect(addProject).toHaveBeenLastCalledWith("/home/u/notes", "notes")
+  })
+
+  it("lets nothing change the folder while dux has the add, and confirms an add dux took after the person left", async () => {
+    seed({
+      projectPathInspection: onMain("/home/u/notes") as unknown as DuxState["projectPathInspection"],
+    })
+    const { rerender } = render(<AddProjectDialog />)
+    fireEvent.click(screen.getByText("Use this folder").closest("button")!)
+    rerender(<AddProjectDialog />)
+    const held = deferred<ConfirmAnswer>()
+    addProject.mockReturnValueOnce(held.promise)
+    fireEvent.click(screen.getByRole("button", { name: "Add project" }))
+    expect(addProject).toHaveBeenCalledTimes(1)
+
+    // A browser sends no press to a control that is unavailable.
+    const controls = [
+      screen.getByText("sub/").closest("button")!,
+      screen.getByText("Use this folder").closest("button")!,
+      screen.getByRole("button", { name: /new folder/i }),
+      screen.getByRole("textbox", { name: /Project name/ }),
+    ]
+    for (const control of controls) expect(control.matches(":disabled")).toBe(true)
+    expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(false)
+
+    mockState = { ...mockState, addProjectOpen: false }
+    rerender(<AddProjectDialog />)
+    await act(async () => held.resolve({ kind: "went", made: ["dux added the project ", chip("notes"), "."] }))
+    expect(successes).toEqual(["dux added the project notes."])
   })
 
   it("loads the new folder's Create until dux answers, and keeps dux's refusal and the name by the field", async () => {

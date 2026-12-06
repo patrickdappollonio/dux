@@ -416,14 +416,24 @@ function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () 
       height={step === "name" ? "content" : "h680"}
       back={
         step === "folder"
-          ? { label: "New standalone agent", onSelect: () => setStep("name") }
+          ? {
+              label: "New standalone agent",
+              // The step is what the create dux has is about.
+              onSelect: () => {
+                if (!wait.pending) setStep("name")
+              },
+            }
           : undefined
       }
       title={shown.title}
       description={shown.description}
       submit={shown.submit}
     >
-      {shown.body}
+      {/* While dux has the create, nothing changes what it was asked for;
+        * the way out stays. */}
+      <fieldset disabled={wait.pending} className="contents">
+        {shown.body}
+      </fieldset>
     </Modal>
   )
 }

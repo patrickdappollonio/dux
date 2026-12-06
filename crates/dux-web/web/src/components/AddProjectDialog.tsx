@@ -473,10 +473,14 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
       }
       initialFocus={newFolderRef}
       toolbar={
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <PathField value={browsePath} place="row" name="Current folder" />
-          <NewFolderControl browsePath={browsePath} buttonRef={newFolderRef} />
-        </div>
+        // While dux has the add, nothing changes the folder it was asked for;
+        // the way out stays.
+        <fieldset disabled={wait.pending} className="contents">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <PathField value={browsePath} place="row" name="Current folder" />
+            <NewFolderControl browsePath={browsePath} buttonRef={newFolderRef} />
+          </div>
+        </fieldset>
       }
       submit={{
         label: primary.label,
@@ -486,31 +490,33 @@ function AddProjectBrowser({ open, onClosed }: { open: boolean; onClosed: () => 
         disabledReason: addRefusal(selected, inspecting, !!inspection, primary.action),
       }}
     >
-      <FolderBrowseList
-        shrinkable
-        path={browsePath}
-        entries={browseEntries}
-        loading={browseLoading}
-        commitLabel="Use this folder"
-        committed={selected === browsePath}
-        onCommit={selectTarget}
-        onOpen={handleEntryClick}
-      />
-
-      {selected ? (
-        <SelectionDetails
-          selected={selected}
-          name={name}
-          inspecting={inspecting}
-          setName={setName}
-          init={init}
-          blocked={blocked}
-          noCommits={noCommits}
-          branch={branch}
-          checkoutDefault={checkoutDefault}
-          setCheckoutDefault={setCheckoutDefault}
+      <fieldset disabled={wait.pending} className="contents">
+        <FolderBrowseList
+          shrinkable
+          path={browsePath}
+          entries={browseEntries}
+          loading={browseLoading}
+          commitLabel="Use this folder"
+          committed={selected === browsePath}
+          onCommit={selectTarget}
+          onOpen={handleEntryClick}
         />
-      ) : null}
+
+        {selected ? (
+          <SelectionDetails
+            selected={selected}
+            name={name}
+            inspecting={inspecting}
+            setName={setName}
+            init={init}
+            blocked={blocked}
+            noCommits={noCommits}
+            branch={branch}
+            checkoutDefault={checkoutDefault}
+            setCheckoutDefault={setCheckoutDefault}
+          />
+        ) : null}
+      </fieldset>
       <ConfirmRefusal refusal={wait.refusal} />
     </Modal>
   )

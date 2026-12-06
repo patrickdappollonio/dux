@@ -13,10 +13,15 @@ installBrowserHistory()
 
 const warnings: string[] = []
 const errors: string[] = []
+const successes: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
     ...actual,
+    notifySuccess: (...args: Parameters<typeof actual.notifySuccess>) => {
+      successes.push(actual.noticeText(args[0]))
+      actual.notifySuccess(...args)
+    },
     notifyWarning: (...args: Parameters<typeof actual.notifyWarning>) => {
       warnings.push(actual.noticeText(args[0]))
       actual.notifyWarning(...args)
@@ -81,6 +86,7 @@ beforeEach(() => {
   lookups.length = 0
   warnings.length = 0
   errors.length = 0
+  successes.length = 0
   fetchMock.mockClear()
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 })
 })
@@ -209,6 +215,18 @@ describe.each([["fork", openFork]] as const)("the New agent form's %s create", (
     act(answer)
     await waitFor(() => expect(within(form()!).getByRole("alert").textContent).toBe(said))
     expect(nameField().value).toBe("feat")
+  })
+
+  it.each([
+    ["made it", () => new Response(JSON.stringify({ id: "s9" }), { status: 201 }), "dux created the agent feat."],
+    ["took it to run on", taken, "dux is creating the agent feat."],
+  ] as const)("confirms in a notice that dux %s for a person who left the form", async (_, answer, said) => {
+    const button = await open()
+    fireEvent.click(button())
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    act(() => store.closeCreateAgent())
+    act(() => held[0](answer()))
+    await waitFor(() => expect(successes).toEqual([said]))
   })
 
   it("raises dux's refusal as a notice for a person who left the form", async () => {

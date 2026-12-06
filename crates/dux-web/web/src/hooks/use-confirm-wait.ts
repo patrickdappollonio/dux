@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 
 import type { AttachedBlocker } from "@/lib/attached"
-import { type Notice, notifyError, notifyWarning } from "@/lib/notify"
+import { type Notice, notifyError, notifySuccess, notifyWarning } from "@/lib/notify"
 import type { ConfirmAnswer } from "@/lib/store"
 
 /** A confirm dialog's wait for dux, reset per opening and target: the confirm
@@ -77,6 +77,7 @@ function raiseGone(message: Notice | null): void {
 function raiseForLeft(answer: ConfirmAnswer): void {
   switch (answer.kind) {
     case "went":
+      if (answer.made !== undefined) notifySuccess(answer.made)
       return
     case "gone":
       raiseGone(answer.message)
