@@ -6823,7 +6823,7 @@ function createAnswer(
 }
 
 // Longer than any sentence dux sends: a body past it is a page or a dump.
-const SAID_MAX_CHARS = 300
+const SERVER_REASON_MAX_CHARS = 300
 
 /** dux's sentence set in one of the app's: a plain one gets a capital (dux's
  * own name keeps its spelling) and a full stop. Null for a plain body that is
@@ -6831,7 +6831,8 @@ const SAID_MAX_CHARS = 300
 function saidSentence(said: string | Prose | null): string | Prose | null {
   if (typeof said !== "string") return said
   const text = said.trim()
-  if (text === "" || text.startsWith("<") || [...text].length > SAID_MAX_CHARS) return null
+  if (text === "") return null
+  if (text.startsWith("<") || [...text].length > SERVER_REASON_MAX_CHARS) return null
   const opened = text.startsWith("dux") ? text : text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(opened) ? opened : `${opened}.`
 }
