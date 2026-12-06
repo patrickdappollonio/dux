@@ -230,13 +230,17 @@ mod tests {
         assert!(message.contains("op-9"), "{message}");
     }
 
+    /// dux's sentence here differs from the command line's fallback, so the
+    /// fallback cannot pass for it.
     #[test]
     fn a_reload_accepted_without_its_record_is_accepted_in_duxs_own_sentence() {
         use crate::client::stated::{
             ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
         };
+        const SAID: &str = "This dux accepted the reload and lost its record.";
+        assert_ne!(SAID, ACCEPTED_WITHOUT_RECORD_SENTENCE);
         let dir = private_dir();
-        let body = serde_json::json!({ "message": ACCEPTED_WITHOUT_RECORD_SENTENCE }).to_string();
+        let body = serde_json::json!({ "message": SAID }).to_string();
         let (_fake, _lock) = running_dux_replying(
             dir.path(),
             move || {
@@ -250,7 +254,7 @@ mod tests {
         );
         assert_eq!(
             ask_to_reload(&dir.path().join("dux.lock"), Duration::from_secs(1)),
-            ReloadAnswer::Accepted(ACCEPTED_WITHOUT_RECORD_SENTENCE.to_string())
+            ReloadAnswer::Accepted(SAID.to_string())
         );
     }
 

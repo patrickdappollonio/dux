@@ -688,21 +688,29 @@ mod tests {
     }
 
     /// The answer is known by its header alone: a 202 whose body is the same
-    /// without the header is a reply that could not be read.
+    /// without the header is a reply that could not be read. dux's sentence
+    /// here differs from the fallback said for an answer that carries none.
     #[test]
     fn a_change_accepted_without_its_record_is_unknown_in_duxs_own_sentence() {
         use crate::client::stated::{
             ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD, ACCEPTED_WITHOUT_RECORD_SENTENCE,
         };
+        const SAID: &str = "This dux accepted the macro and lost its record.";
+        assert_ne!(SAID, ACCEPTED_WITHOUT_RECORD_SENTENCE);
         let dir = private_dir();
         let socket = dir.path().join("dux.sock");
-        let body = serde_json::json!({ "message": ACCEPTED_WITHOUT_RECORD_SENTENCE }).to_string();
+        let body = serde_json::json!({ "message": SAID }).to_string();
         let _fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
             "/api/v1/build" => Reply::json(200, BUILD),
             "/api/v1/macros/late?operation=1" => Reply::with_headers(
                 202,
                 &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
                 &body,
+            ),
+            "/api/v1/macros/silent?operation=1" => Reply::with_headers(
+                202,
+                &[(ACCEPTED_HEADER, ACCEPTED_WITHOUT_RECORD.to_string())],
+                "{}",
             ),
             _ => Reply::json(202, &body),
         });
@@ -722,7 +730,13 @@ mod tests {
             .change(Method::Put, "/api/v1/macros/late", None)
             .unwrap_err();
         assert_eq!(error.exit, Exit::Unknown, "{}", error.message);
-        assert_eq!(error.message, ACCEPTED_WITHOUT_RECORD_SENTENCE);
+        assert_eq!(error.message, SAID);
+
+        let silent = client
+            .change(Method::Put, "/api/v1/macros/silent", None)
+            .unwrap_err();
+        assert_eq!(silent.exit, Exit::Unknown, "{}", silent.message);
+        assert_eq!(silent.message, ACCEPTED_WITHOUT_RECORD_SENTENCE);
 
         let unmarked = client
             .change(Method::Put, "/api/v1/macros/other", None)
