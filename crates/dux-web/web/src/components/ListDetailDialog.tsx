@@ -999,7 +999,9 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
     rowEls.current.get(key)?.focus()
   }
 
-  const menus = placedMenus(items.map((item, index) => rowMenu(props.itemMenu?.(item, index + 1) ?? null)))
+  const menus = placedMenus(
+    items.map((item, index) => rowMenu(props.itemMenu?.(item, index + 1) ?? null)),
+  )
   const tabStop = items.some((item) => itemKey(item) === selectedKey)
     ? selectedKey
     : itemKey(items[0])
