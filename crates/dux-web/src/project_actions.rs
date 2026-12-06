@@ -2395,7 +2395,7 @@ mod tests {
             std::fs::create_dir(&engine.paths.config_path).unwrap();
         });
 
-        let response = app.oneshot(delete_project_req("p1")).await.unwrap();
+        let response = app.clone().oneshot(delete_project_req("p1")).await.unwrap();
 
         assert_eq!(
             response.status(),
@@ -2408,12 +2408,35 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some(dux_core::answer::Reason::HalfSaved.token())
         );
+        let operation = response
+            .headers()
+            .get(dux_core::client::stated::OPERATION_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("the record the removal ended is named")
+            .to_string();
         let body = json_body(response).await;
         assert!(
             body["message"]
                 .as_str()
                 .is_some_and(|m| m.contains("updating config.toml failed")),
             "{body}"
+        );
+        let record = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/operations/{operation}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(record.status(), axum::http::StatusCode::OK);
+        let record = json_body(record).await;
+        assert_eq!(record["kind"], "project.remove", "{record}");
+        assert_eq!(
+            record["removed"],
+            serde_json::json!(["p1", "s1"]),
+            "{record}"
         );
     }
 

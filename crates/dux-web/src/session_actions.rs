@@ -2756,6 +2756,98 @@ mod tests {
         );
     }
 
+    /// An agent a running delete already took off the list is in the way of
+    /// that delete, named by its record, not unknown.
+    #[tokio::test]
+    async fn an_agent_a_running_delete_took_off_the_list_is_in_the_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        engine.open_operation(
+            "op-delete",
+            dux_core::operations::OperationKind::AgentDelete,
+        );
+        engine
+            .operations
+            .admit(
+                Some("op-delete"),
+                &[],
+                &[dux_core::operations::Hold::exclusive(
+                    dux_core::engine::InFlightKey::Agent("gone".to_string()),
+                )],
+            )
+            .expect("the delete holds the agent");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sessions/gone/reconnect")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "in-the-way"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-delete"
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "in-the-way", "{body}");
+    }
+
+    /// A create in a folder a delete or move holds must wait for it, not be
+    /// refused for good.
+    #[tokio::test]
+    async fn a_create_in_a_folder_a_destructive_edit_holds_is_in_the_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let folder = tmp.path().join("held");
+        std::fs::create_dir_all(&folder).unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let _held = engine
+            .worktree_ops()
+            .claim_for_destructive(&folder)
+            .expect("nothing else holds the folder");
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        let response = post_create(
+            &app,
+            serde_json::json!({
+                "kind": "standalone",
+                "folder": folder.to_string_lossy(),
+                "name": "mine",
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "in-the-way"
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Try again once it has finished")),
+            "{body}"
+        );
+    }
+
     /// An adopt into a project whose removal is running is refused as in the
     /// way, before any worktree listing, as the engine refuses it.
     #[tokio::test]

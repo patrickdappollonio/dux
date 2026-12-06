@@ -413,14 +413,18 @@ async fn retarget_tab(
     else {
         return StatusCode::OK.into_response();
     };
-    // A tab a concurrent close removed after the ownership check is not there;
-    // the provider is to blame for anything else.
-    let unknown = failure.reason() == dux_core::answer::Reason::Unknown;
+    // Only a refusal of what was asked blames the provider; a tab that is not
+    // there, a dux that could not be reached, something in the way and dux's
+    // own failure do not.
+    let blames_provider = matches!(
+        failure.reason(),
+        dux_core::answer::Reason::Refused | dux_core::answer::Reason::Invalid
+    );
     let answer = crate::answer::Answer::from(failure);
-    if unknown {
-        answer.into_response()
-    } else {
+    if blames_provider {
         answer.field("provider").into_response()
+    } else {
+        answer.into_response()
     }
 }
 

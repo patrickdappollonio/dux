@@ -147,9 +147,10 @@ pub(crate) async fn resolve_worktree(
             .operations()
             .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
         {
-            Some(in_the_way) => Err((StatusCode::CONFLICT, in_the_way.to_string())
-                .into_response()
-                .into()),
+            Some(in_the_way) => Err(crate::rest_common::refusal(
+                crate::engine_actor::WireError::of(&in_the_way.into()),
+            )
+            .into()),
             None => Err(unknown_session().into()),
         },
     }

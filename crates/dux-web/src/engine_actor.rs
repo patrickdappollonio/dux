@@ -5561,7 +5561,7 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireErro
         .ok_or_else(|| {
             unknown(
                 dux_core::answer::Subject::Tab,
-                format!("unknown session {subscribed_id}"),
+                format!("unknown tab {subscribed_id}"),
             )
         })?;
     // Refuse to launch an extra tab into a session that is mid-deletion, whose worktree
@@ -5574,13 +5574,14 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireErro
         .into());
     }
     // Resolution, the per-provider resume decision, the wording and the request build
-    // are the single-source `dormant_tab_launch_request`; `None` is unreachable here.
+    // are the single-source `dormant_tab_launch_request`; the tab is known here, so
+    // `None` is the agent it belongs to that is not there.
     let request = engine
         .dormant_tab_launch_request(subscribed_id, (24, 80))
         .ok_or_else(|| {
             unknown(
-                dux_core::answer::Subject::Tab,
-                format!("unknown session {subscribed_id}"),
+                dux_core::answer::Subject::Session,
+                format!("unknown session {}", tab.session_id),
             )
         })?;
     dispatch_launch(engine, request)
@@ -6623,6 +6624,40 @@ mod tests {
         assert!(
             err.contains("being deleted"),
             "refusal message should be surfaced verbatim: {err}"
+        );
+    }
+
+    /// A start names what is not there: a tab no agent has, or the agent a
+    /// tab belongs to.
+    #[test]
+    fn launch_agent_names_the_tab_or_the_agent_that_is_not_there() {
+        use dux_core::answer::{Reason, Subject};
+        let (_tmp, paths) = temp_paths();
+        let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+        engine.agent_tabs.insert(
+            TabId::new("t-orphan".to_string()),
+            dux_core::model::AgentTab {
+                id: "t-orphan".to_string(),
+                session_id: "s-gone".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+
+        let tab = launch_agent(&mut engine, "t-ghost").expect_err("no such tab");
+        assert_eq!(
+            (tab.reason, tab.subject, tab.message.as_str()),
+            (Reason::Unknown, Some(Subject::Tab), "unknown tab t-ghost")
+        );
+        let agent = launch_agent(&mut engine, "t-orphan").expect_err("no such agent");
+        assert_eq!(
+            (agent.reason, agent.subject, agent.message.as_str()),
+            (
+                Reason::Unknown,
+                Some(Subject::Session),
+                "unknown session s-gone"
+            )
         );
     }
 
