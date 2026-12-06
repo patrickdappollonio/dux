@@ -1913,7 +1913,7 @@ port = 3890
             "{}",
             unknown.message
         );
-        assert!(out.is_empty());
+        assert_eq!(out, Vec::<u8>::new());
         assert_eq!(
             password_sentence(&ReloadAnswer::Accepted(SAID.into())),
             None
@@ -1922,10 +1922,13 @@ port = 3890
 
     /// A whole HTTP reply with `status`, `headers` and a JSON `body`.
     fn http_reply(status: u16, headers: &[(&str, &str)], body: &str) -> String {
-        let head: String = headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}\r\n"))
-            .collect();
+        let mut head = String::new();
+        for (name, value) in headers {
+            head.push_str(name);
+            head.push_str(": ");
+            head.push_str(value);
+            head.push_str("\r\n");
+        }
         format!(
             "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{head}content-length: {}\r\n\
              connection: close\r\n\r\n{body}",
