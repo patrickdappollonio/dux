@@ -6551,8 +6551,9 @@ impl Engine {
                         error
                     }
                 }
-                // Refused before it ran (in the way, driven, attached): the
-                // refusal keeps its type under the sentence.
+                // Refused before it ran (in the way, or somebody attached to an
+                // agent it would stop): the refusal keeps its type under the
+                // sentence. A driven row is refused before this is called.
                 Err(err) => {
                     let message = format!("could not start tab: {err}");
                     err.context(message)
