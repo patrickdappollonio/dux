@@ -76,7 +76,7 @@ impl<'a> ProjectChange<'a> {
             ProjectPersistenceAction::UpdateDefaultProvider { .. }
             | ProjectPersistenceAction::UpdateAutoReopen { .. }
             | ProjectPersistenceAction::UpdateStartupCommand { .. }
-            | ProjectPersistenceAction::UpdateEnv { .. } => Self::Setting(action),
+            | ProjectPersistenceAction::ChangeEnv { .. } => Self::Setting(action),
         }
     }
 
@@ -104,7 +104,7 @@ pub(crate) fn action_project_id(action: &ProjectPersistenceAction) -> &str {
         | ProjectPersistenceAction::UpdateDefaultProvider { project_id, .. }
         | ProjectPersistenceAction::UpdateAutoReopen { project_id, .. }
         | ProjectPersistenceAction::UpdateStartupCommand { project_id, .. }
-        | ProjectPersistenceAction::UpdateEnv { project_id, .. } => project_id,
+        | ProjectPersistenceAction::ChangeEnv { project_id, .. } => project_id,
     }
 }
 
@@ -138,11 +138,18 @@ fn reverting(
                 startup_command: before.startup_command.clone(),
             }
         }
-        ProjectPersistenceAction::UpdateEnv { .. } => ProjectPersistenceAction::UpdateEnv {
-            project_id,
-            project_name,
-            env: before.env.clone(),
-        },
+        // Only the variables the change named go back, each to its earlier value
+        // or its absence, so a variable another save set meanwhile stays.
+        ProjectPersistenceAction::ChangeEnv { changes, .. } => {
+            ProjectPersistenceAction::ChangeEnv {
+                project_id,
+                project_name,
+                changes: changes
+                    .keys()
+                    .map(|name| (name.clone(), before.env.get(name).cloned()))
+                    .collect(),
+            }
+        }
         ProjectPersistenceAction::Add { .. }
         | ProjectPersistenceAction::Remove { .. }
         | ProjectPersistenceAction::Delete { .. } => return None,
@@ -656,7 +663,9 @@ impl Engine {
                 ProjectPersistenceAction::UpdateStartupCommand {
                     startup_command, ..
                 } => project.startup_command.clone_from(startup_command),
-                ProjectPersistenceAction::UpdateEnv { env, .. } => project.env.clone_from(env),
+                ProjectPersistenceAction::ChangeEnv { changes, .. } => {
+                    crate::storage::apply_env_changes(&mut project.env, changes);
+                }
                 ProjectPersistenceAction::Add { .. }
                 | ProjectPersistenceAction::Remove { .. }
                 | ProjectPersistenceAction::Delete { .. } => {}
@@ -1670,6 +1679,105 @@ mod tests {
         assert_eq!(stored_startup(&engine, "p1"), None);
         let p1 = engine.projects.iter().find(|p| p.id == "p1").unwrap();
         assert_eq!(p1.startup_command, None);
+    }
+
+    fn change_env(
+        project: &str,
+        changes: &[(&str, Option<&str>)],
+    ) -> crate::worker::ProjectPersistenceAction {
+        crate::worker::ProjectPersistenceAction::ChangeEnv {
+            project_id: project.to_string(),
+            project_name: project.to_string(),
+            changes: changes
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), value.map(str::to_string)))
+                .collect(),
+        }
+    }
+
+    /// An environment change whose late write fails puts back exactly the
+    /// variables it changed: a changed one to its earlier value, a removed one
+    /// back, an added one away again, and the others as they were.
+    #[test]
+    fn an_environment_change_whose_late_write_fails_puts_back_only_its_variables() {
+        let (mut engine, tmp) = engine_with_two_projects();
+        engine.config_writer.set_eager_wait(Duration::from_secs(20));
+        assert!(matches!(
+            save_setting(
+                &mut engine,
+                change_env(
+                    "p1",
+                    &[
+                        ("KEEP", Some("k")),
+                        ("CHANGED", Some("old")),
+                        ("GONE", Some("g"))
+                    ]
+                )
+            ),
+            crate::engine::ProjectSave::Saved
+        ));
+        engine
+            .config_writer
+            .set_eager_wait(Duration::from_millis(50));
+        let before: std::collections::BTreeMap<String, String> =
+            [("CHANGED", "old"), ("GONE", "g"), ("KEEP", "k")]
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+
+        let held = ConfigFileLock::acquire(&engine.paths.config_path).unwrap();
+        assert!(matches!(
+            save_setting(
+                &mut engine,
+                change_env(
+                    "p1",
+                    &[
+                        ("CHANGED", Some("new")),
+                        ("GONE", None),
+                        ("ADDED", Some("a"))
+                    ]
+                )
+            ),
+            crate::engine::ProjectSave::StillWriting(_)
+        ));
+        let mode = std::fs::Permissions::from_mode;
+        std::fs::set_permissions(tmp.path(), mode(0o500)).unwrap();
+        drop(held);
+        let ended = next_event(&engine, |e| {
+            matches!(e, WorkerEvent::ConfigSaveEnded { .. })
+        });
+        std::fs::set_permissions(tmp.path(), mode(0o700)).unwrap();
+        let ended = flatten(engine.process_worker_event(ended))
+            .into_iter()
+            .find_map(|reaction| match reaction {
+                EventReaction::Status(status) => Some(status),
+                _ => None,
+            })
+            .expect("the save ends on a status");
+        assert!(ended.message.contains("put the setting back"), "{ended:?}");
+        // Checked before the reload after it, which brings the database to
+        // config.toml and would hide a put-back that missed a variable.
+        let stored_env = |engine: &Engine| {
+            engine
+                .session_store
+                .load_projects()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == "p1")
+                .unwrap()
+                .env
+        };
+        let memory_env = |engine: &Engine| {
+            engine
+                .projects
+                .iter()
+                .find(|p| p.id == "p1")
+                .unwrap()
+                .env
+                .clone()
+        };
+        assert_eq!(stored_env(&engine), before);
+        assert_eq!(memory_env(&engine), before);
     }
 
     /// A second change to a project made before the database has the first is

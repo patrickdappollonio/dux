@@ -16338,6 +16338,7 @@ not_a_real_action = ["x"]
                 return_to: None,
                 project_id: project_id.to_string(),
                 project_name: "demo".to_string(),
+                opened: std::collections::BTreeMap::new(),
                 input: field(8),
                 focus: ConfigureFieldFocus::Input,
             },

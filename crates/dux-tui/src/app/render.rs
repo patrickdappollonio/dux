@@ -1429,15 +1429,37 @@ pub(super) fn branch_not_duxs_prose(
 }
 
 /// The status line confirming a project's environment save, counting the variables it
-/// wrote; one function because the eager save and the worker produce the same sentence.
-pub(super) fn project_env_saved_message(env_count: usize, project_name: &str) -> String {
-    if env_count == 0 {
-        return format!("Environment variables cleared for project \"{project_name}\".");
-    }
-    let them = if env_count == 1 { "it" } else { "them" };
+/// set and removed; the project may set others it did not name. One function because
+/// the eager save and the worker produce the same sentence.
+pub(super) fn project_env_saved_message(
+    changes: &std::collections::BTreeMap<String, Option<String>>,
+    project_name: &str,
+) -> String {
+    let set = changes.values().filter(|value| value.is_some()).count();
+    let removed = changes.len() - set;
+    let what = match (set, removed) {
+        (0, 0) => {
+            return format!(
+                "Nothing was changed in project \"{project_name}\"'s environment: no variable \
+                 was edited."
+            );
+        }
+        (set, 0) => format!(
+            "Set {} in project \"{project_name}\".",
+            count_of(set, "environment variable")
+        ),
+        (0, removed) => format!(
+            "Removed {} from project \"{project_name}\".",
+            count_of(removed, "environment variable")
+        ),
+        (set, removed) => format!(
+            "Set {} and removed {removed} in project \"{project_name}\".",
+            count_of(set, "environment variable")
+        ),
+    };
     format!(
-        "Saved {} for project \"{project_name}\". New agents and terminals will receive {them}.",
-        count_of(env_count, "environment variable")
+        "{what} Agents and terminals started from now on get the variables the project sets \
+         now; running ones keep what they started with."
     )
 }
 
@@ -27483,6 +27505,7 @@ mod tests {
                 return_to: None,
                 project_id: "p1".to_string(),
                 project_name: "demo".to_string(),
+                opened: std::collections::BTreeMap::new(),
                 input: field(),
                 focus,
             },
@@ -30520,19 +30543,27 @@ mod tests {
 
     #[test]
     fn project_env_saved_message_counts_the_variables() {
+        let changes = |set: usize, removed: usize| {
+            (0..set)
+                .map(|n| (format!("S{n}"), Some("v".to_string())))
+                .chain((0..removed).map(|n| (format!("R{n}"), None)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
         assert_eq!(
-            super::project_env_saved_message(0, "dux"),
-            "Environment variables cleared for project \"dux\"."
+            super::project_env_saved_message(&changes(0, 0), "dux"),
+            "Nothing was changed in project \"dux\"'s environment: no variable was edited."
         );
         assert_eq!(
-            super::project_env_saved_message(1, "dux"),
-            "Saved 1 environment variable for project \"dux\". New agents and terminals will \
-             receive it."
+            super::project_env_saved_message(&changes(1, 0), "dux"),
+            "Set 1 environment variable in project \"dux\". Agents and terminals started from \
+             now on get the variables the project sets now; running ones keep what they started \
+             with."
         );
         assert_eq!(
-            super::project_env_saved_message(3, "dux"),
-            "Saved 3 environment variables for project \"dux\". New agents and terminals will \
-             receive them."
+            super::project_env_saved_message(&changes(0, 3), "dux"),
+            "Removed 3 environment variables from project \"dux\". Agents and terminals started \
+             from now on get the variables the project sets now; running ones keep what they \
+             started with."
         );
     }
 

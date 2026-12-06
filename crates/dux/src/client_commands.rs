@@ -14,10 +14,10 @@ use std::io::Write;
 
 use crate::commands::{
     AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
-    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub,
-    ProjectStartupSub, ProjectsSub, ProviderGuardFlags, ProvidersSub, PrsSub, ReloadCmd,
-    RemoteSource, RemoteSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub,
-    WorktreesSub,
+    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, LeftoversSub, ListFlags, MacrosSub,
+    OperationsSub, ProjectEnvSub, ProjectStartupSub, ProjectsSub, ProviderGuardFlags, ProvidersSub,
+    PrsSub, ReloadCmd, RemoteSource, RemoteSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub,
+    ThemesSub, WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -948,11 +948,9 @@ pub(crate) fn projects(
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::projects_set_base(client, &project, &branch, force)
         }),
-        ProjectsSub::Worktrees {
-            command: WorktreesSub::Ls { project, list },
-        } => read_on_dux(selection, |client| {
-            workspace::worktrees_ls(client, &project, shape(&list))
-        }),
+        ProjectsSub::Worktrees { command } => worktrees(command, selection),
+        ProjectsSub::Leftovers { command } => leftovers(command, selection),
+        ProjectsSub::Env { command } => project_env(command, selection),
         ProjectsSub::Startup {
             command: ProjectStartupSub::Logs { project, pick },
         } => read_on_dux(selection, |client| {
@@ -964,6 +962,122 @@ pub(crate) fn projects(
             change,
         } => change_on_dux(selection, err, &change, |client, _| {
             workspace::projects_move(client, &project, to)
+        }),
+    }
+}
+
+/// `dux projects worktrees`.
+fn worktrees(command: WorktreesSub, selection: &Selection) -> Result<String, CliError> {
+    match command {
+        WorktreesSub::Ls { project, list } => read_on_dux(selection, |client| {
+            workspace::worktrees_ls(client, &project, shape(&list))
+        }),
+        WorktreesSub::Rm {
+            project,
+            worktree,
+            delete_branch,
+            keep_branch,
+            confirm,
+        } => {
+            let branch = match (delete_branch, keep_branch) {
+                (true, _) => workspace::BranchOnRemoval::Delete,
+                (_, true) => workspace::BranchOnRemoval::Keep,
+                _ => workspace::BranchOnRemoval::IfDuxCreatedIt,
+            };
+            let (_, client) = running(selection)?;
+            let removal = workspace::worktrees_rm(&client, &project, &worktree, branch)?;
+            ask(
+                &removal.question,
+                client.target(),
+                confirm.yes.consent(),
+                Stdin::Free,
+            )?;
+            workspace::perform_worktree_removal(&client, &removal)
+        }
+    }
+}
+
+/// `dux projects leftovers`.
+fn leftovers(command: LeftoversSub, selection: &Selection) -> Result<String, CliError> {
+    match command {
+        LeftoversSub::Ls { project, list } => read_on_dux(selection, |client| {
+            workspace::leftovers_ls(client, &project, shape(&list))
+        }),
+        LeftoversSub::Rm {
+            project,
+            folder,
+            delete_branch,
+            delete_branches,
+            confirm,
+        } => {
+            let branches = if delete_branches {
+                workspace::LeftoverBranches::Deletable
+            } else if delete_branch.is_empty() {
+                workspace::LeftoverBranches::None
+            } else {
+                workspace::LeftoverBranches::Named(delete_branch)
+            };
+            let (_, client) = running(selection)?;
+            let removal = workspace::leftovers_rm(&client, &project, &folder, &branches)?;
+            ask(
+                &removal.question,
+                client.target(),
+                confirm.yes.consent(),
+                Stdin::Free,
+            )?;
+            workspace::perform_leftover_removal(&client, &removal)
+        }
+    }
+}
+
+/// `dux projects env`.
+fn project_env(command: ProjectEnvSub, selection: &Selection) -> Result<String, CliError> {
+    match command {
+        ProjectEnvSub::Ls {
+            project,
+            show,
+            list,
+        } => read_on_dux(selection, |client| {
+            let values = if show {
+                dux_core::config_keys::HeldBack::Shown
+            } else {
+                dux_core::config_keys::HeldBack::Masked
+            };
+            workspace::project_env_ls(client, &project, values, shape(&list))
+        }),
+        ProjectEnvSub::Set {
+            project,
+            name,
+            stdin,
+            confirm,
+        } => {
+            let (paths, client) = running(selection)?;
+            let variable = workspace::project_env_variable(&client, &project, &name)?;
+            let (input, answer_stdin) = if stdin {
+                (SecretInput::Stdin, Stdin::CarriesValue)
+            } else {
+                (SecretInput::Prompt, Stdin::Free)
+            };
+            ask(
+                &variable.set_question(),
+                client.target(),
+                confirm.yes.consent(),
+                answer_stdin,
+            )?;
+            let value = dux_tui::read_env_value(input, &name)
+                .map_err(|error| CliError::new(Exit::Failed, format!("{error:#}")))?;
+            workspace::perform_answered(
+                &client,
+                &variable.set(value.expose())?,
+                wait::wait_timeout(None, &paths.config_path),
+            )
+        }
+        ProjectEnvSub::Rm {
+            project,
+            name,
+            confirm,
+        } => answer_on_dux(selection, confirm.yes.consent(), |client| {
+            workspace::project_env_rm(client, &project, &name)
         }),
     }
 }

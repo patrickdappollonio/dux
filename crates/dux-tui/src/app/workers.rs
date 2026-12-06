@@ -1814,10 +1814,10 @@ impl App {
         &mut self,
         change: ProjectChange<'_>,
         project_name: &str,
-        env_count: usize,
+        changes: &std::collections::BTreeMap<String, Option<String>>,
         status_op_id: Option<&str>,
     ) {
-        let success_message = super::render::project_env_saved_message(env_count, project_name);
+        let success_message = super::render::project_env_saved_message(changes, project_name);
         self.save_runtime_projects_and_finish_status(
             change,
             status_op_id,
@@ -1932,12 +1932,12 @@ impl App {
             }
             ProjectPersistenceView::EnvUpdated {
                 project_name,
-                env_count,
+                changes,
             } => {
                 self.apply_env_update(
                     ProjectChange::of(&action),
                     &project_name,
-                    env_count,
+                    &changes,
                     status_op_id.as_deref(),
                 );
             }
@@ -2234,7 +2234,7 @@ fn project_persistence_failure_message(action: ProjectPersistenceAction, error: 
         ProjectPersistenceAction::UpdateStartupCommand { project_name, .. } => {
             format!("Could not save the startup command for project \"{project_name}\": {error}")
         }
-        ProjectPersistenceAction::UpdateEnv { project_name, .. } => {
+        ProjectPersistenceAction::ChangeEnv { project_name, .. } => {
             format!("Could not save environment variables for project \"{project_name}\": {error}")
         }
     }
@@ -2855,10 +2855,10 @@ mod tests {
             crate::app::test_support::test_app(crate::app::test_support::default_bindings());
 
         app.apply_project_persistence_outcome(ProjectPersistenceOutcome {
-            action: ProjectPersistenceAction::UpdateEnv {
+            action: ProjectPersistenceAction::ChangeEnv {
                 project_id: "project-1".to_string(),
                 project_name: "demo".to_string(),
-                env: std::collections::BTreeMap::new(),
+                changes: std::collections::BTreeMap::new(),
             },
             view: ProjectPersistenceView::PersistenceFailed {
                 error: "database unavailable".to_string(),

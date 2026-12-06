@@ -26,22 +26,24 @@ export function parseEnv(text: string): Record<string, string> {
   return env
 }
 
-export function envChangeCount(
+/** What turns `before` into `after`: each variable added or changed, with its value, and each removed, with `null`. */
+export function envChanges(
   before: Record<string, string>,
   after: Record<string, string>,
-): number {
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)])
-  let changed = 0
-  for (const key of keys) {
-    if (before[key] !== after[key]) changed += 1
+): Record<string, string | null> {
+  const changes: Record<string, string | null> = {}
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (before[key] !== after[key]) changes[key] = Object.hasOwn(after, key) ? after[key] : null
   }
-  return changed
+  return changes
 }
 
 /** What an environment field's text comes to against the table it edits. */
 export interface EnvEdit {
-  /** The table Save sends. */
+  /** The table the text comes to. */
   env: Record<string, string>
+  /** The variables the text adds, changes (with their values) or removes (`null`) against the table it edits. */
+  changes: Record<string, string | null>
   /** The variables Save would add, remove or change. */
   changed: number
   /** The 1-based numbers of the lines Save leaves out. */
@@ -60,9 +62,13 @@ export function envEdit(
   text.split("\n").forEach((raw, i) => {
     if (parseLine(raw) === null) leftOut.push(i + 1)
   })
-  const changed = envChangeCount(saved, env)
+  // A line's trailing spaces and tabs do not reach its value, so a saved value
+  // ending in them is compared as its untouched line reads, not as a change.
+  const shown = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, v.trimEnd()]))
+  const changes = envChanges(shown, env)
+  const changed = Object.keys(changes).length
   const edits = changed + leftOut.length
-  return { env, changed, leftOut, edits: edits === 0 && text !== opened ? 1 : edits }
+  return { env, changes, changed, leftOut, edits: edits === 0 && text !== opened ? 1 : edits }
 }
 
 export function envLeftOutNote(leftOut: readonly number[]): string | null {

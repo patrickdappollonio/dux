@@ -1281,16 +1281,34 @@ pub enum ProjectPersistenceAction {
         /// The command new agents run, or `None` for none.
         startup_command: Option<String>,
     },
-    /// Change a project's environment variables.
-    UpdateEnv {
+    /// Set or remove some of a project's environment variables, leaving the
+    /// others as the save finds them.
+    ChangeEnv {
         /// The project changed.
         project_id: String,
         /// Its display name.
         project_name: String,
-        /// The variables the project's agents and terminals get on top of the
-        /// global ones.
-        env: BTreeMap<String, String>,
+        /// Each variable changed, by name: its new value, or `None` to remove it.
+        changes: BTreeMap<String, Option<String>>,
     },
+}
+
+/// What turns `opened` into `edited`: each variable added or changed, with its
+/// value, and each removed, with `None`. A variable the two agree on is not
+/// named, so a save of these leaves it as the save finds it.
+pub fn env_changes(
+    opened: &BTreeMap<String, String>,
+    edited: &BTreeMap<String, String>,
+) -> BTreeMap<String, Option<String>> {
+    let removed = opened
+        .keys()
+        .filter(|name| !edited.contains_key(*name))
+        .map(|name| (name.clone(), None));
+    let set = edited
+        .iter()
+        .filter(|(name, value)| opened.get(*name) != Some(*value))
+        .map(|(name, value)| (name.clone(), Some(value.clone())));
+    removed.chain(set).collect()
 }
 
 #[cfg(test)]

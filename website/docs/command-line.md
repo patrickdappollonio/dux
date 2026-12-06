@@ -8,7 +8,8 @@ order: 55
 dux is a terminal UI, a web UI, and a command line. Everything you can see in the sidebar
 you can list from a shell, and the command line covers creating and removing projects,
 agents and tabs, renaming agents, and changing their settings; switching a project's base
-branch; starting and stopping agents and tabs, forced or not; placing the sidebar's rows and an agent's
+branch and changing its environment variables; removing a worktree no agent has, or a
+folder a removal left behind; starting and stopping agents and tabs, forced or not; placing the sidebar's rows and an agent's
 tabs in the order you want; repairing an agent by
 recreating its missing working copy or running its startup command again, and reading
 that command's logs; an agent's pull requests; asking the running dux to reload its
@@ -62,6 +63,9 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux projects set-base <project> <branch>`](/docs/cli-reference#dux-projects-set-base) | Switches the project's folder to that branch and makes it the branch new agents start from, as **Change base branch…** does. The branch can be local or one only `origin` has. It asks first, naming the project, its folder and the branch, and prints how the checkout ended: git refuses a switch that would lose uncommitted changes in the folder, and a branch an agent has checked out cannot be the base. Both exit 1 with dux's own sentence. |
 | [`dux projects startup logs <project>`](/docs/cli-reference#dux-projects-startup-logs) | Prints the newest log of the project's startup command, from any of its agents' worktrees. `--list` prints every log's name and time, newest first, and `--name <log>` prints that one. |
 | [`dux projects worktrees ls <project>`](/docs/cli-reference#dux-projects-worktrees-ls) | Every worktree the project has, which agent holds it, and whether it is dirty, in use, or being removed. |
+| [`dux projects worktrees rm <project> <worktree>`](/docs/cli-reference#dux-projects-worktrees-rm) | Removes one worktree no agent has, with everything in its folder, as the worktree manager does. Name it by its folder's whole path, the folder's name, or its branch. It asks first, naming the project, the folder and the branch, and says when the folder holds uncommitted changes. `--delete-branch` deletes the branch too and `--keep-branch` keeps it; with neither, the branch is kept, because the worktree manager cannot tell who made the branch of a worktree no agent has, and the question says `--delete-branch` deletes it too. The output says what became of the branch. When git refuses to delete it (another worktree has it checked out), the worktree is gone, the branch is not, and the command says so and exits 1. A worktree an agent is using is refused with dux's own sentence and exit 3: delete the agent instead. When git could not empty the folder, the removal ends unfinished and the command exits 6; the folder is then listed by `dux projects leftovers ls`. |
+| [`dux projects leftovers ls <project>`](/docs/cli-reference#dux-projects-leftovers-ls), `rm <project> <folder>` | The folders a worktree removal left behind, with the branches each keeps that dux can delete, who made each one (dux, or the branch existed before its agent, or no record), and the ones it keeps and why. `rm` deletes one folder, with everything in it, and the kept branches you name with `--delete-branch <name>` (repeat it for each) or, with `--delete-branches`, every deletable one dux created; none by default. A branch dux did not create, or whose origin it has no record of, is deleted only when you name it. It asks first, naming the folder, every branch it deletes and every branch it keeps, and says of each branch dux did not create, or whose origin it does not know, which it is. When dux declines (something is using the folder, or it is not one dux left behind) or deletes only part of it, the command prints dux's sentence and exits 1. |
+| [`dux projects env ls <project>`](/docs/cli-reference#dux-projects-env-ls), `set <project> <name>`, `rm <project> <name>` | The project's environment variables, which its agents and terminals get on top of the global ones. `ls` prints only the names, and `--show` the values too. `set` and `rm` change one variable and leave the others as they are, so variables set one after the other, here or in the browser or the terminal UI, all land: their environment editors save only the variables edited in them, so a variable set here while one was open is kept, unless that editor changed the same variable. A change that arrives while an earlier change to the same project is still being saved, from here or anywhere else, is refused, exits 3 and saves nothing; run it again once that change has ended. A value ending in spaces or tabs is kept as set here unless its line is edited in one of those editors, which drop a line's trailing spaces and tabs. `rm` asks first, naming the project and the variable, and removes any variable the project sets, even one whose name no agent could start with. `set` refuses a name or value no agent could start with before anything is saved, without repeating the value, and also a value with a line break, since those editors hold one variable per line. Agents and terminals already running keep what they started with. |
 | [`dux projects move <project> <to>`](/docs/cli-reference#dux-projects-move) | Places a project among projects: `top`, `bottom`, `up`, `down`, or a position counted from 1. |
 | [`dux agents ls`](/docs/cli-reference#dux-agents-ls), `show <agent>` | Agents and their state. `--project` keeps one project's; `--worktrees` prints just each agent's id and folder. `show` prints the agent's provider and whether it reopens when dux starts. |
 | [`dux agents rename <agent> <name>`](/docs/cli-reference#dux-agents-rename) | Renames an agent. `--rename-branch` renames its git branch too, and the question warns when the branch has a pushed copy or an open pull request that keeps the old name. |
@@ -251,15 +255,17 @@ Then it waits until the change has really finished, not just started, and prints
 went: a deleted agent's worktree is gone and its branch is deleted or kept before the
 command returns. If part of a change failed, the command says which part and exits 1.
 
-Changing an agent's provider or auto-reopen, a tab's provider, a project's settings, and
-every `dux providers` change are saved before dux answers, so they have no separate
-operation to follow and take no `--no-wait` or `--wait-timeout`. When dux answers that a
-project setting or a provider change is still being written to `config.toml` (the disk is
-slow, or another program holds the file), `dux projects set` and `dux providers` wait the
-usual time for that write to end and print how it ended; a wait that runs out says the
-outcome is unknown and exits 6. While that write runs, another change to the same project,
-setting or provider list is refused, exit 3, and nothing of it is saved; run it again once
-the write has ended. `dux agents rename` is followed as an operation
+Changing an agent's provider or auto-reopen, a tab's provider, a project's settings or
+one of its environment variables, every `dux providers` change, and removing a worktree or
+a left-over folder are done before dux answers, so they have no separate operation to
+follow and take no `--no-wait` or `--wait-timeout`. When dux answers that a project
+setting, an environment variable or a provider change is still being written to
+`config.toml` (the disk is slow, or another program holds the file), `dux projects set`,
+`dux projects env` and `dux providers` wait the usual time for that write to end and print
+how it ended; a wait that runs out says the outcome is unknown and exits 6. While that
+write runs, another change to the same project (its settings or any of its environment
+variables), setting or provider list is refused, exit 3, and nothing of it is saved; run it
+again once the write has ended. `dux agents rename` is followed as an operation
 like any other change; with `--rename-branch` the branch moves on a worker after dux
 accepts it, so the command waits for git's outcome and offers the same two flags. So do
 `dux projects set-base`, `dux agents recreate` and `dux agents startup rerun`: each waits
@@ -381,6 +387,10 @@ The environment's values are usually secrets, so they are treated like it:
 - `dux env set <name>` asks for the value without echoing it, or reads it from a pipe with
   `--stdin`. It never takes the value as an argument, where shell history would keep it.
   Reading from a pipe leaves no terminal to confirm on, so `--stdin` always needs `--yes`.
+- A project's variables are saved in `config.toml` and in dux's database, and
+  `dux projects env` changes them only through the running dux, so it needs dux running
+  even though they are in the file. It treats them the same way: `ls` prints names unless
+  `--show` is given, and `set` asks for the value or reads it with `--stdin`.
 
 A macro whose name is anything other than letters, digits, `_` and `-` keeps its text
 hidden, the same rule `dux config get` follows:

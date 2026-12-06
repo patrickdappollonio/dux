@@ -421,6 +421,8 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("reorder_pull_requests", PULL_REQUESTS),
     ("add_project", PROJECT),
     ("patch_project", PROJECT),
+    ("set_project_env_var", PROJECT),
+    ("remove_project_env_var", PROJECT),
     ("pull_project", Decision::Gated),
     ("checkout_default", Decision::Gated),
     ("change_base_branch", Decision::Gated),

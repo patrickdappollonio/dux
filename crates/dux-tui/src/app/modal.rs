@@ -910,6 +910,7 @@ pub(super) mod tests {
                     return_to: None,
                     project_id: project.id.clone(),
                     project_name: project.name.clone(),
+                    opened: std::collections::BTreeMap::new(),
                     input: TextInput::with_text("K=V".to_string()).with_multiline(8),
                     focus: ConfigureFieldFocus::default(),
                 },

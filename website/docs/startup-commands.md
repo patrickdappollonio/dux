@@ -35,6 +35,11 @@ env* opens the project's variables one per line:
 
 ![The terminal UI project environment editor, showing three KEY=value lines for a project with Cancel and Save buttons below them.](/screens/tui-project-env-editor.png)
 
+From a shell, `dux projects env set <project> <name>` sets one variable through the
+running dux, asking for the value without echo, and `dux projects env rm` removes one;
+both leave the project's other variables as they are. See
+[The command line](/docs/command-line).
+
 ### Global environment variables
 
 A top-level `[env]` table applies to every project. Project-level `env` keys override

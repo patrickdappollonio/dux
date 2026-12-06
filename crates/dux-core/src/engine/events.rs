@@ -637,8 +637,9 @@ pub enum ProjectPersistenceView {
     EnvUpdated {
         /// Its display name.
         project_name: String,
-        /// How many variables the project now sets.
-        env_count: usize,
+        /// Each variable the save changed, by name: its new value, or `None`
+        /// for removed. The project may set others it did not name.
+        changes: std::collections::BTreeMap<String, Option<String>>,
     },
 }
 
@@ -2411,20 +2412,30 @@ impl Engine {
                     startup_command: startup_command.clone(),
                 }
             }
-            ProjectPersistenceAction::UpdateEnv {
+            ProjectPersistenceAction::ChangeEnv {
                 project_id,
                 project_name,
-                env,
+                changes,
             } => {
-                if let Some(project) = self.projects.iter_mut().find(|p| p.id == *project_id) {
-                    project.env = env.clone();
-                }
-                let env_count = env.len();
+                self.apply_env_changes(project_id, changes);
                 ProjectPersistenceView::EnvUpdated {
                     project_name: project_name.clone(),
-                    env_count,
+                    changes: changes.clone(),
                 }
             }
+        }
+    }
+
+    /// Set (`Some`) or remove (`None`) each saved variable `changes` names of a
+    /// project in memory. Completions arrive in the order the saves ran, so
+    /// applying each change keeps memory what was saved.
+    fn apply_env_changes(
+        &mut self,
+        project_id: &str,
+        changes: &std::collections::BTreeMap<String, Option<String>>,
+    ) {
+        if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
+            crate::storage::apply_env_changes(&mut project.env, changes);
         }
     }
 
@@ -10294,6 +10305,53 @@ mod tests {
     }
 
     // ── process_project_persistence_completed ────────────────────────────
+
+    /// A saved change of some variables changes only those in memory, so one
+    /// saved before it by another client is still there, and the view names
+    /// only what this save changed.
+    #[test]
+    fn a_saved_env_change_changes_only_the_variables_it_names_in_memory() {
+        let (mut engine, _tmp) = test_engine();
+        let mut project = sample_project("p1", "/tmp/p1");
+        project.env = BTreeMap::from([
+            ("A".to_string(), "1".to_string()),
+            ("B".to_string(), "2".to_string()),
+        ]);
+        engine.projects.push(project);
+        let change = |changes: &[(&str, Option<&str>)]| ProjectPersistenceAction::ChangeEnv {
+            project_id: "p1".to_string(),
+            project_name: "p1-name".to_string(),
+            changes: changes
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), value.map(str::to_string)))
+                .collect(),
+        };
+
+        engine.process_project_persistence_completed(change(&[("X", Some("shell"))]), Ok(()), None);
+        let outcome = engine.process_project_persistence_completed(
+            change(&[("A", None), ("B", Some("3"))]),
+            Ok(()),
+            None,
+        );
+
+        assert_eq!(
+            engine.projects[0].env,
+            BTreeMap::from([
+                ("B".to_string(), "3".to_string()),
+                ("X".to_string(), "shell".to_string()),
+            ])
+        );
+        let ProjectPersistenceView::EnvUpdated { changes, .. } = outcome.view else {
+            panic!("{:?}", outcome.view);
+        };
+        assert_eq!(
+            changes,
+            BTreeMap::from([
+                ("A".to_string(), None),
+                ("B".to_string(), Some("3".to_string()))
+            ])
+        );
+    }
 
     #[test]
     fn process_project_persistence_completed_add_pushes_project_and_returns_added() {

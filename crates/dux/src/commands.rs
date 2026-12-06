@@ -676,6 +676,17 @@ pub(crate) enum ProjectsSub {
         #[command(subcommand)]
         command: WorktreesSub,
     },
+    /// The folders a worktree removal left behind.
+    Leftovers {
+        #[command(subcommand)]
+        command: LeftoversSub,
+    },
+    /// The environment variables a project's agents and terminals start
+    /// with, on top of the global ones.
+    Env {
+        #[command(subcommand)]
+        command: ProjectEnvSub,
+    },
     /// The startup command a project runs in each new worktree.
     Startup {
         #[command(subcommand)]
@@ -690,6 +701,49 @@ pub(crate) enum ProjectsSub {
         to: dux_core::client::workspace::MoveTo,
         #[command(flatten)]
         change: ChangeFlags,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum ProjectEnvSub {
+    /// List a project's variable names; values are printed only with --show.
+    #[command(visible_alias = "list")]
+    Ls {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// Print the values too, which may be secrets.
+        #[arg(long)]
+        show: bool,
+        #[command(flatten)]
+        list: ListFlags,
+    },
+    /// Set one variable of a project, leaving its others as they are; the value
+    /// is asked for without echo, or read from stdin, never taken as an
+    /// argument. A name or value no agent could start with is refused before
+    /// anything is saved, and so is a value with a line break, since the
+    /// browser's and the terminal UI's editors hold one variable per line.
+    /// Agents and terminals already running keep what they started with.
+    Set {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The variable's name, for example `DATABASE_URL`.
+        name: String,
+        /// Read the value from standard input.
+        #[arg(long)]
+        stdin: bool,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
+    /// Remove one variable of a project, leaving its others as they are. Asks
+    /// first, naming the project and the variable.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The variable's name, as `dux projects env ls` lists it.
+        name: String,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
     },
 }
 
@@ -714,6 +768,70 @@ pub(crate) enum WorktreesSub {
         project: String,
         #[command(flatten)]
         list: ListFlags,
+    },
+    /// Remove one of a project's worktrees that no agent has, with everything
+    /// in its folder. Asks first, naming the project, the folder and the
+    /// branch, and says what happens to the branch. With neither
+    /// --delete-branch nor --keep-branch, the branch is kept, because the
+    /// worktree manager cannot tell who made the branch of a worktree no agent
+    /// has. A worktree an agent is using is refused: delete the agent instead.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The worktree: its folder's whole path, the folder's name, or its
+        /// branch, as `dux projects worktrees ls` lists them.
+        worktree: String,
+        /// Delete the worktree's branch too. git refuses a branch another
+        /// worktree has checked out, and the output says so.
+        #[arg(long, conflicts_with = "keep_branch")]
+        delete_branch: bool,
+        /// Keep the worktree's branch.
+        #[arg(long)]
+        keep_branch: bool,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum LeftoversSub {
+    /// List the folders a worktree removal left behind, with the branches each
+    /// keeps, who made them, and whether dux can delete them.
+    #[command(visible_alias = "list")]
+    Ls {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        #[command(flatten)]
+        list: ListFlags,
+    },
+    /// Delete one left-over folder, with everything in it. Asks first, naming
+    /// the folder and every branch it deletes, and saying which of them dux
+    /// did not create; no branch is deleted unless asked for. When dux declines
+    /// (something uses the folder, or it is not one dux left), its reason is
+    /// printed and nothing is deleted.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The folder: its whole path, its name, or a branch it keeps, as
+        /// `dux projects leftovers ls` lists them.
+        folder: String,
+        /// Delete this branch the folder keeps too, whoever made it; repeat it
+        /// for each one.
+        #[arg(
+            long = "delete-branch",
+            value_name = "NAME",
+            conflicts_with = "delete_branches"
+        )]
+        delete_branch: Vec<String>,
+        /// Delete every branch the folder keeps that dux created and can
+        /// delete. A branch dux did not create, or whose origin it does not
+        /// know, is kept unless named with --delete-branch.
+        #[arg(long)]
+        delete_branches: bool,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
     },
 }
 
@@ -2108,6 +2226,50 @@ these exit codes:
             "5",
         ],
         &["terminals", "move", "t", "bottom", "--no-wait"],
+        &["projects", "env", "ls", "app", "--show", "--format", "json"],
+        &["projects", "env", "list", "app"],
+        &["projects", "env", "set", "app", "T", "--stdin", "--yes"],
+        &["projects", "env", "rm", "app", "T", "--yes"],
+        &["projects", "env", "remove", "app", "T"],
+        &["projects", "worktrees", "rm", "app", "feat"],
+        &[
+            "projects",
+            "worktrees",
+            "remove",
+            "app",
+            "/wt/feat",
+            "--delete-branch",
+            "--yes",
+        ],
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "app",
+            "feat",
+            "--keep-branch",
+        ],
+        &["projects", "leftovers", "ls", "app", "--format", "json"],
+        &["projects", "leftovers", "rm", "app", "/wt/feat", "--yes"],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branch",
+            "a",
+            "--delete-branch",
+            "b",
+        ],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branches",
+        ],
     ];
 
     const REFUSED_CHANGES: &[&[&str]] = &[
@@ -2240,6 +2402,46 @@ these exit codes:
         &["agents", "sort", "sideways"],
         &["agents", "tabs", "move", "a", "t", "sideways"],
         &["terminals", "move", "t", "sideways"],
+        &["projects", "env", "set", "app", "T", "the-value"],
+        &["projects", "env", "set", "app"],
+        &["projects", "env", "rm", "app"],
+        &["projects", "env", "set", "app", "T", "--no-wait"],
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branch",
+            "--keep-branch",
+        ],
+        &["projects", "worktrees", "rm", "app"],
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "app",
+            "feat",
+            "--dangerously-ignore-connected",
+        ],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branch",
+            "a",
+            "--delete-branches",
+        ],
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "app",
+            "feat",
+            "--delete-branch",
+        ],
     ];
 
     #[test]

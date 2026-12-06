@@ -529,13 +529,7 @@ mod tests {
             ),
             (
                 "ConfigureProjectEnv",
-                PromptState::ConfigureProjectEnv {
-                    return_to: None,
-                    project_id: project.id.clone(),
-                    project_name: project.name.clone(),
-                    input: TextInput::with_text("half-typed-name".to_string()),
-                    focus: ConfigureFieldFocus::default(),
-                },
+                configure_project_env_prompt(&project),
             ),
             (
                 "ConfigureGlobalEnv",
@@ -597,6 +591,17 @@ mod tests {
                 }),
             ),
         ]
+    }
+
+    fn configure_project_env_prompt(project: &dux_core::model::Project) -> PromptState {
+        PromptState::ConfigureProjectEnv {
+            return_to: None,
+            project_id: project.id.clone(),
+            project_name: project.name.clone(),
+            opened: std::collections::BTreeMap::new(),
+            input: TextInput::with_text("half-typed-name".to_string()),
+            focus: ConfigureFieldFocus::default(),
+        }
     }
 
     fn name_new_agent_prompt(app: &App) -> PromptState {

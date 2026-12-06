@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{patch, post},
+    routing::{patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/projects/{id}",
             patch(patch_project).delete(remove_project),
+        )
+        .route(
+            "/api/v1/projects/{id}/env/{name}",
+            put(set_project_env_var).delete(remove_project_env_var),
         )
         .route("/api/v1/projects/{id}/pull", post(pull_project))
         .route(
@@ -446,7 +450,8 @@ async fn remove_project(
 // ── Patch (settings) ─────────────────────────────────────────────────────────
 
 /// Tri-state per-field update: an absent field is untouched, a present `null`
-/// clears it, a value sets it; `env` replaces the whole map.
+/// clears it, a value sets it. `env` names only the variables to change: a
+/// value sets one, `null` removes it, and the others are left as saved.
 #[derive(Deserialize)]
 struct PatchProjectBody {
     #[serde(default)]
@@ -456,7 +461,7 @@ struct PatchProjectBody {
     #[serde(default)]
     startup_command: Patch<String>,
     #[serde(default)]
-    env: Option<BTreeMap<String, String>>,
+    env: Option<BTreeMap<String, Option<String>>>,
 }
 
 /// One tri-state field. `Option<Option<T>>` cannot carry it: serde reads a present
@@ -549,13 +554,13 @@ async fn patch_project(
             },
         ));
     }
-    if let Some(env) = body.env {
+    if let Some(changes) = body.env {
         steps.push((
             "environment",
             "env",
-            WireCommand::UpdateProjectEnv {
+            WireCommand::ChangeProjectEnv {
                 project_id: id.clone(),
-                env,
+                changes,
             },
         ));
     }
@@ -565,6 +570,11 @@ async fn patch_project(
         .iter()
         .map(|(_, field, _)| (*field).to_string())
         .collect();
+    // The environment is checked before any field is saved, so a variable the
+    // save would refuse leaves every field of this PATCH unwritten.
+    if let Some(refused) = refused_env_step(&steps, &settings, &fields) {
+        return refused;
+    }
     for (index, (.., command)) in steps.into_iter().enumerate() {
         if let Err(failure) = state
             .engine
@@ -578,51 +588,98 @@ async fn patch_project(
     StatusCode::OK.into_response()
 }
 
-/// The answer of a PATCH that stopped at field `index`, as words in `settings`
-/// and as body fields in `fields`. A field saved to the database but not
-/// config.toml is its one 500; a program reads what came of it from the stated
-/// failure, not the status.
-fn stopped_at(
-    failure: ProjectSaveFailure,
-    index: usize,
-    settings: &[&str],
+/// The refusal of a PATCH whose environment step sets a variable the save
+/// would refuse, naming every other field as not tried; `None` when it sets none.
+fn refused_env_step(
+    steps: &[(&'static str, &'static str, WireCommand)],
+    settings: &[&'static str],
     fields: &[String],
-) -> Response {
-    let mut operation = None;
-    let (status, error, stated) = match failure {
-        ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error, Failure::Refused),
-        ProjectSaveFailure::InTheWay(error) => (StatusCode::CONFLICT, error, Failure::InTheWay),
-        ProjectSaveFailure::HalfSaved(error) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, error, Failure::HalfSaved)
+) -> Option<Response> {
+    let (index, error) =
+        steps
+            .iter()
+            .enumerate()
+            .find_map(|(index, (.., command))| match command {
+                WireCommand::ChangeProjectEnv { changes, .. } => {
+                    dux_core::wire::check_project_env_changes(changes)
+                        .err()
+                        .map(|error| (index, error))
+                }
+                _ => None,
+            })?;
+    let others: Vec<&str> = settings
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, setting)| *setting)
+        .collect();
+    let stated = Stated {
+        failure: Failure::Refused,
+        field: Some(fields[index].clone()),
+        done: Vec::new(),
+        not_tried: fields
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, field)| field.clone())
+            .collect(),
+    };
+    let message = with_the_other_fields(error.to_string(), &[], &others);
+    Some(with_stated(
+        (StatusCode::BAD_REQUEST, message).into_response(),
+        &stated,
+    ))
+}
+
+/// The status, sentence, stated failure and followed operation a project
+/// setting's failed save answers with. A field saved to the database but not
+/// config.toml is the one 500; a program reads what came of it from the stated
+/// failure, not the status.
+fn save_failure(
+    failure: ProjectSaveFailure,
+    setting: &str,
+) -> (StatusCode, String, Failure, Option<String>) {
+    match failure {
+        ProjectSaveFailure::NotSaved(error) => {
+            (StatusCode::BAD_REQUEST, error, Failure::Refused, None)
         }
+        ProjectSaveFailure::InTheWay(error) => {
+            (StatusCode::CONFLICT, error, Failure::InTheWay, None)
+        }
+        ProjectSaveFailure::HalfSaved(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            error,
+            Failure::HalfSaved,
+            None,
+        ),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the
         // record it names ends with it.
         ProjectSaveFailure::StillWriting {
             sentence,
-            operation: record,
-        } => {
-            operation = record;
-            (StatusCode::ACCEPTED, sentence, Failure::StillWriting)
-        }
+            operation,
+        } => (
+            StatusCode::ACCEPTED,
+            sentence,
+            Failure::StillWriting,
+            operation,
+        ),
         ProjectSaveFailure::NoAnswer => (
             StatusCode::SERVICE_UNAVAILABLE,
-            project_no_answer_sentence(settings[index]),
+            project_no_answer_sentence(setting),
             Failure::NoAnswer,
+            None,
         ),
         ProjectSaveFailure::NotSent => (
             StatusCode::SERVICE_UNAVAILABLE,
-            project_no_answer_sentence(settings[index]),
+            project_no_answer_sentence(setting),
             Failure::NotSent,
+            None,
         ),
-    };
-    let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
-    let stated = Stated {
-        failure: stated,
-        field: Some(fields[index].clone()),
-        done: fields[..index].to_vec(),
-        not_tried: fields[index + 1..].to_vec(),
-    };
-    let mut response = with_stated((status, message).into_response(), &stated);
+    }
+}
+
+/// `response` with the operation a still-writing save is followed as, if any.
+fn with_operation(mut response: Response, operation: Option<String>) -> Response {
     if let Some(operation) = operation
         && let Ok(value) = axum::http::HeaderValue::from_str(&operation)
     {
@@ -631,6 +688,87 @@ fn stopped_at(
             .insert(dux_core::client::stated::OPERATION_HEADER, value);
     }
     response
+}
+
+/// The answer of a PATCH that stopped at field `index`, as words in `settings`
+/// and as body fields in `fields`.
+fn stopped_at(
+    failure: ProjectSaveFailure,
+    index: usize,
+    settings: &[&str],
+    fields: &[String],
+) -> Response {
+    let (status, error, stated, operation) = save_failure(failure, settings[index]);
+    let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
+    let stated = Stated {
+        failure: stated,
+        field: Some(fields[index].clone()),
+        done: fields[..index].to_vec(),
+        not_tried: fields[index + 1..].to_vec(),
+    };
+    with_operation(
+        with_stated((status, message).into_response(), &stated),
+        operation,
+    )
+}
+
+#[derive(Deserialize)]
+struct SetProjectEnvVarBody {
+    value: String,
+}
+
+/// `PUT /api/v1/projects/{id}/env/{name}`: set one variable, merged into the
+/// saved ones by the save. Answers `200` once saved; the value is never echoed.
+async fn set_project_env_var(
+    State(state): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<SetProjectEnvVarBody>,
+) -> Response {
+    change_project_env_var(&state, &headers, id, name, Some(body.value)).await
+}
+
+/// `DELETE /api/v1/projects/{id}/env/{name}`: remove one variable; one the
+/// project does not set is already gone, so it answers `200` too.
+async fn remove_project_env_var(
+    State(state): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    change_project_env_var(&state, &headers, id, name, None).await
+}
+
+async fn change_project_env_var(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: String,
+    name: String,
+    value: Option<String>,
+) -> Response {
+    if !id_within_bound(&id) || !project_exists(state, &id).await {
+        return unknown_project();
+    }
+    let command = WireCommand::ChangeProjectEnv {
+        project_id: id,
+        changes: BTreeMap::from([(name, value)]),
+    };
+    let scope = scope_from_headers(headers, &state.connections);
+    match state.engine.save_project_setting(command, scope).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(failure) => {
+            let (status, message, failure, operation) = save_failure(failure, "environment");
+            let stated = Stated {
+                failure,
+                field: Some("env".to_string()),
+                done: Vec::new(),
+                not_tried: Vec::new(),
+            };
+            with_operation(
+                with_stated((status, message).into_response(), &stated),
+                operation,
+            )
+        }
+    }
 }
 
 /// A field's failure, followed by the fields the same PATCH saved before it
@@ -1730,6 +1868,350 @@ mod tests {
         wait_for_settings(&app, &id, serde_json::json!([null, false, null])).await;
 
         patch_settings(&app, &id, serde_json::json!({ "auto_reopen_agents": null })).await;
+        wait_for_settings(&app, &id, serde_json::json!([null, null, null])).await;
+    }
+
+    /// Send one project variable change: `Some(value)` sets `name`, `None` removes it.
+    async fn change_variable(
+        app: &axum::Router,
+        id: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> axum::response::Response {
+        let request = Request::builder().uri(format!("/api/v1/projects/{id}/env/{name}"));
+        let request = match value {
+            Some(value) => request
+                .method("PUT")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "value": value }).to_string(),
+                )),
+            None => request.method("DELETE").body(Body::empty()),
+        };
+        app.clone().oneshot(request.unwrap()).await.unwrap()
+    }
+
+    /// The project's variables as the projects listing reports them.
+    async fn listed_env(app: &axum::Router, id: &str) -> serde_json::Value {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/projects")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let projects = json_body(resp).await;
+        let project = projects
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .expect("the project is listed");
+        project["env"].clone()
+    }
+
+    #[tokio::test]
+    async fn one_project_variable_is_set_and_removed_leaving_the_others_alone() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        patch_settings(
+            &app,
+            &id,
+            serde_json::json!({ "env": { "A": "1", "B": "2" } }),
+        )
+        .await;
+
+        let set = change_variable(&app, &id, "C", Some("$HOME/3")).await;
+        assert_eq!(set.status(), axum::http::StatusCode::OK);
+        let removed = change_variable(&app, &id, "A", None).await;
+        assert_eq!(removed.status(), axum::http::StatusCode::OK);
+
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::json!({ "B": "2", "C": "$HOME/3" })
+        );
+        let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+        assert!(config.contains("C = \"$HOME/3\""), "{config}");
+        assert!(!config.contains("A = \"1\""), "{config}");
+    }
+
+    /// A settings save carries only the variables its dialog changed, so a
+    /// variable set from the command line while the dialog was open survives it.
+    #[tokio::test]
+    async fn a_settings_save_changes_only_the_variables_it_names() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        patch_settings(
+            &app,
+            &id,
+            serde_json::json!({ "env": { "A": "1", "B": "2" } }),
+        )
+        .await;
+
+        let set = change_variable(&app, &id, "X", Some("from-the-shell")).await;
+        assert_eq!(set.status(), axum::http::StatusCode::OK);
+        patch_settings(
+            &app,
+            &id,
+            serde_json::json!({ "env": { "B": "3", "A": null } }),
+        )
+        .await;
+
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::json!({ "B": "3", "X": "from-the-shell" })
+        );
+        let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+        assert!(config.contains("X = \"from-the-shell\""), "{config}");
+    }
+
+    /// Changes sent at the same moment are each either saved and kept, or
+    /// refused because an earlier change to the project is still being saved
+    /// and left out; at least one lands, and none answered as saved is lost.
+    #[tokio::test]
+    async fn variables_changed_at_the_same_moment_land_or_are_refused() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        patch_settings(&app, &id, serde_json::json!({ "env": { "GONE": "x" } })).await;
+
+        let names: Vec<String> = (0..8).map(|n| format!("VAR_{n}")).collect();
+        let mut changes: Vec<_> = names
+            .iter()
+            .map(|name| change_variable(&app, &id, name, Some(name)))
+            .collect();
+        changes.push(change_variable(&app, &id, "GONE", None));
+        let mut expected =
+            serde_json::Map::from_iter([("GONE".to_string(), serde_json::json!("x"))]);
+        let mut landed = 0;
+        let sent = names.iter().map(Some).chain([None]);
+        for (name, answer) in sent.zip(futures_util::future::join_all(changes).await) {
+            match answer.status() {
+                axum::http::StatusCode::OK => {
+                    landed += 1;
+                    match name {
+                        Some(name) => {
+                            expected.insert(name.clone(), serde_json::json!(name));
+                        }
+                        None => {
+                            expected.remove("GONE");
+                        }
+                    }
+                }
+                axum::http::StatusCode::CONFLICT => {
+                    assert_eq!(
+                        answer
+                            .headers()
+                            .get(dux_core::client::stated::FAILURE_HEADER)
+                            .and_then(|header| header.to_str().ok()),
+                        Some("in-the-way")
+                    );
+                    let bytes = axum::body::to_bytes(answer.into_body(), 64 * 1024)
+                        .await
+                        .unwrap();
+                    let body = String::from_utf8_lossy(&bytes);
+                    assert!(
+                        body.contains("an earlier change to this project is still being saved"),
+                        "{body}"
+                    );
+                }
+                other => panic!("{name:?} answered {other}"),
+            }
+        }
+        assert!(landed > 0, "at least one change lands");
+
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::Value::Object(expected.clone())
+        );
+        let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+        for name in &names {
+            assert_eq!(
+                config.contains(&format!("{name} = \"{name}\"")),
+                expected.contains_key(name),
+                "{config}"
+            );
+        }
+        assert_eq!(
+            config.contains("GONE"),
+            expected.contains_key("GONE"),
+            "{config}"
+        );
+        let stored =
+            dux_core::storage::SessionStore::open_live(&tmp.path().join("sessions.sqlite3"))
+                .unwrap()
+                .load_projects()
+                .unwrap();
+        let stored = stored.iter().find(|p| p.id == id).expect("stored");
+        assert_eq!(
+            stored.env.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// A name or value an agent's launch would refuse is refused before it is
+    /// saved, and the refusal never repeats the value.
+    #[tokio::test]
+    async fn a_variable_no_agent_could_start_with_is_refused_without_its_value() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (_tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        patch_settings(&app, &id, serde_json::json!({ "env": { "KEEP": "1" } })).await;
+
+        for (name, value) in [
+            ("1BAD", "fine"),
+            ("GOOD", "secret-${unclosed"),
+            ("GOOD", "secret-first-line\nsecond-line"),
+        ] {
+            let refused = change_variable(&app, &id, name, Some(value)).await;
+            assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(
+                refused
+                    .headers()
+                    .get(dux_core::client::stated::FAILURE_HEADER)
+                    .and_then(|header| header.to_str().ok()),
+                Some("refused")
+            );
+            let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&bytes);
+            assert!(!body.contains("secret"), "{body}");
+            assert!(body.contains("not"), "{body}");
+        }
+        let settings = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/projects/{id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "env": { "GOOD": "secret-a\nsecret-b" } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(settings.status(), axum::http::StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(settings.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("secret"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::json!({ "KEEP": "1" })
+        );
+
+        let unknown = change_variable(&app, "nope", "GOOD", Some("x")).await;
+        assert_eq!(unknown.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    /// A router whose project `p1` was loaded from config.toml with two
+    /// variables no agent could start with, `1BAD` and `2BAD`, beside `KEEP`.
+    fn router_with_unstartable_variables() -> (tempfile::TempDir, axum::Router) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&repo);
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        std::fs::write(
+            &paths.config_path,
+            format!(
+                "[[projects]]\nid = \"p1\"\npath = \"{}\"\nname = \"Project\"\n\n\
+                 [projects.env]\n\"1BAD\" = \"x\"\n\"2BAD\" = \"y\"\nKEEP = \"1\"\n",
+                repo.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        (tmp, crate::server::router(handle))
+    }
+
+    /// Only setting a variable checks it: one saved with a name no agent
+    /// accepts can still be removed, from the settings save and on its own.
+    #[tokio::test]
+    async fn a_variable_saved_with_an_invalid_name_can_be_removed() {
+        let (_tmp, app) = router_with_unstartable_variables();
+        assert_eq!(
+            listed_env(&app, "p1").await,
+            serde_json::json!({ "1BAD": "x", "2BAD": "y", "KEEP": "1" })
+        );
+
+        patch_settings(&app, "p1", serde_json::json!({ "env": { "1BAD": null } })).await;
+        let removed = change_variable(&app, "p1", "2BAD", None).await;
+        assert_eq!(removed.status(), axum::http::StatusCode::OK);
+
+        assert_eq!(
+            listed_env(&app, "p1").await,
+            serde_json::json!({ "KEEP": "1" })
+        );
+    }
+
+    /// A settings save whose variables would be refused saves none of its
+    /// other fields either.
+    #[tokio::test]
+    async fn a_settings_save_with_a_refused_variable_saves_nothing() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (_tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        wait_for_settings(&app, &id, serde_json::json!([null, null, null])).await;
+
+        let refused = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/projects/{id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "auto_reopen_agents": false,
+                            "startup_command": "make setup",
+                            "env": { "GOOD": "a\nb" },
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused
+                .headers()
+                .get(dux_core::client::stated::FAILURE_HEADER)
+                .and_then(|header| header.to_str().ok()),
+            Some("refused")
+        );
+        let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(!body.contains("Already saved"), "{body}");
+
+        // A later save lands, so the refused one had its chance to be written.
+        patch_settings(&app, &id, serde_json::json!({ "env": { "LATER": "1" } })).await;
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::json!({ "LATER": "1" })
+        );
         wait_for_settings(&app, &id, serde_json::json!([null, null, null])).await;
     }
 

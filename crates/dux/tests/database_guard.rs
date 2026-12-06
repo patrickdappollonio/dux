@@ -228,6 +228,21 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "formats the refusal for a move to a position the agent does not show",
     ),
     (
+        "dux_core::git::BranchDeletion",
+        Vetted::Type("crates/dux-core/src/git.rs", "BranchDeletion"),
+        "what became of a branch a removal tried to delete, and git's reason for refusing",
+    ),
+    (
+        "dux_core::worktree_manager::BranchOutcome",
+        Vetted::Data,
+        "a branch's name and what became of it; it has no code of its own",
+    ),
+    (
+        "dux_core::worktree_manager::removal_report",
+        Vetted::Function("crates/dux-core/src/worktree_manager.rs", "removal_report"),
+        "words the sentence for a finished worktree removal and its branch",
+    ),
+    (
         "dux_core::git::UnpushedCommits",
         Vetted::Data,
         "a count of commits a server answers with; it has no code of its own",
@@ -572,16 +587,13 @@ fn client_sources() -> Vec<(String, &'static str, String)> {
         sources.push((file.to_string(), "dux", code_of(&read(file))));
     }
     let client = workspace().join("crates/dux-core/src/client");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&client)
-        .expect("list dux-core's client folder")
-        .map(|entry| entry.expect("read an entry of the client folder").path())
-        .filter(|path| path.extension().is_some_and(|e| e == "rs"))
-        .collect();
+    let mut files = Vec::new();
+    rust_files_under(&client, &mut files);
     files.sort();
     for path in files {
         let name = path
-            .file_name()
-            .expect("a listed file has a name")
+            .strip_prefix(&client)
+            .expect("a listed file is under the client folder")
             .to_string_lossy()
             .into_owned();
         // A fake dux for the client's own unit tests; `mod.rs` declares it
@@ -597,6 +609,19 @@ fn client_sources() -> Vec<(String, &'static str, String)> {
         ));
     }
     sources
+}
+
+/// Every `.rs` file in `folder` and the folders below it, which hold the
+/// submodules of the files beside them.
+fn rust_files_under(folder: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).expect("list a client folder") {
+        let path = entry.expect("read an entry of a client folder").path();
+        if path.is_dir() {
+            rust_files_under(&path, files);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            files.push(path);
+        }
+    }
 }
 
 /// The text between the braces that follow the first `start` in `code`.
