@@ -356,9 +356,10 @@ The environment's values are usually secrets, so they are treated like it:
 - `dux env set <name>` asks for the value without echoing it, or reads it from a pipe with
   `--stdin`. It never takes the value as an argument, where shell history would keep it.
   Reading from a pipe leaves no terminal to confirm on, so `--stdin` always needs `--yes`.
-- A project's variables live in the running dux, and `dux projects env` treats them the
-  same way: `ls` prints names unless `--show` is given, and `set` asks for the value or
-  reads it with `--stdin`.
+- A project's variables are saved in `config.toml` and in dux's database, and
+  `dux projects env` changes them only through the running dux, so it needs dux running
+  even though they are in the file. It treats them the same way: `ls` prints names unless
+  `--show` is given, and `set` asks for the value or reads it with `--stdin`.
 
 A macro whose name is anything other than letters, digits, `_` and `-` keeps its text
 hidden, the same rule `dux config get` follows:
