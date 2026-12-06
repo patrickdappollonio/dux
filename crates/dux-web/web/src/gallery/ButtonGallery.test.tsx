@@ -18,6 +18,7 @@ const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
 
 describe("the button sample page", () => {
   it("draws every purpose at every size in every state that applies", () => {
+    expect(STATES).toContain("loading")
     const { container } = render(<ButtonGallery />)
     for (const purpose of BUTTON_PURPOSES) {
       const section = container.querySelector(`[data-purpose="${purpose}"]`) as HTMLElement
@@ -34,7 +35,7 @@ describe("the button sample page", () => {
             if (applies) {
               if (purpose === "link") {
                 expect(buttons[0].getAttribute("aria-disabled"), `${purpose} ${size} ${state}`).toBe(
-                  state === "disabled" ? "true" : null,
+                  state === "disabled" || state === "loading" ? "true" : null,
                 )
               } else {
                 expect((buttons[0] as HTMLButtonElement).disabled, `${purpose} ${size} ${state}`).toBe(
@@ -43,6 +44,15 @@ describe("the button sample page", () => {
               }
             }
             if (state === "open" && applies) expect(buttons[0].getAttribute("aria-haspopup")).toBe("menu")
+            if (applies) {
+              expect(buttons[0].getAttribute("aria-busy"), `${purpose} ${size} ${state}`).toBe(
+                state === "loading" ? "true" : null,
+              )
+              expect(
+                buttons[0].querySelector('[class*="animate-spin"]') !== null,
+                `${purpose} ${size} ${state} spinner`,
+              ).toBe(state === "loading")
+            }
           }
         }
       }
@@ -97,11 +107,12 @@ describe("the button sample page", () => {
     expect(tokens(tail).some((t) => /^(?:h|min-h)-/.test(t))).toBe(true)
   })
 
-  it("says that the split button's disabled state covers both halves", () => {
+  it("says that the split button's disabled state covers both halves and loading closes its menu", () => {
     const { container } = render(<ButtonGallery />)
     for (const purpose of ["primary", "standard"]) {
       const section = container.querySelector(`[data-split="${purpose}"]`) as HTMLElement
       expect(section.textContent).toMatch(/disabled disables both halves/i)
+      expect(section.textContent).toMatch(/loading is the main half's, and the arrow opens nothing/i)
     }
   })
 
@@ -117,6 +128,12 @@ describe("the button sample page", () => {
         const disabled = within(row.querySelector('[data-state="disabled"]') as HTMLElement).getAllByRole("button")
         expect(disabled, `${purpose} ${size} disabled`).toHaveLength(2)
         for (const half of disabled) expect((half as HTMLButtonElement).disabled, `${purpose} ${size} disabled`).toBe(true)
+        const loading = row.querySelector('[data-state="loading"]') as HTMLElement
+        const main = within(loading).getByRole("button", { name: "New agent…" })
+        expect(main.getAttribute("aria-busy"), `${purpose} ${size} loading`).toBe("true")
+        expect(main.querySelector('[class*="animate-spin"]'), `${purpose} ${size} loading`).not.toBeNull()
+        const arrow = within(loading).getByRole("button", { name: "More ways to start" }) as HTMLButtonElement
+        expect(arrow.disabled, `${purpose} ${size} loading arrow`).toBe(true)
       }
     }
   })

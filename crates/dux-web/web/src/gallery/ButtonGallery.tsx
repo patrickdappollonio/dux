@@ -70,19 +70,34 @@ function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size
         icon={icon}
         href="https://example.com/docs"
         disabled={state === "disabled"}
+        loading={state === "loading"}
       >
         {words}
       </ActionButton>
     ) : iconOnly ? (
-      <ActionButton purpose={purpose} size={size} icon={icon ?? Plus} iconOnly disabled={state === "disabled"}>
+      <ActionButton
+        purpose={purpose}
+        size={size}
+        icon={icon ?? Plus}
+        iconOnly
+        disabled={state === "disabled"}
+        loading={state === "loading"}
+      >
         {words}
       </ActionButton>
     ) : purpose === "quiet" ? (
-      <ActionButton purpose="quiet" quietIn="controlStrip" size={size} icon={icon} disabled={state === "disabled"}>
+      <ActionButton
+        purpose="quiet"
+        quietIn="controlStrip"
+        size={size}
+        icon={icon}
+        disabled={state === "disabled"}
+        loading={state === "loading"}
+      >
         {words}
       </ActionButton>
     ) : (
-      <ActionButton purpose={purpose} size={size} icon={icon} disabled={state === "disabled"}>
+      <ActionButton purpose={purpose} size={size} icon={icon} disabled={state === "disabled"} loading={state === "loading"}>
         {words}
       </ActionButton>
     )
@@ -195,7 +210,8 @@ export function ButtonGallery() {
           </h2>
           <p className="text-sm text-muted-foreground">
             A main action and an arrow that opens a menu of further choices. The states show the main half; focus and
-            open are the arrow's. Disabled disables both halves.
+            open are the arrow's. Disabled disables both halves; loading is the main half's, and the arrow opens nothing
+            while it shows.
           </p>
           <div className="mt-2 w-full overflow-x-auto">
             <table className="min-w-max border-separate border-spacing-y-2">
@@ -218,6 +234,7 @@ export function ButtonGallery() {
                           size={size}
                           icon={Plus}
                           disabled={state === "disabled"}
+                          loading={state === "loading"}
                           onClick={() => {}}
                           menuLabel="More ways to start"
                           menu={<Menu />}
