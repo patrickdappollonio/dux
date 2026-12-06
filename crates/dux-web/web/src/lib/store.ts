@@ -579,6 +579,10 @@ export interface DuxState {
   macrosDraftEpoch: number
   // Opening generation, matching `globalEnvSession`.
   macrosEditSession: number
+  // A save of this opening is out and dux has not answered it.
+  macrosSaving: boolean
+  // Why this opening's last save was not made, in dux's words when it gave them.
+  macrosRefusal: Notice | null
   providersDialogOpen: boolean
   providersLoading: boolean
   providersReloading: boolean
@@ -909,6 +913,8 @@ let state: DuxState = {
   macrosConflict: null,
   macrosDraftEpoch: 0,
   macrosEditSession: 0,
+  macrosSaving: false,
+  macrosRefusal: null,
   providersDialogOpen: false,
   providersLoading: false,
   providersReloading: false,
@@ -7701,6 +7707,8 @@ export function openMacrosDialog(
     macrosConflict: null,
     macrosDraftEpoch: state.macrosDraftEpoch + 1,
     macrosEditSession: state.macrosEditSession + 1,
+    macrosSaving: false,
+    macrosRefusal: null,
   })
 }
 
@@ -7715,6 +7723,8 @@ function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
     macrosConflict: conflict ?? (behind ? MACROS_EDIT_BEHIND : null),
     macrosDraftEpoch: state.macrosDraftEpoch + 1,
     macrosEditSession: state.macrosEditSession + 1,
+    macrosSaving: false,
+    macrosRefusal: null,
   })
 }
 
@@ -7734,6 +7744,8 @@ export function closeMacrosDialog(): void {
     macrosDialogOpen: false,
     macrosDraft: null,
     macrosConflict: null,
+    macrosSaving: false,
+    macrosRefusal: null,
   })
 }
 
@@ -7763,10 +7775,6 @@ export function restoreSetAsideMacros(): void {
   reopenMacrosDialog(macrosSetAside, null)
 }
 
-function earlierSaveRefused(what: string): string {
-  return `An earlier save of the ${what} was not written: it changed after that save's dialog read it. What you are editing now is untouched. Reload to see the change.`
-}
-
 /** Discards refused macro edits and reseeds the dialog from the server's current bootstrap. */
 export function reloadMacrosDraft(): Promise<void> {
   return refetchBootstrap()
@@ -7785,34 +7793,44 @@ export function dismissMacrosConflict(): void {
   setState({ macrosConflict: null })
 }
 
-/** Persists the full macro list with optimistic version check, reopening with edits on refusal. */
+const MACROS_LEFT_REFUSED =
+  "The macro list changed after its dialog read it, so your edits were not saved. Open Macros to edit the list as it is now."
+
+/** Persists the full macro list with optimistic version check, one save at a
+ * time, while the dialog waits open: dux's answer closes it, or keeps it with
+ * the conflict or the reason. The answer to a save whose dialog was closed or
+ * opened again meanwhile is a notice. */
 export function saveMacros(edit: MacrosEdit): void {
   // Refuse before bootstrap loads so a full-list write cannot wipe server macros.
   if (state.bootstrap === null) {
     notifyError("Macros aren't loaded yet. Try again in a moment.")
     return
   }
+  if (state.macrosSaving) return
   const session = state.macrosEditSession
+  const waiting = () => state.macrosDialogOpen && state.macrosEditSession === session
   const macros: MacroView[] = edit.macros.map(({ name, text, surface }) => ({ name, text, surface }))
-  configApi.updateMacros(macros, edit.version ?? undefined).catch((e) => {
-    const stale = e instanceof SetChangedError
-    if (!stale) {
-      notifyError(errorText(e, "Could not save the macros."))
-    }
-    if (state.macrosDialogOpen && state.macrosEditSession !== session) {
-      if (stale) {
-        setState({ macrosConflict: earlierSaveRefused("macro list") })
+  setState({ macrosSaving: true, macrosConflict: null, macrosRefusal: null })
+  configApi.updateMacros(macros, edit.version ?? undefined).then(
+    () => {
+      if (waiting()) closeMacrosDialog()
+      else notifySuccess("Saved the macros. Every Macros… button lists them now.")
+    },
+    (e) => {
+      const stale = e instanceof SetChangedError
+      const said = errorNotice(e, "Could not save the macros.")
+      if (!waiting()) {
+        if (stale) notifyWarning(MACROS_LEFT_REFUSED)
+        else notifyError(said)
+        return
       }
-      return
-    }
-    if (macrosSetAside !== null && state.macrosEditSession !== session) {
-      // Preserve newer set-aside edits instead of overwriting them with the failed older save.
-      reopenMacrosDialog(macrosSetAside, stale ? earlierSaveRefused("macro list") : null)
-      return
-    }
-    reopenMacrosDialog(edit, stale ? MACROS_SAVE_REFUSED : null)
-  })
-  closeMacrosDialog()
+      setState(
+        stale
+          ? { macrosSaving: false, macrosConflict: MACROS_SAVE_REFUSED }
+          : { macrosSaving: false, macrosRefusal: said },
+      )
+    },
+  )
 }
 
 // --- Providers dialog ---

@@ -535,7 +535,7 @@ describe("store macros commands", () => {
     expect(other.inserted).toHaveLength(0)
   })
 
-  it("saveMacros PUTs the FULL ordered entries with the version it read, closes, and comes back on a stale refusal", async () => {
+  it("saveMacros PUTs the FULL ordered entries with the version it read, closes once dux saved, and stays open on a stale refusal", async () => {
     bootstrapMacrosVersion = "v1"
     const mod = await loadStore()
     mod.openMacrosDialog()
@@ -561,22 +561,25 @@ describe("store macros commands", () => {
       entries: MacroView[]
     }).entries
     expect(sent.map((m) => m.name)).toEqual(["Build", "Review", "New"])
-    expect(mod.getSnapshot().macrosDialogOpen).toBe(false)
+    expect(mod.getSnapshot().macrosSaving).toBe(true)
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosDialogOpen).toBe(false))
+    expect(mod.getSnapshot().macrosSaving).toBe(false)
 
-    // The list changed after the dialog read it: the dialog comes back with
-    // the edits and a sentence saying what each way out does to them.
+    // The list changed after the dialog read it: the dialog stays open with a
+    // sentence saying what each way out does to the edits it holds.
     staleMacrosPut = true
     mod.openMacrosDialog()
-    const refusedEdit = editOf([], edited, "v1", 1)
-    mod.saveMacros(refusedEdit)
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
-    })
+    const epoch = mod.getSnapshot().macrosDraftEpoch
+    mod.saveMacros(editOf([], edited, "v1", 1))
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosSaving).toBe(false))
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
     expect(mod.getSnapshot().macrosConflict).toBe(
       "The macro list changed after this dialog read it, so nothing was saved. Reload macros shows the list as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload.",
     )
-    // The same session, the macro that was on screen included.
-    expect(mod.getSnapshot().macrosDraft).toEqual(refusedEdit)
+    expect(mod.getSnapshot().macrosRefusal).toBeNull()
+    // The edits on screen are the dialog's own: nothing reseeds it.
+    expect(mod.getSnapshot().macrosDraftEpoch).toBe(epoch)
 
     // Reloading reseeds the draft and its version from the server's list.
     staleMacrosPut = false
@@ -586,32 +589,25 @@ describe("store macros commands", () => {
     expect(mod.getSnapshot().macrosConflict).toBeNull()
     expect(draftMacros(mod.getSnapshot().macrosDraft)).toEqual(bootstrapMacros)
     expect(mod.getSnapshot().macrosDraft?.version).toBe("v2")
+  })
 
-    // A refusal that answers after the user has opened the editor again
-    // belongs to the earlier save: the editing session now open keeps its
-    // draft, and the notice says so.
-    mod.closeMacrosDialog()
-    staleMacrosPut = true
+  it("saveMacros sends one save while dux has it", async () => {
+    const mod = await loadStore()
     let answer = () => {}
     holdMacrosPut = new Promise<void>((resolve) => {
       answer = resolve
     })
     mod.openMacrosDialog()
-    const refused: MacroView[] = [{ name: "Old", text: "earlier", surface: "both" }]
-    mod.saveMacros(editOf([], refused, mod.getSnapshot().macrosDraft?.version ?? null))
-    mod.openMacrosDialog()
-    const current = mod.getSnapshot().macrosDraft
-    const epoch = mod.getSnapshot().macrosDraftEpoch
+    fetchMock.mockClear()
+    const edit = editOf([], [{ name: "X", text: "y", surface: "both" }], null)
+    mod.saveMacros(edit)
+    mod.saveMacros(edit)
     answer()
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().macrosConflict).not.toBeNull()
-    })
-    expect(mod.getSnapshot().macrosConflict).toContain("earlier save")
-    expect(mod.getSnapshot().macrosDraft).toBe(current)
-    expect(mod.getSnapshot().macrosDraftEpoch).toBe(epoch)
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosDialogOpen).toBe(false))
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/v1/macros")).toHaveLength(1)
   })
 
-  it("saveMacros reopens the dialog with the edits when the server refuses them", async () => {
+  it("saveMacros keeps the dialog open with dux's reason when dux refuses the edits", async () => {
     bootstrapMacrosVersion = "v1"
     bootstrapMacros = [{ name: "Review", text: "review this", surface: "agent" }]
     failMacrosPut = true
@@ -621,15 +617,52 @@ describe("store macros commands", () => {
 
     const edited = editOf(bootstrapMacros, [{ name: "Review", text: "edited", surface: "agent" }], "v1")
     mod.saveMacros(edited)
-    expect(mod.getSnapshot().macrosDialogOpen).toBe(false)
-
-    await vi.waitFor(() => {
-      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
-    })
-    expect(mod.getSnapshot().macrosDraft).toEqual(edited)
+    await vi.waitFor(() => expect(mod.getSnapshot().macrosSaving).toBe(false))
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+    expect(mod.getSnapshot().macrosRefusal).toBe("macros rejected")
     expect(mod.getSnapshot().macrosConflict).toBeNull()
-    expect(toast.error).toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalledWith("macros rejected", expect.anything())
   })
+
+  it.each([
+    ["saved", false, false, "success", "Saved the macros. Every Macros… button lists them now."],
+    ["refused", true, false, "error", "macros rejected"],
+    [
+      "refused as changed underneath",
+      false,
+      true,
+      "warning",
+      "The macro list changed after its dialog read it, so your edits were not saved. Open Macros to edit the list as it is now.",
+    ],
+  ] as const)(
+    "tells a save dux %s after the person left in a notice, once, and leaves the dialog opened since alone",
+    async (_answer, fails, stale, level, said) => {
+      bootstrapMacrosVersion = "v1"
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      let answer = () => {}
+      holdMacrosPut = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      failMacrosPut = fails
+      staleMacrosPut = stale
+      mod.openMacrosDialog()
+      mod.saveMacros(editOf([], [{ name: "Old", text: "earlier", surface: "both" }], "v1"))
+      mod.closeMacrosDialog()
+      mod.openMacrosDialog()
+      const current = mod.getSnapshot().macrosDraft
+      const epoch = mod.getSnapshot().macrosDraftEpoch
+      expect(mod.getSnapshot().macrosSaving).toBe(false)
+      answer()
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledWith(said, expect.anything()))
+      expect(vi.mocked(toast[level]).mock.calls.filter((call) => call[0] === said)).toHaveLength(1)
+      expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+      expect(mod.getSnapshot().macrosDraft).toBe(current)
+      expect(mod.getSnapshot().macrosDraftEpoch).toBe(epoch)
+      expect(mod.getSnapshot().macrosConflict).toBeNull()
+      expect(mod.getSnapshot().macrosRefusal).toBeNull()
+    },
+  )
 
   it("edits set aside by Back come back by every way of opening the dialog, until a discard", async () => {
     bootstrapMacrosVersion = "v1"
