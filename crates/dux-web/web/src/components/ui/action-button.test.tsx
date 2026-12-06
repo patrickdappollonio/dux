@@ -114,6 +114,40 @@ describe("ActionButton", () => {
     expect(link.dispatchEvent(enter)).toBe(false)
   })
 
+  it("hands a button that goes to an address everything its caller passes", () => {
+    const ref = { current: null as HTMLAnchorElement | null }
+    const click = vi.fn()
+    const aux = vi.fn()
+    const key = vi.fn()
+    render(
+      <ActionButton
+        purpose="primary"
+        href="https://example.com/notes"
+        ref={ref}
+        id="notes"
+        data-testid="notes-door"
+        aria-describedby="why"
+        onClick={(event) => {
+          event.preventDefault()
+          click()
+        }}
+        onAuxClick={aux}
+        onKeyDown={key}
+      >
+        Open the notes
+      </ActionButton>,
+    )
+    const link = screen.getByRole("link", { name: "Open the notes" })
+    expect(ref.current).toBe(link)
+    expect(link.id).toBe("notes")
+    expect(link.getAttribute("data-testid")).toBe("notes-door")
+    expect(link.getAttribute("aria-describedby")).toBe("why")
+    fireEvent.click(link)
+    link.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))
+    fireEvent.keyDown(link, { key: "Enter" })
+    expect([click, aux, key].map((handler) => handler.mock.calls.length)).toEqual([1, 1, 1])
+  })
+
   it("opens a link in a new tab when the caller asks for one", () => {
     render(
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" newTab>

@@ -28,33 +28,46 @@ function BarAction({
   cellClassName?: string
 }) {
   const reason = action.disabledReason ?? null
+  const purpose = PURPOSE[action.tone]
+  const width = stacked ? "fill" : "fit"
   return (
     <ExplainedWhenDisabled
       disabled={reason !== null}
       hint={reason}
       className={cn("rounded-lg", cellClassName)}
     >
-      <FamilyButton
-        purpose={PURPOSE[action.tone]}
-        icon={action.icon}
-        width={stacked ? "fill" : "fit"}
-        // An address while the link can be followed; otherwise a button.
-        href={reason === null && !modalBusy ? action.href : undefined}
-        newTab
-        loading={action.busy}
-        // Only a reason takes the button out of the tab order: its wrapper
-        // takes the focus then. A busy one keeps the focus it has.
-        disabled={reason !== null || modalBusy}
-        focusableWhenDisabled={reason === null}
-        onClick={(event: MouseEvent) => {
-          // Ignore the second click of a double click so it cannot confirm a
-          // destructive action that just appeared under the pointer.
-          if (action.tone === "destructive" && event.detail > 1) return
-          action.onSelect?.()
-        }}
-      >
-        {action.label}
-      </FamilyButton>
+      {/* An address while the link can be followed; otherwise a button. */}
+      {action.href !== undefined && reason === null && !modalBusy ? (
+        <FamilyButton
+          purpose={purpose}
+          icon={action.icon}
+          width={width}
+          href={action.href}
+          newTab
+          onClick={() => action.onSelect?.()}
+        >
+          {action.label}
+        </FamilyButton>
+      ) : (
+        <FamilyButton
+          purpose={purpose}
+          icon={action.icon}
+          width={width}
+          loading={action.busy}
+          // Only a reason takes the button out of the tab order: its wrapper
+          // takes the focus then. A busy one keeps the focus it has.
+          disabled={reason !== null || modalBusy}
+          focusableWhenDisabled={reason === null}
+          onClick={(event: MouseEvent) => {
+            // Ignore the second click of a double click so it cannot confirm a
+            // destructive action that just appeared under the pointer.
+            if (action.tone === "destructive" && event.detail > 1) return
+            action.onSelect?.()
+          }}
+        >
+          {action.label}
+        </FamilyButton>
+      )}
     </ExplainedWhenDisabled>
   )
 }

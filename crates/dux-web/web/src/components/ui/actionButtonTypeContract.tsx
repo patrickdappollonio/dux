@@ -62,6 +62,14 @@ export function ActionButtonTypeContract() {
       {/* @ts-expect-error only the link purpose names a link placement */}
       <ActionButton purpose="standard" linkIn="text" icon={X}>Add</ActionButton>
       <ActionButton purpose="primary" href="https://example.com/notes" newTab>Open the notes</ActionButton>
+      {/* @ts-expect-error a button that goes to an address never loads, so it never changes its element */}
+      <ActionButton purpose="primary" href="https://example.com/notes" loading={false}>Open the notes</ActionButton>
+      {/* @ts-expect-error nor is it disabled: the caller drops the address instead */}
+      <ActionButton purpose="standard" href="https://example.com/notes" disabled>Open the notes</ActionButton>
+      {/* @ts-expect-error a button's own prop never reaches an anchor */}
+      <ActionButton purpose="danger" href="https://example.com/notes" focusableWhenDisabled>Open the notes</ActionButton>
+      {/* @ts-expect-error a new tab needs an address to open */}
+      <ActionButton purpose="primary" newTab>Open the notes</ActionButton>
       <ActionButton purpose="standard" width="fill">Cancel</ActionButton>
       {/* @ts-expect-error a quiet button never takes an address */}
       <ActionButton purpose="quiet" quietIn="toolbar" href="https://example.com">Add</ActionButton>

@@ -153,14 +153,26 @@ export type ButtonWidth = "fit" | "fill"
 
 type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth; touch?: ButtonTouch }
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
-// An address makes the button an anchor that opens it, keeping the purpose's
-// look; while disabled or loading it is a button, since an anchor cannot be.
 type OtherWords = WordsBase & {
   purpose: Exclude<ButtonPurpose, "link" | "quiet">
   quietIn?: undefined
-  href?: string
-  newTab?: boolean
+  href?: undefined
+  newTab?: undefined
 }
+// An address makes the button an anchor that opens it, in the purpose's look.
+// It neither loads nor is disabled, so it never becomes another element: a
+// caller whose action becomes unavailable drops the address instead.
+type AddressWords = AnchorPassed &
+  WordsBase & {
+    purpose: Exclude<ButtonPurpose, "link" | "quiet">
+    size?: ButtonSize
+    children: string
+    quietIn?: undefined
+    href: string
+    newTab?: boolean
+    loading?: undefined
+    disabled?: undefined
+  }
 // A link says where it sits; an address makes it a real link, and only an address can take a new tab.
 type LinkBase = {
   purpose: "link"
@@ -210,7 +222,7 @@ type IconOnly = {
   linkIn?: undefined
 }
 
-type ButtonProps = Passed & Shared & (QuietWords | OtherWords | IconOnly)
+type ButtonProps = (Passed & Shared & (QuietWords | OtherWords | IconOnly)) | AddressWords
 type LinkProps = LinkInText | LinkWithAddress | LinkWithoutAddress
 
 export type ActionButtonProps = ButtonProps | LinkProps
@@ -218,6 +230,7 @@ export type ActionButtonProps = ButtonProps | LinkProps
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
 export function ActionButton(props: ActionButtonProps) {
   if (props.purpose === "link") return <LinkAction {...props} />
+  if (props.href !== undefined) return <AddressButton {...props} />
   const {
     purpose,
     size = "md",
@@ -227,8 +240,8 @@ export function ActionButton(props: ActionButtonProps) {
     loading,
     width = "fit",
     touch = "grow",
-    href,
-    newTab = false,
+    href: _href,
+    newTab: _newTab,
     children,
     ...rest
   } = props
@@ -236,22 +249,6 @@ export function ActionButton(props: ActionButtonProps) {
   const lead = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
   const className = cn(look.className, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)
-  if (href !== undefined && rest.disabled !== true && loading !== true) {
-    return (
-      <a
-        data-slot="button"
-        href={href}
-        target={newTab ? "_blank" : undefined}
-        rel={newTab ? "noopener noreferrer" : undefined}
-        aria-label={rest["aria-label"]}
-        onClick={rest.onClick as ComponentProps<"a">["onClick"]}
-        className={cn(buttonVariants({ variant: look.variant, size: look.size }), className)}
-      >
-        {lead}
-        {children}
-      </a>
-    )
-  }
   return (
     <Button
       {...rest}
@@ -266,6 +263,38 @@ export function ActionButton(props: ActionButtonProps) {
       {lead}
       {iconOnly ? null : children}
     </Button>
+  )
+}
+
+function AddressButton({
+  purpose,
+  size = "md",
+  icon: Icon,
+  iconOnly: _iconOnly,
+  quietIn: _quietIn,
+  linkIn: _linkIn,
+  width = "fit",
+  touch = "grow",
+  href,
+  newTab = false,
+  loading: _loading,
+  disabled: _disabled,
+  children,
+  ...anchor
+}: AddressWords) {
+  const look = purposeLook(purpose, size, false, touch)
+  return (
+    <a
+      {...anchor}
+      data-slot="button"
+      href={href}
+      target={newTab ? "_blank" : undefined}
+      rel={newTab ? "noopener noreferrer" : undefined}
+      className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className, width === "fill" && FILL)}
+    >
+      {Icon ? <Icon data-icon="inline-start" /> : null}
+      {children}
+    </a>
   )
 }
 
