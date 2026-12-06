@@ -1,20 +1,19 @@
 // HTTP client for per-session git mutations; changed-files updates still arrive over the socket.
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
+import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
 import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 import { isRowDriven } from "./rowDriven"
 
-export class GitRequestError extends Error {
-  readonly status: number
-  constructor(message: string, status: number) {
-    super(message)
+export class GitRequestError extends ReplyError {
+  constructor(message: string, status: number, read: AnswerRead) {
+    super(message, status, read)
     this.name = "GitRequestError"
-    this.status = status
   }
 }
 
 function refusal(outcome: Outcome<unknown>): Error {
-  return new GitRequestError(outcome.message, outcome.reply.status)
+  return new GitRequestError(outcome.message, outcome.reply.status, answerRead(outcome))
 }
 
 // A request the network lost rejects with the network's own error.
