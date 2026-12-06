@@ -172,7 +172,7 @@ beforeEach(() => {
   saveSettings.mockClear().mockResolvedValue({ kind: "done" })
   // The server holds what the page holds unless a test says otherwise.
   currentBootstrap.mockReset().mockImplementation(async () => mockState.bootstrap)
-  setChangesPaneVisibility.mockClear().mockResolvedValue(true)
+  setChangesPaneVisibility.mockClear().mockResolvedValue({ kind: "done" })
   toggleGithubIntegration.mockClear().mockResolvedValue({ kind: "done" })
   setTailscaleMode.mockClear().mockResolvedValue({
     mode: "no",
@@ -452,6 +452,22 @@ describe("CustomizeWebappDialog", () => {
     await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
     expect(notifySuccess).not.toHaveBeenCalled()
     expect(notifyInfo).not.toHaveBeenCalled()
+  })
+
+  it("does not list as saved a Changes pane write dux is still writing", async () => {
+    seed({ show_changes_pane: true })
+    setChangesPaneVisibility.mockResolvedValueOnce({ kind: "running" })
+    setInstanceIdentity.mockResolvedValueOnce(null)
+    render(<CustomizeWebappDialog />)
+
+    fireEvent.click(field("Show the Changes pane"))
+    fireEvent.change(field("Instance name"), { target: { value: "prod dux" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    const notice = await screen.findByText(/^Part of the save went through/)
+    expect(notice.textContent).toBe(
+      "Part of the save went through. Still being written: Show the Changes pane. Not saved: Instance name, still marked unsaved; Save tries it again.",
+    )
   })
 
   // The terminal app reads this setting from the engine the save writes to.

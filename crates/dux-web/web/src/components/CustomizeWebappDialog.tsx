@@ -799,12 +799,7 @@ async function persist(
   const writes = new Map<SettingDescriptor["writeTarget"], Promise<Taken | null>>()
   if (identity) writes.set("identity", setInstanceIdentity(identity))
   if (settings) writes.set("settings", saveSettings(settings))
-  if (changesPane !== null) {
-    writes.set(
-      "changesPane",
-      setChangesPaneVisibility(changesPane).then((ok) => (ok ? DONE : null)),
-    )
-  }
+  if (changesPane !== null) writes.set("changesPane", setChangesPaneVisibility(changesPane))
   // `github` is non-null ONLY when the row changed, which is what makes it safe
   // to drive a read-and-flip endpoint from an explicit-value UI.
   if (github !== null) writes.set("github", toggleGithubIntegration())

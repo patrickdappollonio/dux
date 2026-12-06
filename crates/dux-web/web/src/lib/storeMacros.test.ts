@@ -719,13 +719,34 @@ describe("a Preferences write", () => {
   )
 })
 
+const switches = [
+  ["the Changes pane", "/api/v1/ui/changes-pane", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setChangesPaneVisibility(false)],
+  ["the terminal-keys bar", "/api/v1/config/settings", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setAccessoryBarVisibility(false)],
+  ["the agent sort", "/api/v1/ui/agent-sort", (m: Awaited<ReturnType<typeof loadStore>>) => m.setAgentSort("name")],
+  ["hiding finished pull requests", "/api/v1/ui/toggle-hide-finished-pull-requests", (m: Awaited<ReturnType<typeof loadStore>>) => m.toggleHideFinishedPullRequests()],
+] as const
+
+describe("a switch whose record already failed", () => {
+  it.each(switches)(
+    "is told for %s in one notice, which dux's status for it does not repeat",
+    async (_what, route, flip) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url) =>
+        url.includes(route) ? Promise.resolve(writeRecord("failed", "The setting was not saved: disk full.")) : undefined
+      flip(mod)
+      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+      expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
+        "The setting was not saved: disk full.",
+      )
+      writeEnded(mod, "error", "The setting was not saved: disk full.")
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
 describe("a switch dux took with no record", () => {
-  it.each([
-    ["the Changes pane", "/api/v1/ui/changes-pane", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setChangesPaneVisibility(false)],
-    ["the terminal-keys bar", "/api/v1/config/settings", (m: Awaited<ReturnType<typeof loadStore>>) => void m.setAccessoryBarVisibility(false)],
-    ["the agent sort", "/api/v1/ui/agent-sort", (m: Awaited<ReturnType<typeof loadStore>>) => m.setAgentSort("name")],
-    ["hiding finished pull requests", "/api/v1/ui/toggle-hide-finished-pull-requests", (m: Awaited<ReturnType<typeof loadStore>>) => m.toggleHideFinishedPullRequests()],
-  ] as const)("shows dux's sentence once, as information, for %s", async (_what, route, flip) => {
+  it.each(switches)("shows dux's sentence once, as information, for %s", async (_what, route, flip) => {
     const mod = await loadStore()
     const { toast } = await import("sonner")
     answerFor = (url) =>

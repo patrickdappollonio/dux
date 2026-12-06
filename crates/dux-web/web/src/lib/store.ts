@@ -5347,12 +5347,10 @@ function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
 }
 
 export function toggleHideFinishedPullRequests(): void {
-  configApi
-    .toggleHideFinishedPullRequests()
-    .then(
-      tellUnrecorded,
-      toastPullRequestRefusal("Could not change whether finished pull requests are hidden."),
-    )
+  configApi.toggleHideFinishedPullRequests().then(tellUnrecorded, (e: unknown) => {
+    tellingFailedRecord(e)
+    notifyError(errorText(e, "Could not change whether finished pull requests are hidden."))
+  })
 }
 
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
@@ -7195,6 +7193,7 @@ export function closeExistingBranch(): void {
 export function setAgentSort(sort: FlatSortKey): void {
   setState({ agentSort: sort })
   configApi.setAgentSort(sort).then(tellUnrecorded, (e) => {
+    tellingFailedRecord(e)
     setState({ agentSort: null })
     notifyError(
       errorText(e, "Could not change the agent sort."),
@@ -8446,21 +8445,23 @@ export function showChangesPane(): void {
   setChangesPaneVisibility(true)
 }
 
-/** Optimistically updates `config.ui.show_changes_pane` and rolls back on failure; resolves to success. */
-export function setChangesPaneVisibility(next: boolean): Promise<boolean> {
+/** Optimistically updates `config.ui.show_changes_pane` and rolls back on failure; resolves to what
+ * dux took, or null when it took nothing. */
+export function setChangesPaneVisibility(next: boolean): Promise<Taken | null> {
   setState({ changesPaneOverride: next })
   return configApi
     .setChangesPaneVisible(next)
     .then((taken) => {
       tellUnrecorded(taken)
-      return true
+      return taken
     })
     .catch((e) => {
+      tellingFailedRecord(e)
       setState({ changesPaneOverride: null })
       notifyError(
         errorText(e, "Could not toggle the Changes pane."),
       )
-      return false
+      return null
     })
 }
 
@@ -8493,6 +8494,7 @@ export function setAccessoryBarVisibility(next: boolean): Promise<boolean> {
       return true
     })
     .catch((e) => {
+      tellingFailedRecord(e)
       // Roll back only if no newer tap replaced this optimistic value while in flight.
       if (state.mobileAccessoryBarOverride === next)
         setState({ mobileAccessoryBarOverride: prev })
