@@ -526,9 +526,8 @@ describe("a create dux took names what it made, for a person who left the dialog
     }
   })
 
-  it("frees the fork form and passes the fault on when its sent request ends in a fault of the app's", async () => {
-    // No wait of the app's own, so the fault reaches the form unchanged.
-    bootstrapExtra = { new_agent_request_timeout_seconds: 0 }
+  it.each([45, 0])("frees the fork form at once and passes the fault on when its sent request ends in a fault of the app's, with the app's wait at %d seconds", async (seconds) => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: seconds }
     const mod = await loadStore()
     const { sessionsApi } = await import("./sessionsApi")
     const fault = new Error("the app broke")
@@ -554,6 +553,7 @@ describe("a create dux took names what it made, for a person who left the dialog
       await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
       expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
       await vi.waitFor(() => expect(reported).toEqual([fault]))
+      expect(alerts).toEqual([])
     } finally {
       process.removeAllListeners("unhandledRejection")
       for (const reporter of reporters) process.on("unhandledRejection", reporter)

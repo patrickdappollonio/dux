@@ -6945,20 +6945,28 @@ function outwaited(
   const wait = newAgentRequestTimeoutMs()
   if (wait <= 0) return answer
   const id = `create-wait:#${String(++createWaits)}`
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let late = false
     const deadline = setTimeout(() => {
       late = true
       notifyWarning(unanswered(String(Math.round(wait / 1000))), { id })
       resolve({ kind: "unanswered", later: answer })
     }, wait)
-    void answer.then((answered) => {
-      clearTimeout(deadline)
-      if (!late) resolve(answered)
-      else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
-        notifySuccess(went, { id })
-      } else raiseCreateAnswer(answered, id)
-    })
+    void answer.then(
+      (answered) => {
+        clearTimeout(deadline)
+        if (!late) resolve(answered)
+        else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
+          notifySuccess(went, { id })
+        } else raiseCreateAnswer(answered, id)
+      },
+      // A fault in the app is no answer from dux: it goes on at once, or
+      // after the wait to whoever awaits `later`.
+      (fault: unknown) => {
+        clearTimeout(deadline)
+        if (!late) reject(fault)
+      },
+    )
   })
 }
 
