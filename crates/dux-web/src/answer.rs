@@ -502,7 +502,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             body["message"],
-            "dux could not hand the request to its engine, so nothing was changed. Restart dux, \
+            "dux could not hand the request to its engine, so nothing was changed. Restart it, \
              then try again."
         );
 
