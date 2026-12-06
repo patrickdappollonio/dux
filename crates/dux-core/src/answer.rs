@@ -9,11 +9,33 @@
 
 use crate::attachments::Blocker;
 
+/// Declares a fieldless enum together with `ALL`, the array of every variant,
+/// so a variant can never be left out of the list.
+macro_rules! enum_with_all {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$vmeta:meta])* $variant:ident),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $($(#[$vmeta])* $variant),+
+        }
+
+        impl $name {
+            /// Every variant, in the order they are declared.
+            pub const ALL: [$name; [$($name::$variant),+].len()] = [$($name::$variant),+];
+        }
+    };
+}
+
 /// The header that names an answer's [`Reason`].
 pub const REASON_HEADER: &str = "x-dux-reason";
 /// The header that names what kind of thing a reason is about, as a [`Subject`].
 pub const SUBJECT_HEADER: &str = "x-dux-subject";
 
+enum_with_all! {
 /// Why a dux answered a request with something other than a 2xx.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reason {
@@ -68,35 +90,9 @@ pub enum Reason {
     /// `[server.auth]` is unreadable, so protected routes fail closed.
     AuthConfigInvalid,
 }
+}
 
 impl Reason {
-    /// Every reason, in the order of their statuses.
-    pub const ALL: [Reason; 23] = [
-        Reason::Invalid,
-        Reason::AuthRequired,
-        Reason::WrongPassword,
-        Reason::Blocked,
-        Reason::Forbidden,
-        Reason::Unknown,
-        Reason::InTheWay,
-        Reason::CreateInFlight,
-        Reason::Changed,
-        Reason::Attached,
-        Reason::ExistingBranch,
-        Reason::TooLarge,
-        Reason::Refused,
-        Reason::Unmappable,
-        Reason::Driven,
-        Reason::RateLimited,
-        Reason::Failed,
-        Reason::HalfSaved,
-        Reason::NotSent,
-        Reason::NoAnswer,
-        Reason::AtCapacity,
-        Reason::Unavailable,
-        Reason::AuthConfigInvalid,
-    ];
-
     /// The value of [`REASON_HEADER`] that names it.
     pub fn token(self) -> &'static str {
         match self {
@@ -157,6 +153,7 @@ impl Reason {
     }
 }
 
+enum_with_all! {
 /// What kind of thing an [`Reason::Unknown`] or [`Reason::Changed`] answer is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Subject {
@@ -203,33 +200,9 @@ pub enum Subject {
     /// The paths a batch was based on.
     Paths,
 }
+}
 
 impl Subject {
-    /// Every subject.
-    pub const ALL: [Subject; 21] = [
-        Subject::Session,
-        Subject::Project,
-        Subject::Tab,
-        Subject::Terminal,
-        Subject::TerminalRow,
-        Subject::Operation,
-        Subject::Macro,
-        Subject::EnvVar,
-        Subject::PullRequest,
-        Subject::Worktree,
-        Subject::Folder,
-        Subject::File,
-        Subject::StartupLog,
-        Subject::ReleaseNotes,
-        Subject::ServerLog,
-        Subject::Route,
-        Subject::List,
-        Subject::Set,
-        Subject::ConfigFile,
-        Subject::Password,
-        Subject::Paths,
-    ];
-
     /// The value of [`SUBJECT_HEADER`] that names it.
     pub fn token(self) -> &'static str {
         match self {
