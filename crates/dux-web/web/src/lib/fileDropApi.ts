@@ -1,7 +1,7 @@
 // Uploads one dropped file per request (raw body, filename query param). The server
 // only saves; the caller pastes the returned path over its own gated PTY socket.
 
-import { NO_TIMEOUT, jsonBodyOr, send, unansweredOutcome } from "./reply"
+import { jsonBodyOr, send, unansweredOutcome } from "./reply"
 import { ROW_DRIVEN_STATUS } from "./rowDriven"
 import { takeoverRefusalForRow } from "./takeoverFlight"
 
@@ -39,9 +39,9 @@ export async function uploadDroppedFile(
   if (conn) params.set("conn", conn)
   if (opts.dir !== undefined) params.set("dir", opts.dir)
   const outcome = await send<SavedDropResponse>("POST", `/api/v1/file-drop?${params.toString()}`, {
+    change: true,
     raw: file,
     headers: { "content-type": "application/octet-stream" },
-    timeoutMs: NO_TIMEOUT,
   })
   return jsonBodyOr(outcome, (failed) => {
     if (unansweredOutcome(failed)) return new FileDropApiError("could not reach the server", 0)

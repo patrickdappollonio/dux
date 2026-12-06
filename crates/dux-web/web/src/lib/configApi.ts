@@ -28,8 +28,15 @@ function asSetChanged(outcome: Outcome<unknown>): Error {
 
 // The client's deadline keeps a hung server from wedging dialogs that disable
 // their form while pending.
+const CHANGE_DEADLINE_MS = 15_000
+
 function request(method: string, path: string, body: unknown): Promise<Outcome<unknown>> {
-  return send(method, path, { json: body, connection: true })
+  return send(method, path, {
+    change: true,
+    json: body,
+    connection: true,
+    timeoutMs: CHANGE_DEADLINE_MS,
+  })
 }
 
 async function sendChange(method: string, path: string, body: unknown): Promise<void> {
@@ -130,7 +137,7 @@ export const configApi = {
   }): Promise<void> => sendChange("PATCH", "/api/v1/config/settings", patch),
   // Returns raw `config.toml`, or the rendered running config if no file exists yet.
   readRawConfig: async (): Promise<RawConfig> => {
-    const outcome = await send("GET", "/api/v1/config/raw")
+    const outcome = await send("GET", "/api/v1/config/raw", { change: false })
     const body = jsonBodyOr(outcome, plainError) as { content: string; token: string }
     return { content: body.content, token: body.token }
   },

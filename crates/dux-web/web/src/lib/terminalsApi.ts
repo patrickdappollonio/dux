@@ -29,7 +29,8 @@ const request = createJsonRequest(
 export const terminalsApi = {
   // Live terminal list; unlike the cached workspace document, includes terminals
   // whose create has just answered.
-  list: () => request<{ id: string }[]>("GET", "/api/v1/terminals"),
+  list: () =>
+    request<{ id: string }[]>("GET", "/api/v1/terminals", undefined, { read: true }),
   create: (sessionId: string) =>
     request<CreatedTerminal>(
       "POST",

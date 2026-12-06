@@ -1,7 +1,7 @@
 // HTTP client for per-session git mutations; changed-files updates still arrive over the socket.
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
-import { NO_TIMEOUT, type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
+import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 import { isRowDriven } from "./rowDriven"
 
 export class GitRequestError extends Error {
@@ -27,13 +27,13 @@ function throwIfLost(outcome: Outcome<unknown>): void {
 async function postGit(
   path: string,
   body: Record<string, unknown>,
-  opts?: { scopeToConnection?: boolean; timeoutMs?: number },
+  opts?: { scopeToConnection?: boolean; change?: boolean },
 ): Promise<void> {
   // Scopes async status-stream toasts to this client; absent until the `connected` frame.
   const outcome = await send("POST", path, {
+    change: opts?.change ?? true,
     json: body,
     connection: opts?.scopeToConnection === true,
-    timeoutMs: opts?.timeoutMs,
   })
   throwIfLost(outcome)
   bodyOr(outcome, refusal)
@@ -64,7 +64,7 @@ async function postGitJson<T>(
   path: string,
   body: Record<string, unknown>,
 ): Promise<T> {
-  const outcome = await send<T>("POST", path, { json: body })
+  const outcome = await send<T>("POST", path, { change: true, json: body })
   throwIfLost(outcome)
   return jsonBodyOr(outcome, refusal)
 }
@@ -132,12 +132,11 @@ export const git = {
     )
     return answer.files_deleted
   },
-  // Answered when git's own commit ends, hooks included, however long they run.
   commit: (sessionId: string, message: string) =>
-    postGit(gitUrl(sessionId, "commit"), { message }, { timeoutMs: NO_TIMEOUT }),
+    postGit(gitUrl(sessionId, "commit"), { message }),
   // Triggers an immediate changed-files recompute without mutating git state.
   refreshChanges: (sessionId: string) =>
-    postGit(gitUrl(sessionId, "refresh-changes"), {}),
+    postGit(gitUrl(sessionId, "refresh-changes"), {}, { change: false }),
   push: (sessionId: string) =>
     postGit(gitUrl(sessionId, "push"), {}, { scopeToConnection: true }),
   pull: (sessionId: string) =>

@@ -51,7 +51,10 @@ export class ResourcesFetchError extends Error {
 
 export const resourcesApi = {
   async get(signal?: AbortSignal): Promise<ResourcesResponse> {
-    const outcome = await send<ResourcesResponse>("GET", "/api/v1/resources", { signal })
+    const outcome = await send<ResourcesResponse>("GET", "/api/v1/resources", {
+      change: false,
+      signal,
+    })
     // An aborted poll is not a failure to surface; rethrow so the caller can ignore it.
     if (outcome.kind === "no-answer" && outcome.reason === "aborted") throw outcome.cause
     return jsonBodyOr(

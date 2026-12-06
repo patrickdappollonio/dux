@@ -3,7 +3,7 @@
 
 import { forceConnectedQuery } from "./attached"
 import { createJsonRequest } from "./jsonRequest"
-import { NO_TIMEOUT, type Reason, type Unanswered } from "./reply"
+import type { Reason, Unanswered } from "./reply"
 import type { BranchOrigin } from "./deleteAgent"
 import type { Prose } from "./prose"
 import type {
@@ -270,26 +270,21 @@ export interface DeleteBranchAnswers {
 export const sessionsApi = {
   // Live tabs for an agent (bypasses workspace snapshot lag); 404 if gone.
   liveTabs: (id: string) =>
-    request<{ tabs: { id: string }[] }>("GET", sessionUrl(id)),
+    request<{ tabs: { id: string }[] }>("GET", sessionUrl(id), undefined, { read: true }),
   // Returns 201 with `SessionView`, or 202 with `AcceptedOperation` to
   // correlate the outcome on the events socket.
-  // The server holds a create open while it waits for the agent to appear, and
-  // the create flows keep their own deadline, so neither has the client's.
   create: (body: CreateSessionBody) =>
-    request<SessionView | AcceptedOperation>("POST", "/api/v1/sessions", body, {
-      timeoutMs: NO_TIMEOUT,
-    }),
+    request<SessionView | AcceptedOperation>("POST", "/api/v1/sessions", body),
   // Dispatches create asynchronously (202); outcome arrives on the events socket.
   createFollowed: (body: CreateSessionBody) =>
-    request<AcceptedOperation>("POST", "/api/v1/sessions?operation=1", body, {
-      timeoutMs: NO_TIMEOUT,
-    }),
+    request<AcceptedOperation>("POST", "/api/v1/sessions?operation=1", body),
   // Read-only PR reference lookup; validation refusals return 400.
   resolvePullRequest: (reference: string) =>
     request<ResolvedPullRequestReference>(
       "POST",
       "/api/v1/pull-requests/resolve",
       { reference },
+      { read: true },
     ),
   // Say what a folder holds for the pull request's repository. A read: it
   // creates nothing, and a refusal is a 400 with the sentence to show.
@@ -305,6 +300,7 @@ export const sessionsApi = {
       "POST",
       "/api/v1/pull-requests/clone-destination",
       body,
+      { read: true },
     ),
   // `branches` is omitted from the body when `null` (no branch boxes shown);
   // `deleteFolder` is omitted from the query when `null` (no folder box shown).
@@ -326,16 +322,22 @@ export const sessionsApi = {
     request<FolderFilesReply>(
       "GET",
       `${sessionUrl(id)}/folder-files`,
+      undefined,
+      { read: true },
     ),
   newAgentFolder: (name: string) =>
     request<NewAgentFolderReply>(
       "GET",
       `/api/v1/standalone-agents/new-folder?name=${encodeURIComponent(name)}`,
+      undefined,
+      { read: true },
     ),
   branchUnpushed: (id: string) =>
     request<BranchOffer>(
       "GET",
       `${sessionUrl(id)}/branch-unpushed`,
+      undefined,
+      { read: true },
     ),
   // How many files in the agent's worktree are not committed, on its own: no
   // branch is read, so asking leaves the delete that follows as it was.
@@ -343,12 +345,16 @@ export const sessionsApi = {
     request<UncommittedFiles>(
       "GET",
       `${sessionUrl(id)}/uncommitted-files`,
+      undefined,
+      { read: true },
     ),
   // Whether renaming leaves a pushed remote branch (`null` if git could not tell).
   branchPushed: (id: string) =>
     request<{ pushed: boolean | null }>(
       "GET",
       `${sessionUrl(id)}/branch-pushed`,
+      undefined,
+      { read: true },
     ),
   patch: (id: string, body: PatchSessionBody) =>
     request<{ provider_change?: string }>(
@@ -438,6 +444,8 @@ export const sessionsApi = {
     request<PrBranchesView>(
       "GET",
       `${sessionUrl(id)}/pull-requests/branches`,
+      undefined,
+      { read: true },
     ),
   // Flat model: reorder every agent as one global list. `sessionIds` must be the
   // complete session set, in the desired order (the server validates strictly).
@@ -457,6 +465,8 @@ export const sessionsApi = {
     request<StartupLogsList>(
       "GET",
       `${sessionUrl(id)}/startup-logs`,
+      undefined,
+      { read: true },
     ),
   // Read one startup-command log file by name (empty name returns the newest).
   startupLogContent: (id: string, name?: string) =>
@@ -465,5 +475,7 @@ export const sessionsApi = {
       `${sessionUrl(id)}/startup-logs/content${
         name ? `?name=${encodeURIComponent(name)}` : ""
       }`,
+      undefined,
+      { read: true },
     ),
 }

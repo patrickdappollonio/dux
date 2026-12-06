@@ -20,6 +20,7 @@ export const firstLoadApi = {
   // Records the running version as seen; called for automatic screens, not on-demand app-menu opens.
   dismiss: async (): Promise<void> => {
     const outcome = await send("POST", "/api/v1/first-load/dismiss", {
+      change: true,
       json: {},
       connection: true,
     })
@@ -30,6 +31,7 @@ export const firstLoadApi = {
   // `ui.disable_release_notes` suppresses only the automatic screen, not this endpoint.
   fetchReleaseNotes: async (): Promise<ReleaseNotesView> => {
     const outcome = await send<ReleaseNotesView>("GET", "/api/v1/release-notes", {
+      change: false,
       headers: { "content-type": "application/json" },
       connection: true,
     })

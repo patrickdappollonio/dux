@@ -209,7 +209,7 @@ describe.each(clients)("$name JSON transport", (client) => {
     expect(error).toMatchObject({ message: "Not like that.", status: 422 })
   })
 
-  it("says a change that outlived its deadline may have been made, not that the server was unreachable", async () => {
+  it("waits for a change as long as the server takes", async () => {
     vi.useFakeTimers()
     try {
       vi.stubGlobal(
@@ -223,14 +223,17 @@ describe.each(clients)("$name JSON transport", (client) => {
             }),
         ),
       )
-      let error: unknown = null
-      void client.requestWithBody().catch((reason: unknown) => {
-        error = reason
-      })
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(error).toBeInstanceOf(client.ErrorType)
-      expect(error).toMatchObject({ status: 0 })
-      expect((error as Error).message).toMatch(/not known whether/)
+      let settled = false
+      void client.requestWithBody().then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(settled).toBe(false)
     } finally {
       vi.useRealTimers()
     }

@@ -166,6 +166,28 @@ describe("an answer with no reason", () => {
     expect((await readReply(reply(423, "Driven elsewhere."), change)).kind).toBe("driven")
     expect((await readReply(reply(409, "Busy."), change)).kind).toBe("try-again")
   })
+
+  it("reads a bare 423 as a row another device drives and a bare 429 as too many attempts", async () => {
+    expect(await readReply(reply(423, ""), change)).toMatchObject({
+      kind: "driven",
+      reason: "driven",
+    })
+    expect(await readReply(reply(429, ""), change)).toMatchObject({
+      kind: "try-again",
+      reason: "rate-limited",
+    })
+  })
+
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])(
+    "reads a failure header or code named %s as an answer with no known reason",
+    async (name) => {
+      const byHeader = await readReply(reply(400, "No.", { "x-dux-failure": name }), change)
+      const byCode = await readReply(json(400, { error: name }), change)
+      for (const outcome of [byHeader, byCode]) {
+        expect(outcome).toMatchObject({ kind: "wrong", reason: null, subject: null })
+      }
+    },
+  )
 })
 
 describe("the older answers", () => {
@@ -263,7 +285,7 @@ describe("send", () => {
     stubFetch(async () => {
       throw new TypeError("Failed to fetch")
     })
-    const outcome = await send("POST", "/api/v1/x", { json: {} })
+    const outcome = await send("POST", "/api/v1/x", { change: true, json: {} })
     expect(outcome).toMatchObject({
       kind: "no-answer",
       reason: "network",
@@ -272,10 +294,10 @@ describe("send", () => {
     })
   })
 
-  it("reads a change that outlived its deadline as an unknown outcome, not as unreachable", async () => {
+  it("reads a change that outlived its caller's deadline as an unknown outcome, not as unreachable", async () => {
     vi.useFakeTimers()
     stubFetch(hangUntilAborted)
-    const pending = send("POST", "/api/v1/x", { json: {} })
+    const pending = send("POST", "/api/v1/x", { change: true, json: {}, timeoutMs: 30_000 })
     await vi.advanceTimersByTimeAsync(30_000)
     const outcome = await pending
     expect(outcome).toMatchObject({ kind: "no-answer", reason: "timeout", changed: "unknown" })
@@ -283,34 +305,34 @@ describe("send", () => {
     expect(outcome.message).toContain("30 seconds")
   })
 
-  it("gives a read fifteen seconds and reads its timeout as not changed", async () => {
+  it("reads a read sent with POST that outlived its deadline as not changed", async () => {
     vi.useFakeTimers()
     stubFetch(hangUntilAborted)
-    const pending = send("GET", "/api/v1/x")
-    await vi.advanceTimersByTimeAsync(14_999)
-    let settled = false
-    void pending.then(() => {
-      settled = true
-    })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(settled).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(await pending).toMatchObject({ kind: "no-answer", reason: "timeout", changed: "no" })
+    const pending = send("POST", "/api/v1/x", { change: false, json: {}, timeoutMs: 15_000 })
+    await vi.advanceTimersByTimeAsync(15_000)
+    const outcome = await pending
+    expect(outcome).toMatchObject({ kind: "no-answer", reason: "timeout", changed: "no" })
+    expect(outcome.message).toBe(
+      "The server did not answer within 15 seconds. Try again in a moment.",
+    )
   })
 
   it("reads the caller's cancellation apart from a timeout", async () => {
     stubFetch(hangUntilAborted)
     const caller = new AbortController()
-    const pending = send("GET", "/api/v1/x", { signal: caller.signal })
+    const pending = send("GET", "/api/v1/x", { change: false, signal: caller.signal })
     caller.abort()
     expect(await pending).toMatchObject({ kind: "no-answer", reason: "aborted" })
   })
 
-  it("sets no deadline when asked for none", async () => {
+  it.each([
+    ["GET", false],
+    ["POST", true],
+  ])("sets no deadline on a %s unless its caller gives one", async (method, isChange) => {
     vi.useFakeTimers()
     stubFetch(hangUntilAborted)
     let settled = false
-    void send("POST", "/api/v1/x", { timeoutMs: 0 }).then(() => {
+    void send(method, "/api/v1/x", { change: isChange }).then(() => {
       settled = true
     })
     await vi.advanceTimersByTimeAsync(600_000)
@@ -335,6 +357,17 @@ describe("followRecord", () => {
     expect(outcome).toMatchObject({ kind: "done", operation: "op-1" })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/operations/op-1?wait_seconds=25")
+  })
+
+  it("waits on a long poll as long as the server takes", async () => {
+    vi.useFakeTimers()
+    stubFetch(hangUntilAborted)
+    let settled = false
+    void followRecord("op-1").then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(settled).toBe(false)
   })
 
   it("reads a record that failed as failed", async () => {

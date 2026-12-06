@@ -98,16 +98,29 @@ function failure(outcome: Outcome<unknown>): Error {
   return statusError(outcome.message, outcome.reply.status)
 }
 
+const DEADLINE_MS = 15_000
+
 export const providersApi = {
   read: async (): Promise<ProvidersSnapshot> =>
-    jsonBodyOr(await send<ProvidersSnapshot>("GET", "/api/v1/providers"), failure),
+    jsonBodyOr(
+      await send<ProvidersSnapshot>("GET", "/api/v1/providers", {
+        change: false,
+        timeoutMs: DEADLINE_MS,
+      }),
+      failure,
+    ),
 
   save: async (request: SaveProvidersRequest): Promise<SaveProvidersResult> => {
     const { forceConnected, ...body } = request
     const path = forceConnected
       ? "/api/v1/providers?force_connected=true"
       : "/api/v1/providers"
-    const outcome = await send("PUT", path, { json: body, connection: true })
+    const outcome = await send("PUT", path, {
+      change: true,
+      json: body,
+      connection: true,
+      timeoutMs: DEADLINE_MS,
+    })
     const parsed = bodyOr(outcome, failure)
     if (typeof parsed !== "object" || parsed === null) {
       return { message: "Saved provider settings." }

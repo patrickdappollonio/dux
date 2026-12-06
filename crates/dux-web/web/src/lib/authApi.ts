@@ -12,7 +12,7 @@ import {
 } from "./authErrors"
 import { reconnectAttemptTimeoutMs } from "./connectionTiming"
 import { isDeadline, withDeadline } from "./deadline"
-import { type Outcome, readReply } from "./reply"
+import { type Outcome, readReply, readReplyAs } from "./reply"
 
 export { retryAfterSeconds }
 
@@ -113,13 +113,16 @@ function gateAnswer(outcome: Outcome<unknown>): StatusAnswer | null {
   return null
 }
 
-async function readAuthStatus(signal: AbortSignal): Promise<StatusAnswer> {
-  const resp = await fetch(apiUrl("/api/v1/auth/status"), {
+function readAuthStatus(signal: AbortSignal): Promise<StatusAnswer> {
+  const resp = fetch(apiUrl("/api/v1/auth/status"), {
     credentials: "same-origin",
     cache: "no-store",
     signal,
   })
-  const outcome = await readReply(resp, { change: false })
+  return readReplyAs(resp, { change: false }, statusAnswer)
+}
+
+function statusAnswer(outcome: Outcome<unknown>): StatusAnswer {
   const { status, bodyError } = outcome.reply
   if (!outcome.taken) {
     const gate = gateAnswer(outcome)

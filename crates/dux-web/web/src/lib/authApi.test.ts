@@ -254,6 +254,11 @@ describe("postLogin", () => {
     expect(await postLogin("x")).toEqual({ kind: "rate_limited", retryAfterSeconds: 12, from: null })
   })
 
+  it("reads a bare 429, with no code, as too many attempts", async () => {
+    stubFetch(new Response(null, { status: 429, headers: { "retry-after": "5" } }))
+    expect(await postLogin("x")).toEqual({ kind: "rate_limited", retryAfterSeconds: 5, from: null })
+  })
+
   it("reads 403 as blocked", async () => {
     stubFetch(reply(403, { error: "blocked" }))
     expect(await postLogin("x")).toStrictEqual({ kind: "blocked" })

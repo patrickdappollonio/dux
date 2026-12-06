@@ -74,7 +74,7 @@ describe("configApi.setInstanceIdentity", () => {
 })
 
 describe("configApi deadlines", () => {
-  it("says a save that outlived its deadline may have been made, not that the server was unreachable", async () => {
+  it("says a save that outlived its fifteen seconds may have been made, not that the server was unreachable", async () => {
     vi.useFakeTimers()
     try {
       vi.stubGlobal(
@@ -92,9 +92,9 @@ describe("configApi deadlines", () => {
       void configApi.patchSettings({ ui: { copy_on_select: true } }).catch((e: unknown) => {
         error = e
       })
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(15_000)
       expect(error).toBeInstanceOf(Error)
-      expect((error as Error).message).toMatch(/not known whether/)
+      expect((error as Error).message).toMatch(/within 15 seconds, so it is not known whether/)
     } finally {
       vi.useRealTimers()
     }

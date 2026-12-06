@@ -10,7 +10,7 @@ import type {
   SidebarModel,
   TerminalView,
 } from "./types"
-import { jsonBodyOr, send } from "./reply"
+import { type Outcome, jsonBodyOr, sendAs } from "./reply"
 
 export interface Spine {
   /** Server-monotonic revision for ordering REST fetches against pushed frames
@@ -44,17 +44,18 @@ export class WorkspaceFetchError extends Error {
   }
 }
 
-export async function fetchWorkspace(): Promise<Spine> {
-  const outcome = await send<RawWorkspace>("GET", "/api/v1/workspace")
-  const raw = jsonBodyOr(
-    outcome,
-    (failed) => new WorkspaceFetchError(failed.message, failed.reply.status),
-  )
-  const workspace = normalizeWorkspace(raw)
-  return withClock(
-    workspace,
-    Number(outcome.reply.headers?.get(RUN_CLOCK_HEADER) ?? Number.NaN),
-  )
+export function fetchWorkspace(): Promise<Spine> {
+  return sendAs("GET", "/api/v1/workspace", { change: false }, (outcome: Outcome<RawWorkspace>) => {
+    const raw = jsonBodyOr(
+      outcome,
+      (failed) => new WorkspaceFetchError(failed.message, failed.reply.status),
+    )
+    const workspace = normalizeWorkspace(raw)
+    return withClock(
+      workspace,
+      Number(outcome.reply.headers?.get(RUN_CLOCK_HEADER) ?? Number.NaN),
+    )
+  })
 }
 
 /** `workspace` with the run clock its delivery carried, when it carried one. */

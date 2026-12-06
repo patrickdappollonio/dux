@@ -177,9 +177,7 @@ const DONE_HEADER = "x-dux-done"
 const NOT_TRIED_HEADER = "x-dux-not-tried"
 const OPERATION_HEADER = "x-dux-operation"
 
-/** Client deadlines: a change, a read, and none. */
-export const CHANGE_TIMEOUT_MS = 30_000
-export const READ_TIMEOUT_MS = 15_000
+/** A client deadline of none: the request waits as long as the server takes. */
 export const NO_TIMEOUT = 0
 
 const REASONS = new Set(Object.keys(REASON_KINDS))
@@ -228,12 +226,6 @@ function stoppedOf(reply: Reply): Stopped | null {
   return { field, done, notTried }
 }
 
-/** True for a request that may change something. */
-export function isChange(method: string): boolean {
-  const m = method.toUpperCase()
-  return m !== "GET" && m !== "HEAD"
-}
-
 type Readable = Pick<Response, "status" | "ok"> &
   Partial<Pick<Response, "text" | "json" | "headers">>
 
@@ -243,16 +235,15 @@ interface ReadBody {
   error: unknown
 }
 
+/** The `json` of a reply read as JSON: a success, as the server writes it. A
+ * 202 may hold a sentence, so it is read as text, as is a failure. */
+function jsonReader(resp: Readable): (() => Promise<unknown>) | null {
+  if (resp.ok !== true || resp.status === 202 || resp.status === 204) return null
+  return typeof resp.json === "function" ? resp.json.bind(resp) : null
+}
+
+/** Reads a body that `jsonReader` leaves as text. */
 async function readBody(resp: Readable, success: boolean): Promise<ReadBody> {
-  // A success is read as JSON and a failure as text, as the server writes
-  // them; a 202 may hold a sentence, so it is read as text too.
-  if (success && resp.status !== 202 && typeof resp.json === "function") {
-    try {
-      return { text: "", json: await resp.json(), error: null }
-    } catch (error) {
-      return { text: "", json: undefined, error }
-    }
-  }
   if (typeof resp.text !== "function") return { text: "", json: undefined, error: null }
   let raw: string
   try {
@@ -365,29 +356,31 @@ function statedSentence(common: Common, body: unknown): Pick<Common, "message" |
   return { message, prose: message }
 }
 
-const LEGACY_FAILURES: Readonly<Record<string, Reason>> = {
-  refused: "refused",
-  "half-saved": "half-saved",
-  "no-answer": "no-answer",
-  "not-sent": "not-sent",
-  "in-the-way": "in-the-way",
-}
+// Maps, so a token that names an object's own property (`constructor`) finds nothing.
+const LEGACY_FAILURES: ReadonlyMap<string, Reason> = new Map<string, Reason>([
+  ["refused", "refused"],
+  ["half-saved", "half-saved"],
+  ["no-answer", "no-answer"],
+  ["not-sent", "not-sent"],
+  ["in-the-way", "in-the-way"],
+])
 
-const LEGACY_CODES: Readonly<
-  Record<string, { reason: Reason; subject: Subject | null }>
-> = {
-  changed: { reason: "changed", subject: null },
-  config_changed: { reason: "changed", subject: "config-file" },
-  attached: { reason: "attached", subject: null },
-  unknown_operation: { reason: "unknown", subject: "operation" },
-  not_found: { reason: "unknown", subject: "route" },
-  unmappable: { reason: "unmappable", subject: null },
-  auth_required: { reason: "auth-required", subject: null },
-  blocked: { reason: "blocked", subject: null },
-  auth_config_invalid: { reason: "auth-config-invalid", subject: null },
-  wrong_password: { reason: "wrong-password", subject: null },
-  rate_limited: { reason: "rate-limited", subject: null },
-}
+const LEGACY_CODES: ReadonlyMap<string, { reason: Reason; subject: Subject | null }> = new Map<
+  string,
+  { reason: Reason; subject: Subject | null }
+>([
+  ["changed", { reason: "changed", subject: null }],
+  ["config_changed", { reason: "changed", subject: "config-file" }],
+  ["attached", { reason: "attached", subject: null }],
+  ["unknown_operation", { reason: "unknown", subject: "operation" }],
+  ["not_found", { reason: "unknown", subject: "route" }],
+  ["unmappable", { reason: "unmappable", subject: null }],
+  ["auth_required", { reason: "auth-required", subject: null }],
+  ["blocked", { reason: "blocked", subject: null }],
+  ["auth_config_invalid", { reason: "auth-config-invalid", subject: null }],
+  ["wrong_password", { reason: "wrong-password", subject: null }],
+  ["rate_limited", { reason: "rate-limited", subject: null }],
+])
 
 /** The reason an older answer gives by its header or its JSON body, if any. */
 function legacyReason(
@@ -395,13 +388,11 @@ function legacyReason(
   body: unknown,
 ): { reason: Reason; subject: Subject | null } | null {
   const stated = header(reply, LEGACY_FAILURE_HEADER)
-  if (stated !== null && stated in LEGACY_FAILURES) {
-    return { reason: LEGACY_FAILURES[stated], subject: null }
-  }
+  const failure = stated === null ? undefined : LEGACY_FAILURES.get(stated)
+  if (failure !== undefined) return { reason: failure, subject: null }
   if (!isRecord(body)) return null
-  if (typeof body.error === "string" && body.error in LEGACY_CODES) {
-    return LEGACY_CODES[body.error]
-  }
+  const code = typeof body.error === "string" ? LEGACY_CODES.get(body.error) : undefined
+  if (code !== undefined) return code
   if (reply.status === 409 && isRecord(body.existing_branch)) {
     return { reason: "existing-branch", subject: null }
   }
@@ -457,19 +448,51 @@ const STATUS_REASONS: Readonly<Partial<Record<number, Reason>>> = {
 
 /** Reads one reply into its outcome. `change` says whether the request could
  * have changed something, which decides what an unknown end means. */
-export async function readReply<T = unknown>(
+export function readReply<T = unknown>(
   resp: Readable,
   options: { change: boolean },
 ): Promise<Outcome<T>> {
-  const success = resp.ok === true
+  return readReplyAs(resp, options, (outcome: Outcome<T>) => outcome)
+}
+
+/** As `readReply`, for a reply still on its way, returning what `map` makes of
+ * the outcome. `map` runs in the turn the body is read, so a caller that reads
+ * through here waits no more turns than reading the body itself takes. */
+export async function readReplyAs<T, R>(
+  pending: Readable | PromiseLike<Readable>,
+  options: { change: boolean },
+  map: (outcome: Outcome<T>) => R,
+): Promise<R> {
+  const resp = "then" in pending ? await pending : pending
+  // A JSON body is read here, not through `readBody`, which would cost the
+  // caller a turn: the store's boot relies on the sign-in status and the
+  // workspace landing as soon after they are asked as they ever did.
+  const json = jsonReader(resp)
+  let read: ReadBody
+  if (json === null) {
+    read = await bodyOf(resp)
+  } else {
+    try {
+      read = { text: "", json: await json(), error: null }
+    } catch (error) {
+      read = { text: "", json: undefined, error }
+    }
+  }
+  return map(outcomeOf<T>(resp, read, options.change))
+}
+
+const NO_BODY: ReadBody = { text: "", json: undefined, error: null }
+
+function bodyOf(resp: Readable): ReadBody | Promise<ReadBody> {
+  return resp.status === 204 ? NO_BODY : readBody(resp, resp.ok === true)
+}
+
+function outcomeOf<T>(resp: Readable, read: ReadBody, change: boolean): Outcome<T> {
   const headers =
     resp.headers !== undefined && typeof resp.headers.get === "function" ? resp.headers : null
-  const read: ReadBody =
-    resp.status === 204 ? { text: "", json: undefined, error: null } : await readBody(resp, success)
   const reply: Reply = { status: resp.status, text: read.text, bodyError: read.error, headers }
-  const outcome = success
-    ? successOutcome(reply, read.json)
-    : failedOutcome(reply, read.json, options.change)
+  const outcome =
+    resp.ok === true ? successOutcome(reply, read.json) : failedOutcome(reply, read.json, change)
   return outcome as Outcome<T>
 }
 
@@ -512,6 +535,9 @@ function unansweredSentence(
 }
 
 export interface SendOptions {
+  /** Whether the request may change something. The caller says so, since some
+   * reads are sent with POST; it decides what a timeout means. */
+  change: boolean
   /** A JSON body; left out, no body and no content type are sent. */
   json?: unknown
   /** A body sent as it is, with its own content type in `headers`. */
@@ -519,8 +545,8 @@ export interface SendOptions {
   headers?: Record<string, string>
   /** Stamps this page's connection id, so the server routes the status back here. */
   connection?: boolean
-  /** The client's own deadline: a change defaults to `CHANGE_TIMEOUT_MS`, a read
-   * to `READ_TIMEOUT_MS`; `NO_TIMEOUT` waits as long as the server takes. */
+  /** The client's own deadline, covering the reply's body too; left out, or
+   * `NO_TIMEOUT`, the request waits as long as the server takes. */
   timeoutMs?: number
   /** The caller's cancellation. */
   signal?: AbortSignal
@@ -528,13 +554,24 @@ export interface SendOptions {
 
 /** Sends one request to dux and reads its reply. Never rejects, except with
  * `AuthInterruptedError` when the sign-in gate stops the request. */
-export async function send<T = unknown>(
+export function send<T = unknown>(
   method: string,
   path: string,
-  options: SendOptions = {},
+  options: SendOptions,
 ): Promise<Outcome<T>> {
-  const change = isChange(method)
-  const timeoutMs = options.timeoutMs ?? (change ? CHANGE_TIMEOUT_MS : READ_TIMEOUT_MS)
+  return sendAs(method, path, options, (outcome: Outcome<T>) => outcome)
+}
+
+/** As `send`, returning what `map` makes of the outcome, in the turn the reply
+ * is read (see `readReplyAs`). Rejects too with what `map` throws. */
+export async function sendAs<T, R>(
+  method: string,
+  path: string,
+  options: SendOptions,
+  map: (outcome: Outcome<T>) => R,
+): Promise<R> {
+  const { change } = options
+  const timeoutMs = options.timeoutMs ?? NO_TIMEOUT
   const headers: Record<string, string> = { ...options.headers }
   if (options.connection) stampConnectionId(headers)
   let body: BodyInit | undefined = options.raw
@@ -572,13 +609,25 @@ export async function send<T = unknown>(
       resp = await apiFetch(path, init)
     } catch (e) {
       if (isAuthInterruption(e)) throw e
-      return stopped(e)
+      return map(stopped(e))
     }
-    const outcome = await readReply<T>(resp, { change })
+    // Read here, not through `readReplyAs`, for the turn that would cost.
+    const json = jsonReader(resp)
+    let read: ReadBody
+    if (json === null) {
+      read = await bodyOf(resp)
+    } else {
+      try {
+        read = { text: "", json: await json(), error: null }
+      } catch (error) {
+        read = { text: "", json: undefined, error }
+      }
+    }
+    const outcome = outcomeOf<T>(resp, read, change)
     if (outcome.reply.bodyError !== null && controller.signal.aborted) {
-      return stopped(outcome.reply.bodyError)
+      return map(stopped(outcome.reply.bodyError))
     }
-    return outcome
+    return map(outcome)
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener("abort", forward)
@@ -636,7 +685,7 @@ export async function followRecord(
     const outcome = await send<OperationRecord>(
       "GET",
       `/api/v1/operations/${encodeURIComponent(id)}?wait_seconds=${String(waitSeconds)}`,
-      { timeoutMs: waitSeconds * 1000 + READ_TIMEOUT_MS },
+      { change: false },
     )
     if (outcome.kind === "done" && isOperationRecord(outcome.body)) {
       last = byRecord(outcome, outcome.body) as Outcome<OperationRecord>

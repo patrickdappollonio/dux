@@ -424,17 +424,21 @@ describe("the git client's deadlines", () => {
     )
   }
 
-  it("says a stage that outlived its deadline may have been made", async () => {
+  it("waits for a stage as long as the server takes", async () => {
     vi.useFakeTimers()
     try {
       hangUntilAborted()
-      let error: unknown = null
-      void git.stage("s1", "a.txt").catch((e: unknown) => {
-        error = e
-      })
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(error).toMatchObject({ status: 0 })
-      expect((error as Error).message).toMatch(/not known whether/)
+      let settled = false
+      void git.stage("s1", "a.txt").then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(settled).toBe(false)
     } finally {
       vi.useRealTimers()
     }

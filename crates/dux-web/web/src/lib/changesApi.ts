@@ -77,7 +77,11 @@ async function fetchJsonWithDeadline<T>(
   unreadable: string,
 ): Promise<T> {
   const deadlineMs = changesRequestTimeoutMs()
-  const outcome = await send<T>("GET", url, { signal, timeoutMs: deadlineMs })
+  const outcome = await send<T>("GET", url, {
+    change: false,
+    signal,
+    timeoutMs: deadlineMs,
+  })
   if (outcome.kind === "no-answer" && outcome.reason === "timeout") {
     throw new ChangesFetchError(timeoutMessage(deadlineMs / 1000), 0)
   }

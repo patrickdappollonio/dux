@@ -4,12 +4,12 @@ import { jsonBodyOr, plainError, send } from "./reply"
 import type { DirEntryView, ProjectShortcutListView } from "./types"
 
 async function get<T>(path: string): Promise<T> {
-  return jsonBodyOr(await send<T>("GET", path), plainError)
+  return jsonBodyOr(await send<T>("GET", path, { change: false }), plainError)
 }
 
 // No X-Connection-Id header: mkdir resolves synchronously over HTTP rather than the status stream.
 async function post<T>(path: string, body: unknown): Promise<T> {
-  return jsonBodyOr(await send<T>("POST", path, { json: body }), plainError)
+  return jsonBodyOr(await send<T>("POST", path, { change: true, json: body }), plainError)
 }
 
 export const browseApi = {

@@ -12,9 +12,10 @@ interface JsonRequestOptions {
   mapSerializationErrors?: boolean
 }
 
-/** Per request: the client's deadline when the route's own work outlasts the default. */
+/** Per request: `read` marks a request that changes nothing, whatever its
+ * method; every other request is sent as a change. */
 export interface RequestOptions {
-  timeoutMs?: number
+  read?: boolean
 }
 
 function serializeJsonBody(body: unknown): string | undefined {
@@ -60,10 +61,10 @@ export function createJsonRequest(
     }
 
     const outcome = await send<T>(method, path, {
+      change: requestOptions.read !== true,
       raw: payload,
       headers,
       connection: true,
-      timeoutMs: requestOptions.timeoutMs,
     })
     return bodyOr(outcome, (failed) => outcomeError(failed, createError))
   }

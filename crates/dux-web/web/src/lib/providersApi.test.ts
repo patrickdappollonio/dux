@@ -159,7 +159,10 @@ describe("providersApi.save", () => {
     expect((err as Error).message).toBe(sentence)
   })
 
-  it("says a save that outlived its deadline may have been made, not that the server was unreachable", async () => {
+  it.each([
+    ["save", () => providersApi.save({ providers: [] }), /within 15 seconds, so it is not known whether/],
+    ["read", () => providersApi.read(), /within 15 seconds\. Try again/],
+  ])("gives a %s fifteen seconds, and says so", async (_name, call, sentence) => {
     vi.useFakeTimers()
     try {
       vi.stubGlobal(
@@ -174,12 +177,12 @@ describe("providersApi.save", () => {
         ),
       )
       let error: unknown = null
-      void providersApi.save({ providers: [] }).catch((e: unknown) => {
+      void (call() as Promise<unknown>).catch((e: unknown) => {
         error = e
       })
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(15_000)
       expect(error).toBeInstanceOf(Error)
-      expect((error as Error).message).toMatch(/not known whether/)
+      expect((error as Error).message).toMatch(sentence)
     } finally {
       vi.useRealTimers()
     }
