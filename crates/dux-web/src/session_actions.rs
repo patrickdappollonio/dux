@@ -40,8 +40,8 @@ use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
     ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
     delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    engine_unavailable, followed_change, id_within_bound, idempotency_key, operation_accepted,
-    outcome_is_error, refusal, require_configured_provider, scope_from_headers, unknown_session,
+    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
+    refusal, require_configured_provider, scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 
@@ -285,7 +285,10 @@ async fn replay_created_session(
                 op_id: Some(record.id),
             }));
         };
-        let (session, terminals) = state.engine.session(created).await??;
+        let (session, terminals) = match state.engine.session(created).await {
+            Ok(found) => found?,
+            Err(unanswered) => return Some(unanswered.into_response()),
+        };
         return Some(
             (
                 StatusCode::OK,
@@ -296,7 +299,10 @@ async fn replay_created_session(
                 .into_response(),
         );
     }
-    let (session, terminals) = state.engine.session(previous_id).await??;
+    let (session, terminals) = match state.engine.session(previous_id).await {
+        Ok(found) => found?,
+        Err(unanswered) => return Some(unanswered.into_response()),
+    };
     Some(
         (
             StatusCode::OK,
@@ -332,7 +338,7 @@ async fn checked_create_command(
                     .create_agent_branch_plan(project_id.clone(), trimmed.clone())
                     .await
                 {
-                    Some(dux_core::git::CreateAgentBranchPlan::ExistingBranch { location }) => {
+                    Ok(Some(dux_core::git::CreateAgentBranchPlan::ExistingBranch { location })) => {
                         let location = match location {
                             dux_core::git::BranchLocation::Local => "local",
                             dux_core::git::BranchLocation::Remote => "remote",
@@ -346,8 +352,9 @@ async fn checked_create_command(
                             .into_response()
                             .into());
                     }
-                    Some(_) => name_checked = Some(trimmed),
-                    None => {}
+                    Ok(Some(_)) => name_checked = Some(trimmed),
+                    Ok(None) => {}
+                    Err(unanswered) => return Err(unanswered.into_response().into()),
                 }
             }
             Ok(WireCommand::CreateAgent {
@@ -384,21 +391,29 @@ async fn checked_adopt_command(
         name: name.clone(),
         checked: None,
     };
-    if let Some(refused) = state.engine.wire_admission_refusal(unchecked).await {
+    match state.engine.wire_admission_refusal(unchecked).await {
         // The admission refuses only for a change in the way, never for a create.
-        return Err(create_refusal(refused.into(), state, &OperationQuery::default()).into());
+        Ok(Some(refused)) => {
+            return Err(create_refusal(refused.into(), state, &OperationQuery::default()).into());
+        }
+        Ok(None) => {}
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     }
-    let Some(inputs) = state
+    let inputs = match state
         .engine
         .project_worktree_inputs(project_id.clone())
         .await
-    else {
-        return Ok(WireCommand::CreateAgentFromWorktree {
-            project_id,
-            worktree_path,
-            name,
-            checked: None,
-        });
+    {
+        Ok(Some(inputs)) => inputs,
+        Ok(None) => {
+            return Ok(WireCommand::CreateAgentFromWorktree {
+                project_id,
+                worktree_path,
+                name,
+                checked: None,
+            });
+        }
+        Err(unanswered) => return Err(unanswered.into_response().into()),
     };
     let path = worktree_path.clone();
     let checked = tokio::task::spawn_blocking(move || {
@@ -548,8 +563,8 @@ async fn create_session(
     // Snapshot the existing session ids for the from-PR fallback await. The
     // synchronous variants use the race-free op-id path instead and ignore this.
     let pre: std::collections::HashSet<String> = match state.engine.spine().await {
-        Some(spine) => spine.sessions.into_iter().map(|s| s.id).collect(),
-        None => return engine_unavailable(),
+        Ok(spine) => spine.sessions.into_iter().map(|s| s.id).collect(),
+        Err(unanswered) => return unanswered.into_response(),
     };
 
     let outcome = match dispatch_create(&state, command, &headers, &operation).await {
@@ -610,9 +625,9 @@ async fn created_response(state: &AppState, id: String, key: Option<String>) -> 
     }
     let location = format!("/api/v1/sessions/{id}");
     let body = match state.engine.session(id.clone()).await {
-        Some(Some((session, terminals))) => Json(
-            crate::workspace_routes::SessionWithTerminals::new(session, terminals),
-        )
+        Ok(Some((session, terminals))) => Json(crate::workspace_routes::SessionWithTerminals::new(
+            session, terminals,
+        ))
         .into_response(),
         _ => Json(CreatedRef { id }).into_response(),
     };
@@ -687,8 +702,10 @@ async fn session_branch_unpushed(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some(inputs) = state.engine.session_branch_delete_inputs(id.clone()).await else {
-        return unknown_session();
+    let inputs = match state.engine.session_branch_delete_inputs(id.clone()).await {
+        Ok(Some(inputs)) => inputs,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Ok(offer) =
         tokio::task::spawn_blocking(move || dux_core::branch_history::delete_branch_offer(&inputs))
@@ -748,8 +765,10 @@ async fn session_uncommitted_files(
         return unknown_session();
     }
     // The rename probe is the managed workspace's own worktree path; its branch is unused.
-    let Some((worktree, _branch)) = state.engine.rename_pushed_probe(id).await else {
-        return unknown_session();
+    let worktree = match state.engine.rename_pushed_probe(id).await {
+        Ok(Some((worktree, _branch))) => worktree,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Ok(answer) = tokio::task::spawn_blocking(move || {
         dux_core::branch_history::worktree_uncommitted_files(std::path::Path::new(&worktree))
@@ -789,7 +808,11 @@ async fn session_folder_files(State(state): State<AppState>, Path(id): Path<Stri
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let (path, created_by_dux) = match state.engine.standalone_folder(id).await {
+    let answer = match state.engine.standalone_folder(id).await {
+        Ok(answer) => answer,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    let (path, created_by_dux) = match answer {
         crate::engine_actor::StandaloneFolderAnswer::UnknownSession => return unknown_session(),
         crate::engine_actor::StandaloneFolderAnswer::InWorktree => {
             return (
@@ -858,8 +881,9 @@ async fn standalone_new_folder(
         )
             .into_response();
     }
-    let Some(lookup) = state.engine.new_folder_lookup(typed.to_string()).await else {
-        return engine_unavailable();
+    let lookup = match state.engine.new_folder_lookup(typed.to_string()).await {
+        Ok(lookup) => lookup,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let answer = tokio::task::spawn_blocking(move || {
         let root_label = dux_core::home_path::shorten_home(&lookup.root);
@@ -909,8 +933,10 @@ async fn session_branch_pushed(State(state): State<AppState>, Path(id): Path<Str
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some((worktree, branch)) = state.engine.rename_pushed_probe(id).await else {
-        return unknown_session();
+    let (worktree, branch) = match state.engine.rename_pushed_probe(id).await {
+        Ok(Some(probe)) => probe,
+        Ok(None) => return unknown_session(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let pushed = tokio::task::spawn_blocking(move || {
         dux_core::git::branch_is_pushed(std::path::Path::new(&worktree), &branch).ok()
@@ -1462,9 +1488,9 @@ async fn recreate_working_copy(
         // The other followed agent changes answer an unknown id at their
         // `resolve_worktree`, which this route cannot call.
         match state.engine.session(id.clone()).await {
-            None => return engine_unavailable(),
-            Some(None) => return unknown_session(),
-            Some(Some(_)) => {}
+            Err(unanswered) => return unanswered.into_response(),
+            Ok(None) => return unknown_session(),
+            Ok(Some(_)) => {}
         }
     }
     let command = WireCommand::RecreateWorkingCopy {
@@ -1519,8 +1545,9 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some(copies) = state.engine.managed_working_copies(vec![id.clone()]).await else {
-        return engine_unavailable();
+    let copies = match state.engine.managed_working_copies(vec![id.clone()]).await {
+        Ok(copies) => copies,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Some((_, worktree, known)) = copies.into_iter().next() else {
         return unknown_session();
@@ -1552,7 +1579,8 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
         let applied = state
             .engine
             .record_managed_worktree_status(id.clone(), observed)
-            .await;
+            .await
+            == Ok(true);
         if applied && !observed.changes_panel_works() {
             state.changes.empty_for_missing_folder(&id).await;
         }
@@ -1587,9 +1615,9 @@ async fn attach_pull_request(
     // Existence first, before even reading the body: the dispatch checks the gh
     // gate before its session lookup, which would turn an unknown id into a 400.
     match state.engine.session(id.clone()).await {
-        None => return engine_unavailable(),
-        Some(None) => return unknown_session(),
-        Some(Some(_)) => {}
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_session(),
+        Ok(Some(_)) => {}
     }
     // Parse the body ourselves so a malformed shape is a clean 400 (axum's
     // typed `Json` rejection would be a 422), matching the create handler.
@@ -1841,6 +1869,10 @@ async fn pull_request_branches(State(state): State<AppState>, Path(id): Path<Str
     }
     match state.engine.pull_request_branches(id).await {
         Ok(view) => Json(view).into_response(),
+        // A read the engine took and never answered changed nothing.
+        Err(crate::engine_actor::WireFailure::NoAnswer) => {
+            crate::engine_actor::Unanswered::NoAnswer.into_response()
+        }
         Err(e) => pull_request_refusal(e),
     }
 }
@@ -3602,8 +3634,9 @@ async fn resolve_pull_request_reference(
             .into_response();
     }
 
-    let Some(inputs) = state.engine.pull_request_resolution_inputs().await else {
-        return engine_unavailable();
+    let inputs = match state.engine.pull_request_resolution_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let crate::engine_actor::PullRequestResolutionInputs {
         projects,
@@ -3723,8 +3756,9 @@ async fn check_pull_request_clone_destination(
     State(state): State<AppState>,
     Json(body): Json<PullRequestCloneDestinationBody>,
 ) -> Response {
-    let Some(inputs) = state.engine.pull_request_resolution_inputs().await else {
-        return engine_unavailable();
+    let inputs = match state.engine.pull_request_resolution_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
     if !inputs.gh_available {
         return (

@@ -230,6 +230,7 @@ async fn get_changes(State(state): State<AppState>, Path(id): Path<String>) -> R
         Err(GitError::SessionNotFound) => {
             (StatusCode::NOT_FOUND, "unknown session").into_response()
         }
+        Err(GitError::Unanswered(unanswered)) => unanswered.into_response(),
         // A git lock/rebase (or other git failure): the service already logged it.
         Err(GitError::Git) => (
             StatusCode::CONFLICT,

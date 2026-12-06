@@ -74,8 +74,9 @@ async fn list_startup_logs(
         return unknown_session();
     }
     match state.engine.session_startup_log_context(id.clone()).await {
-        None => unknown_session(),
-        Some((paths, project_id)) => {
+        Err(unanswered) => unanswered.into_response(),
+        Ok(None) => unknown_session(),
+        Ok(Some((paths, project_id))) => {
             let scope = StartupCommandLogScope::Agent {
                 project_id,
                 session_id: id,
@@ -109,8 +110,9 @@ async fn read_startup_log(
         return unknown_session();
     }
     match state.engine.session_startup_log_context(id.clone()).await {
-        None => unknown_session(),
-        Some((paths, project_id)) => {
+        Err(unanswered) => unanswered.into_response(),
+        Ok(None) => unknown_session(),
+        Ok(Some((paths, project_id))) => {
             let scope = StartupCommandLogScope::Agent {
                 project_id,
                 session_id: id,
@@ -140,8 +142,9 @@ async fn list_project_startup_logs(
         return unknown_project();
     }
     match state.engine.project_startup_log_context(id.clone()).await {
-        None => unknown_project(),
-        Some(paths) => {
+        Err(unanswered) => unanswered.into_response(),
+        Ok(None) => unknown_project(),
+        Ok(Some(paths)) => {
             let scope = StartupCommandLogScope::Project { project_id: id };
             match tokio::task::spawn_blocking(move || collect_logs(&paths, scope)).await {
                 Ok(Ok(reply)) => Json(reply).into_response(),
@@ -165,8 +168,9 @@ async fn read_project_startup_log(
         return unknown_project();
     }
     match state.engine.project_startup_log_context(id.clone()).await {
-        None => unknown_project(),
-        Some(paths) => {
+        Err(unanswered) => unanswered.into_response(),
+        Ok(None) => unknown_project(),
+        Ok(Some(paths)) => {
             let scope = StartupCommandLogScope::Project { project_id: id };
             let name = query.name;
             match tokio::task::spawn_blocking(move || read_named_log(&paths, scope, &name)).await {

@@ -24,8 +24,8 @@ use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
     await_new_project, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, engine_unavailable, followed_change, id_within_bound, idempotency_key,
-    operation_accepted, refusal, require_configured_provider, scope_from_headers, unknown_project,
+    dispatch_guarded, followed_change, id_within_bound, idempotency_key, operation_accepted,
+    refusal, require_configured_provider, scope_from_headers, unknown_project,
 };
 use crate::server::AppState;
 
@@ -251,7 +251,7 @@ async fn add_project(
     let key = idempotency_key(&headers);
     if let Some(key) = &key
         && let Some(prev_id) = state.idempotency.get(key)
-        && let Some(spine) = state.engine.spine().await
+        && let Ok(spine) = state.engine.spine().await
         && let Some(project) = spine.projects.into_iter().find(|p| p.id == prev_id)
     {
         return (StatusCode::OK, Json(project)).into_response();
@@ -259,8 +259,8 @@ async fn add_project(
 
     let (pre, registered): (std::collections::HashSet<String>, Vec<String>) =
         match state.engine.spine().await {
-            Some(spine) => spine.projects.into_iter().map(|p| (p.id, p.path)).unzip(),
-            None => return engine_unavailable(),
+            Ok(spine) => spine.projects.into_iter().map(|p| (p.id, p.path)).unzip(),
+            Err(unanswered) => return unanswered.into_response(),
         };
 
     let cmd = match check_add_command(add_project_command(body), registered).await {
@@ -367,11 +367,11 @@ async fn created_project_response(state: &AppState, id: String, key: Option<Stri
     }
     let location = format!("/api/v1/projects/{id}");
     let body = match state.engine.spine().await {
-        Some(spine) => match spine.projects.into_iter().find(|p| p.id == id) {
+        Ok(spine) => match spine.projects.into_iter().find(|p| p.id == id) {
             Some(project) => Json(project).into_response(),
             None => Json(CreatedRef { id }).into_response(),
         },
-        None => Json(CreatedRef { id }).into_response(),
+        Err(_) => Json(CreatedRef { id }).into_response(),
     };
     (StatusCode::CREATED, [(header::LOCATION, location)], body).into_response()
 }
@@ -403,8 +403,8 @@ async fn remove_project(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    if !project_exists(&state, &id).await {
-        return unknown_project();
+    if let Err(response) = require_project(&state, &id).await {
+        return response;
     }
     let command = if q.delete_worktrees {
         WireCommand::DeleteProject { project_id: id }
@@ -503,8 +503,8 @@ async fn patch_project(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    if !project_exists(&state, &id).await {
-        return unknown_project();
+    if let Err(response) = require_project(&state, &id).await {
+        return response;
     }
     let scope = scope_from_headers(&headers, &state.connections);
 
@@ -740,8 +740,11 @@ async fn change_project_env_var(
     name: String,
     value: Option<String>,
 ) -> Response {
-    if !id_within_bound(&id) || !project_exists(state, &id).await {
+    if !id_within_bound(&id) {
         return unknown_project();
+    }
+    if let Err(response) = require_project(state, &id).await {
+        return response;
     }
     let command = WireCommand::ChangeProjectEnv {
         project_id: id,
@@ -828,8 +831,8 @@ async fn pull_project(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    if !project_exists(&state, &id).await {
-        return unknown_project();
+    if let Err(response) = require_project(&state, &id).await {
+        return response;
     }
     match state
         .engine
@@ -852,8 +855,8 @@ async fn checkout_default(
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    if !project_exists(&state, &id).await {
-        return unknown_project();
+    if let Err(response) = require_project(&state, &id).await {
+        return response;
     }
     match state
         .engine
@@ -904,8 +907,8 @@ async fn change_base_branch(
         )
             .into_response();
     }
-    if !project_exists(&state, &id).await {
-        return unknown_project();
+    if let Err(response) = require_project(&state, &id).await {
+        return response;
     }
     let command = WireCommand::ChangeProjectBaseBranch {
         project_id: id,
@@ -935,12 +938,14 @@ async fn change_base_branch(
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-async fn project_exists(state: &AppState, id: &str) -> bool {
-    state
-        .engine
-        .spine()
-        .await
-        .is_some_and(|spine| spine.projects.iter().any(|p| p.id == id))
+/// Nothing when project `id` exists; else the 404 for an unknown project, or the
+/// 503 for an engine that could not say.
+async fn require_project(state: &AppState, id: &str) -> Result<(), Response> {
+    match state.engine.spine().await {
+        Ok(spine) if spine.projects.iter().any(|p| p.id == id) => Ok(()),
+        Ok(_) => Err(unknown_project()),
+        Err(unanswered) => Err(unanswered.into_response()),
+    }
 }
 
 #[cfg(test)]

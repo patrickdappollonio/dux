@@ -1362,15 +1362,20 @@ async fn ws_session_pty_upgrade(
     }
     // Validate the session before the upgrade, length-bound first, so a bad id is a clean
     // 404 rather than a socket that opens and closes.
-    if !crate::rest_common::id_within_bound(&id)
-        || state.engine.session_worktree(id.clone()).await.is_none()
-    {
+    if !crate::rest_common::id_within_bound(&id) {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    }
+    match state.engine.session_worktree(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     // The PTY this route streams is the agent's SESSION-SLOT tab, whose id comes
     // from the resolver rather than being assumed equal to the path's session id.
-    let Some(slot_tab_id) = state.engine.slot_tab_id(id.clone()).await else {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    let slot_tab_id = match state.engine.slot_tab_id(id.clone()).await {
+        Ok(Some(slot_tab_id)) => slot_tab_id,
+        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Some(permit) = acquire_ws_permit(
         &state.ws_agent_semaphore,
@@ -1412,16 +1417,20 @@ async fn ws_terminal_pty_upgrade(
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
-    if state.engine.session_worktree(id.clone()).await.is_none() {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    match state.engine.session_worktree(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     // An unknown terminal, one owned elsewhere, or a project terminal is a 404.
-    if !state
+    match state
         .engine
         .terminal_at_route(&tid, dux_core::model::TerminalRoute::Session(&id))
         .await
     {
-        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+        Ok(true) => {}
+        Ok(false) => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
@@ -1463,18 +1472,25 @@ async fn ws_project_terminal_pty_upgrade(
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
-    if state.engine.project_path(id.clone()).await.is_none() {
-        return crate::rest_common::unknown_project();
+    match state.engine.project_path(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return crate::rest_common::unknown_project(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     // An unknown terminal, a session-owned one, or another project's is a 404.
-    if !state
+    match state
         .engine
         .terminal_at_route(&tid, dux_core::model::TerminalRoute::Project(&id))
         .await
     {
-        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+        Ok(true) => {}
+        Ok(false) => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
-    let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
+    let terminal_row = match state.engine.terminal_row_of(tid.clone()).await {
+        Ok(terminal_row) => terminal_row,
+        Err(unanswered) => return unanswered.into_response(),
+    };
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
         peer.ip(),
@@ -1515,14 +1531,19 @@ async fn ws_standalone_terminal_pty_upgrade(
     if !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
-    if !state
+    match state
         .engine
         .terminal_at_route(&tid, dux_core::model::TerminalRoute::Standalone)
         .await
     {
-        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+        Ok(true) => {}
+        Ok(false) => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
-    let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
+    let terminal_row = match state.engine.terminal_row_of(tid.clone()).await {
+        Ok(terminal_row) => terminal_row,
+        Err(unanswered) => return unanswered.into_response(),
+    };
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
         peer.ip(),
@@ -1609,11 +1630,17 @@ async fn ws_tab_pty_upgrade(
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tab) {
         return (StatusCode::NOT_FOUND, "unknown tab").into_response();
     }
-    if state.engine.session_worktree(id.clone()).await.is_none() {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    match state.engine.session_worktree(id.clone()).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     // Asked first: the resolver already answers whose slot tab it is.
-    if state.engine.is_slot_tab(id.clone(), &tab).await {
+    let is_slot_tab = match state.engine.is_slot_tab(id.clone(), &tab).await {
+        Ok(is_slot_tab) => is_slot_tab,
+        Err(unanswered) => return unanswered.into_response(),
+    };
+    if is_slot_tab {
         let Some(permit) = acquire_ws_permit(
             &state.ws_agent_semaphore,
             peer.ip(),
@@ -1638,8 +1665,9 @@ async fn ws_tab_pty_upgrade(
     }
     // Extra-tab ownership: `:tab` must belong to `:id`.
     match state.engine.tab_session(tab.clone()).await {
-        Some(owner) if owner == id => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown tab").into_response(),
+        Ok(Some(owner)) if owner == id => {}
+        Ok(_) => return (StatusCode::NOT_FOUND, "unknown tab").into_response(),
+        Err(unanswered) => return unanswered.into_response(),
     }
     // Refuse a session already at its tab quota before taking a tab-pool permit, so one
     // agent's tabs cannot monopolize that pool; the guard releases the slot on drop.
@@ -3234,6 +3262,8 @@ async fn subscribe_event_topic(
         && engine
             .session_worktree(session_id.to_string())
             .await
+            .ok()
+            .flatten()
             .is_none()
     {
         dux_core::logger::debug(&format!(
@@ -4239,9 +4269,11 @@ mod tests {
         );
     }
 
-    /// Reads, the pull-request checks, the raw config editor and the
-    /// first-load dismissal answer an engine that never took or never answered
-    /// their request with the 503 of its reason, never with internal words.
+    /// Every route answers an engine that never took its request with the
+    /// 503 for not sent, and one that took it and never answered with the 503
+    /// for no answer, never with internal words and never as an unknown thing.
+    /// What a route asks before it changes anything is answered no differently
+    /// from a read: the sentence says nothing about a change.
     #[tokio::test]
     async fn routes_answer_a_lost_engine_request_with_its_reason() {
         use crate::engine_actor::{Pass, passing_through};
@@ -4251,69 +4283,96 @@ mod tests {
         let closed = passing_through(seeded_engine_handle(closed_dir.path()), |_| {
             Pass::ForwardThenClose
         });
-        assert!(closed.spine().await.is_some(), "the one request it takes");
-        // (method, uri, body, reason when never answered, reason when never sent)
-        let cases: &[(&str, &str, &'static str, &str, &str)] = &[
-            (
-                "GET",
-                "/api/v1/projects/p1/branches",
-                "",
-                "not-sent",
-                "not-sent",
-            ),
-            (
-                "GET",
-                "/api/v1/projects/worktree-counts",
-                "",
-                "not-sent",
-                "not-sent",
-            ),
+        assert!(closed.spine().await.is_ok(), "the one request it takes");
+        // The sentence of a never-answered request: a question's, or a change's.
+        let question = crate::answer::NO_ANSWER_TO_QUESTION_SENTENCE;
+        let change = crate::answer::NO_ANSWER_SENTENCE;
+        // (method, uri, body, sentence when never answered)
+        let cases: &[(&str, &str, &'static str, &str)] = &[
+            ("GET", "/api/v1/projects/p1/branches", "", question),
+            ("GET", "/api/v1/projects/worktree-counts", "", question),
             (
                 "POST",
                 "/api/v1/pull-requests/resolve",
                 r#"{"reference":"owner/repo#1"}"#,
-                "not-sent",
-                "not-sent",
+                question,
             ),
             (
                 "POST",
                 "/api/v1/pull-requests/clone-destination",
                 r#"{"path":"/nowhere","host":"github.com","owner_repo":"owner/repo"}"#,
-                "not-sent",
-                "not-sent",
+                question,
             ),
             (
                 "GET",
                 "/api/v1/standalone-agent/project-shortcuts",
                 "",
-                "not-sent",
-                "not-sent",
+                question,
             ),
             (
                 "GET",
                 "/api/v1/standalone-agents/new-folder?name=fresh",
                 "",
-                "not-sent",
-                "not-sent",
+                question,
             ),
-            ("GET", "/api/v1/config/raw", "", "no-answer", "not-sent"),
+            ("GET", "/api/v1/config/raw", "", question),
             (
                 "PUT",
                 "/api/v1/config/raw",
                 r#"{"content":"","token":"t"}"#,
-                "no-answer",
-                "not-sent",
+                change,
+            ),
+            ("POST", "/api/v1/first-load/dismiss", "", change),
+            // Sessions.
+            ("GET", "/api/v1/sessions/s1", "", question),
+            ("GET", "/api/v1/sessions/s1/branch-unpushed", "", question),
+            ("GET", "/api/v1/sessions/s1/changes", "", question),
+            ("GET", "/api/v1/sessions/s1/startup-logs", "", question),
+            // Tabs.
+            ("DELETE", "/api/v1/sessions/s1/tabs/s1-slot", "", question),
+            // Terminals.
+            ("DELETE", "/api/v1/sessions/s1/terminals/t9", "", question),
+            ("DELETE", "/api/v1/terminals/t9", "", question),
+            ("DELETE", "/api/v1/projects/p1/terminals/t9", "", question),
+            ("DELETE", "/api/v1/terminal-rows/trow-1", "", question),
+            // Projects.
+            ("DELETE", "/api/v1/projects/p1", "", question),
+            ("POST", "/api/v1/projects/p1/terminals", "", question),
+            // Git, and the discard that deletes.
+            (
+                "POST",
+                "/api/v1/sessions/s1/git/stage",
+                r#"{"path":"a.txt"}"#,
+                question,
             ),
             (
                 "POST",
-                "/api/v1/first-load/dismiss",
-                "",
-                "no-answer",
-                "not-sent",
+                "/api/v1/sessions/s1/git/discard",
+                r#"{"path":"a.txt"}"#,
+                question,
+            ),
+            // Files.
+            (
+                "POST",
+                "/api/v1/sessions/s1/files/read",
+                r#"{"path":"a.txt"}"#,
+                question,
+            ),
+            (
+                "POST",
+                "/api/v1/sessions/s1/files/delete",
+                r#"{"path":"a.txt"}"#,
+                question,
+            ),
+            (
+                "POST",
+                "/api/v1/terminals/t9/files/read",
+                r#"{"path":"a.txt"}"#,
+                question,
             ),
         ];
-        for &(method, uri, body, never, unsent) in cases {
-            for (handle, reason) in [(&never_answers, never), (&closed, unsent)] {
+        for &(method, uri, body, sentence) in cases {
+            for (handle, reason) in [(&never_answers, "no-answer"), (&closed, "not-sent")] {
                 let reply = send_as_a_program(router(handle.clone()), method, uri, body).await;
                 let (_, json) = answered(&reply);
                 assert_eq!(reply.status, 503, "{method} {uri}: {json}");
@@ -4323,6 +4382,12 @@ mod tests {
                     "{method} {uri}: {json}"
                 );
                 assert_eq!(json["error"], reason, "{method} {uri}");
+                let expected = if reason == "no-answer" {
+                    sentence.to_string()
+                } else {
+                    crate::answer::not_sent_sentence()
+                };
+                assert_eq!(json["message"], expected, "{method} {uri}");
                 let text = String::from_utf8_lossy(&reply.body);
                 for internal in [
                     "engine unavailable",

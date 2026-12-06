@@ -221,12 +221,6 @@ pub fn unknown_session() -> Response {
     (StatusCode::NOT_FOUND, "unknown session").into_response()
 }
 
-/// The 503 `not-sent` returned when the engine actor is gone, so a dead engine
-/// is distinguishable from a real (possibly empty) payload.
-pub fn engine_unavailable() -> Response {
-    crate::answer::not_sent().into_response()
-}
-
 /// 404 for an unknown or over-length project id.
 pub fn unknown_project() -> Response {
     (StatusCode::NOT_FOUND, "unknown project").into_response()
@@ -619,14 +613,14 @@ pub(crate) async fn require_configured_provider(
         .await
         .map(|bootstrap| bootstrap.available_providers.iter().any(|p| p == provider))
     {
-        Some(true) => Ok(()),
-        Some(false) => Err((
+        Ok(true) => Ok(()),
+        Ok(false) => Err((
             StatusCode::BAD_REQUEST,
             dux_core::provider::provider_not_configured(provider),
         )
             .into_response()
             .into()),
-        None => Err(engine_unavailable().into()),
+        Err(unanswered) => Err(unanswered.into_response().into()),
     }
 }
 
@@ -698,7 +692,7 @@ pub(crate) async fn await_session_for_op(
 ) -> AwaitedCreate {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(id) = engine.created_session_for_op(op_id.clone()).await {
+        if let Ok(Some(id)) = engine.created_session_for_op(op_id.clone()).await {
             return AwaitedCreate::Resolved(id);
         }
         if let Some(message) = failed_op_message(engine, Some(&op_id)) {
@@ -741,7 +735,7 @@ pub(crate) async fn await_new_session(
 ) -> AwaitedCreate {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(spine) = engine.spine().await
+        if let Ok(spine) = engine.spine().await
             && let Some(found) = spine.sessions.iter().find(|s| !pre.contains(&s.id))
         {
             return AwaitedCreate::Resolved(found.id.clone());
@@ -766,7 +760,7 @@ pub(crate) async fn await_new_project(
 ) -> AwaitedCreate {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(spine) = engine.spine().await
+        if let Ok(spine) = engine.spine().await
             && let Some(found) = spine.projects.iter().find(|p| !pre.contains(&p.id))
         {
             return AwaitedCreate::Resolved(found.id.clone());

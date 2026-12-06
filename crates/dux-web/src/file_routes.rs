@@ -352,11 +352,12 @@ async fn resolve_terminal_root(
         return Err(unknown_terminal().into());
     }
     match state.engine.terminal_root(tid.to_string()).await {
-        Some((owner, path)) if owner.is_at_route(route) => Ok(TerminalDir {
+        Ok(Some((owner, path))) if owner.is_at_route(route) => Ok(TerminalDir {
             terminal_id: tid.to_string(),
             path,
         }),
-        _ => Err(unknown_terminal().into()),
+        Ok(_) => Err(unknown_terminal().into()),
+        Err(unanswered) => Err(unanswered.into_response().into()),
     }
 }
 
@@ -1057,8 +1058,8 @@ async fn destructive_editor_op(
             .engine
             .destructive_check(root.join(target))
             .await
-            .ok_or_else(|| {
-                crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable())
+            .map_err(|unanswered| {
+                crate::rest_common::RouteRejection::from(unanswered.into_response())
             })?;
         check = Some(match check {
             Some(check) => check.and(one),
@@ -1097,7 +1098,10 @@ async fn open_in_editor<R: EditorRoot>(
     Json(op): Json<OpenInEditorOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
-    let configured = state.engine.editor_default().await;
+    let configured = match state.engine.editor_default().await {
+        Ok(configured) => configured,
+        Err(unanswered) => return unanswered.into_response(),
+    };
     let path = op.path;
     let requested = op.editor;
     // Detecting editors scans PATH and launching spawns a process, both blocking,
@@ -1483,10 +1487,10 @@ mod tests {
             (tmp, wt, app)
         }
 
-        /// A delete whose occupancy check the engine never answers is the 503
-        /// of a request the engine did not take, and deletes nothing.
+        /// A delete whose occupancy check the engine takes and never answers is
+        /// the 503 for no answer, and deletes nothing.
         #[tokio::test]
-        async fn a_delete_the_engine_never_checks_is_not_sent_and_deletes_nothing() {
+        async fn a_delete_the_engine_never_checks_is_no_answer_and_deletes_nothing() {
             use crate::engine_actor::{EngineRequest, Pass, passing_through};
             let (_tmp, wt, app) = router_with_session_through(|handle| {
                 passing_through(handle, |request| match request {
@@ -1506,7 +1510,7 @@ mod tests {
                 resp.headers()
                     .get(dux_core::answer::REASON_HEADER)
                     .and_then(|value| value.to_str().ok()),
-                Some("not-sent")
+                Some("no-answer")
             );
             assert!(wt.join("hello.txt").exists());
         }

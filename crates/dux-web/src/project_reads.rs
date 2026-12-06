@@ -73,8 +73,9 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
     if !id_within_bound(&id) {
         return unknown_project();
     }
-    let Some(spine) = state.engine.spine().await else {
-        return crate::rest_common::engine_unavailable();
+    let spine = match state.engine.spine().await {
+        Ok(spine) => spine,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let Some(project) = spine.projects.into_iter().find(|p| p.id == id) else {
         return unknown_project();
@@ -234,8 +235,9 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
     // Resolve the project and classification inputs from the engine, then classify
     // off-thread: classification shells to git, so it must not run on the reactor.
     match state.engine.project_worktree_inputs(id).await {
-        None => unknown_project(),
-        Some(inputs) => {
+        Err(unanswered) => unanswered.into_response(),
+        Ok(None) => unknown_project(),
+        Ok(Some(inputs)) => {
             let ops = state.engine.worktree_ops().clone();
             match tokio::task::spawn_blocking(move || {
                 classify_managed_worktrees(&inputs, &ops)
@@ -359,17 +361,20 @@ fn leftover_folder_views(
 /// How many managed worktrees each project has, so the picker labels rows before
 /// the user drills in; one request, with all the git work in one `spawn_blocking`.
 async fn list_worktree_counts(State(state): State<AppState>) -> Response {
-    let Some(spine) = state.engine.spine().await else {
-        return crate::rest_common::engine_unavailable();
+    let spine = match state.engine.spine().await {
+        Ok(spine) => spine,
+        Err(unanswered) => return unanswered.into_response(),
     };
     let mut inputs = Vec::new();
     for project in spine.projects {
-        if let Some(found) = state
+        match state
             .engine
             .project_worktree_inputs(project.id.clone())
             .await
         {
-            inputs.push((project.id, found));
+            Ok(Some(found)) => inputs.push((project.id, found)),
+            Ok(None) => {}
+            Err(unanswered) => return unanswered.into_response(),
         }
     }
     let ops = state.engine.worktree_ops().clone();
@@ -473,9 +478,10 @@ async fn delete_worktree(
         .admit_manager_removal(id, requested, branch)
         .await
     {
-        None => return unknown_project(),
-        Some(dux_core::worktree_manager::RemovalAdmission::Refused(outcome)) => Ok(Ok(outcome)),
-        Some(dux_core::worktree_manager::RemovalAdmission::Admitted(ticket)) => {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_project(),
+        Ok(Some(dux_core::worktree_manager::RemovalAdmission::Refused(outcome))) => Ok(Ok(outcome)),
+        Ok(Some(dux_core::worktree_manager::RemovalAdmission::Admitted(ticket))) => {
             tokio::task::spawn_blocking(move || ticket.run()).await
         }
     };
@@ -1032,9 +1038,12 @@ async fn delete_leftover_folder(
         .admit_leftover_removal(id, requested, body.delete_branches)
         .await
     {
-        None => return unknown_project(),
-        Some(dux_core::leftover_folders::LeftoverAdmission::Refused(outcome)) => Ok(Ok(outcome)),
-        Some(dux_core::leftover_folders::LeftoverAdmission::Admitted(ticket)) => {
+        Err(unanswered) => return unanswered.into_response(),
+        Ok(None) => return unknown_project(),
+        Ok(Some(dux_core::leftover_folders::LeftoverAdmission::Refused(outcome))) => {
+            Ok(Ok(outcome))
+        }
+        Ok(Some(dux_core::leftover_folders::LeftoverAdmission::Admitted(ticket))) => {
             tokio::task::spawn_blocking(move || ticket.run()).await
         }
     };

@@ -358,8 +358,8 @@ async fn config_listing<T: Serialize + Send + 'static>(
 /// shipped values for built-ins, current usage, and the save version token.
 async fn get_providers(State(state): State<AppState>) -> Response {
     match state.engine.providers().await {
-        Some(view) => Json(view).into_response(),
-        None => crate::rest_common::engine_unavailable(),
+        Ok(view) => Json(view).into_response(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }
 
@@ -812,7 +812,9 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
         )
         .into_response(),
         Err(crate::engine_actor::NotDone::NotSent) => crate::answer::not_sent().into_response(),
-        Err(crate::engine_actor::NotDone::NoAnswer) => crate::answer::no_answer().into_response(),
+        Err(crate::engine_actor::NotDone::NoAnswer) => {
+            crate::answer::no_answer_to_question().into_response()
+        }
     }
 }
 
@@ -1851,8 +1853,14 @@ mod tests {
         .unwrap();
         assert_eq!(body["error"], "failed");
         let message = body["message"].as_str().unwrap_or_default();
-        assert!(message.starts_with("dux could not read config.toml: "), "{message}");
-        assert!(message.ends_with("then open the editor again."), "{message}");
+        assert!(
+            message.starts_with("dux could not read config.toml: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("then open the editor again."),
+            "{message}"
+        );
         assert!(
             body["segments"]
                 .as_array()

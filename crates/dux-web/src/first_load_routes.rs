@@ -29,7 +29,7 @@ use dux_core::wire::WireStatus;
 
 use crate::engine_actor::EngineHandle;
 use crate::event_bus::EventBus;
-use crate::rest_common::{engine_unavailable, scope_from_headers};
+use crate::rest_common::scope_from_headers;
 use crate::server::AppState;
 
 /// The status key for the on-demand release-notes fetch; its `Busy` and final share
@@ -86,7 +86,7 @@ pub(crate) fn spawn_first_load_resolver(
 ) {
     tokio::spawn(async move {
         // No engine means no stored version and no config: show nothing and stamp nothing.
-        let Some(inputs) = engine.first_load_inputs().await else {
+        let Ok(inputs) = engine.first_load_inputs().await else {
             return;
         };
         let plan = first_load::plan(
@@ -211,8 +211,9 @@ async fn dismiss_first_load(State(state): State<AppState>) -> Response {
 /// Answers `404` when GitHub has no release for this tag, `502` for anything retryable.
 async fn get_release_notes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let scope = scope_from_headers(&headers, &state.connections);
-    let Some(inputs) = state.engine.first_load_inputs().await else {
-        return engine_unavailable();
+    let inputs = match state.engine.first_load_inputs().await {
+        Ok(inputs) => inputs,
+        Err(unanswered) => return unanswered.into_response(),
     };
 
     state.engine.emit_status(

@@ -300,6 +300,17 @@ pub fn no_answer() -> Answer {
     Answer::new(Reason::NoAnswer, NO_ANSWER_SENTENCE)
 }
 
+/// The sentence of a [`no_answer_to_question`].
+pub const NO_ANSWER_TO_QUESTION_SENTENCE: &str = "dux's engine took the request and stopped \
+                                                  answering before it replied. Restart dux, \
+                                                  then try again.";
+
+/// 503: the engine took a read, or a question a route asks before it changes
+/// anything, and stopped answering.
+pub fn no_answer_to_question() -> Answer {
+    Answer::new(Reason::NoAnswer, NO_ANSWER_TO_QUESTION_SENTENCE)
+}
+
 /// 500: the blocking task that does `what` (a phrase that follows "dux could
 /// not", such as "read the file") panicked or was cancelled. The task's own
 /// text goes to dux's log, never into the sentence.

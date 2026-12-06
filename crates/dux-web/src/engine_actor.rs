@@ -1127,6 +1127,41 @@ impl From<WireFailure> for crate::answer::Answer {
     }
 }
 
+/// Why a question put to the engine (does this exist, where is it, what is
+/// the state now) got no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The question never reached the engine.
+    NotSent,
+    /// The engine took the question and never answered it.
+    NoAnswer,
+}
+
+impl From<Unanswered> for crate::answer::Answer {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::NotSent => crate::answer::not_sent(),
+            Unanswered::NoAnswer => crate::answer::no_answer_to_question(),
+        }
+    }
+}
+
+impl axum::response::IntoResponse for Unanswered {
+    fn into_response(self) -> axum::response::Response {
+        crate::answer::Answer::from(self).into_response()
+    }
+}
+
+/// For the log only; a route answers with [`crate::answer::Answer`].
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSent => f.write_str("the question could not be handed to the engine"),
+            Self::NoAnswer => f.write_str("the engine took the question and never answered"),
+        }
+    }
+}
+
 /// A project setting saved on the project-persistence worker, whose route waits
 /// for the worker's completion, matched by the id the dispatch handed out.
 struct PendingProjectSave {
@@ -1500,7 +1535,7 @@ impl EngineHandle {
             .await
             .map_err(|_| rejection(crate::answer::not_sent()))?;
         rx.await
-            .map_err(|_| rejection(crate::answer::no_answer()))?
+            .map_err(|_| rejection(crate::answer::no_answer_to_question()))?
             .map_err(|sentence| crate::row_asker::driven_refusal(&sentence))
     }
 
@@ -1662,6 +1697,20 @@ impl EngineHandle {
             .map_err(WireFailure::from)
     }
 
+    /// Put `question`, whose answer comes back on `rx`, to the engine and wait
+    /// for the answer, or why there is none.
+    async fn question<T>(
+        &self,
+        question: EngineRequest,
+        rx: oneshot::Receiver<T>,
+    ) -> Result<T, Unanswered> {
+        self.req_tx
+            .send(question)
+            .await
+            .map_err(|_| Unanswered::NotSent)?;
+        rx.await.map_err(|_| Unanswered::NoAnswer)
+    }
+
     /// Create a project terminal (a plain shell at the project's repo root),
     /// replying `(terminal_id, label)`.
     pub(crate) async fn create_project_terminal(
@@ -1704,33 +1753,18 @@ impl EngineHandle {
     }
 
     /// The id of the row project or standalone terminal `terminal_id` is a tab of,
-    /// `None` for an agent's terminal, an unknown id, or a gone engine.
-    pub async fn terminal_row_of(&self, terminal_id: String) -> Option<String> {
+    /// `None` for an agent's terminal or an unknown id.
+    pub async fn terminal_row_of(&self, terminal_id: String) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::TerminalRowOf(terminal_id, tx))
+        self.question(EngineRequest::TerminalRowOf(terminal_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
-    /// Whether terminal row `row_id` is open; `false` too for an engine thread
-    /// that is gone.
-    pub(crate) async fn terminal_row_open(&self, row_id: String) -> bool {
+    /// Whether terminal row `row_id` is open.
+    pub(crate) async fn terminal_row_open(&self, row_id: String) -> Result<bool, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::TerminalRowOpen(row_id, tx))
+        self.question(EngineRequest::TerminalRowOpen(row_id, tx), rx)
             .await
-            .is_err()
-        {
-            return false;
-        }
-        rx.await.unwrap_or(false)
     }
 
     /// Create an extra tab for `session_id` (provider `None` → project default),
@@ -1766,38 +1800,24 @@ impl EngineHandle {
 
     /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
     /// or is a session-slot tab.
-    pub async fn tab_session(&self, tab_id: String) -> Option<String> {
+    pub async fn tab_session(&self, tab_id: String) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::TabSession(tab_id, tx))
+        self.question(EngineRequest::TabSession(tab_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// The id of `session_id`'s session-slot tab (its first tab), or `None` when the
     /// session is unknown.
-    pub async fn slot_tab_id(&self, session_id: String) -> Option<String> {
+    pub async fn slot_tab_id(&self, session_id: String) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SlotTabId(session_id, tx))
+        self.question(EngineRequest::SlotTabId(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// Whether `tab_id` names `session_id`'s session-slot tab. An unknown session
     /// answers `false`: it has no slot tab to name.
-    pub async fn is_slot_tab(&self, session_id: String, tab_id: &str) -> bool {
-        self.slot_tab_id(session_id).await.as_deref() == Some(tab_id)
+    pub async fn is_slot_tab(&self, session_id: String, tab_id: &str) -> Result<bool, Unanswered> {
+        Ok(self.slot_tab_id(session_id).await?.as_deref() == Some(tab_id))
     }
 
     /// The create-agent branch preflight for `(project_id, name)`, which the create
@@ -1806,40 +1826,37 @@ impl EngineHandle {
         &self,
         project_id: String,
         name: String,
-    ) -> Option<dux_core::git::CreateAgentBranchPlan> {
+    ) -> Result<Option<dux_core::git::CreateAgentBranchPlan>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::CreateAgentBranchPlan(project_id, name, tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
+        self.question(
+            EngineRequest::CreateAgentBranchPlan(project_id, name, tx),
+            rx,
+        )
+        .await
     }
 
     /// Whether companion terminal `terminal_id` exists and is owned at `route`, so a
     /// nested route can refuse a terminal that belongs elsewhere.
-    pub async fn terminal_at_route(&self, terminal_id: &str, route: TerminalRoute<'_>) -> bool {
-        self.terminal_owner_of(terminal_id.to_string())
-            .await
-            .is_some_and(|owner| owner.is_at_route(route))
+    pub async fn terminal_at_route(
+        &self,
+        terminal_id: &str,
+        route: TerminalRoute<'_>,
+    ) -> Result<bool, Unanswered> {
+        Ok(self
+            .terminal_owner_of(terminal_id.to_string())
+            .await?
+            .is_some_and(|owner| owner.is_at_route(route)))
     }
 
     /// The owner (session or project) of companion terminal `terminal_id`, or `None`
     /// when the terminal is unknown, so a nested route can check its path owner.
-    pub async fn terminal_owner_of(&self, terminal_id: String) -> Option<TerminalOwner> {
+    pub async fn terminal_owner_of(
+        &self,
+        terminal_id: String,
+    ) -> Result<Option<TerminalOwner>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::TerminalOwnerOf(terminal_id, tx))
+        self.question(EngineRequest::TerminalOwnerOf(terminal_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// A terminal's owner and the absolute directory it was spawned in, so a caller
@@ -1847,17 +1864,10 @@ impl EngineHandle {
     pub async fn terminal_root(
         &self,
         terminal_id: String,
-    ) -> Option<(TerminalOwner, std::path::PathBuf)> {
+    ) -> Result<Option<(TerminalOwner, std::path::PathBuf)>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::TerminalRoot(terminal_id, tx))
+        self.question(EngineRequest::TerminalRoot(terminal_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// SIGTERM the agent and terminal children so CLIs can save state, then stop the
@@ -1871,35 +1881,21 @@ impl EngineHandle {
 
     /// The runtime PTY key a pane's addressed id names. A route resolves the pane id
     /// here before asking anything else about it, so every later lookup agrees.
-    pub async fn pty_key_for_pane_id(&self, pane_id: String) -> Option<String> {
+    pub async fn pty_key_for_pane_id(&self, pane_id: String) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::PtyKeyForPaneId(pane_id, tx))
+        self.question(EngineRequest::PtyKeyForPaneId(pane_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// Resolve `pty_id` to a file-drop destination. `None` when the pty id is
-    /// unknown or the engine thread is gone.
+    /// unknown.
     pub async fn file_drop_destination(
         &self,
         pty_id: String,
-    ) -> Option<dux_core::file_drop::FileDropDestination> {
+    ) -> Result<Option<dux_core::file_drop::FileDropDestination>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::FileDropDestination(pty_id, tx))
+        self.question(EngineRequest::FileDropDestination(pty_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// Resolve `pty_id` plus a root-relative directory to an editor file-tree drop
@@ -1908,17 +1904,10 @@ impl EngineHandle {
         &self,
         pty_id: String,
         dir: String,
-    ) -> Option<dux_core::file_drop::FileDropDestination> {
+    ) -> Result<Option<dux_core::file_drop::FileDropDestination>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::FileDropTreeDestination(pty_id, dir, tx))
+        self.question(EngineRequest::FileDropTreeDestination(pty_id, dir, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// The agent pane whose changed files a drop on `pty_id` could affect, as
@@ -1926,17 +1915,10 @@ impl EngineHandle {
     pub async fn file_drop_refresh_target(
         &self,
         pty_id: String,
-    ) -> Option<(String, std::path::PathBuf)> {
+    ) -> Result<Option<(String, std::path::PathBuf)>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::FileDropRefreshTarget(pty_id, tx))
+        self.question(EngineRequest::FileDropRefreshTarget(pty_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// See [`EngineRequest::NoteChangedFilesOutcome`]. Fire and forget: the
@@ -1970,242 +1952,153 @@ impl EngineHandle {
     pub(crate) async fn session_git_access(
         &self,
         session_id: String,
-    ) -> Option<dux_core::engine::SessionGitAccess> {
+    ) -> Result<Option<dux_core::engine::SessionGitAccess>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SessionGitAccess(session_id, tx))
+        self.question(EngineRequest::SessionGitAccess(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     pub(crate) async fn managed_working_copies(
         &self,
         session_ids: Vec<String>,
-    ) -> Option<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>> {
+    ) -> Result<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>, Unanswered>
+    {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::ManagedWorkingCopies(session_ids, tx))
+        self.question(EngineRequest::ManagedWorkingCopies(session_ids, tx), rx)
             .await
-            .ok()?;
-        rx.await.ok()
     }
 
     pub(crate) async fn record_managed_worktree_status(
         &self,
         session_id: String,
         status: dux_core::git::FolderRepoStatus,
-    ) -> bool {
+    ) -> Result<bool, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::RecordManagedWorktreeStatus(
-                session_id, status, tx,
-            ))
-            .await
-            .is_err()
-        {
-            return false;
-        }
-        rx.await.unwrap_or(false)
+        self.question(
+            EngineRequest::RecordManagedWorktreeStatus(session_id, status, tx),
+            rx,
+        )
+        .await
     }
 
     /// See [`EngineRequest::SessionMissingDirectoryReason`].
-    pub async fn session_missing_directory_reason(&self, session_id: String) -> Option<String> {
+    pub async fn session_missing_directory_reason(
+        &self,
+        session_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SessionMissingDirectoryReason(session_id, tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
+        self.question(
+            EngineRequest::SessionMissingDirectoryReason(session_id, tx),
+            rx,
+        )
+        .await
     }
 
     /// See [`EngineRequest::StandaloneFolder`].
-    pub async fn standalone_folder(&self, session_id: String) -> StandaloneFolderAnswer {
+    pub async fn standalone_folder(
+        &self,
+        session_id: String,
+    ) -> Result<StandaloneFolderAnswer, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::StandaloneFolder(session_id, tx))
+        self.question(EngineRequest::StandaloneFolder(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return StandaloneFolderAnswer::UnknownSession;
-        }
-        rx.await.unwrap_or(StandaloneFolderAnswer::UnknownSession)
     }
 
-    /// See [`EngineRequest::NewFolderLookup`]. `None` when the engine is
-    /// gone.
+    /// See [`EngineRequest::NewFolderLookup`].
     pub async fn new_folder_lookup(
         &self,
         name: String,
-    ) -> Option<dux_core::agent_job::NewFolderLookup> {
+    ) -> Result<dux_core::agent_job::NewFolderLookup, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        self.req_tx
-            .send(EngineRequest::NewFolderLookup(name, tx))
+        self.question(EngineRequest::NewFolderLookup(name, tx), rx)
             .await
-            .ok()?;
-        rx.await.ok()
     }
 
     /// See [`EngineRequest::RenamePushedProbe`].
-    pub async fn rename_pushed_probe(&self, session_id: String) -> Option<(String, String)> {
+    pub async fn rename_pushed_probe(
+        &self,
+        session_id: String,
+    ) -> Result<Option<(String, String)>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::RenamePushedProbe(session_id, tx))
+        self.question(EngineRequest::RenamePushedProbe(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// See [`EngineRequest::SessionBranchDeleteInputs`].
     pub async fn session_branch_delete_inputs(
         &self,
         session_id: String,
-    ) -> Option<dux_core::engine::BranchDeleteInputs> {
+    ) -> Result<Option<dux_core::engine::BranchDeleteInputs>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SessionBranchDeleteInputs(session_id, tx))
+        self.question(EngineRequest::SessionBranchDeleteInputs(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
-    pub(crate) async fn session_worktree(&self, session_id: String) -> Option<String> {
+    pub(crate) async fn session_worktree(
+        &self,
+        session_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SessionWorktree(session_id, tx))
+        self.question(EngineRequest::SessionWorktree(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// The repo-root path of project `project_id`, or `None` when the project is
-    /// unknown or the engine thread is gone.
-    pub async fn project_path(&self, project_id: String) -> Option<String> {
+    /// unknown.
+    pub async fn project_path(&self, project_id: String) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::ProjectPath(project_id, tx))
+        self.question(EngineRequest::ProjectPath(project_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
-    /// Snapshot the process trees the resource monitor should sample. `None` if the
-    /// engine is gone, which the handler turns into a 503.
-    pub async fn resource_targets(&self) -> Option<Vec<dux_core::worker::ResourceTarget>> {
+    /// Snapshot the process trees the resource monitor should sample.
+    pub async fn resource_targets(
+        &self,
+    ) -> Result<Vec<dux_core::worker::ResourceTarget>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::ResourceTargets(tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::ResourceTargets(tx), rx).await
     }
 
-    /// The bootstrap projection for `GET /api/v1/bootstrap`. `None` if the engine is
-    /// gone, which the handler turns into a 503.
-    pub async fn bootstrap(&self) -> Option<dux_core::viewmodel::BootstrapView> {
+    /// The bootstrap projection for `GET /api/v1/bootstrap`.
+    pub async fn bootstrap(&self) -> Result<dux_core::viewmodel::BootstrapView, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::Bootstrap(tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::Bootstrap(tx), rx).await
     }
 
     /// Snapshot the running providers list, shipped defaults, usage, and save
-    /// version for `GET /api/v1/providers`. `None` when the engine is gone.
-    pub async fn providers(&self) -> Option<dux_core::viewmodel::ProvidersView> {
+    /// version for `GET /api/v1/providers`.
+    pub async fn providers(&self) -> Result<dux_core::viewmodel::ProvidersView, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::Providers(tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::Providers(tx), rx).await
     }
 
-    /// The projects/sessions/sidebar spine for the thin per-resource reads. `None` if
-    /// the engine is gone, which the handler turns into a 503.
-    pub async fn spine(&self) -> Option<dux_core::viewmodel::SpineView> {
+    /// The projects/sessions/sidebar spine for the thin per-resource reads.
+    pub async fn spine(&self) -> Result<dux_core::viewmodel::SpineView, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self.req_tx.send(EngineRequest::Spine(tx)).await.is_err() {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::Spine(tx), rx).await
     }
 
     /// The pre-serialized workspace document for `GET /api/v1/workspace`, the same
-    /// bytes the push frame carries. `None` if the engine is gone.
-    pub async fn spine_json(&self) -> Option<String> {
+    /// bytes the push frame carries.
+    pub async fn spine_json(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SpineJson(tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::SpineJson(tx), rx).await
     }
 
-    /// The session with `id` and the terminals it owns. The outer `None` is a dead
-    /// engine (503); the inner `None` is an unknown session id (404).
+    /// The session with `id` and the terminals it owns, `None` for an unknown
+    /// session id.
     pub async fn session(
         &self,
         id: String,
-    ) -> Option<
+    ) -> Result<
         Option<(
             dux_core::viewmodel::SessionView,
             Vec<dux_core::viewmodel::TerminalView>,
         )>,
+        Unanswered,
     > {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::Session(id, tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::Session(id, tx), rx).await
     }
 
     /// Attach a pull request to a session from the raw typed reference, returning the
@@ -2235,18 +2128,14 @@ impl EngineHandle {
     }
 
     /// Resolve the session id produced by create op `op_id`. `None` while the create
-    /// is in flight, the entry has expired, or the engine thread is gone.
-    pub async fn created_session_for_op(&self, op_id: String) -> Option<String> {
+    /// is in flight or the entry has expired.
+    pub async fn created_session_for_op(
+        &self,
+        op_id: String,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::CreatedSessionForOp(op_id, tx))
+        self.question(EngineRequest::CreatedSessionForOp(op_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok().flatten()
     }
 
     /// Subscribe to config-reload notifications, which the web layer forwards into a
@@ -2297,51 +2186,26 @@ impl EngineHandle {
         Arc::clone(&self.admission)
     }
 
-    /// The configured preferred editor name for the "open in editor" action. Empty
-    /// if the engine is gone, and the handler then falls back to the first detected.
-    pub async fn editor_default(&self) -> String {
+    /// The configured preferred editor name for the "open in editor" action;
+    /// empty when none is set, and the handler then falls back to the first detected.
+    pub async fn editor_default(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::EditorDefault(tx))
-            .await
-            .is_err()
-        {
-            return String::new();
-        }
-        rx.await.unwrap_or_default()
+        self.question(EngineRequest::EditorDefault(tx), rx).await
     }
 
-    /// The directory the add-project picker should open at. `None` if the engine is
-    /// gone, and the browse handler then falls back to `$HOME`.
-    pub async fn browse_start_dir(&self) -> Option<String> {
+    /// The directory the add-project picker should open at.
+    pub async fn browse_start_dir(&self) -> Result<String, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::BrowseStartDir(tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::BrowseStartDir(tx), rx).await
     }
 
     /// The snapshot the standalone picker's project shortcuts are built from.
-    /// `None` if the engine is gone.
     pub async fn standalone_shortcut_inputs(
         &self,
-    ) -> Option<dux_core::standalone_shortcuts::ShortcutInputs> {
+    ) -> Result<dux_core::standalone_shortcuts::ShortcutInputs, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::StandaloneShortcutInputs(tx))
+        self.question(EngineRequest::StandaloneShortcutInputs(tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
     }
 
     /// Fire-and-forget: ask the engine to recompute changed-files for `worktree`
@@ -2375,22 +2239,18 @@ impl EngineHandle {
         project_id: String,
         path: std::path::PathBuf,
         branch: dux_core::worktree_manager::BranchRemoval,
-    ) -> Option<dux_core::worktree_manager::RemovalAdmission> {
+    ) -> Result<Option<dux_core::worktree_manager::RemovalAdmission>, Unanswered> {
         let (reply, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::AdmitManagerRemoval {
+        self.question(
+            EngineRequest::AdmitManagerRemoval {
                 project_id,
                 path,
                 branch,
                 reply,
-            })
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
+            },
+            rx,
+        )
+        .await
     }
 
     /// See [`EngineRequest::AdmitLeftoverRemoval`].
@@ -2399,39 +2259,28 @@ impl EngineHandle {
         project_id: String,
         path: std::path::PathBuf,
         delete_branches: Vec<String>,
-    ) -> Option<dux_core::leftover_folders::LeftoverAdmission> {
+    ) -> Result<Option<dux_core::leftover_folders::LeftoverAdmission>, Unanswered> {
         let (reply, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::AdmitLeftoverRemoval {
+        self.question(
+            EngineRequest::AdmitLeftoverRemoval {
                 project_id,
                 path,
                 delete_branches,
                 reply,
-            })
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
+            },
+            rx,
+        )
+        .await
     }
 
-    /// See [`EngineRequest::DestructiveCheck`]. `None` when the engine is gone.
+    /// See [`EngineRequest::DestructiveCheck`].
     pub async fn destructive_check(
         &self,
         path: std::path::PathBuf,
-    ) -> Option<dux_core::engine::DestructiveCheck> {
+    ) -> Result<dux_core::engine::DestructiveCheck, Unanswered> {
         let (reply, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::DestructiveCheck(path, reply))
+        self.question(EngineRequest::DestructiveCheck(path, reply), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
     }
 
     /// The inputs to classify a project's managed worktrees; `None` when the project id
@@ -2439,49 +2288,34 @@ impl EngineHandle {
     pub(crate) async fn project_worktree_inputs(
         &self,
         project_id: String,
-    ) -> Option<ProjectWorktreeInputs> {
+    ) -> Result<Option<ProjectWorktreeInputs>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::ProjectWorktreeInputs(project_id, tx))
+        self.question(EngineRequest::ProjectWorktreeInputs(project_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// The refusal `command` would meet at admission now; `None` when it would be
-    /// admitted or the engine thread is gone.
-    pub(crate) async fn wire_admission_refusal(&self, command: WireCommand) -> Option<String> {
+    /// admitted.
+    pub(crate) async fn wire_admission_refusal(
+        &self,
+        command: WireCommand,
+    ) -> Result<Option<String>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::WireAdmissionRefusal(Box::new(command), tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
+        self.question(
+            EngineRequest::WireAdmissionRefusal(Box::new(command), tx),
+            rx,
+        )
+        .await
     }
 
     /// The project list, host policy, per-host git protocols, gh program, gh
     /// availability and worktrees root the pull-request resolver needs.
     pub(crate) async fn pull_request_resolution_inputs(
         &self,
-    ) -> Option<PullRequestResolutionInputs> {
+    ) -> Result<PullRequestResolutionInputs, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::PullRequestResolutionInputs(tx))
+        self.question(EngineRequest::PullRequestResolutionInputs(tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
     }
 
     /// A session's startup-command-log context: the dux paths and the session's
@@ -2489,17 +2323,10 @@ impl EngineHandle {
     pub async fn session_startup_log_context(
         &self,
         session_id: String,
-    ) -> Option<(dux_core::config::DuxPaths, String)> {
+    ) -> Result<Option<(dux_core::config::DuxPaths, String)>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::SessionStartupLogContext(session_id, tx))
+        self.question(EngineRequest::SessionStartupLogContext(session_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// A project's startup-command-log context: the dux paths, present only when the
@@ -2507,17 +2334,10 @@ impl EngineHandle {
     pub async fn project_startup_log_context(
         &self,
         project_id: String,
-    ) -> Option<dux_core::config::DuxPaths> {
+    ) -> Result<Option<dux_core::config::DuxPaths>, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::ProjectStartupLogContext(project_id, tx))
+        self.question(EngineRequest::ProjectStartupLogContext(project_id, tx), rx)
             .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.unwrap_or(None)
     }
 
     /// The raw `config.toml` text for the config editor, or a plain render when the
@@ -2548,19 +2368,10 @@ impl EngineHandle {
         rx.await.map_err(|_| RawWriteError::NoAnswer)?
     }
 
-    /// The inputs `dux_core::first_load::plan` needs. `None` when the engine thread
-    /// is gone, in which case the caller shows no screen and stamps nothing.
-    pub(crate) async fn first_load_inputs(&self) -> Option<FirstLoadInputs> {
+    /// The inputs `dux_core::first_load::plan` needs.
+    pub(crate) async fn first_load_inputs(&self) -> Result<FirstLoadInputs, Unanswered> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
-            .send(EngineRequest::FirstLoadInputs(tx))
-            .await
-            .is_err()
-        {
-            return None;
-        }
-        rx.await.ok()
+        self.question(EngineRequest::FirstLoadInputs(tx), rx).await
     }
 
     /// Record `version` as seen. This is the write that makes a dismissal shared
@@ -7464,14 +7275,14 @@ mod tests {
         let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         assert_eq!(
-            handle.slot_tab_id("s1".to_string()).await.as_deref(),
-            Some("t2")
+            handle.slot_tab_id("s1".to_string()).await,
+            Ok(Some("t2".to_string()))
         );
-        assert!(handle.is_slot_tab("s1".to_string(), "t2").await);
-        assert!(!handle.is_slot_tab("s1".to_string(), "s1").await);
+        assert_eq!(handle.is_slot_tab("s1".to_string(), "t2").await, Ok(true));
+        assert_eq!(handle.is_slot_tab("s1".to_string(), "s1").await, Ok(false));
         assert_eq!(
             handle.tab_session("t2".to_string()).await,
-            None,
+            Ok(None),
             "the promoted slot is not an extra tab any more"
         );
     }
@@ -9494,7 +9305,7 @@ mod tests {
     async fn await_start_dir(handle: &EngineHandle, want: &str) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            if handle.browse_start_dir().await.as_deref() == Some(want) {
+            if handle.browse_start_dir().await.ok().as_deref() == Some(want) {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
@@ -9516,7 +9327,7 @@ mod tests {
 
         // Baseline: the live config resolves to dir A.
         assert_eq!(
-            handle.browse_start_dir().await.as_deref(),
+            handle.browse_start_dir().await.ok().as_deref(),
             Some(dir_a.path().to_string_lossy().as_ref())
         );
 
@@ -9540,7 +9351,7 @@ mod tests {
         // adopt. Give any erroneous async adopt a moment to (not) happen.
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(
-            handle.browse_start_dir().await.as_deref(),
+            handle.browse_start_dir().await.ok().as_deref(),
             Some(dir_a.path().to_string_lossy().as_ref()),
             "save must not apply the config"
         );

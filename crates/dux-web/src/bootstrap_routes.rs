@@ -8,7 +8,6 @@ use axum::{
     routing::get,
 };
 
-use crate::rest_common::engine_unavailable;
 use crate::server::AppState;
 
 /// The bootstrap read route.
@@ -18,7 +17,7 @@ pub fn routes() -> Router<AppState> {
 
 async fn get_bootstrap(State(state): State<AppState>) -> Response {
     match state.engine.bootstrap().await {
-        Some(mut view) => {
+        Ok(mut view) => {
             // Web-server state, not engine state: the engine's projection leaves this
             // `None`, so a browser arriving after launch still gets the first-load screen.
             view.pending_first_load = state.first_load.pending();
@@ -28,6 +27,6 @@ async fn get_bootstrap(State(state): State<AppState>) -> Response {
                 state.tailscale_forced_no == crate::serve_legs::NoTailscaleFlag::Given;
             Json(view).into_response()
         }
-        None => engine_unavailable(),
+        Err(unanswered) => unanswered.into_response(),
     }
 }

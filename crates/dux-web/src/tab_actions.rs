@@ -208,11 +208,14 @@ async fn resolve_tab_of_session(
     if let Err(resp) = resolve_worktree(state, id.to_string()).await {
         return Err(Box::new(resp.into_response()));
     }
-    if !state.engine.is_slot_tab(id.to_string(), tab).await {
-        match state.engine.tab_session(tab.to_string()).await {
-            Some(owner) if owner == id => {}
-            _ => return Err(Box::new(unknown_tab())),
-        }
+    match state.engine.is_slot_tab(id.to_string(), tab).await {
+        Ok(true) => {}
+        Ok(false) => match state.engine.tab_session(tab.to_string()).await {
+            Ok(Some(owner)) if owner == id => {}
+            Ok(_) => return Err(Box::new(unknown_tab())),
+            Err(unanswered) => return Err(Box::new(unanswered.into_response())),
+        },
+        Err(unanswered) => return Err(Box::new(unanswered.into_response())),
     }
     Ok(())
 }

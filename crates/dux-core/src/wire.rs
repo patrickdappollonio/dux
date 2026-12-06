@@ -2334,7 +2334,8 @@ impl Engine {
         }
         let core = self.wire_to_command(pending)?;
         let removal_waits = match &core {
-            Command::RemoveProject { project_id, .. } | Command::DeleteProject { project_id, .. } => {
+            Command::RemoveProject { project_id, .. }
+            | Command::DeleteProject { project_id, .. } => {
                 Some(self.project_removal_waits(project_id))
             }
             _ => None,

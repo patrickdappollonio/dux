@@ -14,8 +14,7 @@ use tokio::sync::watch;
 use dux_core::resource_stats::ResourceCollector;
 use dux_core::viewmodel::ResourceStatsView;
 
-use crate::engine_actor::EngineHandle;
-use crate::rest_common::engine_unavailable;
+use crate::engine_actor::{EngineHandle, Unanswered};
 use crate::server::AppState;
 
 /// How long a sample is served before a fresh walk; one second matches the poll
@@ -53,6 +52,8 @@ pub(crate) struct ResourceService {
     /// Total sysinfo walks run. Test instrumentation for the single-flight and
     /// TTL tests.
     collect_count: AtomicUsize,
+    /// Why the last sample got no targets from the engine; `None` once it got them.
+    unanswered: Mutex<Option<Unanswered>>,
 }
 
 impl ResourceService {
@@ -63,11 +64,13 @@ impl ResourceService {
             cache: Mutex::new(None),
             inflight: Mutex::new(None),
             collect_count: AtomicUsize::new(0),
+            unanswered: Mutex::new(None),
         })
     }
 
     /// Serve the current sample, taking a fresh one under single-flight when the
-    /// cache is cold or stale. `None` means the engine actor is gone.
+    /// cache is cold or stale. `None` means the engine gave no targets, and
+    /// [`Self::unanswered`] says why.
     pub(crate) async fn get(self: &Arc<Self>) -> Option<Vec<ResourceStatsView>> {
         if let Some(rows) = self.read_fresh() {
             return Some(rows);
@@ -83,6 +86,11 @@ impl ResourceService {
             Some(c) if c.at.elapsed() < CACHE_TTL => Some(c.rows.clone()),
             _ => None,
         }
+    }
+
+    /// Why the last sample got no targets from the engine.
+    fn unanswered(&self) -> Option<Unanswered> {
+        *lock(&self.unanswered)
     }
 
     /// The cached rows regardless of age; after a cancelled or failed sample this
@@ -154,9 +162,16 @@ impl ResourceService {
     /// sysinfo walk in `spawn_blocking`; a gone engine or panicked walk stores nothing.
     async fn sample(self: &Arc<Self>) {
         // Stage 1: the target list, off the engine thread.
-        let Some(targets) = self.engine.resource_targets().await else {
-            // The actor is gone. Leave the cache alone so `get` reports it.
-            return;
+        let targets = match self.engine.resource_targets().await {
+            Ok(targets) => {
+                *lock(&self.unanswered) = None;
+                targets
+            }
+            Err(unanswered) => {
+                // Leave the cache alone so `get` reports it, and why.
+                *lock(&self.unanswered) = Some(unanswered);
+                return;
+            }
         };
 
         // Stage 2: the sysinfo walk, off the reactor. It is genuinely blocking: a
@@ -197,7 +212,11 @@ pub fn routes() -> Router<AppState> {
 async fn get_resources(State(state): State<AppState>) -> Response {
     match state.resources.get().await {
         Some(rows) => Json(ResourcesResponseBody { rows }).into_response(),
-        None => engine_unavailable(),
+        None => state
+            .resources
+            .unanswered()
+            .unwrap_or(Unanswered::NotSent)
+            .into_response(),
     }
 }
 
