@@ -714,7 +714,8 @@ struct SetProjectEnvVarBody {
 }
 
 /// `PUT /api/v1/projects/{id}/env/{name}`: set one variable, merged into the
-/// saved ones by the save. Answers `200` once saved; the value is never echoed.
+/// saved ones by the save. Answers `200` once saved, and `400 invalid` naming `env`
+/// for a name or value dux will not take; the value is never echoed.
 async fn set_project_env_var(
     State(state): State<AppState>,
     Path((id, name)): Path<(String, String)>,

@@ -193,7 +193,8 @@ struct GlobalEnvBody {
 }
 
 /// `PUT /api/v1/global-env`: replace the whole table. Answers as
-/// `PUT /api/v1/macros` does.
+/// `PUT /api/v1/macros` does; only a variable the set adds or changes can be
+/// refused, as `400 invalid` naming `env`.
 async fn persist_global_env(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -549,8 +550,8 @@ struct AgentSortBody {
 }
 
 /// `POST /api/v1/ui/agent-sort`. Set the web agent-list sort mode (`ui.agent_sort`)
-/// to an explicit value; the engine rejects unknown modes. With `?operation=1`, a
-/// `202` whose record says what the engine did, failed for an unknown mode.
+/// to an explicit value: `200`, or with `?operation=1` a `202` whose record says what
+/// the engine did. An unknown mode is `400 invalid` naming `sort`, followed or not.
 async fn set_agent_sort(
     State(state): State<AppState>,
     DuxQuery(operation): DuxQuery<OperationQuery>,
@@ -573,13 +574,14 @@ async fn set_agent_sort(
 }
 
 /// `POST /api/v1/ui/toggle-github-integration`. Flip GitHub PR integration
-/// (`ui.github_integration`) and its engine-side PR-sync side effects.
+/// (`ui.github_integration`) and its engine-side PR-sync side effects, answered as
+/// [`dispatch`] answers; a write that failed is `500 failed` and leaves the switch as it was.
 async fn toggle_github_integration(State(state): State<AppState>, headers: HeaderMap) -> Response {
     dispatch(&state, &headers, WireCommand::ToggleGithubIntegration {}).await
 }
 
 /// `POST /api/v1/github/recheck`. Ask `gh` again right now; it writes no config and
-/// answers the routed status, while a change in availability separately nudges clients.
+/// answers as [`dispatch`] does, `200` with no record once asked, while a change in availability separately nudges clients.
 async fn recheck_github(State(state): State<AppState>, headers: HeaderMap) -> Response {
     dispatch(&state, &headers, WireCommand::RecheckGithub {}).await
 }
