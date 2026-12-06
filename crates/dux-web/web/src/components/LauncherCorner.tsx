@@ -1,17 +1,14 @@
-import { ChevronDown, Plus } from "lucide-react"
+import { Plus } from "lucide-react"
 import { Fragment, useId } from "react"
 
-import { Button } from "@/components/ui/button"
-import { ButtonGroup, ButtonGroupSeparator } from "@/components/ui/button-group"
 import {
-  DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { SplitButton } from "@/components/ui/split-button"
 import {
   launcherCornerModel,
   newLauncherModel,
@@ -23,7 +20,6 @@ import {
 import { MenuItemReason } from "@/components/MenuReason"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
 import { openAgentTerminalPicker, useDuxSelector } from "@/lib/store"
-import { cn } from "@/lib/utils"
 
 const NO_AGENTS_REASON =
   "There are no agents yet. Create an agent first, then open a terminal for it."
@@ -46,51 +42,41 @@ export function LauncherCorner({ className }: { className?: string }) {
   return (
     // Desktop `size="sm"` (28px tall) is under the 40px floor because no control
     // sits above or below this footer; phone/coarse pointers expand to 44px.
-    <ButtonGroup className={cn("w-full", className)}>
-      <Button
+    <div className={className}>
+      <SplitButton
+        purpose="primary"
         size="sm"
-        className="min-w-0 flex-1 max-md:min-h-11 pointer-coarse:min-h-11"
+        width="fill"
+        icon={Plus}
         onClick={() => run(primary)}
+        menuLabel="More ways to start"
+        menu={
+          <DropdownMenuContent side="top" align="end" className="md:w-[min(23rem,calc(100vw-2rem))]">
+            {menu.map((group, index) => (
+              <Fragment key={group.id}>
+                {index > 0 ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{group.title}</DropdownMenuLabel>
+                  {group.lead ? (
+                    <p id={leadId} className="px-1.5 pb-1 text-xs text-foreground">
+                      {group.lead}
+                    </p>
+                  ) : null}
+                  {group.rows.map((row) => (
+                    <Fragment key={row.id}>
+                      <LauncherMenuEntry row={row} leadId={leadId} noAgents={noAgents} />
+                      {row.waitingFor === "agent" ? <MenuItemReason reason={noAgents} /> : null}
+                    </Fragment>
+                  ))}
+                </DropdownMenuGroup>
+              </Fragment>
+            ))}
+          </DropdownMenuContent>
+        }
       >
-        <Plus />
         {primary.menuTitle}
-      </Button>
-      <ButtonGroupSeparator className="bg-primary-foreground/20" />
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              size="sm"
-              aria-label="More ways to start"
-              className="w-8 px-0 max-md:min-h-11 max-md:w-11 pointer-coarse:min-h-11 pointer-coarse:w-11 [&[data-popup-open]>svg]:rotate-180"
-            >
-              <ChevronDown className="transition-transform motion-reduce:transition-none" />
-            </Button>
-          }
-        />
-        <DropdownMenuContent side="top" align="end" className="md:w-[min(23rem,calc(100vw-2rem))]">
-          {menu.map((group, index) => (
-            <Fragment key={group.id}>
-              {index > 0 ? <DropdownMenuSeparator /> : null}
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{group.title}</DropdownMenuLabel>
-                {group.lead ? (
-                  <p id={leadId} className="px-1.5 pb-1 text-xs text-foreground">
-                    {group.lead}
-                  </p>
-                ) : null}
-                {group.rows.map((row) => (
-                  <Fragment key={row.id}>
-                    <LauncherMenuEntry row={row} leadId={leadId} noAgents={noAgents} />
-                    {row.waitingFor === "agent" ? <MenuItemReason reason={noAgents} /> : null}
-                  </Fragment>
-                ))}
-              </DropdownMenuGroup>
-            </Fragment>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </ButtonGroup>
+      </SplitButton>
+    </div>
   )
 }
 
