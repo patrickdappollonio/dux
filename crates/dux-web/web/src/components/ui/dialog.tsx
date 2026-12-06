@@ -2,7 +2,7 @@ import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { useBackDismiss } from "@/hooks/use-back-dismiss"
 import { useFocusFallback } from "@/lib/pageControl"
 import { isInPage } from "@/lib/pageLayer"
@@ -133,22 +133,17 @@ function DialogContent({
       >
         {children}
         {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            render={
-              // Expands the 28px button's touch area to 40px without growing its visual box;
-              // 7px (not 6px) accounts for the inset starting inside the 1px border.
-              <Button
-                variant="ghost"
-                className="absolute top-2 right-2 after:absolute after:-inset-[7px] after:hidden max-md:after:block pointer-coarse:after:block"
-                size="icon-sm"
-              />
-            }
-          >
-            <XIcon
+          // The 28px box keeps its place in the corner; its press area reaches 40px around it.
+          <div className="absolute top-2 right-2">
+            <DialogPrimitive.Close
+              data-slot="dialog-close"
+              render={
+                <ActionButton purpose="quiet" size="sm" icon={XIcon} iconOnly touch="around">
+                  Close
+                </ActionButton>
+              }
             />
-            <span className="sr-only">Close</span>
-          </DialogPrimitive.Close>
+          </div>
         )}
       </DialogPrimitive.Popup>
     </DialogPortal>
@@ -174,9 +169,7 @@ function DialogFooter({
     >
       {children}
       {showCloseButton && (
-        <DialogPrimitive.Close render={<Button variant="outline" />}>
-          Close
-        </DialogPrimitive.Close>
+        <DialogPrimitive.Close render={<ActionButton purpose="standard">Close</ActionButton>} />
       )}
     </div>
   )

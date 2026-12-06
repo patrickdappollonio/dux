@@ -11,7 +11,6 @@ import { LoadingSentence } from "@/components/Spinner"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ActionButton } from "@/components/ui/action-button"
-import { Button } from "@/components/ui/button"
 import { CheckboxRow } from "@/components/CheckboxRow"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup } from "@/components/ui/form-group"
@@ -116,23 +115,12 @@ function NewFolderControl({
           )}
         </FormGroup>
       </div>
-      <Button
-        variant="outline"
-        size="sm"
-        className="max-md:min-h-10 pointer-coarse:min-h-10"
-        disabled={!name.trim() || creating}
-        onClick={create}
-      >
+      <ActionButton purpose="standard" size="sm" disabled={!name.trim() || creating} onClick={create}>
         Create
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="max-md:min-h-10 pointer-coarse:min-h-10"
-        onClick={reset}
-      >
+      </ActionButton>
+      <ActionButton purpose="quiet" quietIn="controlStrip" size="sm" onClick={reset}>
         Cancel
-      </Button>
+      </ActionButton>
     </div>
   )
 }

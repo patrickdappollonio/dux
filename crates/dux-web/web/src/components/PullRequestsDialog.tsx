@@ -19,7 +19,6 @@ import {
   ArrowUp,
   ArrowUpToLine,
   Check,
-  ChevronDown,
   ChevronRight,
   ExternalLink,
   Eye,
@@ -36,7 +35,7 @@ import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ROW_BOX } from "@/components/ellipsisPlacements"
 import { ErrorLine } from "@/components/ErrorLine"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Collapsible,
   CollapsibleContent,
@@ -86,8 +85,6 @@ import { REVEAL_ROW } from "@/lib/hoverReveal"
 import type { PrBranchesView, PrKeyView, PrView, SessionView } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// Matches TabsList's height beside the sort control.
-const HEADER_HEIGHT = "h-9 pointer-coarse:h-10"
 // Solid active fill: the tab primitive's default tint is too faint on this surface.
 const VIEW_TRIGGER =
   "pointer-coarse:h-10 data-active:bg-foreground data-active:text-background dark:data-active:bg-foreground dark:data-active:text-background data-active:hover:text-background dark:data-active:hover:text-background"
@@ -248,17 +245,23 @@ function SortControl({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button
-            variant="outline"
-            aria-label="Sort pull requests"
-            className={cn("shrink-0", HEADER_HEIGHT)}
-          />
+          phone ? (
+            <ActionButton purpose="standard" size="lg" icon={ArrowDownWideNarrow} iconOnly>
+              Sort pull requests
+            </ActionButton>
+          ) : (
+            <ActionButton
+              purpose="standard"
+              size="lg"
+              icon={ArrowDownWideNarrow}
+              opensMenu
+              aria-label="Sort pull requests"
+            >
+              Sort
+            </ActionButton>
+          )
         }
-      >
-        <ArrowDownWideNarrow />
-        {phone ? null : "Sort"}
-        <ChevronDown className="opacity-60" />
-      </DropdownMenuTrigger>
+      />
       <DropdownMenuContent align="end">
         <DropdownMenuItem onClick={() => setPullRequestSort(sessionId, "automatic")}>
           {manual ? <span className="size-4" /> : <Check />}
@@ -613,14 +616,9 @@ function HiddenSection({ sessionId, hidden }: { sessionId: string; hidden: PrVie
                       Hidden because it is finished; Hide finished pull requests is on.
                     </span>
                   ) : key ? (
-                    <Button
-                      variant="outline"
-                      className="h-8 shrink-0 pointer-coarse:h-10"
-                      onClick={() => showPullRequest(sessionId, key)}
-                    >
-                      <Eye />
+                    <ActionButton purpose="standard" icon={Eye} onClick={() => showPullRequest(sessionId, key)}>
                       Show again
-                    </Button>
+                    </ActionButton>
                   ) : null}
                 </div>
               </li>

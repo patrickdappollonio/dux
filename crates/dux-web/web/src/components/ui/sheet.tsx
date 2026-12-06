@@ -4,7 +4,7 @@ import * as React from "react"
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
 
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { useBackDismiss } from "@/hooks/use-back-dismiss"
 import { useFocusFallback } from "@/lib/pageControl"
 import { XIcon } from "lucide-react"
@@ -67,21 +67,17 @@ function SheetContent({
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close
-            data-slot="sheet-close"
-            render={
-              <Button
-                variant="ghost"
-                // -inset-[7px] widens the 28px button to a 40px tap target from inside its 1px border.
-                className="absolute top-2 right-2 after:absolute after:-inset-[7px] after:hidden max-md:after:block pointer-coarse:after:block"
-                size="icon-sm"
-              />
-            }
-          >
-            <XIcon
+          // The 28px box keeps its place in the corner; its press area reaches 40px around it.
+          <div className="absolute top-2 right-2">
+            <SheetPrimitive.Close
+              data-slot="sheet-close"
+              render={
+                <ActionButton purpose="quiet" size="sm" icon={XIcon} iconOnly touch="around">
+                  Close
+                </ActionButton>
+              }
             />
-            <span className="sr-only">Close</span>
-          </SheetPrimitive.Close>
+          </div>
         )}
       </SheetPrimitive.Popup>
     </SheetPortal>

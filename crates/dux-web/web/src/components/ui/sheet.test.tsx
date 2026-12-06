@@ -45,8 +45,10 @@ describe("SheetContent close button touch size", () => {
       classes.filter((c) => /size-1[01]/.test(c)),
       "growing the box moves the X glyph with it, so the box stays 28px",
     ).toEqual([])
-    expect(classes, "the dialog's corner X sits 8px from the corner, and so does the sheet's").toEqual(
-      expect.arrayContaining(["top-2", "right-2", "size-7"]),
+    expect(classes).toContain("size-7")
+    const corner = Array.from(document.querySelector('[data-slot="sheet-close"]')?.parentElement?.classList ?? [])
+    expect(corner, "the dialog's corner X sits 8px from the corner, and so does the sheet's").toEqual(
+      expect.arrayContaining(["absolute", "top-2", "right-2"]),
     )
   })
 })

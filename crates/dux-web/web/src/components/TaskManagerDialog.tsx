@@ -17,7 +17,7 @@ import { Modal, useModalLifetime } from "@/components/modal"
 import { ProviderIcon } from "@/components/ProviderIcon"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import { EmptyState } from "@/components/ui/empty"
 import { usePartChangeReason } from "@/hooks/use-agent-active-elsewhere"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
@@ -497,17 +497,16 @@ function DesktopRow({
         <td className="py-1.5 text-right">
           {row.stoppable ? (
             <ExplainedWhenDisabled disabled={stopBlocked !== null} hint={stopBlocked} className="rounded-lg">
-              <Button
+              <ActionButton
+                purpose="standard"
                 size="sm"
-                variant="outline"
+                icon={CircleStop}
                 onClick={onStop}
                 disabled={stopBlocked !== null}
                 aria-label={row.stopLabel}
-                className="max-md:min-h-10 pointer-coarse:min-h-10"
               >
-                <CircleStop aria-hidden />
                 Force stop
-              </Button>
+              </ActionButton>
             </ExplainedWhenDisabled>
           ) : (
             <NoStop />
@@ -597,17 +596,16 @@ function MobileRow({
         </div>
         {row.stoppable ? (
           <ExplainedWhenDisabled disabled={stopBlocked !== null} hint={stopBlocked} className="rounded-lg">
-            <Button
+            <ActionButton
+              purpose="standard"
               size="sm"
-              variant="outline"
+              icon={CircleStop}
               onClick={onStop}
               disabled={stopBlocked !== null}
               aria-label={row.stopLabel}
-              className="max-md:min-h-10 pointer-coarse:min-h-10 shrink-0"
             >
-              <CircleStop aria-hidden />
               Force stop
-            </Button>
+            </ActionButton>
           </ExplainedWhenDisabled>
         ) : null}
       </div>

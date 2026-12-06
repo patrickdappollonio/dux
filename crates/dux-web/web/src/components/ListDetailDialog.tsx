@@ -32,10 +32,9 @@ import { listDetailDragId, useSessionState } from "@/components/listDetailState"
 import { MatchHighlight } from "@/components/MatchHighlight"
 import { Modal, type ModalCloseReason, type ModalLeadingAction } from "@/components/modal"
 import { isTextEntry } from "@/components/modal/focus"
-import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
+import { SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
 import { ActionButton } from "@/components/ui/action-button"
-import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -665,15 +664,9 @@ export function ListDetailDialog<
           placeholder={search.placeholder}
         />
         {onAdd ? (
-          <Button
-            variant="outline"
-            disabled={locked}
-            className={cn("shrink-0", LIST_DETAIL_CONTROL_HEIGHT)}
-            onClick={handleAdd}
-          >
-            <Plus />
+          <ActionButton purpose="standard" icon={Plus} disabled={locked} onClick={handleAdd}>
             {newLabel}
-          </Button>
+          </ActionButton>
         ) : null}
       </div>
       {filters && filters.options.length > 1 && filter !== null ? (
@@ -709,15 +702,9 @@ export function ListDetailDialog<
       }
       actions={
         onAdd ? (
-          <Button
-            ref={emptyNewRef}
-            disabled={locked}
-            className="max-md:min-h-10 pointer-coarse:min-h-10"
-            onClick={handleAdd}
-          >
-            <Plus />
+          <ActionButton ref={emptyNewRef} purpose="primary" icon={Plus} disabled={locked} onClick={handleAdd}>
             {emptyState.actionLabel}
-          </Button>
+          </ActionButton>
         ) : undefined
       }
     />

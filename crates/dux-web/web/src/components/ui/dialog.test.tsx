@@ -213,6 +213,8 @@ describe("DialogContent close button touch size", () => {
       classes.filter((c) => /size-10|top-0\.5|right-0\.5/.test(c)),
       "growing the visible box pushes its focus ring into the popup's clipped edge, so the box stays 28px at 8px from the corner",
     ).toEqual([])
-    expect(classes).toEqual(expect.arrayContaining(["top-2", "right-2", "size-7"]))
+    expect(classes).toContain("size-7")
+    const corner = Array.from(document.querySelector('[data-slot="dialog-close"]')?.parentElement?.classList ?? [])
+    expect(corner).toEqual(expect.arrayContaining(["absolute", "top-2", "right-2"]))
   })
 })

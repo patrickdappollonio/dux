@@ -45,7 +45,6 @@ import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { SearchField } from "@/components/ui/search-field"
 import { FormGroup, FormSection, type FieldWiring, type NoteLine, type TextBoxWiring } from "@/components/ui/form-group"
 import { ActionButton } from "@/components/ui/action-button"
-import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -455,22 +454,14 @@ function NotificationPermissionRow({
         <p className="text-xs text-muted-foreground">{lit(NOTIFICATION_PERMISSION_TEXT.body)}</p>
       </div>
       <div className="shrink-0 md:pt-0.5">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="max-md:min-h-10 pointer-coarse:min-h-10"
-          onClick={() => void request()}
-        >
-          {lit(NOTIFICATION_PERMISSION_TEXT.action)}
-        </Button>
+        <ActionButton purpose="standard" size="sm" onClick={() => void request()}>
+          {NOTIFICATION_PERMISSION_TEXT.action}
+        </ActionButton>
       </div>
     </div>
   )
 }
 
-
-const RESET_SIZE = "size-8 max-md:size-10 pointer-coarse:size-10"
 
 function SettingRow({
   d,
@@ -536,34 +527,30 @@ function SettingRow({
           <>
             {changed ? (
               <SimpleTooltip content="Reset to default">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
+                <ActionButton
+                  purpose="quiet"
+                  icon={RotateCcw}
+                  iconOnly
                   data-reset
-                  aria-label={`Reset ${d.label} to ${defaultValueText(d)}`}
                   disabled={disabled}
-                  className={cn("shrink-0", RESET_SIZE)}
                   onClick={onReset}
                 >
-                  <RotateCcw />
-                </Button>
+                  {`Reset ${d.label} to ${defaultValueText(d)}`}
+                </ActionButton>
               </SimpleTooltip>
             ) : null}
             {saved !== null ? (
               <SimpleTooltip content="Put back the saved value">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
+                <ActionButton
+                  purpose="quiet"
+                  icon={Undo2}
+                  iconOnly
                   data-undo
-                  aria-label={`Put ${d.label} back to its saved value, ${valueText(d, saved)}`}
                   disabled={disabled}
-                  className={cn("shrink-0", RESET_SIZE)}
                   onClick={onUndo}
                 >
-                  <Undo2 />
-                </Button>
+                  {`Put ${d.label} back to its saved value, ${valueText(d, saved)}`}
+                </ActionButton>
               </SimpleTooltip>
             ) : null}
           </>
@@ -769,15 +756,9 @@ function PasswordSettingRow({
             {draft.next !== "" && reading.failed ? (
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span>The strength meter did not load. Save still works.</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="pointer-coarse:min-h-11"
-                  onClick={reading.retry}
-                >
+                <ActionButton purpose="standard" size="sm" onClick={reading.retry}>
                   Load the strength meter again
-                </Button>
+                </ActionButton>
               </div>
             ) : null}
             <PasswordField
@@ -1373,10 +1354,10 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
 
   const resetAllButton =
     changedSettings.length > 0 ? (
-      <Button
-        variant="outline"
+      <ActionButton
+        purpose="standard"
+        icon={RotateCcw}
         disabled={saving}
-        className="shrink-0 max-md:min-h-10 pointer-coarse:min-h-10"
         onClick={() =>
           setResetAll({
             keys: changedSettings.map((d) => d.key),
@@ -1384,9 +1365,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
           })
         }
       >
-        <RotateCcw />
-        Reset all {changedSettings.length}…
-      </Button>
+        {`Reset all ${changedSettings.length}…`}
+      </ActionButton>
     ) : null
 
   const changedEmpty = (

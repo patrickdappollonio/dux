@@ -2,8 +2,7 @@ import { ChevronLeft, X } from "lucide-react"
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react"
 
 import { ConfirmDiscardEditsDialog } from "@/components/ConfirmDiscardEditsDialog"
-import { KEEPS_FOCUS } from "@/components/ui/action-button"
-import { Button } from "@/components/ui/button"
+import { ActionButton } from "@/components/ui/action-button"
 import {
   Dialog,
   DialogContent,
@@ -428,26 +427,37 @@ function ModalParts(
         }
       >
         {back ? (
-          // Quieter than the modal's actions: it navigates. On a card it is
-          // 32px, as its only neighbour is the corner close across the header.
-          <Button
-            ref={frame?.backRef}
-            variant="ghost"
-            size={cover ? "icon" : "sm"}
-            aria-label={`Back to ${back.label}`}
-            disabled={busy}
-            focusableWhenDisabled
-            onClick={back.onSelect}
-            className={cn(
-              KEEPS_FOCUS,
-              cover
-                ? "-ml-2 size-10 shrink-0"
-                : "-mt-1 -ml-1.5 h-8 self-start px-1.5 text-muted-foreground pointer-coarse:min-h-10",
+          // Quieter than the modal's actions: it navigates. The wrapper pulls
+          // its chevron back to the title's edge.
+          <div className={cover ? "-ml-2 shrink-0" : "-mt-1 -ml-2 self-start"}>
+            {cover ? (
+              <ActionButton
+                ref={frame?.backRef}
+                purpose="quiet"
+                size="xl"
+                icon={ChevronLeft}
+                iconOnly
+                disabled={busy}
+                focusableWhenDisabled
+                onClick={back.onSelect}
+              >
+                {`Back to ${back.label}`}
+              </ActionButton>
+            ) : (
+              <ActionButton
+                ref={frame?.backRef}
+                purpose="quiet"
+                quietIn="toolbar"
+                icon={ChevronLeft}
+                aria-label={`Back to ${back.label}`}
+                disabled={busy}
+                focusableWhenDisabled
+                onClick={back.onSelect}
+              >
+                {back.label}
+              </ActionButton>
             )}
-          >
-            <ChevronLeft />
-            {cover ? null : back.label}
-          </Button>
+          </div>
         ) : null}
         <DialogTitle
           className={cn("leading-snug", cover ? "min-w-0 flex-1" : corner && "pr-8")}
@@ -455,25 +465,23 @@ function ModalParts(
           {props.title}
         </DialogTitle>
         {cover || corner ? (
-          // The card's 28px box keeps its place; at phone width and under a
-          // coarse pointer an invisible margin widens its tap area to 40px.
-          <Button
-            variant="ghost"
-            size={cover ? "icon" : "icon-sm"}
-            aria-label="Close"
-            disabled={busy}
-            focusableWhenDisabled
-            data-modal-close=""
-            onClick={() => leave("close-control")}
-            className={cn(
-              KEEPS_FOCUS,
-              cover
-                ? "size-10 shrink-0"
-                : "absolute top-2 right-2 after:absolute after:-inset-[7px] after:hidden max-md:after:block pointer-coarse:after:block",
-            )}
-          >
-            <X />
-          </Button>
+          // The card's 28px box keeps its place in the corner; at phone width
+          // and under a coarse pointer its press area reaches 40px around it.
+          <div className={cover ? "shrink-0" : "absolute top-2 right-2"}>
+            <ActionButton
+              purpose="quiet"
+              size={cover ? "xl" : "sm"}
+              icon={X}
+              iconOnly
+              touch={cover ? "grow" : "around"}
+              disabled={busy}
+              focusableWhenDisabled
+              data-modal-close=""
+              onClick={() => leave("close-control")}
+            >
+              Close
+            </ActionButton>
+          </div>
         ) : null}
         {cover ? null : description}
       </div>
