@@ -36,7 +36,6 @@ import {
   type FailureKind,
   REASON_KINDS,
   type Subject,
-  followRecord,
 } from "./reply"
 import {
   type DeleteBranchAnswers,
@@ -5535,14 +5534,6 @@ function tellingFailedRecord(e: unknown): void {
   dismissNotification(e.operation)
 }
 
-/** Tells, under the key of the record `id`, that the change it follows failed,
- * in place of dux's status for it, which is then not shown. */
-function tellFailedRecord(id: string, said: Notice): void {
-  if (toldHere.size >= 20) toldHere.clear()
-  toldHere.add(id)
-  notifyError(said, { id })
-}
-
 /** Shows dux's sentence for a change it took but has no record of, which
  * nothing else will tell. */
 function tellUnrecorded(taken: Taken): void {
@@ -6397,12 +6388,10 @@ function toastAddProjectError(e: unknown): void {
   notifyError(errorNotice(e, "Could not add the project."))
 }
 
-/** Sends an add whose dialog closed at once, and follows the add dux took to
- * its end. */
+/** Sends an add whose dialog closed at once; how an add dux took ends is dux's
+ * status to tell. */
 function addProjectWith(body: CreateProjectBody): void {
-  projectsApi
-    .create(body)
-    .then((taken) => followCreate(taken, projectMaking(body.path, body.name ?? "")), toastAddProjectError)
+  projectsApi.create(body).catch(toastAddProjectError)
 }
 
 /** Checks out the repository's default branch server-side and registers the project. */
@@ -6885,7 +6874,7 @@ export function createAgent(
       wait,
     )
     .then(
-      (taken): ConfirmAnswer => took(taken, making),
+      (taken): ConfirmAnswer => tookIt(taken, making),
       (e: unknown): ConfirmAnswer => {
         const unanswered = gaveUp(e, wait, making)
         if (unanswered !== null) return unanswered
@@ -6987,26 +6976,18 @@ function createdChange(
   making: Making,
   what: string,
   targets: GoneTargets,
-  ours?: () => boolean,
 ): Promise<ConfirmAnswer> {
   const wait = newAgentRequestTimeoutMs()
   return send(wait).then(
-    (taken): ConfirmAnswer => took(taken, making, ours),
+    (taken): ConfirmAnswer => tookIt(taken, making),
     (e: unknown) =>
       gaveUp(e, wait, making) ?? createAnswer(e, making.thing, making.done, what, targets),
   )
 }
 
-/** What a create dux took says, and its record followed to its end. */
-function took(taken: Accepted, making: Making, ours?: () => boolean): ConfirmAnswer {
-  const answer = tookIt(taken, making)
-  void followCreate(taken, making, ours)
-  return answer
-}
-
 /** A create dux took, saying what dux did: made it, or is making it while its
- * record runs or dux has no record of it; a record already over without
- * wholly making it is dux's status to tell. */
+ * record runs or dux has no record of it; how a record ends that is not over,
+ * or is over without wholly making it, is dux's status to tell. */
 function tookIt(taken: Accepted, { thing, done, doing }: Making): ConfirmAnswer {
   if (taken.kind === "made") return { kind: "went", made: prose`dux ${done} ${thing}.` }
   if (taken.kind === "ended") return { kind: "went" }
@@ -7026,40 +7007,6 @@ function gaveUp(e: unknown, wait: number, making: Making): ConfirmAnswer | null 
 function makingUnanswered(making: Making): (seconds: string) => Prose {
   return (seconds) =>
     prose`The server has not answered the request to ${making.verb} ${making.thing} after ${seconds} seconds. It may still appear in the list, so look there before ${making.doing} it again.`
-}
-
-// The pause before following a record again whose long poll ended while it ran.
-const CREATE_RECORD_PAUSE_MS = 2_000
-
-/** Follows the record of a create dux took to its end. A record that ends
- * failed is told here, in dux's sentence, under the record's own key, so dux's
- * status for it is not shown as well; `ours`, asked then, says whether the
- * failure is still this create's to tell. A record that ends otherwise, or
- * cannot be followed, is dux's status to tell. */
-async function followCreate(
-  taken: Accepted,
-  making: Making,
-  ours: () => boolean = () => true,
-): Promise<void> {
-  if (taken.kind !== "running" || taken.operation === null) return
-  const id = taken.operation
-  try {
-    for (;;) {
-      const outcome = await followRecord(id)
-      if (outcome.kind === "running") {
-        await pause(CREATE_RECORD_PAUSE_MS)
-        continue
-      }
-      if (outcome.kind === "failed" && outcome.record !== null && ours()) {
-        const said = outcome.message.trim() === "" ? prose`dux could not ${making.verb} ${making.thing}.` : outcome.prose
-        tellFailedRecord(outcome.record.id, said)
-      }
-      return
-    }
-  } catch (e) {
-    // The sign-in gate stopped the follow; dux's status tells the end.
-    if (!isAuthInterruption(e)) throw e
-  }
 }
 
 /** Confirms attaching to an existing branch and retries agent creation with
@@ -7115,8 +7062,7 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
       wait,
     )
     .then(
-      (taken) => {
-        void followCreate(taken, agentMaking(name))
+      () => {
         if (answered() && stillOpen()) closeCreateAgent()
       },
       (e) => {
@@ -7342,7 +7288,6 @@ export function createAgentFromPr(
     agentMaking(name),
     "create the agent",
     { project: projectNamed(projectId) },
-    () => pendingPrSubmissions.has(askId),
   ).then((answer) => {
     // A create dux did not take asks nothing.
     if (answer.kind !== "went") pendingPrSubmissions.delete(askId)

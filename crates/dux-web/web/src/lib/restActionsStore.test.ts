@@ -137,7 +137,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   if (u.includes("/api/v1/operations/")) {
     operationCalls.push(u)
-    return operationAnswer === null ? new Promise<Response>(() => {}) : operationAnswer()
+    return new Promise<Response>(() => {})
   }
   actionCalls.push({
     url: u,
@@ -196,8 +196,7 @@ let workspaceTerminals: unknown[] = []
 let beforeAnswer: (() => Promise<void> | void) | null = null
 // The whole reply every action gets, in place of the ones above.
 let actionAnswer: (() => Response) | null = null
-// What a follow of an operation record reads; null leaves it unanswered.
-let operationAnswer: (() => Response) | null = null
+// Every follow of an operation record, which is never answered.
 const operationCalls: string[] = []
 
 // A record of a change dux took, as its 202 holds it and a follow reads it.
@@ -226,7 +225,6 @@ beforeEach(() => {
   workspaceTerminals = []
   beforeAnswer = null
   actionAnswer = null
-  operationAnswer = null
   operationCalls.length = 0
   actionFails = false
   actionStatus = 400
@@ -699,27 +697,33 @@ describe("a create dux took names what it made, for a person who left the dialog
     )
   })
 
-  // The dialog closed when dux took it; dux's own status for the same record
-  // does not say it again.
-  it.each(creates)("%s tells once, in dux's words, that a create dux took has failed", async (_, act) => {
+  // The dialog closed when dux took it; dux's own status, sent to this browser,
+  // tells that it then failed, and the app says nothing of its own.
+  it.each(creates)("%s leaves the failure of a create dux took to dux's own status", async (_, act) => {
     const mod = await loadStore()
     actionAnswer = () => acceptedWith(record("running"))
-    operationAnswer = () =>
-      json(
-        record("failed", {
-          message: "The disk under ~/code is full.",
-          segments: ["The disk under ", { name: "~/code", quoted: false }, " is full."],
-        }),
-      )
     expect((await act(mod)).kind).toBe("went")
-    await vi.waitFor(() =>
-      expect(alerts).toEqual([{ tone: "error", text: "The disk under ~/code is full.", id: "op-1" }]),
-    )
-    expect(operationCalls[0]).toMatch(/^\/api\/v1\/operations\/op-1\?wait_seconds=\d+$/)
-    // The names dux sent stay chips.
-    expect(typeof vi.mocked(toast.error).mock.calls[0][0]).toBe("object")
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk under ~/code is full." })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(alerts).toEqual([])
+    expect(operationCalls).toEqual([])
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s leaves the failure of an add dux took to dux's own status", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("running", { kind: "project.add" }))
+    act(mod)
+    await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
     mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk under ~/code is full." })
     expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(alerts).toEqual([])
+    expect(operationCalls).toEqual([])
   })
 })
 

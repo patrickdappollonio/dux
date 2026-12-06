@@ -199,88 +199,65 @@ describe("the New agent form's from-PR create", () => {
     expect(errors).toEqual([])
   })
 
-  const failedRecord = (id = "op-1") =>
-    json(
-      record("failed", {
-        id,
-        message: "The pull request o/r#1 could not be looked up.",
-        segments: ["The pull request ", chip("o/r#1"), " could not be looked up."],
-      }),
-      200,
-    )
-
-  // The form closed when dux took the create; dux's own status for the same
-  // record does not say it again.
-  it("tells once, in dux's words, that the create dux took then failed", async () => {
+  // dux answers a from-PR create with the record of its pull-request lookup,
+  // and tells the create's own end under the create's key, a different one.
+  it("tells once, in dux's own status for the create, that the create dux took then failed", async () => {
     const button = await openFromPr()
     fireEvent.click(button())
     await waitFor(() => expect(creates()).toHaveLength(1))
-    act(() => held[0](taken()))
+    act(() => held[0](taken("op-lookup")))
     await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
-    await waitFor(() => expect(follows).toHaveLength(1))
-    act(() => follows[0](failedRecord()))
-    await waitFor(() => expect(errors).toEqual(["The pull request o/r#1 could not be looked up."]))
     act(() =>
       store.eventsSocket.onEvent({
         event: "status",
-        key: "op-1",
+        key: "op-create",
         tone: "error",
         message: "The pull request o/r#1 could not be looked up.",
-      }),
+        segments: ["The pull request ", { name: "o/r#1", quoted: false }, " could not be looked up."],
+      } as never),
     )
-    expect(statuses).toEqual([])
-    expect(errors).toHaveLength(1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(statuses).toEqual(["The pull request o/r#1 could not be looked up."])
+    expect(errors).toEqual([])
+    expect(follows).toHaveLength(0)
   })
 
-  // dux asks on the record's own key, by the request the create named.
-  it.each(["before", "after"] as const)(
-    "opens again on dux's question about a review copy that comes %s the create's record is read as failed",
-    async (order) => {
-      render(<CreateAgentDialog />)
-      act(() => store.openCreateAgentFromPr("p1"))
-      await waitFor(() => expect(form()).not.toBeNull())
-      fireEvent.change(screen.getByRole("textbox", { name: "GitHub pull request" }), {
-        target: { value: "o/r#1" },
-      })
-      fireEvent.change(nameField(), { target: { value: "feat" } })
-      fireEvent.click(within(form()!).getByRole("button", { name: "Create from PR" }))
-      await waitFor(() => expect(creates()).toHaveLength(1))
-      const askId = JSON.parse(String(creates()[0][1]?.body)).ask_id as string
-      // A key of its own: the page keeps the keys it has asked on.
-      const id = `op-ask-${order}`
-      act(() => held[0](taken(id)))
-      await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
-      await waitFor(() => expect(follows).toHaveLength(1))
-      const asked = () =>
-        store.eventsSocket.onEvent({
-          event: "status",
-          key: id,
-          tone: "error",
-          message: "The branch feat is checked out elsewhere.",
-          ask: {
-            kind: "review_copy",
-            warned: "busy:feat-review",
-            warning: ["The branch ", { name: "feat", quoted: false }, " is checked out elsewhere."],
-            request: askId,
-          },
-        } as never)
-      if (order === "before") {
-        act(asked)
-        act(() => follows[0](failedRecord(id)))
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        expect(errors).toEqual([])
-      } else {
-        act(() => follows[0](failedRecord(id)))
-        await waitFor(() => expect(errors).toHaveLength(1))
-        act(asked)
-        expect(dismissed).toContain(id)
-      }
-      await waitFor(() => expect(form()).not.toBeNull())
-      expect(screen.getByRole("checkbox", { name: "Create a review copy" })).not.toBeNull()
-      expect(nameField().value).toBe("feat")
-      expect(statuses).toEqual([])
-    },
-  )
+  // dux asks under the create's own key, by the request the create named.
+  it("opens again on dux's question about a review copy, with no notice of the failure it ends", async () => {
+    render(<CreateAgentDialog />)
+    act(() => store.openCreateAgentFromPr("p1"))
+    await waitFor(() => expect(form()).not.toBeNull())
+    fireEvent.change(screen.getByRole("textbox", { name: "GitHub pull request" }), {
+      target: { value: "o/r#1" },
+    })
+    fireEvent.change(nameField(), { target: { value: "feat" } })
+    fireEvent.click(within(form()!).getByRole("button", { name: "Create from PR" }))
+    await waitFor(() => expect(creates()).toHaveLength(1))
+    const askId = JSON.parse(String(creates()[0][1]?.body)).ask_id as string
+    act(() => held[0](taken("op-ask-lookup")))
+    await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+    act(() =>
+      store.eventsSocket.onEvent({
+        event: "status",
+        key: "op-ask-create",
+        tone: "error",
+        message: "The branch feat is checked out elsewhere.",
+        ask: {
+          kind: "review_copy",
+          warned: "busy:feat-review",
+          warning: ["The branch ", { name: "feat", quoted: false }, " is checked out elsewhere."],
+          request: askId,
+        },
+      } as never),
+    )
+    await waitFor(() => expect(form()).not.toBeNull())
+    expect(screen.getByRole("checkbox", { name: "Create a review copy" })).not.toBeNull()
+    expect(nameField().value).toBe("feat")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(statuses).toEqual([])
+    expect(errors).toEqual([])
+    expect(follows).toHaveLength(0)
+  })
 
   it("looks the project up once however often it is pressed or Enter is pressed meanwhile", async () => {
     render(<CreateAgentDialog />)

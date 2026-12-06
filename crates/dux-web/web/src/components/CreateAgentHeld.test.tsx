@@ -59,8 +59,6 @@ const statuses: string[] = []
 // browser's fetch is.
 const held: Array<(response: Response) => void> = []
 const unreached: Array<() => void> = []
-// What a follow of a create's record reads; unset, it is never answered.
-let followed: (() => Response) | null = null
 const fetchMock = vi.fn((url: string, init?: RequestInit) => {
   if (String(url).includes("/api/v1/sessions") && init?.method === "POST") {
     return new Promise<Response>((resolve, reject) => {
@@ -68,9 +66,6 @@ const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       unreached.push(() => reject(new TypeError("Failed to fetch")))
       init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
     })
-  }
-  if (String(url).includes("/api/v1/operations/")) {
-    return followed === null ? new Promise<Response>(() => {}) : Promise.resolve(followed())
   }
   return Promise.reject(new Error("offline test"))
 })
@@ -141,7 +136,6 @@ const passDeadline = () => act(async () => vi.advanceTimersByTimeAsync(DEADLINE_
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   publishConnectionTiming({ new_agent_request_timeout_seconds: DEADLINE_SECONDS })
-  followed = null
   held.length = 0
   unreached.length = 0
   warnings.length = 0
@@ -297,37 +291,28 @@ describe("the New agent form with its create unanswered", () => {
     expect(errors).toEqual([])
   })
 
-  // The form closed when dux took the create; dux's own status for the same
-  // record does not say it again.
-  it("closes once dux took the create, and tells once in dux's words that it then failed", async () => {
-    followed = () =>
-      new Response(
-        JSON.stringify(
-          record("failed", {
-            message: "The disk under ~/code is full.",
-            segments: ["The disk under ", chip("~/code"), " is full."],
-          }),
-        ),
-        { status: 200, headers: { "content-type": "application/json" } },
-      )
+  // The form closed when dux took the create; dux's own status tells that it
+  // then failed, and the app says nothing of its own.
+  it("closes once dux took the create, and leaves its later failure to dux's own status", async () => {
     await openForm()
     fireEvent.click(createButton())
     await waitFor(() => expect(posts()).toBe(1))
     act(() => held[0](started()))
     await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
-    await waitFor(() => expect(errors).toEqual(["The disk under ~/code is full."]))
-    expect(errorIds).toEqual(["op-1"])
     act(() =>
       store.eventsSocket.onEvent({
         event: "status",
         key: "op-1",
         tone: "error",
         message: "The disk under ~/code is full.",
-      }),
+        segments: ["The disk under ", chip("~/code"), " is full."],
+      } as never),
     )
-    expect(statuses).toEqual([])
-    expect(errors).toHaveLength(1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(statuses).toEqual(["The disk under ~/code is full."])
+    expect(errors).toEqual([])
     expect(warnings).toEqual([])
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/operations/"))).toEqual([])
   })
 
   it.each([
