@@ -61,7 +61,13 @@ import { discardConfirmation, discardOutcome } from "./discardOutcome"
 import { terminalsApi } from "./terminalsApi"
 import { tabsApi } from "./tabsApi"
 import { browseApi } from "./browseApi"
-import { ConfigChangedError, SetChangedError, configApi } from "./configApi"
+import {
+  ConfigChangedError,
+  RecordFailedError,
+  SetChangedError,
+  type Taken,
+  configApi,
+} from "./configApi"
 import { setConnectionId } from "./connection"
 import {
   fetchServerIdentity,
@@ -1076,6 +1082,7 @@ registerPageRevisit(refreshChangesOnRevisit)
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
+  if (event.key && toldHere.has(event.key)) return
   if (event.tone === "error") {
     // Skip replayed refusals already prompted to the user.
     if (event.key && askedKeys.has(event.key)) return
@@ -5500,6 +5507,34 @@ export function closeGlobalEnv(): void {
   })
 }
 
+// The keys of the writes whose failure this page told the person itself: dux's
+// status for the same write is not shown again.
+const toldHere = new Set<string>()
+
+/** Takes away dux's status for a write whose already failed record `e` names,
+ * and keeps its end from showing, since the caller tells that refusal. */
+function tellingFailedRecord(e: unknown): void {
+  if (!(e instanceof RecordFailedError)) return
+  if (toldHere.size >= 20) toldHere.clear()
+  toldHere.add(e.operation)
+  dismissNotification(e.operation)
+}
+
+/** Shows dux's sentence for a change it took but has no record of, which
+ * nothing else will tell. */
+function tellUnrecorded(taken: Taken): void {
+  if (taken.kind === "unrecorded") notifyInfo(taken.said)
+}
+
+/** Reloads config.toml. dux tells how a reload it took ends in its own
+ * status; a refusal, or a record that already failed, is a notice here. */
+export function reloadConfig(): void {
+  configApi.reload().then(tellUnrecorded, (e: unknown) => {
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not reload the config."))
+  })
+}
+
 // Dialog-specific wording because the dialog retains the user's edits (unlike the server's generic error).
 const GLOBAL_ENV_SAVE_REFUSED =
   "The global environment changed after this dialog read it, so nothing was saved. Reload the environment shows it as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
@@ -5518,10 +5553,12 @@ export function saveGlobalEnv(env: Record<string, string>): void {
   const waiting = () => state.globalEnvOpen && state.globalEnvSession === session
   setState({ globalEnvSaving: true, globalEnvConflict: null, globalEnvRefusal: null })
   configApi.persistGlobalEnv(env, version ?? undefined).then(
-    () => {
+    (taken) => {
       if (waiting()) closeGlobalEnv()
+      tellUnrecorded(taken)
     },
     (e) => {
+      tellingFailedRecord(e)
       const stale = e instanceof SetChangedError
       const said = errorNotice(e, "Could not save the global environment.")
       if (!waiting()) {
@@ -7836,10 +7873,12 @@ export function saveMacros(edit: MacrosEdit): void {
   const macros: MacroView[] = edit.macros.map(({ name, text, surface }) => ({ name, text, surface }))
   setState({ macrosSaving: true, macrosConflict: null, macrosRefusal: null })
   configApi.updateMacros(macros, edit.version ?? undefined).then(
-    () => {
+    (taken) => {
       if (waiting()) closeMacrosDialog()
+      tellUnrecorded(taken)
     },
     (e) => {
+      tellingFailedRecord(e)
       const stale = e instanceof SetChangedError
       const said = errorNotice(e, "Could not save the macros.")
       if (!waiting()) {

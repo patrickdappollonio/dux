@@ -45,6 +45,7 @@ import {
   openMacrosDialog,
   openProvidersDialog,
   openProjects,
+  reloadConfig,
   sortAgents,
 } from "@/lib/store"
 
@@ -196,18 +197,9 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
         {
           kind: "item",
           id: "reload-config",
-          // Success is reported via the engine's routed status; only failures toast here.
           title: "Reload config",
           icon: RefreshCw,
-          run: () => {
-            configApi
-              .reload()
-              .catch((e) =>
-                notifyError(
-                  e instanceof Error ? e.message : "Could not reload the config.",
-                ),
-              )
-          },
+          run: () => reloadConfig(),
         },
         ...(ctx.githubIntegrationEnabled
           ? ([

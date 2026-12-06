@@ -16,10 +16,11 @@ const openCloneProject = vi.fn()
 const openCreateAgentFromPr = vi.fn()
 const openNewAgentPicker = vi.fn()
 const createStandaloneTerminal = vi.fn()
-const reload = vi.fn(() => Promise.resolve())
+const reload = vi.fn()
 const recheckGithub = vi.fn(() => Promise.resolve())
 
 vi.mock("@/lib/store", () => ({
+  reloadConfig: () => reload(),
   openCustomizeWebapp: () => openCustomizeWebapp(),
   openConfigEditor: () => openConfigEditor(),
   openMacrosDialog: () => openMacrosDialog(),
@@ -47,7 +48,7 @@ vi.mock("@/lib/notify", () => ({
   notifyInfo: (m: unknown) => notifyInfo(m),
 }))
 vi.mock("@/lib/configApi", () => ({
-  configApi: { reload: () => reload(), recheckGithub: () => recheckGithub() },
+  configApi: { recheckGithub: () => recheckGithub() },
 }))
 
 // A stand-in device whose automatic answer is the phone layout, so a choice

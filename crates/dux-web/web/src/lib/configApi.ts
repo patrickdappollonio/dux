@@ -33,14 +33,36 @@ function asReplyError(outcome: Outcome<unknown>): Error {
   return new ReplyError(outcome.message, status, answerRead(outcome))
 }
 
-/** What became of a change dux took: written, or still being written, whose
- * end dux tells in its own status. */
-export type Taken = "done" | "running"
+/** What became of a change dux took: written; still being written, whose end
+ * dux tells in its own status; or taken with no record to follow, which
+ * `said`, dux's sentence, tells the person. */
+export type Taken = { kind: "done" } | { kind: "running" } | { kind: "unrecorded"; said: string }
 
-/** A change dux took and wrote or is writing; any other outcome, a record of
- * the write that already failed included, throws what `toError` builds. */
+/** A change dux took whose record already says it failed. dux also ends the
+ * record in a status keyed by `operation`, which a page that tells this
+ * refusal itself leaves untold. */
+export class RecordFailedError extends ReplyError {
+  readonly operation: string
+
+  constructor(outcome: Outcome<unknown>, operation: string) {
+    super(outcome.message, outcome.reply.status, answerRead(outcome))
+    this.name = "RecordFailedError"
+    this.operation = operation
+  }
+}
+
+/** A change dux took and wrote or is writing; any other outcome throws: a
+ * record of the write that already failed as `RecordFailedError`, the rest
+ * as `toError` builds it. */
 function takenChange(outcome: Outcome<unknown>, toError: (failed: Outcome<unknown>) => Error): Taken {
-  if (outcome.kind === "done" || outcome.kind === "running") return outcome.kind
+  if (outcome.kind === "done") return { kind: "done" }
+  if (outcome.kind === "running") {
+    const said = outcome.record === null ? statedMessage(outcome) : null
+    return said === null ? { kind: "running" } : { kind: "unrecorded", said }
+  }
+  if (outcome.kind === "failed" && outcome.record !== null) {
+    throw new RecordFailedError(outcome, outcome.record.id)
+  }
   throw toError(outcome)
 }
 

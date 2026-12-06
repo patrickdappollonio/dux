@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { duxAnswer } from "@/test/duxAnswer"
 
-import { ConfigChangedError, configApi, PASSWORD_EDIT_REFUSAL } from "./configApi"
+import { ConfigChangedError, configApi, PASSWORD_EDIT_REFUSAL, RecordFailedError } from "./configApi"
 import { chip } from "./prose"
 
 // The CustomizeWebappDialog test mocks the store wholesale, so this is the one
@@ -191,7 +191,35 @@ describe("configApi changes dux takes", () => {
 
   it("resolves a change dux is still writing as still being written", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => record("running")))
-    expect(await configApi.reload()).toBe("running")
+    expect(await configApi.reload()).toEqual({ kind: "running" })
+  })
+
+  it("resolves a change dux took and wrote as done", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 200 })))
+    expect(await configApi.setChangesPaneVisible(true)).toEqual({ kind: "done" })
+  })
+
+  it("resolves a change dux took but has no record of with dux's sentence", async () => {
+    const said = "dux accepted the change, but could not find its operation record to follow it. dux says how it ends once it is done."
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ message: said }), {
+            status: 202,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    )
+    expect(await configApi.reload()).toEqual({ kind: "unrecorded", said })
+  })
+
+  it("names the record of a change that already failed, so its end is told once", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => record("failed")))
+    const err = await configApi.reload().catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(RecordFailedError)
+    expect((err as RecordFailedError).operation).toBe("op-3")
+    expect((err as RecordFailedError).said).toBe("Reloading the config.")
   })
 
   it.each([

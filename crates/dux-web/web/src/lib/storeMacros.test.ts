@@ -17,6 +17,7 @@ vi.mock("sonner", () => {
     warning: vi.fn(),
     loading: vi.fn(),
     dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
   })
   return { toast }
 })
@@ -560,6 +561,169 @@ describe("a whole-set save dux refuses", () => {
       )
     },
   )
+})
+
+// dux ends a write's record in a status keyed by the record's id, which reaches
+// the browser that asked as well as the answer does.
+function writeEnded(mod: Awaited<ReturnType<typeof loadStore>>, tone: string, message: string) {
+  mod.eventsSocket.onEvent({ event: "status", key: "op-7", tone, message })
+}
+
+describe("a whole-set save whose record already says it failed", () => {
+  const routes = [
+    ["/api/v1/macros", "Macros"],
+    ["/api/v1/global-env", "Global environment"],
+  ] as const
+
+  function save(mod: Awaited<ReturnType<typeof loadStore>>, route: string) {
+    if (route.includes("macros")) {
+      mod.openMacrosDialog()
+      mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+    } else {
+      mod.openGlobalEnv()
+      mod.saveGlobalEnv({ FOO: "edited" })
+    }
+  }
+
+  function leave(mod: Awaited<ReturnType<typeof loadStore>>, route: string) {
+    if (route.includes("macros")) {
+      mod.closeMacrosDialog()
+      mod.openMacrosDialog()
+    } else {
+      mod.closeGlobalEnv()
+      mod.openGlobalEnv()
+    }
+  }
+
+  it.each(routes)(
+    "is told once, in the %s dialog, and dux's status for the same write adds no notice and takes away its busy one",
+    async (route) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const held = heldReply()
+      answerFor = (url, init) => (url.includes(route) && init?.method === "PUT" ? held.promise : undefined)
+      save(mod, route)
+      writeEnded(mod, "busy", "Writing config.toml…")
+      expect(toast.loading).toHaveBeenCalledTimes(1)
+      held.answer(writeRecord("failed", "The save was not written: disk full."))
+      const refusal = () =>
+        route.includes("macros") ? mod.getSnapshot().macrosRefusal : mod.getSnapshot().globalEnvRefusal
+      await vi.waitFor(() => expect(refusal()).toBe("The save was not written: disk full."))
+      expect(toast.dismiss).toHaveBeenCalledWith("op-7")
+      writeEnded(mod, "error", "The save was not written: disk full.")
+      expect(toast.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(routes)(
+    "is told once, in a notice, when the person left the %s dialog, and dux's status for the same write adds none",
+    async (route) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      const held = heldReply()
+      answerFor = (url, init) => (url.includes(route) && init?.method === "PUT" ? held.promise : undefined)
+      save(mod, route)
+      leave(mod, route)
+      held.answer(writeRecord("failed", "The save was not written: disk full."))
+      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+      writeEnded(mod, "error", "The save was not written: disk full.")
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
+describe("a change dux took but has no record of", () => {
+  const SAID =
+    "dux accepted the change, but could not find its operation record to follow it. dux says how it ends once it is done."
+  const unrecorded = () =>
+    new Response(JSON.stringify({ message: SAID }), {
+      status: 202,
+      headers: { "content-type": "application/json" },
+    })
+
+  it.each(["/api/v1/macros", "/api/v1/global-env"])(
+    "closes %s's dialog as for an accepted save and shows dux's sentence once, as information",
+    async (route) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT" ? Promise.resolve(unrecorded()) : undefined
+      const macros = route.includes("macros")
+      if (macros) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      const open = () => (macros ? mod.getSnapshot().macrosDialogOpen : mod.getSnapshot().globalEnvOpen)
+      await vi.waitFor(() => expect(open()).toBe(false))
+      expect(toast.info).toHaveBeenCalledTimes(1)
+      expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe(SAID)
+      expect(toast.error).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+    },
+  )
+
+  it("is shown once, as information, for Reload config", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST" ? Promise.resolve(unrecorded()) : undefined
+    mod.reloadConfig()
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe(SAID)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe("Reload config", () => {
+  it("tells a reload whose record already says it failed in one notice, which dux's status for it does not repeat", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST"
+        ? Promise.resolve(writeRecord("failed", "dux could not reload the config: a bad line."))
+        : undefined
+    mod.reloadConfig()
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
+      "dux could not reload the config: a bad line.",
+    )
+    writeEnded(mod, "error", "dux could not reload the config: a bad line.")
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["is still running", () => writeRecord("running", "Reloading the config.")],
+    ["is done", () => new Response(null, { status: 200 })],
+  ])("adds no notice of its own to a reload that %s, whose end dux tells", async (_how, answered) => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST" ? Promise.resolve(answered()) : undefined
+    mod.reloadConfig()
+    await new Promise((settled) => setTimeout(settled, 50))
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(toast.info).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("tells a reload dux refused in a notice with dux's sentence", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    answerFor = (url, init) =>
+      url.includes("/api/v1/config/reload") && init?.method === "POST"
+        ? Promise.resolve(
+            duxAnswer(409, { "x-dux-reason": "in-the-way" }, ["dux is writing the config; reload again in a moment."]),
+          )
+        : undefined
+    mod.reloadConfig()
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(toastText(vi.mocked(toast.error).mock.calls[0]![0])).toBe(
+      "dux is writing the config; reload again in a moment.",
+    )
+  })
 })
 
 describe("store macros commands", () => {
