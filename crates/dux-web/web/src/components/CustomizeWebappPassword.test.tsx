@@ -312,6 +312,42 @@ describe("the password row", () => {
     expect(closeCustomizeWebapp).not.toHaveBeenCalled()
   })
 
+  it("tells the refusal of a change whose dialog was closed while saving in a notice, dux's names as chips", async () => {
+    let answer!: (refusal: unknown) => void
+    postPassword.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    render(<CustomizeWebappDialog />)
+    type("Current password", "x")
+    type("New password", STRONG)
+    type("New password again", STRONG)
+    await waitFor(() => expect(screen.getByRole("meter").getAttribute("aria-valuetext")).toBe("Strong"))
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      await save()
+      expect(postPassword).toHaveBeenCalledTimes(1)
+      act(() => vi.advanceTimersByTime(5000))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(closeCustomizeWebapp).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      answer({
+        kind: "refused",
+        message: "Set it with `dux config set server.auth.password` instead.",
+        score: null,
+        ownWording: true,
+      }),
+    )
+    const notifyError = vi.mocked(notify.notifyError)
+    expect(notifyError).toHaveBeenCalledTimes(1)
+    expect(notifyError).toHaveBeenCalledWith([
+      "Set it with ",
+      { name: "dux config set server.auth.password", quoted: false },
+      " instead.",
+    ])
+    expect(closeCustomizeWebapp).toHaveBeenCalledTimes(1)
+  })
+
   it("hands a signed-out answer to the gate", async () => {
     postPassword.mockResolvedValue({ kind: "signed_out" })
     render(<CustomizeWebappDialog />)

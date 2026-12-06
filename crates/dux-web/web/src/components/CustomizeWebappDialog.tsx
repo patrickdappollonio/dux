@@ -89,7 +89,7 @@ import {
   type Strength,
 } from "@/lib/passwordStrength"
 import { firstPasswordUnavailable, storedNotInForceSentence } from "@/lib/authErrors"
-import { renderInlineCode } from "@/lib/inlineMarkdown"
+import { inlineCodeProse, renderInlineCode } from "@/lib/inlineMarkdown"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -938,6 +938,9 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   // makes the modal busy, so no way out orphans a write.
   const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
+  // Set by Close while saving: the persist carries on, its answers are told
+  // in notices, and it closes nothing.
+  const left = useRef(false)
   const dux = useDux()
   const { bootstrap } = dux
   const [start] = useState(() => ({
@@ -992,6 +995,10 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const resetAllDone = useRef(false)
 
   const showPasswordError = (message: string, ownWording = false) => {
+    if (left.current) {
+      notifyError(ownWording ? inlineCodeProse(message) : message)
+      return
+    }
     setPasswordError({ message, ownWording })
     setQuery("")
     setView("network")
@@ -1207,13 +1214,13 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         const write =
           pw.current === undefined ? { next: pw.next } : { current: pw.current, next: pw.next }
         if (!(await savePassword(write))) return
-        closeCustomizeWebapp()
+        if (!left.current) closeCustomizeWebapp()
         return
       }
       if (persisted.saved.length === 0 && broughtIn.length === 0 && already.length === 0) {
         notifyInfo("Nothing to save: no preference was changed.")
       }
-      closeCustomizeWebapp()
+      if (!left.current) closeCustomizeWebapp()
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -1526,6 +1533,10 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     // Prevents closing mid-persist, which could close a freshly reopened dialog
     // on completion or make a landed write look discarded.
     busy: saving,
+    leaveWhileBusy: () => {
+      left.current = true
+      closeCustomizeWebapp()
+    },
     size: "w940",
     height: "h680",
     initialFocus,

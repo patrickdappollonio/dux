@@ -1653,16 +1653,20 @@ describe("a busy modal", () => {
     await waitFor(() => expect(document.activeElement).toBe(popup))
   })
 
-  it("offers no way out while saving to a caller that does not tell the answer itself", () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-    try {
-      render(<Saving busy onClose={() => {}} />)
-      act(() => vi.advanceTimersByTime(60_000))
-      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
-      expect(cancel().getAttribute("aria-disabled")).toBe("true")
-    } finally {
-      vi.useRealTimers()
-    }
+  // Its save frees it only to show why the save did not go.
+  it("holds a Back that came while a form offering Close while saving was busy, and does not answer it once free", async () => {
+    const onClose = vi.fn()
+    const form = (busy: boolean) => (
+      <Modal kind="form" open busy={busy} onClose={onClose} title="Sample" submit={save} leaveWhileBusy={() => {}} />
+    )
+    const before = browser.index
+    const view = render(form(true))
+    await waitFor(() => expect(browser.index).toBe(before + 1))
+    act(() => browser.back())
+    await waitFor(() => expect(browser.index).toBe(before + 1))
+    view.rerender(form(false))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   // A disabled button would drop the focus it holds to the page.

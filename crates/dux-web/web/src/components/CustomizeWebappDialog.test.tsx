@@ -505,6 +505,42 @@ describe("CustomizeWebappDialog", () => {
     await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
   })
 
+  it("offers Close while saving after five seconds, tells the save's late answer in a notice, and leaves the dialog opened since alone", async () => {
+    seed()
+    let resolveWrite!: (v: boolean) => void
+    saveSettings.mockReturnValue(
+      new Promise<boolean>((r) => {
+        resolveWrite = r
+      }),
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const { rerender } = render(<CustomizeWebappDialog />)
+      fireEvent.click(field("Copy on select"))
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      await act(async () => {})
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+      act(() => vi.advanceTimersByTime(4900))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(closeCustomizeWebapp).toHaveBeenCalledTimes(1)
+      mockState = { ...mockState, customizeWebappOpen: false } as DuxState
+      rerender(<CustomizeWebappDialog />)
+      mockState = { ...mockState, customizeWebappOpen: true } as DuxState
+      rerender(<CustomizeWebappDialog />)
+    } finally {
+      vi.useRealTimers()
+    }
+    closeCustomizeWebapp.mockClear()
+    await act(async () => resolveWrite(true))
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalledTimes(1))
+    expect(notifySuccess).toHaveBeenCalledWith(
+      "Saved Copy on select. Every connected browser picks up the change now.",
+    )
+    expect(closeCustomizeWebapp).not.toHaveBeenCalled()
+  })
+
   it("a double-click on Save fires the persists once", async () => {
     seed()
     render(<CustomizeWebappDialog />)
