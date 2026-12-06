@@ -539,6 +539,9 @@ struct Record {
     /// The agent a delete is removing, as it looked when the delete started, so
     /// a client's list can show it as being removed after it leaves the workspace.
     removing: Option<Box<crate::viewmodel::SessionView>>,
+    /// Kept past its retention until then: a request sent again under the
+    /// same idempotency key answers from it.
+    kept_until: Option<Instant>,
 }
 
 impl Record {
@@ -585,7 +588,10 @@ struct Registry {
 impl Registry {
     fn prune(&mut self, now: Instant) {
         self.records.retain(|_, record| match &record.end {
-            Some(end) => now.saturating_duration_since(end.at) < record.policy.retention,
+            Some(end) => {
+                now.saturating_duration_since(end.at) < record.policy.retention
+                    || record.kept_until.is_some_and(|until| now < until)
+            }
             None => true,
         });
     }
@@ -676,8 +682,19 @@ impl Operations {
                     end: None,
                     holds: Vec::new(),
                     removing: None,
+                    kept_until: None,
                 },
             );
+        });
+    }
+
+    /// Keep record `id` until `until` even when its retention ends sooner, so
+    /// what points at it for that long finds it.
+    pub fn keep_until(&self, id: &str, until: Instant) {
+        self.with(|registry| {
+            if let Some(record) = registry.records.get_mut(id) {
+                record.kept_until = Some(record.kept_until.map_or(until, |kept| kept.max(until)));
+            }
         });
     }
 
@@ -1786,6 +1803,20 @@ mod tests {
 
         assert!(ops.view("op-1", t0 + Duration::from_secs(119)).is_some());
         assert!(ops.view("op-1", t0 + Duration::from_secs(120)).is_none());
+    }
+
+    /// A record somebody keeps until a moment outlives its retention until
+    /// then, and is forgotten after it like any other.
+    #[test]
+    fn a_kept_record_outlives_its_retention_until_the_moment_it_is_kept_for() {
+        let ops = Operations::default();
+        let t0 = Instant::now();
+        ops.open("op-1", OperationKind::AgentCreate, POLICY, t0);
+        ops.keep_until("op-1", t0 + Duration::from_secs(600));
+        ops.finish("op-1", StatusTone::Info, "Created.", None, t0);
+
+        assert!(ops.view("op-1", t0 + Duration::from_secs(599)).is_some());
+        assert!(ops.view("op-1", t0 + Duration::from_secs(600)).is_none());
     }
 
     #[test]

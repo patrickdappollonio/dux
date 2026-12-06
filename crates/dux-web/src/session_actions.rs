@@ -547,7 +547,9 @@ async fn create_session(
         return created_response(&state, id.clone(), key).await;
     }
     if let (Some(key), Some(record)) = (key, record) {
-        state.idempotency.record(key, record.id.clone());
+        state
+            .idempotency
+            .record_operation(state.engine.operations(), key, &record.id);
     }
     operation_accepted(record)
 }

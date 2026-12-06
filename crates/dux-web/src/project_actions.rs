@@ -290,7 +290,9 @@ async fn add_project(
         return created_project_response(&state, id.clone(), key).await;
     }
     if let (Some(key), Some(record)) = (key, record) {
-        state.idempotency.record(key, record.id.clone());
+        state
+            .idempotency
+            .record_operation(state.engine.operations(), key, &record.id);
     }
     operation_accepted(record)
 }
@@ -1467,6 +1469,76 @@ mod tests {
             .find(|p| p["id"] == added)
             .expect("the record names a project the workspace lists");
         assert_eq!(listed["path"].as_str(), Some(other_path.as_str()));
+    }
+
+    /// An add answered with its running record and sent again under the same
+    /// key after that record would have been pruned answers the project the
+    /// first add made, and adds nothing.
+    #[tokio::test]
+    async fn a_repeated_add_after_its_record_is_pruned_answers_the_project_it_made() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_no_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        engine.config.server.operation_retention_seconds = 0;
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let keyed = || {
+            let mut request = post_add_with_initial_commit(&path);
+            request
+                .headers_mut()
+                .insert("idempotency-key", "pruned-1".parse().unwrap());
+            request
+        };
+
+        let resp = app.clone().oneshot(keyed()).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
+        let record = json_body(resp).await["id"].as_str().unwrap().to_string();
+        let mut ended = false;
+        for _ in 0..20 {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/api/v1/operations/{record}?wait_seconds=1"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if resp.status() == axum::http::StatusCode::NOT_FOUND
+                || json_body(resp).await["state"] != "running"
+            {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended, "the add never ended");
+        let listed = || async {
+            json_body(
+                app.clone()
+                    .oneshot(
+                        Request::get("/api/v1/projects")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap(),
+            )
+            .await
+        };
+        let projects = listed().await;
+        assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
+
+        let again = app.clone().oneshot(keyed()).await.unwrap();
+        let status = again.status();
+        let body = json_body(again).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(body["id"], projects[0]["id"], "{body}");
+        let projects = listed().await;
+        assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
     }
 
     /// An add body that asks to clone `url`, with every other flag set too.

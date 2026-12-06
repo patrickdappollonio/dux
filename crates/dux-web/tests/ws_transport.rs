@@ -2104,6 +2104,79 @@ async fn rest_create_session_idempotency_replays_same_session() {
     assert_eq!(count, 2, "the followed retries created nothing");
 }
 
+/// A create answered with its running record and sent again under the same
+/// key after that record would have been pruned answers the agent the first
+/// create made, and creates nothing.
+#[tokio::test]
+async fn rest_create_session_repeated_after_its_record_is_pruned_answers_the_agent() {
+    let (addr, _tmp) = boot_for_create_agent_with(|engine, _| {
+        engine.config.server.operation_retention_seconds = 0;
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let create = || {
+        client
+            .post(format!("http://{addr}/api/v1/sessions"))
+            .header("idempotency-key", "pruned-1")
+            .json(&serde_json::json!({"kind":"new","project_id":"p1","name":"pruned"}))
+            .send()
+    };
+    let op = followed(create().await.expect("first create")).await;
+    let mut ended = false;
+    for _ in 0..15 {
+        let resp = client
+            .get(format!(
+                "http://{addr}/api/v1/operations/{op}?wait_seconds=2"
+            ))
+            .send()
+            .await
+            .expect("GET operation");
+        if resp.status().as_u16() == 404 {
+            ended = true;
+            break;
+        }
+        let record: serde_json::Value = resp.json().await.expect("the record");
+        if record["state"] != "running" {
+            assert_eq!(record["state"], "succeeded", "{record}");
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "the create never ended");
+    let p1_sessions = || async {
+        let sessions: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/sessions"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        sessions
+            .as_array()
+            .map(|all| {
+                all.iter()
+                    .filter(|s| s["workspace"]["project_id"].as_str() == Some("p1"))
+                    .map(|s| s["id"].clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let made = p1_sessions().await;
+    assert_eq!(made.len(), 1, "{made:?}");
+
+    let again = create().await.expect("the repeated create");
+    let status = again.status().as_u16();
+    let body: serde_json::Value = again.json().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["id"], made[0], "{body}");
+    assert_eq!(
+        p1_sessions().await,
+        made,
+        "the repeated create made nothing"
+    );
+}
+
 /// Like `boot()`, but seeds TWO sessions (`s1`, `s2`) under `p1`, so the nested
 /// terminal PTY socket's session-ownership enforcement can be exercised (a `:tid`
 /// created under `s1` must be rejected on the `s2` path).

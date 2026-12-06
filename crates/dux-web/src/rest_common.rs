@@ -745,6 +745,20 @@ impl IdempotencyCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, (id, Instant::now()));
     }
+
+    /// Record `key -> ` the id of the operation record that follows a create
+    /// still running, and keep that record in `operations` for as long as the
+    /// key lives, so a retry finds the record and what it made rather than
+    /// making a second one.
+    pub(crate) fn record_operation(
+        &self,
+        operations: &dux_core::operations::Operations,
+        key: String,
+        record: &str,
+    ) {
+        self.record(key, record.to_string());
+        operations.keep_until(record, Instant::now() + IDEMPOTENCY_TTL);
+    }
 }
 
 #[cfg(test)]
