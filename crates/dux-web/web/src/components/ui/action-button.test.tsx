@@ -257,8 +257,35 @@ describe("ActionButton", () => {
     }
   })
 
+  // A transparent border around a fill clipped to the padding paints the fill
+  // 2px shorter than an outlined button's border box beside it.
+  it("paints a filled button's fill under its border, at every size", () => {
+    for (const purpose of ["primary", "danger"] as const) {
+      for (const size of BUTTON_SIZES) {
+        for (const iconOnly of [false, true]) {
+          render(
+            iconOnly ? (
+              <ActionButton purpose={purpose} size={size} icon={X} iconOnly>
+                Go
+              </ActionButton>
+            ) : (
+              <ActionButton purpose={purpose} size={size}>
+                Go
+              </ActionButton>
+            ),
+          )
+          const found = atRest(screen.getByRole("button", { name: "Go" }))
+          expect(found, `${purpose} ${size}`).toContain("bg-clip-border")
+          expect(found, `${purpose} ${size}`).not.toContain("bg-clip-padding")
+          cleanup()
+        }
+      }
+    }
+  })
+
   // The looks the purposes take over: a screen moved onto the family keeps how
-  // it looks on a computer, so screens can move one at a time.
+  // it looks on a computer, so screens can move one at a time; a filled one's
+  // fill now reaches under its border.
   it.each([
     ["primary", "default"],
     ["standard", "outline"],
@@ -277,7 +304,7 @@ describe("ActionButton", () => {
     )
     const computer = (name: string) =>
       tokens(screen.getByRole("button", { name }))
-        .filter((t) => !t.startsWith("max-md:") && !t.startsWith("pointer-coarse:"))
+        .filter((t) => !t.startsWith("max-md:") && !t.startsWith("pointer-coarse:") && !t.startsWith("bg-clip-"))
         .sort()
     expect(computer("New")).toEqual(computer("Old"))
   })

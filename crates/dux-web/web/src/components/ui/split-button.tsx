@@ -3,7 +3,6 @@ import type { ReactNode } from "react"
 
 import {
   purposeLook,
-  TOUCH_HEIGHT,
   type ButtonIcon,
   type ButtonPurpose,
   type ButtonSize,
@@ -55,7 +54,7 @@ export function SplitButton({
       <Button
         variant={main.variant}
         size={main.size}
-        className={cn(fill && "min-w-0 flex-1", TOUCH_HEIGHT)}
+        className={cn(main.className, fill && "min-w-0 flex-1")}
         disabled={disabled}
         onClick={onClick}
       >
@@ -71,7 +70,7 @@ export function SplitButton({
               variant={main.variant}
               size={main.size}
               aria-label={menuLabel}
-              className={`${ARROW_WIDTH[size]} ${ARROW}`}
+              className={cn(main.className, ARROW_WIDTH[size], ARROW)}
             >
               <ChevronDown className="transition-transform motion-reduce:transition-none" />
             </Button>

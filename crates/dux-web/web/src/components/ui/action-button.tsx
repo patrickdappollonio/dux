@@ -38,9 +38,17 @@ export function purposeLook(purpose: Exclude<ButtonPurpose, "link">, size: Butto
   return {
     variant: VARIANT[purpose],
     size: iconOnly ? ICON_SIZE[size] : WORDS_SIZE[size],
-    className: cn(TOUCH_HEIGHT, iconOnly && TOUCH_WIDTH),
+    className: cn(
+      TOUCH_HEIGHT,
+      iconOnly && TOUCH_WIDTH,
+      // A fill stops inside its transparent border unless it paints the border
+      // box, and would sit 2px shorter than an outlined button beside it.
+      FILLED.includes(purpose) && "bg-clip-border",
+    ),
   }
 }
+
+const FILLED: readonly ButtonPurpose[] = ["primary", "danger"]
 
 /** Whether a link runs inside a line of text or stands alone on its own row. */
 export type LinkPlacement = "text" | "standalone"
