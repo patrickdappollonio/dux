@@ -7740,6 +7740,7 @@ function createFormHolds(): readonly unknown[] {
     state.createAgentRandomize,
     state.createAgentCopyChanges,
     state.createAgentPrInput,
+    state.createAgentReviewCopy?.agreed,
   ]
 }
 

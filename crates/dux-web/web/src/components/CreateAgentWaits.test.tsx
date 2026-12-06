@@ -356,6 +356,36 @@ describe("the New agent form's from-PR create", () => {
     },
   )
 
+  it("leaves the review-copy form open on dux's late take when the person unticked the box past the app's wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      publishConnectionTiming({ new_agent_request_timeout_seconds: 45 })
+      const button = await openFromPr()
+      fireEvent.click(button())
+      await waitFor(() => expect(creates()).toHaveLength(1))
+      const askId = JSON.parse(String(creates()[0][1]?.body)).ask_id as string
+      act(() => held[0](taken("op-lookup")))
+      await waitFor(() => expect(store.getSnapshot().createAgentTarget).toBeNull())
+      question(askId)
+      const box = () => screen.getByRole("checkbox", { name: "Create a review copy" })
+      await waitFor(() => expect(box()).not.toBeNull())
+      fireEvent.click(box())
+      fireEvent.click(button())
+      await waitFor(() => expect(creates()).toHaveLength(2))
+      await act(async () => vi.advanceTimersByTimeAsync(45_000))
+      await waitFor(() => expect(button().getAttribute("aria-busy")).toBeNull())
+      fireEvent.click(box())
+      act(() => held[1](taken("op-2")))
+      await waitFor(() => expect(dismissed).toContain(warningIds[0]))
+      await act(async () => {})
+      expect(form()).not.toBeNull()
+      expect(box().getAttribute("aria-checked")).toBe("false")
+    } finally {
+      publishConnectionTiming(undefined)
+      vi.useRealTimers()
+    }
+  })
+
   // A 202 whose record already failed: the create dux took ended on the
   // question about a review copy.
   const failedAnswer = () =>
