@@ -1159,27 +1159,24 @@ impl Operations {
     pub fn peek(&self, id: &str, now: Instant) -> Option<OperationView> {
         self.with(|registry| {
             let record = registry.records.get(id)?;
-            let (state, message, segments, reason) = match &record.end {
-                Some(end) => (
+            let (state, message, segments, reason) = if let Some(end) = &record.end {
+                (
                     end.state,
                     end.message.clone(),
                     end.segments.clone(),
                     end.reason,
-                ),
-                None => {
-                    let state = if now.saturating_duration_since(record.started)
-                        >= record.policy.unknown_after
-                    {
-                        OperationState::Unknown
-                    } else {
-                        OperationState::Running
-                    };
-                    match &record.said {
-                        Some((message, segments)) => {
-                            (state, message.clone(), segments.clone(), None)
-                        }
-                        None => (state, String::new(), None, None),
-                    }
+                )
+            } else {
+                let state = if now.saturating_duration_since(record.started)
+                    >= record.policy.unknown_after
+                {
+                    OperationState::Unknown
+                } else {
+                    OperationState::Running
+                };
+                match &record.said {
+                    Some((message, segments)) => (state, message.clone(), segments.clone(), None),
+                    None => (state, String::new(), None, None),
                 }
             };
             Some(OperationView {
