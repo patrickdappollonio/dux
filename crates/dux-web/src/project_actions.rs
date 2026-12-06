@@ -724,7 +724,8 @@ async fn set_project_env_var(
 }
 
 /// `DELETE /api/v1/projects/{id}/env/{name}`: remove one variable; one the
-/// project does not set is already gone, so it answers `200` too.
+/// project does not set is already gone, so it answers `200` too, never 404
+/// `unknown`/`env-var`: what was asked for holds, for a person and a script alike.
 async fn remove_project_env_var(
     State(state): State<AppState>,
     Path((id, name)): Path<(String, String)>,
@@ -1923,6 +1924,8 @@ mod tests {
         assert_eq!(set.status(), axum::http::StatusCode::OK);
         let removed = change_variable(&app, &id, "A", None).await;
         assert_eq!(removed.status(), axum::http::StatusCode::OK);
+        let already_gone = change_variable(&app, &id, "A", None).await;
+        assert_eq!(already_gone.status(), axum::http::StatusCode::OK);
 
         assert_eq!(
             listed_env(&app, &id).await,

@@ -3755,6 +3755,8 @@ pub(crate) fn apply_env_changes(
             Some(value) => {
                 env.insert(name.clone(), value.clone());
             }
+            // A variable `env` does not set is already as asked, so removing
+            // it is not an error and nothing reports it as unknown.
             None => {
                 env.remove(name);
             }
