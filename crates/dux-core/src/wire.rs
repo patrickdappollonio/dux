@@ -2328,6 +2328,17 @@ impl Engine {
     }
 
     fn apply_wire_inner(&mut self, command: WireCommand) -> anyhow::Result<WireCommandOutcome> {
+        // Checked against the config as the request finds it, before a reload
+        // can defer the save, and before its version is: only what the set
+        // adds or changes, so a variable written by hand that dux would not
+        // take stays savable.
+        if let WireCommand::PersistGlobalEnv { env, .. } = &command {
+            for (name, value) in env {
+                if self.config.env.get(name) != Some(value) {
+                    crate::config::check_global_env_var(name, value)?;
+                }
+            }
+        }
         // A move that carries the list it was computed from is checked and
         // applied whole here, before the commands that only know the new order.
         let command = match command {

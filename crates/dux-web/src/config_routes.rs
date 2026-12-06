@@ -1565,6 +1565,57 @@ mod tests {
         assert_eq!(body["error"], "invalid", "{body}");
     }
 
+    /// While a config reload is under way, a whole-set environment save that
+    /// adds a variable dux will not take is refused at once, naming `env`,
+    /// and one that only sends a stored variable back as it is goes through.
+    #[tokio::test]
+    async fn a_global_env_save_during_a_reload_is_checked_at_once() {
+        let tmp = ScratchDir::new();
+        let mut engine = crate::test_support::unstarted_test_engine(tmp.path());
+        engine
+            .config
+            .env
+            .insert("1BY_HAND".to_string(), "x".to_string());
+        engine.reloading = true;
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"1BY_HAND":"x","2BAD":"y"}}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), Some("env")));
+        let (status, body) = answer(
+            &app,
+            json_req("PUT", "/api/v1/global-env", r#"{"env":{"1BY_HAND":"x"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A whole-set environment save that is both out of date and adds a
+    /// variable dux will not take is refused for the variable.
+    #[tokio::test]
+    async fn a_stale_global_env_save_with_a_bad_variable_is_invalid() {
+        let (_tmp, app) = router_no_auth();
+        let resp = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/v1/global-env",
+                r#"{"env":{"2BAD":"y"},"version":"not-the-version"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(reason_and_field(&resp), (Some("invalid"), Some("env")));
+    }
+
     /// The per-entry routes change one macro or one variable, refuse what is
     /// not there, and answer an operation record when asked, finished inside
     /// the call.
