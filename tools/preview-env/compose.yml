@@ -9,8 +9,9 @@
 # defaults are the same paths the scripts pass, so running compose by hand does
 # the same thing the scripts do.
 #
-# Isolation: the long-running preview shares only the read-only binary. Its
-# config, sessions, and repos live in Docker volumes. The opt-in capture profile
+# Isolation: the long-running preview shares the read-only dux binary and, for
+# the button sample page, the read-only web sources. Its config, sessions, and
+# repos live in Docker volumes. The opt-in capture profile
 # additionally mounts one journey read-only and its output directory. Neither
 # service can reach the host's ~/.config/dux. Every published port is loopback.
 services:
