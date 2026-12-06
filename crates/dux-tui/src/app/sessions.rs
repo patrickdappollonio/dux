@@ -3607,17 +3607,23 @@ impl App {
             )),
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::UpdateAutoReopen {
                 project_id: project.id.clone(),
                 project_name: project.name.clone(),
                 auto_reopen_agents,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())
@@ -3729,17 +3735,23 @@ impl App {
             )),
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::UpdateStartupCommand {
                 project_id,
                 project_name: project_name.clone(),
                 startup_command,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())
@@ -3886,17 +3898,23 @@ impl App {
             )),
             PersistFinalOutcome::StillWriting => dux_core::engine::Final::clear(),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::UpdateEnv {
                 project_id,
                 project_name: project_name.clone(),
                 env,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())
@@ -11322,6 +11340,66 @@ mod tests {
             Vec::<dux_core::config::ProjectConfig>::new()
         );
         assert!(folder.is_dir(), "the source checkout stays on disk");
+    }
+
+    /// Hold a change to `project_id` that started elsewhere, so a project
+    /// setting here is refused before anything runs.
+    fn hold_project_setting_elsewhere(app: &mut App, project_id: &str) {
+        app.engine
+            .open_operation("op-held", dux_core::operations::OperationKind::SidebarSort);
+        app.engine
+            .operations
+            .admit(
+                Some("op-held"),
+                &[],
+                &[dux_core::operations::Hold::exclusive(
+                    dux_core::engine::InFlightKey::ProjectEntry(project_id.to_string()),
+                )],
+            )
+            .unwrap();
+    }
+
+    fn assert_no_refused_project_change_was_left_behind(app: &App) {
+        assert!(app.pending_persist_ops.is_empty(), "no save is waiting");
+        assert_eq!(app.engine.live_status_keys.len(), 0, "no busy is left");
+    }
+
+    #[test]
+    fn a_refused_auto_reopen_toggle_leaves_no_operation_or_status_key() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let project = app.engine.projects[0].clone();
+        hold_project_setting_elsewhere(&mut app, &project.id);
+
+        app.toggle_project_auto_reopen_agents_for(&project)
+            .expect("the refusal is shown on the status line");
+
+        assert_no_refused_project_change_was_left_behind(&app);
+    }
+
+    #[test]
+    fn a_refused_startup_command_change_leaves_no_operation_or_status_key() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let id = app.engine.projects[0].id.clone();
+        open_from_actions(&mut app, &id, ProjectAction::StartupCommand);
+        hold_project_setting_elsewhere(&mut app, &id);
+
+        app.apply_configure_startup_command()
+            .expect("the refusal is shown on the status line");
+
+        assert_no_refused_project_change_was_left_behind(&app);
+    }
+
+    #[test]
+    fn a_refused_project_environment_change_leaves_no_operation_or_status_key() {
+        let (_root, _repo, mut app) = project_based_on_develop();
+        let id = app.engine.projects[0].id.clone();
+        open_from_actions(&mut app, &id, ProjectAction::Environment);
+        hold_project_setting_elsewhere(&mut app, &id);
+
+        app.apply_configure_project_env()
+            .expect("the refusal is shown on the status line");
+
+        assert_no_refused_project_change_was_left_behind(&app);
     }
 
     #[test]
