@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import type { DuxState } from "@/lib/store"
 import { PASSWORD_EDIT_REFUSAL } from "@/lib/configApi"
+import { chip } from "@/lib/prose"
 import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
@@ -188,6 +189,23 @@ describe("ConfigEditorDialog", () => {
     rerender(<ConfigEditorDialog />)
     expect(screen.queryByTestId("code-editor")).toBeNull()
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+  })
+
+  it.each([
+    ["a save", "[ui]\n"],
+    ["a read", ""],
+  ])("draws the names in dux's sentence about %s as chips", (_what, content) => {
+    seed({
+      configEditorOpen: true,
+      configEditorContent: content,
+      configEditorError: ["dux could not write ", chip("config.toml"), ": disk full."],
+    } as Partial<DuxState>)
+    render(<ConfigEditorDialog />)
+    const said = screen.getByText(/disk full/)
+    expect(said.textContent).toBe("dux could not write config.toml: disk full.")
+    expect([...said.querySelectorAll("[data-slot='inline-code']")].map((c) => c.textContent)).toEqual([
+      "config.toml",
+    ])
   })
 
   it("shows the load error with a Retry instead of an editable editor", () => {

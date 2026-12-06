@@ -24,8 +24,9 @@ vi.mock("sonner", () => {
 import type { MacroView } from "./types"
 import type { Bootstrap } from "./bootstrapApi"
 import { macroPayloadBytes, type MacrosEdit } from "./macros"
-import { chip } from "./prose"
+import { chip, proseText } from "./prose"
 import type { SelectedTarget } from "./store"
+import { duxAnswer } from "@/test/duxAnswer"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 import { toastChips, toastText } from "@/test/toastText"
 
@@ -81,6 +82,33 @@ function reply(status: number, body?: unknown): Response {
     text: async () => text,
     headers: { get: () => null },
   } as unknown as Response
+}
+
+// dux's answer to a whole-set save it could not write to config.toml.
+function notWritten(what: "macros were" | "global environment variables were"): Response {
+  return duxAnswer(500, { "x-dux-reason": "failed" }, [
+    `The ${what} not saved: disk full. Nothing changed; check that `,
+    chip("config.toml"),
+    " can be written, then save again.",
+  ])
+}
+
+const NOT_WRITTEN_ENV = [
+  "The global environment variables were not saved: disk full. Nothing changed; check that ",
+  chip("config.toml"),
+  " can be written, then save again.",
+]
+
+// dux's answer to a change it took whose config.toml write is followed by a record.
+function writeRecord(state: "running" | "failed", message: string): Response {
+  return new Response(JSON.stringify({ id: "op-7", state, kind: "config.write", message }), {
+    status: 202,
+    headers: {
+      "content-type": "application/json",
+      "x-dux-operation": "op-7",
+      location: "/api/v1/operations/op-7",
+    },
+  })
 }
 
 function heldReply() {
@@ -364,7 +392,22 @@ describe("store global environment dialog", () => {
   })
 
   it.each([
-    ["dux fails", () => reply(500, "dux could not write config.toml."), "dux could not write config.toml."],
+    ["dux could not write it", () => notWritten("global environment variables were"), NOT_WRITTEN_ENV],
+    [
+      "dux will not take a variable",
+      () =>
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "env" }, [
+          "The variable ",
+          chip("1BAD"),
+          " is not a name a shell takes, so nothing was saved.",
+        ]),
+      ["The variable ", chip("1BAD"), " is not a name a shell takes, so nothing was saved."],
+    ],
+    [
+      "dux's record of the write says it failed",
+      () => writeRecord("failed", "The global environment variables were not saved: disk full."),
+      "The global environment variables were not saved: disk full.",
+    ],
     ["no answer comes", () => Promise.reject(new TypeError("Failed to fetch")), "Could not reach the server."],
   ] as const)("keeps the dialog open with the reason when %s", async (_how, answered, said) => {
     const mod = await loadStore()
@@ -375,13 +418,13 @@ describe("store global environment dialog", () => {
     save.answer(answered() as Response)
     await vi.waitFor(() => expect(mod.getSnapshot().globalEnvSaving).toBe(false))
     expect(mod.getSnapshot().globalEnvOpen).toBe(true)
-    expect(mod.getSnapshot().globalEnvRefusal).toBe(said)
+    expect(mod.getSnapshot().globalEnvRefusal).toEqual(said)
   })
 
   // dux tells the browser that asked that it saved, in a status of its own.
   it.each([
     ["saved", () => reply(200, { version: "v2" })],
-    ["is still writing", () => reply(202, { version: "v1", message: "Saving the global environment." })],
+    ["is still writing", () => writeRecord("running", "dux is still writing the global environment.")],
   ] as const)(
     "adds no notice of its own to a save dux %s after the person left, and leaves the dialog opened since alone",
     async (_answer, answered) => {
@@ -404,7 +447,7 @@ describe("store global environment dialog", () => {
   )
 
   it.each([
-    ["failed", () => reply(500, "dux could not write config.toml."), "error", "dux could not write config.toml."],
+    ["could not write", () => notWritten("global environment variables were"), "error", NOT_WRITTEN_ENV],
   ] as const)(
     "tells a save dux %s after the person left in a notice, once, and leaves the dialog opened since alone",
     async (_answer, answered, level, said) => {
@@ -418,8 +461,10 @@ describe("store global environment dialog", () => {
       mod.openGlobalEnv()
       expect(mod.getSnapshot().globalEnvSaving).toBe(false)
       save.answer(answered())
-      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledWith(said, expect.anything()))
-      expect(vi.mocked(toast[level]).mock.calls.filter((call) => call[0] === said)).toHaveLength(1)
+      await vi.waitFor(() => expect(toast[level]).toHaveBeenCalledTimes(1))
+      const body = vi.mocked(toast[level]).mock.calls[0]![0]
+      expect(toastText(body)).toBe(proseText(said))
+      expect(toastChips(body)).toEqual(["config.toml"])
       expect(mod.getSnapshot().globalEnvOpen).toBe(true)
       expect(mod.getSnapshot().globalEnvRefusal).toBeNull()
       expect(mod.getSnapshot().globalEnvConflict).toBeNull()
@@ -457,6 +502,62 @@ describe("a whole-set save dux refuses", () => {
       }
       await vi.waitFor(() => expect(refusal()).not.toBeNull())
       expect(refusal()).toEqual(["dux could not write ", chip("config.toml"), "."])
+    },
+  )
+
+  it.each([
+    ["/api/v1/macros", "macros were"],
+    ["/api/v1/global-env", "global environment variables were"],
+  ] as const)(
+    "keeps %s's dialog open with dux's sentence and the edits, and adds nothing of its own, when dux could not write the save",
+    async (route, what) => {
+      const mod = await loadStore()
+      const { toast } = await import("sonner")
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT" ? Promise.resolve(notWritten(what)) : undefined
+      const macros = route.includes("macros")
+      if (macros) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      const refusal = () =>
+        macros ? mod.getSnapshot().macrosRefusal : mod.getSnapshot().globalEnvRefusal
+      await vi.waitFor(() => expect(refusal()).not.toBeNull())
+      expect(proseText(refusal()!)).toBe(
+        `The ${what} not saved: disk full. Nothing changed; check that config.toml can be written, then save again.`,
+      )
+      expect(macros ? mod.getSnapshot().macrosDialogOpen : mod.getSnapshot().globalEnvOpen).toBe(true)
+      if (macros) expect(draftMacros(mod.getSnapshot().macrosDraft)).toEqual([])
+      expect(toast.error).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["/api/v1/macros", "/api/v1/global-env"])(
+    "keeps %s's dialog open with dux's sentence when the record of the write it took already says it failed",
+    async (route) => {
+      const mod = await loadStore()
+      answerFor = (url, init) =>
+        url.includes(route) && init?.method === "PUT"
+          ? Promise.resolve(writeRecord("failed", "The save was not written: disk full."))
+          : undefined
+      const macros = route.includes("macros")
+      if (macros) {
+        mod.openMacrosDialog()
+        mod.saveMacros(editOf([], [{ name: "X", text: "y", surface: "both" }], null))
+      } else {
+        mod.openGlobalEnv()
+        mod.saveGlobalEnv({ FOO: "edited" })
+      }
+      const saving = () => (macros ? mod.getSnapshot().macrosSaving : mod.getSnapshot().globalEnvSaving)
+      await vi.waitFor(() => expect(saving()).toBe(false))
+      expect(macros ? mod.getSnapshot().macrosDialogOpen : mod.getSnapshot().globalEnvOpen).toBe(true)
+      expect(macros ? mod.getSnapshot().macrosRefusal : mod.getSnapshot().globalEnvRefusal).toBe(
+        "The save was not written: disk full.",
+      )
     },
   )
 })
@@ -723,11 +824,11 @@ describe("store macros commands", () => {
 
   // dux tells the browser that asked that it saved, in a status of its own.
   it.each([
-    ["saved", 200],
-    ["is still writing", 202],
+    ["saved", () => reply(200, { version: "v2" })],
+    ["is still writing", () => writeRecord("running", "dux is still writing the macros.")],
   ] as const)(
     "adds no notice of its own to a save dux %s after the person left, and leaves the dialog opened since alone",
-    async (_answer, status) => {
+    async (_answer, answered) => {
       bootstrapMacrosVersion = "v1"
       const mod = await loadStore()
       const { toast } = await import("sonner")
@@ -739,7 +840,7 @@ describe("store macros commands", () => {
       mod.closeMacrosDialog()
       mod.openMacrosDialog()
       const current = mod.getSnapshot().macrosDraft
-      held.answer(reply(status, { version: "v1", message: "Saving 1 macro." }))
+      held.answer(answered())
       await new Promise((settled) => setTimeout(settled, 50))
       expect(toast.success).not.toHaveBeenCalled()
       expect(toast.info).not.toHaveBeenCalled()
@@ -948,21 +1049,83 @@ describe("store config editor save", () => {
     expect(toast.success).toHaveBeenCalledWith(SAVED, expect.anything())
   })
 
-  it("keeps the editor open with dux's reason when dux refuses the write, and frees its Save", async () => {
+  // An edit dux will not make, as dux answers it: its sentence, with no names.
+  const refused = () =>
+    new Response(JSON.stringify({ error: "refused", message: "TOML parse error at line 1" }), {
+      status: 422,
+      headers: { "content-type": "application/json", "x-dux-reason": "refused" },
+    })
+
+  const NOT_WRITTEN = [
+    "dux could not write ",
+    chip("config.toml"),
+    ": disk full. Nothing was saved; check that the file and its folder can be written, then save again.",
+  ]
+  const notWrittenFile = () => duxAnswer(500, { "x-dux-reason": "failed" }, NOT_WRITTEN)
+
+  it.each([
+    ["refuses the edit", refused, "TOML parse error at line 1"],
+    ["could not write the file", notWrittenFile, NOT_WRITTEN],
+    [
+      "was sent no token",
+      () =>
+        duxAnswer(400, { "x-dux-reason": "invalid", "x-dux-field": "token" }, [
+          "The save carried no proof of what the editor read. Open the editor again.",
+        ]),
+      ["The save carried no proof of what the editor read. Open the editor again."],
+    ],
+    [
+      "finds the file too large",
+      () => duxAnswer(413, { "x-dux-reason": "too-large" }, ["The file is too large to save."]),
+      ["The file is too large to save."],
+    ],
+  ] as const)("keeps the editor open with dux's sentence, its names as chips, when dux %s, and frees its Save", async (_how, answered, said) => {
     const mod = await loadStore()
     const write = holdWrite()
     mod.openConfigEditor()
     await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
     mod.saveConfigEditor("[ui\n")
-    write.answer(reply(400, "TOML parse error at line 1"))
+    write.answer(answered())
     await vi.waitFor(() => expect(mod.getSnapshot().configEditorSaving).toBe(false))
     expect(mod.getSnapshot().configEditorOpen).toBe(true)
-    expect(mod.getSnapshot().configEditorError).toBe("TOML parse error at line 1")
+    expect(mod.getSnapshot().configEditorError).toEqual(said)
+  })
+
+  it("tells a write dux could not make after the person left in a notice that keeps the file as a chip", async () => {
+    const mod = await loadStore()
+    const { toast } = await import("sonner")
+    const write = holdWrite()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    mod.saveConfigEditor("[ui]\ntheme = 1\n")
+    await vi.waitFor(() => expect(write.writes()).toBe(1))
+    mod.closeConfigEditor()
+    write.answer(notWrittenFile())
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(toast.error).mock.calls[0]![0]
+    expect(toastText(body)).toBe(proseText(NOT_WRITTEN))
+    expect(toastChips(body)).toEqual(["config.toml"])
+  })
+
+  it("keeps the editor open with its read error, the file as a chip, when dux could not read it", async () => {
+    const said = [
+      "dux could not read ",
+      chip("config.toml"),
+      ": permission denied. Check that the file can be read, then open the editor again.",
+    ]
+    answerFor = (url) =>
+      url.includes("/api/v1/config/raw")
+        ? Promise.resolve(duxAnswer(500, { "x-dux-reason": "failed" }, said))
+        : undefined
+    const mod = await loadStore()
+    mod.openConfigEditor()
+    await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
+    expect(mod.getSnapshot().configEditorError).toEqual(said)
   })
 
   it.each([
     ["saved", () => reply(200), "success", SAVED],
-    ["refused", () => reply(400, "TOML parse error at line 1"), "error", "TOML parse error at line 1"],
+    ["refused", refused, "error", "TOML parse error at line 1"],
   ] as const)(
     "tells a write dux %s after the person left in a notice, once, and leaves the editor opened since alone",
     async (_answer, answered, level, said) => {
@@ -997,11 +1160,9 @@ describe("store config editor save", () => {
     mod.openConfigEditor()
     await vi.waitFor(() => expect(mod.getSnapshot().configEditorLoading).toBe(false))
     write.answer(
-      reply(409, {
-        error: "config_changed",
-        message:
-          "config.toml changed on disk since you opened it (a `dux config set`, a blocked address, or another editor), and saving would undo that change, so nothing was saved. Reload the file to see it as it is now (your edits here are discarded), or keep editing and copy what you need first.",
-      }),
+      duxAnswer(409, { "x-dux-reason": "changed", "x-dux-subject": "config-file" }, [
+        "config.toml changed on disk since you opened it (a `dux config set`, a blocked address, or another editor), and saving would undo that change, so nothing was saved. Reload the file to see it as it is now (your edits here are discarded), or keep editing and copy what you need first.",
+      ]),
     )
     await vi.waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1))
     const body = vi.mocked(toast.warning).mock.calls[0]![0]

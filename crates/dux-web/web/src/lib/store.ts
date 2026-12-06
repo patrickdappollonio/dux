@@ -551,7 +551,7 @@ export interface DuxState {
   configEditorOpen: boolean
   configEditorContent: string
   configEditorLoading: boolean
-  configEditorError: string | null
+  configEditorError: Notice | null
   // Read version token sent back on save for conflict detection.
   configEditorToken: string | null
   // Server conflict notice when the file changed on disk since read.
@@ -9255,8 +9255,7 @@ export function openConfigEditor(): void {
       if (configEditorEpoch !== epoch) return
       setState({
         configEditorLoading: false,
-        configEditorError:
-          errorText(e, "Could not read config.toml."),
+        configEditorError: errorNotice(e, "Could not read config.toml."),
       })
     })
 }
@@ -9299,7 +9298,7 @@ export function saveConfigEditor(content: string): void {
       const conflict = e instanceof ConfigChangedError
       if (configEditorEpoch !== epoch) {
         if (conflict) notifyWarning(CONFIG_EDITOR_LEFT_CHANGED)
-        else notifyError(errorText(e, "Could not save config.toml."))
+        else notifyError(errorNotice(e, "Could not save config.toml."))
         return
       }
       if (conflict) {
@@ -9307,8 +9306,7 @@ export function saveConfigEditor(content: string): void {
         return
       }
       setState({
-        configEditorError:
-          errorText(e, "Could not save config.toml."),
+        configEditorError: errorNotice(e, "Could not save config.toml."),
         configEditorSaving: false,
       })
     })
