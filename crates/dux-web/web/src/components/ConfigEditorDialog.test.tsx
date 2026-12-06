@@ -19,6 +19,13 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
+let phone = false
+vi.mock("@/hooks/use-mobile", () => ({
+  MOBILE_BREAKPOINT: 768,
+  isMobileViewport: () => phone,
+  useIsMobile: () => phone,
+}))
+
 // CodeEditor is lazy-loaded (Monaco cannot mount under vitest, and the real
 // dialog must not drag Monaco into the eager bundle; see the component).
 // Mocking the module makes the lazy import() resolve to this stub, so the test
@@ -67,6 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  phone = false
   vi.unstubAllGlobals()
 })
 
@@ -140,6 +148,29 @@ describe("ConfigEditorDialog", () => {
     expect(editor.readOnly).toBe(true)
     expect(editor.value).toBe("[ui]\ntheme = 1\n")
     expect(screen.getByRole("button", { name: "Cancel" }).getAttribute("aria-disabled")).not.toBe("true")
+  })
+
+  it("loads Save and sends no second write on a phone, while dux has the first", async () => {
+    phone = true
+    const store = await import("@/lib/store")
+    const save = vi.mocked(store.saveConfigEditor)
+    save.mockClear()
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n" } as Partial<DuxState>)
+    const { rerender } = render(<ConfigEditorDialog />)
+    expect(screen.getByRole("dialog").getAttribute("data-presentation")).toBe("cover")
+    const editor = (await screen.findByTestId("code-editor")) as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: "[ui]\ntheme = 1\n" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    seed({ configEditorOpen: true, configEditorContent: "[ui]\n", configEditorSaving: true } as Partial<DuxState>)
+    rerender(<ConfigEditorDialog />)
+    const button = screen.getByRole("button", { name: "Save" })
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    fireEvent.click(button)
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(editor.readOnly).toBe(true)
+    expect(editor.value).toBe("[ui]\ntheme = 1\n")
   })
 
   it("takes no Save while the file is loading", () => {

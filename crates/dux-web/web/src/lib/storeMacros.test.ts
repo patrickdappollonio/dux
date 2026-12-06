@@ -670,6 +670,40 @@ describe("store macros commands", () => {
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/v1/macros")).toHaveLength(1)
   })
 
+  it.each([
+    ["no answer comes", false, "Could not reach the server."],
+    [
+      "the app's own time limit runs out",
+      true,
+      "The server did not answer within 15 seconds, so it is not known whether this was done. Look before trying it again.",
+    ],
+  ] as const)("saveMacros keeps the dialog open with the reason when %s", async (_how, waits, said) => {
+    const mod = await loadStore()
+    answerFor = (url, init) => {
+      if (!url.includes("/api/v1/macros") || init?.method !== "PUT") return undefined
+      if (!waits) return Promise.reject(new TypeError("Failed to fetch"))
+      // As a browser does, a request the app gives up on rejects.
+      return new Promise<Response>((_resolve, reject) =>
+        init.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted.", "AbortError")),
+        ),
+      )
+    }
+    const edit = editOf([], [{ name: "X", text: "y", surface: "both" }], null)
+    if (waits) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      mod.openMacrosDialog()
+      mod.saveMacros(edit)
+      if (waits) await vi.advanceTimersByTimeAsync(15_000)
+      await vi.waitFor(() => expect(mod.getSnapshot().macrosSaving).toBe(false))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(mod.getSnapshot().macrosDialogOpen).toBe(true)
+    expect(mod.getSnapshot().macrosRefusal).toBe(said)
+    expect(draftMacros(mod.getSnapshot().macrosDraft)).toEqual([])
+  })
+
   it("saveMacros keeps the dialog open with dux's reason when dux refuses the edits", async () => {
     bootstrapMacrosVersion = "v1"
     bootstrapMacros = [{ name: "Review", text: "review this", surface: "agent" }]
