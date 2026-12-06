@@ -110,6 +110,47 @@ describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) =>
     expect(screen.queryByRole("menu")).toBeNull()
   })
 
+  it("shows loading on its main half, which keeps its focus, and opens no menu meanwhile", async () => {
+    const main = vi.fn()
+    const split = (loading: boolean) => (
+      <SplitButton
+        purpose={purpose}
+        icon={Plus}
+        loading={loading}
+        onClick={main}
+        menuLabel="More ways to start"
+        menu={
+          <DropdownMenuContent>
+            <DropdownMenuItem>
+              <FolderOpen />
+              Open a folder…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        }
+      >
+        New agent…
+      </SplitButton>
+    )
+    const { rerender } = render(split(false))
+    const action = screen.getByRole("button", { name: "New agent…" })
+    action.focus()
+    rerender(split(true))
+    expect(document.activeElement).toBe(action)
+    expect(action.getAttribute("aria-busy")).toBe("true")
+    expect(action.querySelectorAll("svg")).toHaveLength(1)
+    expect(action.querySelector('[class*="animate-spin"]')).not.toBeNull()
+    fireEvent.click(action)
+    const more = screen.getByRole("button", { name: "More ways to start" })
+    fireEvent.click(more)
+    fireEvent.keyDown(more, { key: "ArrowDown" })
+    await settle()
+    expect(main).not.toHaveBeenCalled()
+    expect(screen.queryByRole("menu")).toBeNull()
+    rerender(split(false))
+    fireEvent.click(action)
+    expect(main).toHaveBeenCalledTimes(1)
+  })
+
   it("gives its main half the same space before a leading icon as an ActionButton", () => {
     for (const size of BUTTON_SIZES) {
       render(

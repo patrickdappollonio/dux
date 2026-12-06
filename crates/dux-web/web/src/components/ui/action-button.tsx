@@ -66,7 +66,7 @@ const LINK_ROOM_FOR_SPINNER = { xs: "px-[18px]", sm: "px-5", md: "px-5", lg: "px
 
 // A button that takes no press but keeps the keyboard focus: base-ui marks it
 // aria-disabled rather than disabled, so the dimming is keyed to that.
-const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
+export const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
 
 /** What a family button shows before its words, and the class that keeps its
  * width, for a `loading` state that is `undefined` on a button that never loads. */

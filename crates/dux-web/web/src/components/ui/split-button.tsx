@@ -2,6 +2,8 @@ import { ChevronDown } from "lucide-react"
 import type { ReactNode } from "react"
 
 import {
+  KEEPS_FOCUS,
+  loadingLead,
   purposeLook,
   type ButtonIcon,
   type ButtonPurpose,
@@ -33,6 +35,9 @@ export interface SplitButtonProps {
   width?: "fit" | "fill"
   /** Both halves are disabled and the arrow opens nothing. */
   disabled?: boolean
+  /** The main half shows ActionButton's loading state and the arrow opens
+   * nothing; pass it, `false` at rest, when the main action can load. */
+  loading?: boolean
 }
 
 /** A main action joined to an arrow that opens a menu of further choices. */
@@ -46,25 +51,30 @@ export function SplitButton({
   menu,
   width = "fit",
   disabled = false,
+  loading,
 }: SplitButtonProps) {
   const fill = width === "fill"
   const main = purposeLook(purpose, size, false)
+  const { lead, room } = loadingLead(size, Icon, false, loading)
+  const busy = loading === true
   return (
     <ButtonGroup className={cn(fill && "w-full")}>
       <Button
         variant={main.variant}
         size={main.size}
-        className={cn(main.className, fill && "min-w-0 flex-1")}
-        disabled={disabled}
+        className={cn(main.className, room, busy && KEEPS_FOCUS, fill && "min-w-0 flex-1")}
+        disabled={disabled || busy}
+        focusableWhenDisabled={busy || undefined}
+        aria-busy={busy || undefined}
         onClick={onClick}
       >
-        {Icon ? <Icon data-icon="inline-start" /> : null}
+        {lead}
         {children}
       </Button>
       <ButtonGroupSeparator className={cn(purpose === "primary" && "bg-primary-foreground/20")} />
       <DropdownMenu>
         <DropdownMenuTrigger
-          disabled={disabled}
+          disabled={disabled || busy}
           render={
             <Button
               variant={main.variant}
