@@ -199,19 +199,21 @@ describe("configApi changes dux takes", () => {
     expect(await configApi.setChangesPaneVisible(true)).toEqual({ kind: "done" })
   })
 
-  it("resolves a change dux took but has no record of with dux's sentence", async () => {
-    const said = "dux accepted the change, but could not find its operation record to follow it. dux says how it ends once it is done."
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(JSON.stringify({ message: said }), {
-            status: 202,
-            headers: { "content-type": "application/json" },
-          }),
-      ),
-    )
+  const said = "dux accepted the change, but could not find the operation record that follows it, so it cannot say how the change ends. Check what is set now before trying again."
+  const accepted = (headers: Record<string, string>) =>
+    new Response(JSON.stringify({ message: said }), {
+      status: 202,
+      headers: { "content-type": "application/json", ...headers },
+    })
+
+  it("resolves a change dux states it took without a record with dux's sentence", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => accepted({ "x-dux-accepted": "without-record" })))
     expect(await configApi.reload()).toEqual({ kind: "unrecorded", said })
+  })
+
+  it("never takes a 202 with a sentence that does not state it has no record for one", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => accepted({})))
+    expect(await configApi.reload()).toEqual({ kind: "running" })
   })
 
   it("names the record of a change that already failed, so its end is told once", async () => {

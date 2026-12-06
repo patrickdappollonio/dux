@@ -112,6 +112,14 @@ function writeRecord(state: "running" | "failed", message: string): Response {
   })
 }
 
+// dux's answer for a change it took whose operation record it cannot find.
+function acceptedWithoutRecord(message: string): Response {
+  return new Response(JSON.stringify({ message }), {
+    status: 202,
+    headers: { "content-type": "application/json", "x-dux-accepted": "without-record" },
+  })
+}
+
 function heldReply() {
   let answer!: (response: Response) => void
   const promise = new Promise<Response>((resolve) => {
@@ -635,11 +643,7 @@ describe("a whole-set save whose record already says it failed", () => {
 describe("a change dux took but has no record of", () => {
   const SAID =
     "dux accepted the change, but could not find its operation record to follow it. dux says how it ends once it is done."
-  const unrecorded = () =>
-    new Response(JSON.stringify({ message: SAID }), {
-      status: 202,
-      headers: { "content-type": "application/json" },
-    })
+  const unrecorded = () => acceptedWithoutRecord(SAID)
 
   it.each(["/api/v1/macros", "/api/v1/global-env"])(
     "closes %s's dialog as for an accepted save and shows dux's sentence once, as information",
@@ -704,14 +708,7 @@ describe("a Preferences write", () => {
       const mod = await loadStore()
       const { toast } = await import("sonner")
       answerFor = (url) =>
-        url.includes(route)
-          ? Promise.resolve(
-              new Response(JSON.stringify({ message: "dux accepted the change." }), {
-                status: 202,
-                headers: { "content-type": "application/json" },
-              }),
-            )
-          : undefined
+        url.includes(route) ? Promise.resolve(acceptedWithoutRecord("dux accepted the change.")) : undefined
       expect(await write(mod)).toEqual({ kind: "unrecorded", said: "dux accepted the change." })
       expect(toast.info).toHaveBeenCalledTimes(1)
       expect(toastText(vi.mocked(toast.info).mock.calls[0]![0])).toBe("dux accepted the change.")
@@ -751,12 +748,7 @@ describe("a switch dux took with no record", () => {
     const { toast } = await import("sonner")
     answerFor = (url) =>
       url.includes(route)
-        ? Promise.resolve(
-            new Response(JSON.stringify({ message: "dux accepted the change." }), {
-              status: 202,
-              headers: { "content-type": "application/json" },
-            }),
-          )
+        ? Promise.resolve(acceptedWithoutRecord("dux accepted the change."))
         : undefined
     flip(mod)
     await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))

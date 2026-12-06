@@ -57,8 +57,8 @@ export class RecordFailedError extends ReplyError {
 function takenChange(outcome: Outcome<unknown>, toError: (failed: Outcome<unknown>) => Error): Taken {
   if (outcome.kind === "done") return { kind: "done" }
   if (outcome.kind === "running") {
-    const said = outcome.record === null ? statedMessage(outcome) : null
-    return said === null ? { kind: "running" } : { kind: "unrecorded", said }
+    if (!outcome.withoutRecord) return { kind: "running" }
+    return { kind: "unrecorded", said: statedMessage(outcome) ?? outcome.message }
   }
   if (outcome.kind === "failed" && outcome.record !== null) {
     throw new RecordFailedError(outcome, outcome.record.id)

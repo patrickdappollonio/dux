@@ -155,7 +155,14 @@ interface Common {
 
 export type Outcome<T = unknown> =
   | (Common & { kind: "done"; body: T; reason: null })
-  | (Common & { kind: "running"; reason: null })
+  | (Common & {
+      kind: "running"
+      reason: null
+      /** True when dux states, in `x-dux-accepted: without-record`, that it
+       * took the change but has no operation record of it, so how the change
+       * ends is unknown. */
+      withoutRecord: boolean
+    })
   | (Common & {
       kind: Exclude<FailureKind, "no-answer">
       reason: Reason | null
@@ -176,6 +183,8 @@ const FIELD_HEADER = "x-dux-field"
 const DONE_HEADER = "x-dux-done"
 const NOT_TRIED_HEADER = "x-dux-not-tried"
 const OPERATION_HEADER = "x-dux-operation"
+const ACCEPTED_HEADER = "x-dux-accepted"
+const ACCEPTED_WITHOUT_RECORD = "without-record"
 
 /** A client deadline of none: the request waits as long as the server takes. */
 export const NO_TIMEOUT = 0
@@ -300,7 +309,7 @@ function byRecord(common: Common, record: OperationRecord): Outcome {
     case "failed":
       return { ...withRecord, kind: "failed", reason: null }
     default:
-      return { ...withRecord, kind: "running", reason: null }
+      return { ...withRecord, kind: "running", reason: null, withoutRecord: false }
   }
 }
 
@@ -317,7 +326,13 @@ function byStatus(common: Common, body: unknown): Outcome {
   if (common.reply.status !== 202) return { ...common, kind: "done", reason: null }
   if (isOperationRecord(body)) return byRecord(common, body)
   const opId = isRecord(body) && typeof body.op_id === "string" ? body.op_id : null
-  return { ...common, kind: "running", reason: null, operation: common.operation ?? opId }
+  return {
+    ...common,
+    kind: "running",
+    reason: null,
+    operation: common.operation ?? opId,
+    withoutRecord: header(common.reply, ACCEPTED_HEADER) === ACCEPTED_WITHOUT_RECORD,
+  }
 }
 
 function noAnswerChange(reason: Reason | null, change: boolean): "no" | "unknown" {
