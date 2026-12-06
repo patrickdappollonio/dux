@@ -86,6 +86,17 @@ describe("LoginPage", () => {
     expect(window.location.hash).toBe("#/agent/s1")
   })
 
+  it("loads Sign in while the password is checked", async () => {
+    let answer: (a: LoginAnswer) => void = () => {}
+    signIn.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    render(<LoginPage status={status()} reason="required" />)
+    submit("nope")
+    const button = screen.getByRole("button", { name: "Sign in" })
+    expect(button.getAttribute("aria-busy")).toBe("true")
+    await act(async () => answer({ kind: "wrong" }))
+    expect(button.getAttribute("aria-busy")).toBeNull()
+  })
+
   it("says only that the password did not work, and clears it", async () => {
     signIn.mockResolvedValue({ kind: "wrong" })
     render(<LoginPage status={status()} reason="required" />)

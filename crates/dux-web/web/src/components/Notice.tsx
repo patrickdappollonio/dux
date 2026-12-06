@@ -62,6 +62,8 @@ export interface NoticeAction {
   look?: "default" | "quiet" | "danger"
   icon?: LucideIcon
   disabled?: boolean
+  // The button family's wait: a spinner, no press, and the focus kept.
+  loading?: boolean
   autoFocus?: boolean
   buttonRef?: Ref<HTMLButtonElement>
   testId?: string
@@ -123,6 +125,7 @@ export function Notice({
       size: strip || banner ? "sm" : "md",
       icon: a.icon,
       disabled: a.disabled,
+      loading: a.loading,
       autoFocus: a.autoFocus,
       "data-testid": a.testId,
       onClick: a.onSelect,

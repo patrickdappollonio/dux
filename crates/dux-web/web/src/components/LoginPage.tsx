@@ -227,7 +227,7 @@ export function LoginPage({
           </HelpLine>
         ) : null}
         {/* Filled: committing the password is the page's one primary act. */}
-        <ActionButton purpose="primary" size="xl" type="submit" disabled={busy || waiting}>
+        <ActionButton purpose="primary" size="xl" type="submit" loading={busy} disabled={waiting}>
           Sign in
         </ActionButton>
       </form>

@@ -44,7 +44,7 @@ function NoPasswordBanner({ canSetFirst }: { canSetFirst: boolean }) {
         {
           label: "Don't show again",
           onSelect: () => void never(),
-          disabled: busy,
+          loading: busy,
           testId: "no-auth-banner-never",
         },
       ]}
