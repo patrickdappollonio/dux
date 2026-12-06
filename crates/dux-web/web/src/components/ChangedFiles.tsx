@@ -150,13 +150,14 @@ const NO_RECAP: ChangedFilesRecap = {
   diffExcludedCount: 0,
 }
 
-// Tailwind emits `pointer-coarse:` after `max-md:`, so the combined class is
-// needed to keep phones at 44px instead of dropping to 40px.
+// A section heading is a row, 44px on a phone as the tree's rows are and 40px
+// under a finger on a computer. Tailwind emits `pointer-coarse:` after
+// `max-md:`, so the combined class keeps a phone's at 44px.
 const TOUCH_MIN_HEIGHT = "max-md:min-h-11 pointer-coarse:min-h-10 max-md:pointer-coarse:min-h-11"
 
 // Fixed 20px column so swapping marker and checkbox never shifts the path;
-// on touch the 44px width lives in the checkbox's halo so alignment stays intact.
-const STATUS_SLOT = "w-5 h-5 pointer-coarse:h-11"
+// on touch the 40px width lives in the checkbox's halo so alignment stays intact.
+const STATUS_SLOT = "w-5 h-5 pointer-coarse:h-10"
 
 interface StatusSlotProps {
   status: string
@@ -222,8 +223,8 @@ function StatusSlot({
             `${keyboard}opacity-100`,
             selected && "opacity-100",
             // Mouse suppresses the halo so near-misses open the diff; touch expands
-            // the 14px box to 42x44px, stopping short of the pane divider and path.
-            "after:hidden pointer-coarse:after:block pointer-coarse:after:-inset-y-[15px] pointer-coarse:after:-left-[17px] pointer-coarse:after:-right-[11px]",
+            // the 14px box to 40x40px, stopping short of the pane divider and path.
+            "after:hidden pointer-coarse:after:block pointer-coarse:after:-inset-y-[13px] pointer-coarse:after:-left-[15px] pointer-coarse:after:-right-[11px]",
           )}
         />
       </div>
@@ -533,7 +534,6 @@ const FileRow = memo(function FileRow({
           <EllipsisMenuTrigger
             placement="row"
             reveal="hover"
-            fit="roomy"
             busy={busy}
             tabIndex={inTabOrder ? undefined : -1}
             aria-label={`Actions for ${file.path}`}

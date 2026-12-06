@@ -41,7 +41,7 @@ export function LauncherCorner({ className }: { className?: string }) {
   )
   return (
     // Desktop `size="sm"` (28px tall) is under the 40px floor because no control
-    // sits above or below this footer; phone/coarse pointers expand to 44px.
+    // sits above or below this footer; phone/coarse pointers expand to 40px.
     <div className={className}>
       <SplitButton
         purpose="primary"

@@ -3,7 +3,7 @@ import { Switch as SwitchPrimitive } from "@base-ui/react/switch"
 import { cn } from "@/lib/utils"
 
 // Touch tap area is 38px tall (18px inner box + 10px per side), under the 40px
-// floor: Preferences neighbours above/below are inert text, >=44px from other controls.
+// floor: Preferences neighbours above/below are inert text, >=40px from other controls.
 function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
   return (
     <SwitchPrimitive.Root

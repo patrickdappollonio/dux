@@ -46,7 +46,7 @@ describe("RetryButton", () => {
       ],
       [
         <RetryButton onRetry={() => {}} size="cell" warning label="Couldn't refresh · Retry" />,
-        <ActionButton purpose="standard" size="sm" icon={TriangleAlert}>Couldn't refresh · Retry</ActionButton>,
+        <ActionButton purpose="standard" icon={TriangleAlert}>Couldn't refresh · Retry</ActionButton>,
       ],
       [
         <RetryButton onRetry={() => {}} size="treeRow" listRow={{ height: 28, indentRem: 1 }} label="Failed to load. Retry" />,

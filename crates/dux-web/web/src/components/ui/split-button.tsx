@@ -20,9 +20,9 @@ export type SplitButtonPurpose = Extract<ButtonPurpose, "primary" | "standard">
 // One step wider than the size is tall, so the arrow reads as part of the button.
 const ARROW_WIDTH = { xs: "w-7", sm: "w-8", md: "w-9", lg: "w-10", xl: "w-11" } as const satisfies Record<ButtonSize, string>
 const ARROW = "px-0 [&[data-popup-open]>svg]:rotate-180"
-// `xl` is a finger's size already; under a finger the arrow is a finger tall
-// and, as `xl`'s, one step wider.
-const ARROW_TOUCH = cn(TOUCH_HEIGHT, "max-md:w-11 pointer-coarse:w-11")
+// `xl` is a finger's size already; under a finger and on a phone the arrow is
+// a finger's square.
+const ARROW_TOUCH = cn(TOUCH_HEIGHT, "max-md:w-10 pointer-coarse:w-10")
 
 export interface SplitButtonProps {
   purpose: SplitButtonPurpose

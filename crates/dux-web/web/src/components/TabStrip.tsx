@@ -102,10 +102,10 @@ export function TabStrip({
 }
 
 // The strip's box and tone: 24px, a 40px tap area on tablets via an 8px hit
-// margin, and 44×36px on phones, where the vertical neighbours are the header
+// margin, and 40×36px on phones, where the vertical neighbours are the header
 // and the pane. The hover repeats under `dark:` to outrank the quiet look's own.
 const STRIP_BUTTON =
-  "relative size-6 rounded-md text-muted-foreground after:absolute after:-inset-2 after:hidden hover:bg-background hover:text-foreground dark:hover:bg-background disabled:opacity-40 max-md:h-9 max-md:w-11 md:pointer-coarse:after:block"
+  "relative size-6 rounded-md text-muted-foreground after:absolute after:-inset-2 after:hidden hover:bg-background hover:text-foreground dark:hover:bg-background disabled:opacity-40 max-md:h-9 max-md:w-10 md:pointer-coarse:after:block"
 
 /** Trailing icon button for a `TabStrip`: its + and its arrows. */
 export function TabStripButton(

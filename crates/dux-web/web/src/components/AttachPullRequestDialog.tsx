@@ -72,8 +72,6 @@ export function AttachPullRequestDialog() {
               }
             }}
             placeholder="PR URL, #123, or 123"
-            // 44px under a finger, the height of the footer's buttons there.
-            className="pointer-coarse:h-11"
           />
         )}
       </FormGroup>

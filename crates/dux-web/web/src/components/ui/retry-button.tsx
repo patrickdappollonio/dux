@@ -51,7 +51,8 @@ export function RetryButton({
     onRetry(event)
   }
   if (size === "cell" || size === "treeRow") {
-    const placement = listRow === undefined ? ({ size: "sm" } as const) : ({ size: "sm", listRow } as const)
+    // A row's cell holds it beside the row's 32px ⋯, so it takes that height.
+    const placement = listRow === undefined ? ({ size: "md" } as const) : ({ size: "sm", listRow } as const)
     return (
       <ActionButton {...buttonProps} {...placement} purpose="standard" icon={Icon} onClick={press}>
         {label}

@@ -507,10 +507,10 @@ describe("AgentTabsStrip phone height", () => {
     expect(strip?.className).not.toContain("max-md:py-0.5")
   })
 
-  it("keeps every control's 44px WIDTH while relaxing its height", () => {
-    // `size-11` on any of these would force the pill or the strip back to 44px
-    // tall; dropping the width would put a mis-tap on a neighbouring tab or on
-    // the wrong provider.
+  it("keeps every control's 40px WIDTH while relaxing its height", () => {
+    // A square size on any of these would force the pill or the strip taller;
+    // dropping the width would put a mis-tap on a neighbouring tab or on the
+    // wrong provider.
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
     const controls = [
       screen.getByLabelText("New agent tab"),
@@ -518,14 +518,14 @@ describe("AgentTabsStrip phone height", () => {
       ...screen.getAllByLabelText("Tab actions"),
     ]
     for (const control of controls) {
-      expect(control.className).toContain("max-md:w-11")
-      expect(control.className).not.toContain("max-md:size-11")
+      expect(control.className).toContain("max-md:w-10")
+      expect(control.className).not.toContain("max-md:size-10")
     }
   })
 
   // The pill's ⋯ said "always revealed on touch" in a comment and was not: the
   // width breakpoint gave the slot back below `md` but nothing ever restored
-  // the paint, so a finger got an invisible 44px target at every width. The
+  // the paint, so a finger got an invisible 40px target at every width. The
   // pointer override is what actually keeps the promise.
   it("always reveals the pill's ⋯ where the pointer is coarse", () => {
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)

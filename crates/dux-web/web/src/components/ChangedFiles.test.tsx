@@ -1222,20 +1222,20 @@ describe("the changes pane's selection on a touch screen", () => {
     expect(openEditor).not.toHaveBeenCalled()
   })
 
-  // The 44px floor on BOTH axes, carried by the checkbox halo rather than by
+  // The 40px floor on BOTH axes, carried by the checkbox halo rather than by
   // the slot's layout box: the slot keeps the desktop's 20px column, so the
   // path and the section heading line up with the marker as they do on a
-  // mouse, and the halo reaches left across the list's empty gutter to the
+  // mouse, and the halo reaches left across the list's empty gutter toward the
   // pane edge and right to where the path starts. Class pins: the geometry
   // they stand for is measured in the preview container.
-  it("gives coarse pointers a 44px halo without widening the slot or a React media subscription", () => {
+  it("gives coarse pointers a 40px halo without widening the slot or a React media subscription", () => {
     render(<ChangedFiles />)
     const box = screen.getByLabelText("Select a.ts")
     expect(box.parentElement!.className).toContain("w-5")
-    expect(box.parentElement!.className).toContain("pointer-coarse:h-11")
-    expect(box.parentElement!.className).not.toContain("pointer-coarse:size-11")
-    expect(box.className).toContain("pointer-coarse:after:-inset-y-[15px]")
-    expect(box.className).toContain("pointer-coarse:after:-left-[17px]")
+    expect(box.parentElement!.className).toContain("pointer-coarse:h-10")
+    expect(box.parentElement!.className).not.toContain("pointer-coarse:size-10")
+    expect(box.className).toContain("pointer-coarse:after:-inset-y-[13px]")
+    expect(box.className).toContain("pointer-coarse:after:-left-[15px]")
     expect(box.className).toContain("pointer-coarse:after:-right-[11px]")
     expect(box.className).toContain("pointer-coarse:after:block")
     // The halo stops short of the pane divider's grab zone, which reaches
@@ -1252,14 +1252,14 @@ describe("the changes pane's selection on a touch screen", () => {
   // landscape tablet had no way to any row's actions at all. The marker/
   // checkbox swap is a separate mechanism with its own coarse rule (above) and
   // is deliberately untouched by this.
-  // A tablet at desktop width with a finger gets the 40px floor, and a phone
-  // keeps the 44px it had, finger or not.
+  // A tablet at desktop width with a finger gets the 40px floor, as does a
+  // phone's ⋯; a phone's heading is a row, 44px as the tree's rows are.
   it("gives the row's ⋯, the headings and the filter the touch floor", () => {
     render(<ChangedFiles />)
     const classes = (el: Element) => el.className.split(/\s+/)
     const ellipsis = classes(screen.getByLabelText("Actions for a.ts"))
     expect(ellipsis).toContain("pointer-coarse:size-10")
-    expect(ellipsis).toContain("max-md:pointer-coarse:size-11")
+    expect(ellipsis).toContain("max-md:size-10")
     const heading = classes(screen.getByText("Unstaged").closest("button")!)
     expect(heading).toContain("pointer-coarse:min-h-10")
     expect(heading).toContain("max-md:pointer-coarse:min-h-11")

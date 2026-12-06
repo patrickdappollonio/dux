@@ -134,14 +134,14 @@ describe("DockStrip", () => {
     expect(screen.getAllByLabelText("Terminal actions")).toHaveLength(1)
   })
 
-  // The agent tab strip's phone sizes: 44px wide, where the neighbours are
+  // The agent tab strip's phone sizes: 40px wide, where the neighbours are
   // other controls and pills, and short enough to keep the 36px pill and the
   // strip as tall as the agent's.
-  it("keeps every control's 44px width at phone width while fitting the strip's height", () => {
+  it("keeps every control's 40px width at phone width while fitting the strip's height", () => {
     render(strip([terminal("t1", 1)]))
     for (const label of ["New terminal tab", "Hide terminals", "Maximize terminal", "Terminal actions"]) {
       const classes = Array.from(screen.getByLabelText(label).classList)
-      expect(classes, label).toContain("max-md:w-11")
+      expect(classes, label).toContain("max-md:w-10")
       expect(classes, label).not.toContain("max-md:pointer-coarse:size-10")
     }
   })
