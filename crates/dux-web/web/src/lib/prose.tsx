@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { Fragment, type ReactNode } from "react"
 
 import { InlineCode } from "@/components/ui/inline-code"
 import { stripBidiControls } from "@/lib/bidi"
@@ -122,14 +122,31 @@ export function wireProse(message: string, segments: unknown): string | Prose {
   return plain
 }
 
-export function renderProse(prose: Prose): ReactNode[] {
+/** `breakAfterSlash` lets a long path in a name wrap after any slash, so a
+ * break falls between its parts before one falls inside a part. */
+export function renderProse(
+  prose: Prose,
+  { breakAfterSlash = false }: { breakAfterSlash?: boolean } = {},
+): ReactNode[] {
   return prose.map((segment, index) =>
     typeof segment === "string" ? (
       segment
     ) : (
-      <InlineCode key={index}>{segment.name}</InlineCode>
+      <InlineCode key={index}>
+        {breakAfterSlash ? slashBreaks(segment.name) : segment.name}
+      </InlineCode>
     ),
   )
+}
+
+function slashBreaks(name: string): ReactNode[] {
+  const parts = name.match(/[^/]*\/|[^/]+/g) ?? [name]
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 ? <wbr /> : null}
+      {part}
+    </Fragment>
+  ))
 }
 
 // Pull-request repository offers; mirrors `dux_core::prose` (pinned by `prose_cross_language.json`).

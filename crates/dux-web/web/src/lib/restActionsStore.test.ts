@@ -135,6 +135,10 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       headers: { get: () => null },
     } as unknown as Response
   }
+  if (u.includes("/api/v1/operations/")) {
+    operationCalls.push(u)
+    return new Promise<Response>(() => {})
+  }
   actionCalls.push({
     url: u,
     method: init?.method,
@@ -184,12 +188,42 @@ let workspaceTerminals: unknown[] = []
 let beforeAnswer: (() => Promise<void> | void) | null = null
 // The whole reply every action gets, in place of the ones above.
 let actionAnswer: (() => Response) | null = null
+// Every follow of an operation record, which is never answered.
+const operationCalls: string[] = []
+
+// A record of a change dux took, as its 202 holds it and a follow reads it.
+function record(state: string, extra: Record<string, unknown> = {}) {
+  return { id: "op-1", kind: "agent.create", state, message: "", created: [], removed: [], parts: [], ...extra }
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  })
+}
+
+// dux's 202 for a change it took, with its record.
+function acceptedWith(body: ReturnType<typeof record>, headers: Record<string, string> = {}): Response {
+  return json(body, 202, {
+    location: `/api/v1/operations/${body.id}`,
+    "x-dux-operation": body.id,
+    ...headers,
+  })
+}
+
+// dux's 202 for a change it took and keeps no record of, with its sentence.
+const UNRECORDED = "dux took the change, but cannot say how it ends."
+function withoutRecord(): Response {
+  return json({ message: UNRECORDED }, 202, { "x-dux-accepted": "without-record" })
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
   workspaceTerminals = []
   beforeAnswer = null
   actionAnswer = null
+  operationCalls.length = 0
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -268,6 +302,25 @@ describe("store write actions route to REST", () => {
     expect(actionCalls[0].method).toBe("DELETE")
   })
 
+  // dux's status tells how a removal it took ends, so the app says nothing.
+  it.each([
+    ["deleteSession", (m: Store) => m.deleteSession("s1", true), "session.delete"],
+    ["removeProject", (m: Store) => m.removeProject("p1"), "project.remove"],
+    ["deleteProject", (m: Store) => m.deleteProject("p1"), "project.remove"],
+  ] as const)("%s reads dux's 202 with a record as taken, as a 204, whatever the record says", async (_, act, kind) => {
+    const mod = await loadStore()
+    for (const state of ["running", "failed", "succeeded"]) {
+      actionAnswer = () =>
+        acceptedWith(record(state, { kind, message: state === "failed" ? "The worktree is busy." : "" }))
+      expect(await act(mod)).toBeNull()
+    }
+    actionAnswer = () => new Response(null, { status: 204 })
+    expect(await act(mod)).toBeNull()
+    expect(alerts).toEqual([])
+    expect(raised).toEqual([])
+    expect(operationCalls).toEqual([])
+  })
+
   it("toggleSessionAutoReopen PATCHes auto_reopen", async () => {
     const mod = await loadStore()
     mod.toggleSessionAutoReopen("s1", false)
@@ -313,39 +366,55 @@ describe("store write actions route to REST", () => {
     ])
   })
 
-  // A save whose config.toml write dux is still running is taken: the dialog
-  // closes, and dux's own keyed status tells how it ends.
-  const stillWriting = (extra: Record<string, string> = {}) => () =>
-    new Response("dux is still writing the startup command for project web to config.toml.", {
-      status: 202,
-      headers: {
-        "x-dux-failure": "still-writing",
-        "x-dux-operation": "op-7",
+  // A save whose config.toml write dux is still running is taken, with the
+  // record that ends with the write: dux's own keyed status tells how it ends.
+  const stillWriting =
+    (message: string, headers: Record<string, string> = {}) =>
+    () =>
+      acceptedWith(record("running", { id: "op-7", kind: "config.write", message }), {
         "x-dux-field": "startup_command",
-        ...extra,
-      },
-    })
+        ...headers,
+      })
 
-  it("updateProjectSettings never calls saved a change dux is still writing", async () => {
+  it("updateProjectSettings never calls saved a change dux is still writing, and lets its dialog close", async () => {
     const mod = await loadStore()
-    actionAnswer = stillWriting()
+    actionAnswer = stillWriting("")
     expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(true)
     expect(actionCalls[0].method).toBe("PATCH")
     expect(raised).toEqual([])
     expect(alerts).toEqual([])
   })
 
-  it("updateProjectSettings tells dux's sentence when it stopped at a field it is still writing", async () => {
+  // The dialog stays open with the edits dux did not try.
+  it("updateProjectSettings tells dux's sentence once and keeps its dialog when dux stopped at a field it is still writing", async () => {
     const mod = await loadStore()
-    actionAnswer = stillWriting({ "x-dux-not-tried": "env" })
+    actionAnswer = stillWriting(
+      "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
+      { "x-dux-not-tried": "env" },
+    )
     expect(
       await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
-    ).toBe(true)
+    ).toBe(false)
     expect(raised).toEqual([])
     expect(alerts).toEqual([
       {
         tone: "warning",
-        text: "dux is still writing the startup command for project web to config.toml.",
+        text: "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
+        id: undefined,
+      },
+    ])
+  })
+
+  it("updateProjectSettings says in its own words what dux did not try when dux's record gives no sentence", async () => {
+    const mod = await loadStore()
+    actionAnswer = stillWriting("", { "x-dux-not-tried": "env" })
+    expect(
+      await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
+    ).toBe(false)
+    expect(alerts).toEqual([
+      {
+        tone: "warning",
+        text: "dux is still writing part of the settings for project web to config.toml, and did not try to save the rest. Look at them, then save again.",
         id: undefined,
       },
     ])
@@ -386,7 +455,7 @@ describe("store write actions route to REST", () => {
     mod.openPullRequests("s1")
     mod.openAttachPullRequest("s1")
     expect(mod.getSnapshot().pullRequestsTarget).toBeNull()
-    actionOkStatus = 202
+    actionAnswer = () => acceptedWith(record("running", { kind: "pull-request.attach" }))
     expect(await mod.attachPullRequest("s1", "#123")).toEqual({ kind: "went" })
     expect(actionCalls).toHaveLength(1)
     expect(actionCalls[0].url).toBe("/api/v1/sessions/s1/pull-requests")
@@ -517,9 +586,18 @@ describe("a create dux took names what it made, for a person who left the dialog
     )
   })
 
-  // The app's wait for a new agent frees the dialog, and the late answer takes
-  // the place of the notice that said so.
-  it.each(creates)("%s frees its dialog once the app's wait passes, and says the late answer in its notice's place", async (_, act, thing) => {
+  it.each(creates)("%s says dux made it when the record it answers with already ended well", async (_, act, thing) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("succeeded", { created: ["x1"] }))
+    const answer = await act(mod)
+    expect(answer.kind === "went" && proseText(answer.made as Prose)).toMatch(
+      new RegExp(`^dux (created|added) ${thing}\\.$`),
+    )
+  })
+
+  // Holds a create past the app's wait, checks the notice that says dux has
+  // not answered, then lets dux answer it as `answer` sets up.
+  async function lateCreate(act: (m: Store) => Promise<unknown>, thing: string, answer: () => void) {
     bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
     const mod = await loadStore()
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -527,83 +605,71 @@ describe("a create dux took names what it made, for a person who left the dialog
       let release: () => void = () => {}
       beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
       let answered: unknown = null
-      void act(mod).then((answer) => (answered = answer))
+      void act(mod).then((a) => (answered = a))
       await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
       await vi.advanceTimersByTimeAsync(44_000)
       expect(answered).toBeNull()
       expect(alerts).toEqual([])
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) })
+      await vi.waitFor(() => expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) }))
       expect(alerts).toHaveLength(1)
       expect(alerts[0].tone).toBe("warning")
+      expect(alerts[0].id).toBeDefined()
       expect(alerts[0].text).toMatch(
         new RegExp(
           `^The server has not answered the request to (create|add) ${thing} after 45 seconds\\. It may still appear in the list, so look there before (creating|adding) it again\\.$`,
         ),
       )
-      expect(alerts[0].id).toBeDefined()
-
-      actionFails = true
-      actionStatus = 422
-      actionReason = "refused"
+      answer()
       release()
-      await vi.waitFor(() => expect(alerts).toHaveLength(2))
-      expect(alerts[1]).toEqual({ tone: "error", text: "the server said no", id: alerts[0].id })
+      await vi.advanceTimersByTimeAsync(100)
     } finally {
       vi.useRealTimers()
     }
-  })
+    return mod
+  }
 
-  it("frees the fork form and passes the fault on when sending its request throws", async () => {
-    const mod = await loadStore()
-    const { sessionsApi } = await import("./sessionsApi")
-    const fault = new Error("the app broke")
-    const create = vi.spyOn(sessionsApi, "create").mockImplementation(() => {
-      throw fault
+  // The request runs on past the app's wait; dux's answer to it takes the place
+  // of the notice that said dux had not answered.
+  it.each(creates)("%s frees its dialog once the app's wait passes, and tells dux's late refusal in its notice's place", async (_, act, thing) => {
+    await lateCreate(act, thing, () => {
+      actionFails = true
+      actionStatus = 422
+      actionReason = "refused"
     })
-    try {
-      mod.openForkAgent("s1")
-      expect(() => mod.submitNameDialog("otter")).toThrow(fault)
-      expect(mod.getSnapshot().createAgentSubmitting).toBe(false)
-      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
-    } finally {
-      create.mockRestore()
-    }
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "error", text: "the server said no", id: alerts[0].id })
+    expect(raised).toEqual([])
   })
 
-  it.each([45, 0])("frees the fork form at once and passes the fault on when its sent request ends in a fault of the app's, with the app's wait at %d seconds", async (seconds) => {
-    bootstrapExtra = { new_agent_request_timeout_seconds: seconds }
-    const mod = await loadStore()
-    const { sessionsApi } = await import("./sessionsApi")
-    const fault = new Error("the app broke")
-    // A body the app cannot read throws while the answer is worked out.
-    const unreadable = new Proxy(
-      {},
-      {
-        has() {
-          throw fault
-        },
-      },
-    )
-    const create = vi.spyOn(sessionsApi, "create").mockResolvedValue(unreadable as never)
-    // The fault goes on to the page's own report of an unhandled rejection.
-    const reporters = process.listeners("unhandledRejection")
-    process.removeAllListeners("unhandledRejection")
-    const reported: unknown[] = []
-    process.on("unhandledRejection", (reason) => reported.push(reason))
-    try {
-      mod.openForkAgent("s1")
-      mod.submitNameDialog("otter")
-      expect(mod.getSnapshot().createAgentSubmitting).toBe(true)
-      await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
-      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
-      await vi.waitFor(() => expect(reported).toEqual([fault]))
-      expect(alerts).toEqual([])
-    } finally {
-      process.removeAllListeners("unhandledRejection")
-      for (const reporter of reporters) process.on("unhandledRejection", reporter)
-      create.mockRestore()
-    }
+  // dux's own status, keyed with the record's id and sent to the browser that
+  // asked, tells how the create goes and ends.
+  it.each(creates)("%s takes its notice away and says nothing of its own, when dux's late answer is that it took it", async (_, act, thing) => {
+    const mod = await lateCreate(act, thing, () => {
+      actionAnswer = () => acceptedWith(record("running"))
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    expect(alerts[1]).toEqual({ tone: "dismissed", text: "", id: alerts[0].id })
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "success", message: `dux made ${thing}.` })
+    expect(raised).toEqual([])
+    expect(vi.mocked(toast.success).mock.calls).toEqual([[`dux made ${thing}.`, expect.anything()]])
+  })
+
+  it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
+    await lateCreate((m) => m.forkAgent("s1", "otter"), "the agent otter", () => {
+      actionFails = true
+      actionStatus = 409
+      actionReason = "attached"
+      actionData = {
+        message: "Firefox is attached to Claude.",
+        segments: ["Firefox is attached to ", { name: "Claude", quoted: false }, "."],
+        blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
+      }
+    })
+    await vi.waitFor(() => expect(alerts).toHaveLength(2))
+    // A create dux held back is one it did not make, said as a refusal.
+    expect(alerts[1]).toEqual({ tone: "error", text: "Firefox is attached to Claude.", id: alerts[0].id })
+    expect(raised).toEqual([])
   })
 
   // A dialog the person left before the wait passed awaits no late answer;
@@ -619,6 +685,10 @@ describe("a create dux took names what it made, for a person who left the dialog
         {},
         {
           has() {
+            throw fault
+          },
+          get(_, key) {
+            if (key === "then") return undefined
             throw fault
           },
         },
@@ -658,43 +728,223 @@ describe("a create dux took names what it made, for a person who left the dialog
     },
   )
 
-  it("says in the place of its notice that somebody is attached when that is dux's late answer to a create", async () => {
-    bootstrapExtra = { new_agent_request_timeout_seconds: 45 }
+  it("frees the fork form and passes the fault on when sending its request throws", async () => {
     const mod = await loadStore()
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { sessionsApi } = await import("./sessionsApi")
+    const fault = new Error("the app broke")
+    const create = vi.spyOn(sessionsApi, "create").mockImplementation(() => {
+      throw fault
+    })
     try {
-      let release: () => void = () => {}
-      beforeAnswer = () => new Promise<void>((resolve) => (release = resolve))
-      void mod.forkAgent("s1", "otter")
-      await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
-      await vi.advanceTimersByTimeAsync(45_000)
-      expect(alerts).toHaveLength(1)
-      actionFails = true
-      actionStatus = 409
-      actionReason = "attached"
-      actionData = {
-        message: "Firefox is attached to Claude.",
-        segments: ["Firefox is attached to ", { name: "Claude", quoted: false }, "."],
-        blockers: [{ surface: "browser", driving: true, target: { kind: "tab", id: "t1" }, key: "k1" }],
-      }
-      release()
-      await vi.waitFor(() => expect(alerts).toHaveLength(2))
-      // A create dux held back is one it did not make, said as a refusal.
-      expect(alerts[1]).toEqual({ tone: "error", text: "Firefox is attached to Claude.", id: alerts[0].id })
-      expect(raised).toEqual([])
+      mod.openForkAgent("s1")
+      expect(() => mod.submitNameDialog("otter")).toThrow(fault)
+      expect(mod.getSnapshot().createAgentSubmitting).toBe(false)
+      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
     } finally {
-      vi.useRealTimers()
+      create.mockRestore()
     }
   })
 
-  it.each(creates)("%s says dux is making it when dux took it to run on", async (_, act, thing) => {
+  it.each([45, 0])("frees the fork form at once and passes the fault on when its sent request ends in a fault of the app's, with the app's wait at %d seconds", async (seconds) => {
+    bootstrapExtra = { new_agent_request_timeout_seconds: seconds }
     const mod = await loadStore()
-    actionOkStatus = 202
-    actionOkBody = { op_id: "op-1" }
+    const { sessionsApi } = await import("./sessionsApi")
+    const fault = new Error("the app broke")
+    // An answer the app cannot read throws while the answer is worked out.
+    const unreadable = new Proxy(
+      {},
+      {
+        has() {
+          throw fault
+        },
+        // Not a promise: only what the app reads of the answer throws.
+        get(_, key) {
+          if (key === "then") return undefined
+          throw fault
+        },
+      },
+    )
+    const create = vi.spyOn(sessionsApi, "create").mockResolvedValue(unreadable as never)
+    // The fault goes on to the page's own report of an unhandled rejection.
+    const reporters = process.listeners("unhandledRejection")
+    process.removeAllListeners("unhandledRejection")
+    const reported: unknown[] = []
+    process.on("unhandledRejection", (reason) => reported.push(reason))
+    try {
+      mod.openForkAgent("s1")
+      mod.submitNameDialog("otter")
+      expect(mod.getSnapshot().createAgentSubmitting).toBe(true)
+      await vi.waitFor(() => expect(mod.getSnapshot().createAgentSubmitting).toBe(false))
+      expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "fork", sessionId: "s1" })
+      await vi.waitFor(() => expect(reported).toEqual([fault]))
+      expect(alerts).toEqual([])
+    } finally {
+      process.removeAllListeners("unhandledRejection")
+      for (const reporter of reporters) process.on("unhandledRejection", reporter)
+      create.mockRestore()
+    }
+  })
+
+  it.each(creates)("%s says dux is making it, never that it made it, while its record runs", async (_, act, thing) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("running"))
     const answer = await act(mod)
     expect(answer.kind === "went" && proseText(answer.made as Prose)).toMatch(
       new RegExp(`^dux is (creating|adding) ${thing}\\.$`),
     )
+  })
+
+  // The dialog closed when dux took it; dux's own status, sent to this browser,
+  // tells that it then failed, and the app says nothing of its own.
+  it.each(creates)("%s leaves the failure of a create dux took to dux's own status", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("running"))
+    expect((await act(mod)).kind).toBe("went")
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk under ~/code is full." })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(alerts).toEqual([])
+    expect(operationCalls).toEqual([])
+  })
+
+  // dux's own status for the same record is not shown as well.
+  it.each(creates)("%s tells once, in its dialog, a create whose record had already failed when dux answered", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { message: "The disk is full." }))
+    expect(await act(mod)).toEqual({ kind: "refused", message: "The disk is full.", notice: "error" })
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk is full." })
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("tells once a New agent create whose record had already failed when dux answered", async () => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { message: "The disk is full." }))
+    mod.openCreateAgent("p1")
+    mod.submitNameDialog("feat")
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentTarget).toBeNull())
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk is full." })
+    expect(alerts.filter((a) => a.tone === "error")).toEqual([{ tone: "error", text: "The disk is full.", id: undefined }])
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(creates)("%s shows dux's sentence once, as information, when dux took it without a record", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    expect(await act(mod)).toEqual({ kind: "went" })
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+
+  it("forkAgent shows dux's sentence once, in place of its notice, when dux took it without a record after the app's wait", async () => {
+    await lateCreate((m) => m.forkAgent("s1", "otter"), "the agent otter", () => {
+      actionAnswer = withoutRecord
+    })
+    await vi.waitFor(() => expect(raised).toHaveLength(1))
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: alerts[0].id }])
+    expect(alerts).toHaveLength(1)
+  })
+
+  it("shows dux's sentence once, as information, when dux took a New agent create without a record", async () => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    mod.openCreateAgent("p1")
+    mod.submitNameDialog("feat")
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentTarget).toBeNull())
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s shows dux's sentence once, as information, when dux took it without a record", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    act(mod)
+    await vi.waitFor(() => expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }]))
+    expect(alerts).toEqual([])
+  })
+
+  // A sentence of dux's that is empty is no sentence: the app's own stands in.
+  it.each(creates)("%s says in the app's own words a refusal whose record failed with no sentence", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed"))
+    const answer = await act(mod)
+    expect(answer.kind).toBe("refused")
+    expect(answer.kind === "refused" && answer.message).toMatch(/^dux did not .+ and did not say why\. Try again\.$/)
+  })
+
+  it("says in the app's own words a New agent create whose record failed with no sentence", async () => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed"))
+    mod.openCreateAgent("p1")
+    mod.submitNameDialog("feat")
+    await vi.waitFor(() => expect(alerts.filter((a) => a.tone === "error")).toHaveLength(1))
+    expect(alerts.filter((a) => a.tone === "error")[0].text).toBe("Could not create the agent.")
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s says in the app's own words an add whose record failed with no sentence", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { kind: "project.add" }))
+    act(mod)
+    await vi.waitFor(() => expect(alerts.filter((a) => a.tone === "error")).toHaveLength(1))
+    expect(alerts.filter((a) => a.tone === "error")[0].text).toBe(
+      "dux did not add the project and did not say why. Try again.",
+    )
+  })
+
+  it.each([
+    ["forkAgent", (m: Store) => m.forkAgent("s1", "otter")],
+    ["attachPullRequest", (m: Store) => m.attachPullRequest("s1", "#7")],
+  ] as const)("%s says in the app's own words that dux took it without a record, when dux's sentence is empty", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => json({ message: "" }, 202, { "x-dux-accepted": "without-record" })
+    await act(mod)
+    expect(raised).toHaveLength(1)
+    expect(raised[0].tone).toBe("info")
+    expect(raised[0].text).toBe("dux took the request but keeps no record of it, so it cannot say how it ends. Look in the list to see what it did.")
+  })
+
+  // A record that ended partly done made only part of it: dux's status says which.
+  it.each(creates)("%s never says dux made it when the record it answers with ended partly done", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("partial", { message: "dux made the agent but could not start it." }))
+    expect(await act(mod)).toEqual({ kind: "went" })
+    expect(raised).toEqual([])
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s tells once an add whose record had already failed when dux answered", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { kind: "project.add", message: "The disk is full." }))
+    act(mod)
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk is full." })
+    expect(alerts.filter((a) => a.tone === "error")).toEqual([{ tone: "error", text: "The disk is full.", id: undefined }])
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s leaves the failure of an add dux took to dux's own status", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("running", { kind: "project.add" }))
+    act(mod)
+    await vi.waitFor(() => expect(actionCalls).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "The disk under ~/code is full." })
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(alerts).toEqual([])
+    expect(operationCalls).toEqual([])
   })
 })
 
@@ -711,7 +961,7 @@ describe("attaching a pull request that dux has not answered", () => {
       await vi.advanceTimersByTimeAsync(44_000)
       expect(answered).toBeNull()
       await vi.advanceTimersByTimeAsync(1_000)
-      expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) })
+      await vi.waitFor(() => expect(answered).toEqual({ kind: "unanswered", later: expect.any(Promise) }))
       expect(alerts).toEqual([
         {
           tone: "warning",
@@ -738,18 +988,47 @@ describe("attaching a pull request that dux has not answered", () => {
       expect(alerts).toHaveLength(1)
       answer()
       release()
+      await vi.advanceTimersByTimeAsync(100)
     } finally {
       vi.useRealTimers()
     }
+    return mod
   }
 
-  it("says in the place of its notice that dux is attaching it when dux's late answer is that it took the attach", async () => {
-    await lateAttach(() => {})
-    await vi.waitFor(() =>
-      expect(raised).toEqual([
-        { tone: "success", text: "dux is attaching the pull request #7 to the agent.", id: alerts[0].id },
-      ]),
-    )
+  // dux's own status, keyed with the record's id and sent to the browser that
+  // asked, tells how the attach goes and ends.
+  it.each([
+    ["that it took the attach", "running", "success", "dux attached the pull request #7 to agent feat."],
+    ["a record that already ended well", "succeeded", "success", "dux attached the pull request #7 to agent feat."],
+    ["a record that ended partly done", "partial", "warning", "dux attached it but could not look it up."],
+  ] as const)(
+    "takes its notice away and says nothing of its own when dux's late answer is %s",
+    async (_, state, tone, said) => {
+      const mod = await lateAttach(() => {
+        actionAnswer = () => acceptedWith(record(state, { kind: "pull-request.attach" }))
+      })
+      await vi.waitFor(() => expect(alerts).toHaveLength(2))
+      expect(alerts[1]).toEqual({ tone: "dismissed", text: "", id: alerts[0].id })
+      mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone, message: said })
+      expect(raised).toEqual([])
+      const shown = vi.mocked(tone === "success" ? toast.success : toast.warning).mock.calls
+      expect(shown.filter(([text]) => typeof text === "string")).toEqual([[said, expect.anything()]])
+    },
+  )
+
+  it("shows dux's sentence once, as information, when dux took the attach without a record", async () => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    expect(await mod.attachPullRequest("s1", "#7")).toEqual({ kind: "went" })
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+
+  it("shows dux's sentence once, in place of its notice, when dux's late answer took the attach without a record", async () => {
+    await lateAttach(() => {
+      actionAnswer = withoutRecord
+    })
+    await vi.waitFor(() => expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: alerts[0].id }]))
     expect(alerts).toHaveLength(1)
   })
 
@@ -833,43 +1112,6 @@ describe("store write actions surface REST errors as a toast", () => {
     expect(alerts).toEqual([{ tone: "error", text: said, id: undefined }])
     // dux's sentence with a name is drawn with its chip; a plain one stays text.
     expect(typeof vi.mocked(toast.error).mock.calls[0][0]).toBe(reason === null ? "string" : "object")
-  })
-
-  it("replaces the warning of a create it stopped waiting for with the refusal that came after", async () => {
-    bootstrapExtra = { new_agent_request_timeout_seconds: 5 }
-    const mod = await loadStore()
-    let answer: ((resp: Response) => void) | null = null
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          answer = resolve
-        }),
-    )
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      mod.openCreateAgent("p1")
-      mod.submitNameDialog("feat")
-      await vi.waitFor(() => expect(answer).not.toBeNull())
-      vi.advanceTimersByTime(5_000)
-      expect(alerts.map((a) => a.tone)).toEqual(["warning"])
-      const warningId = alerts[0].id
-
-      answer!(
-        new Response(JSON.stringify({ error: "refused", message: "the server said no" }), {
-          status: 422,
-          headers: { "content-type": "application/json", "x-dux-reason": "refused" },
-        }),
-      )
-
-      await vi.waitFor(() => expect(alerts).toHaveLength(2))
-      expect(alerts[1]).toEqual({
-        tone: "error",
-        text: "The agent feat was not created. the server said no",
-        id: warningId,
-      })
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it("clears the connection id when the socket drops", async () => {
@@ -1114,7 +1356,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionStatus = 409
     actionReason = "existing-branch"
     actionData = { existing_branch: { name: "feat", location: "local" } }
-    mod.createAgent("p1", "feat")
+    mod.submitNameDialog("feat")
     await vi.waitFor(() => expect(mod.getSnapshot().existingBranchTarget).not.toBeNull())
 
     actionStatus = 422
@@ -1143,7 +1385,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     actionStatus = 409
     actionReason = "existing-branch"
     actionData = { existing_branch: { name: "feat", location: "local" } }
-    mod.createAgent("p1", "feat")
+    mod.submitNameDialog("feat")
     await vi.waitFor(() => expect(mod.getSnapshot().existingBranchTarget).not.toBeNull())
     actionData = {}
   }

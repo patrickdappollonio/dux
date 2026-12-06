@@ -101,13 +101,18 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     } as unknown as Response
   }
   if (u.endsWith("/api/v1/projects") && init?.method === "POST") {
-    return {
-      ok: true,
-      status: 202,
-      json: async () => ({ op_id: "op-clone" }),
-      text: async () => JSON.stringify({ op_id: "op-clone" }),
-      headers: { get: () => "application/json" },
-    } as unknown as Response
+    // dux answers the clone at once with its record, still running.
+    return new Response(
+      JSON.stringify({ id: "op-clone", kind: "project.add", state: "running", message: "", created: [] }),
+      {
+        status: 202,
+        headers: {
+          "content-type": "application/json",
+          location: "/api/v1/operations/op-clone",
+          "x-dux-operation": "op-clone",
+        },
+      },
+    )
   }
   if (u.includes("/api/v1/workspace")) {
     return {

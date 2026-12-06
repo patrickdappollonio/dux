@@ -11,6 +11,7 @@ import { FormGroup } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
 import { ReviewCopyQuestion } from "@/components/ReviewCopyQuestion"
 import { INVALID_AGENT_NAME, isValidAgentName } from "@/lib/agentName"
+import type { Notice } from "@/lib/notify"
 import { type CloneProjectPr, reviewCopyBlocksSubmit, reviewCopyShown } from "@/lib/cloneProjectPr"
 import {
   addExistingOfferProse,
@@ -157,7 +158,7 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
           onToggle={toggleCloneProjectRandomize}
         />
       )}
-      <ErrorLine shape="block">{form.error}</ErrorLine>
+      <ErrorLine shape="block">{form.error === null ? null : refusalWords(form.error)}</ErrorLine>
       {pr?.hasProjects && (
         <div className="flex justify-start">
           {/* It leads to the project picker, alone under the form. */}
@@ -168,6 +169,12 @@ function CloneProjectForm({ open, onClosed }: { open: boolean; onClosed: () => v
       )}
     </Modal>
   )
+}
+
+/** dux's refusal with its names as chips, a long path in one free to wrap
+ * after any slash. */
+function refusalWords(error: Notice) {
+  return typeof error === "string" ? error : renderProse(error, { breakAfterSlash: true })
 }
 
 function cloneRefusal(
