@@ -56,7 +56,7 @@ function settingsPatch(project: ProjectView, draft: Draft): PatchProjectBody {
   }
 
   if (draft.env.changed > 0) {
-    patch.env = draft.env.env
+    patch.env = draft.env.changes
   }
   return patch
 }
@@ -84,11 +84,14 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
         : "off",
   )
   const [startup, setStartup] = useState(() => project?.startup_command ?? "")
-  const [openedEnv] = useState(() => envToText(project?.env ?? {}))
+  // The variables as the form opened on them: Save sends only what the text
+  // changes against these, so one set elsewhere meanwhile is left alone.
+  const [openedTable] = useState(() => project?.env ?? {})
+  const [openedEnv] = useState(() => envToText(openedTable))
   const [envText, setEnvText] = useState(openedEnv)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
-  const env = envEdit(project?.env ?? {}, openedEnv, envText)
+  const env = envEdit(openedTable, openedEnv, envText)
   const patch =
     project === undefined ? {} : settingsPatch(project, { provider, autoReopen, startup, env })
   const changes = Object.keys(patch).filter((field) => field !== "env").length + env.edits

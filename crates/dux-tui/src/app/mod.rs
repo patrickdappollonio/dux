@@ -3119,6 +3119,9 @@ pub(crate) enum PromptState {
     ConfigureProjectEnv {
         project_id: String,
         project_name: String,
+        /// The variables as the editor opened on them; a save changes only
+        /// those its text adds, changes or removes against these.
+        opened: std::collections::BTreeMap<String, String>,
         input: TextInput,
         focus: ConfigureFieldFocus,
         /// The project action list this was opened from; closing or saving

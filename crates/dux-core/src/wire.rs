@@ -164,22 +164,13 @@ pub enum WireCommand {
         /// The command run in each new worktree, or `None` to run nothing.
         startup_command: Option<String>,
     },
-    /// Replace a project's environment overlay.
-    UpdateProjectEnv {
-        /// The project the setting belongs to.
-        project_id: String,
-        /// Every project environment variable, by name.
-        env: BTreeMap<String, String>,
-    },
-    /// Set or remove one of a project's environment variables, merged into the
+    /// Set or remove some of a project's environment variables, merged into the
     /// saved ones by the save itself so a concurrent change of another survives.
-    ChangeProjectEnvVar {
-        /// The project the variable belongs to.
+    ChangeProjectEnv {
+        /// The project the variables belong to.
         project_id: String,
-        /// The variable's name.
-        name: String,
-        /// Its new value, or `None` to remove it.
-        value: Option<String>,
+        /// Each variable changed, by name: its new value, or `None` to remove it.
+        changes: BTreeMap<String, Option<String>>,
     },
     /// Re-read `config.toml` from disk and apply it. An empty struct variant, not a unit one,
     /// so it deserializes from both the bare command and one carrying an `args` object.
@@ -2273,8 +2264,7 @@ impl Engine {
             WireCommand::UpdateProjectProvider { .. }
             | WireCommand::UpdateProjectAutoReopen { .. }
             | WireCommand::UpdateProjectStartupCommand { .. }
-            | WireCommand::UpdateProjectEnv { .. }
-            | WireCommand::ChangeProjectEnvVar { .. } => {
+            | WireCommand::ChangeProjectEnv { .. } => {
                 anyhow::bail!(
                     "a project setting is not saved through apply_wire, which would answer \
                      before the write: use Engine::dispatch_project_setting and wait for the \
@@ -5037,8 +5027,7 @@ impl Engine {
             WireCommand::UpdateProjectProvider { .. }
                 | WireCommand::UpdateProjectAutoReopen { .. }
                 | WireCommand::UpdateProjectStartupCommand { .. }
-                | WireCommand::UpdateProjectEnv { .. }
-                | WireCommand::ChangeProjectEnvVar { .. }
+                | WireCommand::ChangeProjectEnv { .. }
         ) {
             anyhow::bail!("only a project setting is saved this way");
         }
@@ -5118,31 +5107,23 @@ impl Engine {
                     status_op_id: None,
                 }
             }
-            WireCommand::UpdateProjectEnv { project_id, env } => {
-                let project_name = self.project_name(&project_id)?;
-                Command::PersistProject {
-                    action: Box::new(ProjectPersistenceAction::UpdateEnv {
-                        project_id,
-                        project_name,
-                        env,
-                    }),
-                    status_op_id: None,
-                }
-            }
-            WireCommand::ChangeProjectEnvVar {
+            WireCommand::ChangeProjectEnv {
                 project_id,
-                name,
-                value,
+                changes,
             } => {
                 // An agent's launch refuses what this refuses, so it is never saved.
-                crate::config::check_global_env_var(&name, value.as_deref().unwrap_or_default())?;
+                for (name, value) in &changes {
+                    crate::config::check_global_env_var(
+                        name,
+                        value.as_deref().unwrap_or_default(),
+                    )?;
+                }
                 let project_name = self.project_name(&project_id)?;
                 Command::PersistProject {
-                    action: Box::new(ProjectPersistenceAction::ChangeEnvVar {
+                    action: Box::new(ProjectPersistenceAction::ChangeEnv {
                         project_id,
                         project_name,
-                        name,
-                        value,
+                        changes,
                     }),
                     status_op_id: None,
                 }
@@ -5544,8 +5525,7 @@ impl Engine {
             | WireCommand::UpdateProjectProvider { .. }
             | WireCommand::UpdateProjectAutoReopen { .. }
             | WireCommand::UpdateProjectStartupCommand { .. }
-            | WireCommand::UpdateProjectEnv { .. }
-            | WireCommand::ChangeProjectEnvVar { .. }
+            | WireCommand::ChangeProjectEnv { .. }
             | WireCommand::AddProject { .. }
             | WireCommand::RemoveProject { .. }
             | WireCommand::DeleteProject { .. }
@@ -7146,16 +7126,24 @@ mod tests {
     }
 
     #[test]
-    fn wire_update_project_env_deserializes() {
-        let json =
-            r#"{"command":"update_project_env","args":{"project_id":"p1","env":{"FOO":"bar"}}}"#;
+    fn wire_change_project_env_deserializes() {
+        let json = r#"{"command":"change_project_env","args":{"project_id":"p1","changes":{"FOO":"bar","GONE":null}}}"#;
         let cmd: WireCommand = serde_json::from_str(json).expect("deserialize");
         match cmd {
-            WireCommand::UpdateProjectEnv { project_id, env } => {
+            WireCommand::ChangeProjectEnv {
+                project_id,
+                changes,
+            } => {
                 assert_eq!(project_id, "p1");
-                assert_eq!(env.get("FOO").map(String::as_str), Some("bar"));
+                assert_eq!(
+                    changes,
+                    BTreeMap::from([
+                        ("FOO".to_string(), Some("bar".to_string())),
+                        ("GONE".to_string(), None),
+                    ])
+                );
             }
-            _ => panic!("expected WireCommand::UpdateProjectEnv variant"),
+            _ => panic!("expected WireCommand::ChangeProjectEnv variant"),
         }
     }
 

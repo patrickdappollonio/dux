@@ -1023,9 +1023,7 @@ fn project_setting_named(
         Action::UpdateStartupCommand { project_name, .. } => {
             Some(("startup command", project_name))
         }
-        Action::UpdateEnv { project_name, .. } | Action::ChangeEnvVar { project_name, .. } => {
-            Some(("environment", project_name))
-        }
+        Action::ChangeEnv { project_name, .. } => Some(("environment", project_name)),
         Action::Add { .. } | Action::Remove { .. } | Action::Delete { .. } => None,
     }
 }

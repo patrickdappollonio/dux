@@ -415,7 +415,8 @@ async fn remove_project(
 // ── Patch (settings) ─────────────────────────────────────────────────────────
 
 /// Tri-state per-field update: an absent field is untouched, a present `null`
-/// clears it, a value sets it; `env` replaces the whole map.
+/// clears it, a value sets it. `env` names only the variables to change: a
+/// value sets one, `null` removes it, and the others are left as saved.
 #[derive(Deserialize)]
 struct PatchProjectBody {
     #[serde(default)]
@@ -425,7 +426,7 @@ struct PatchProjectBody {
     #[serde(default)]
     startup_command: Patch<String>,
     #[serde(default)]
-    env: Option<BTreeMap<String, String>>,
+    env: Option<BTreeMap<String, Option<String>>>,
 }
 
 /// One tri-state field. `Option<Option<T>>` cannot carry it: serde reads a present
@@ -518,13 +519,13 @@ async fn patch_project(
             },
         ));
     }
-    if let Some(env) = body.env {
+    if let Some(changes) = body.env {
         steps.push((
             "environment",
             "env",
-            WireCommand::UpdateProjectEnv {
+            WireCommand::ChangeProjectEnv {
                 project_id: id.clone(),
-                env,
+                changes,
             },
         ));
     }
@@ -613,10 +614,9 @@ async fn change_project_env_var(
     if !id_within_bound(&id) || !project_exists(state, &id).await {
         return unknown_project();
     }
-    let command = WireCommand::ChangeProjectEnvVar {
+    let command = WireCommand::ChangeProjectEnv {
         project_id: id,
-        name,
-        value,
+        changes: BTreeMap::from([(name, value)]),
     };
     let scope = scope_from_headers(headers, &state.connections);
     match state.engine.save_project_setting(command, scope).await {
@@ -1757,6 +1757,38 @@ mod tests {
         let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
         assert!(config.contains("C = \"$HOME/3\""), "{config}");
         assert!(!config.contains("A = \"1\""), "{config}");
+    }
+
+    /// A settings save carries only the variables its dialog changed, so a
+    /// variable set from the command line while the dialog was open survives it.
+    #[tokio::test]
+    async fn a_settings_save_changes_only_the_variables_it_names() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let (tmp, app) = router_no_auth();
+        let id = add_project_and_id(&app, &repo.path().to_string_lossy()).await;
+        patch_settings(
+            &app,
+            &id,
+            serde_json::json!({ "env": { "A": "1", "B": "2" } }),
+        )
+        .await;
+
+        let set = change_variable(&app, &id, "X", Some("from-the-shell")).await;
+        assert_eq!(set.status(), axum::http::StatusCode::OK);
+        patch_settings(
+            &app,
+            &id,
+            serde_json::json!({ "env": { "B": "3", "A": null } }),
+        )
+        .await;
+
+        assert_eq!(
+            listed_env(&app, &id).await,
+            serde_json::json!({ "B": "3", "X": "from-the-shell" })
+        );
+        let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+        assert!(config.contains("X = \"from-the-shell\""), "{config}");
     }
 
     /// Each change is merged by the dux, so changes of different variables sent

@@ -533,6 +533,7 @@ mod tests {
                     return_to: None,
                     project_id: project.id.clone(),
                     project_name: project.name.clone(),
+                    opened: std::collections::BTreeMap::new(),
                     input: TextInput::with_text("half-typed-name".to_string()),
                     focus: ConfigureFieldFocus::default(),
                 },

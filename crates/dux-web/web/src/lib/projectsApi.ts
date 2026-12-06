@@ -32,7 +32,8 @@ export interface PatchProjectBody {
   provider?: string | null
   auto_reopen_agents?: boolean | null
   startup_command?: string | null
-  env?: Record<string, string>
+  // Only the variables to change: a value sets one, `null` removes it.
+  env?: Record<string, string | null>
 }
 
 const projectUrl = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`

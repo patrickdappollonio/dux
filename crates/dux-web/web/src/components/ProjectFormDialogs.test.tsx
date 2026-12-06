@@ -218,7 +218,7 @@ describe.each([
     "KEY=VALUE",
     () => store.closeAgentEnv,
     "Nothing to save yet: no variable has changed.",
-    { env: { PATH: "/usr/bin", http_proxy: "http://proxy", FOO: "1" } },
+    { env: { FOO: "1" } },
   ],
   [
     "the agent's startup command",
@@ -283,5 +283,34 @@ describe.each([
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect((await screen.findByText(/Discarding/)).textContent).toMatch(/ 1 unsaved change\./)
     expect(close()).not.toHaveBeenCalled()
+  })
+})
+
+// Save sends only the variables changed in the form, against the table it
+// opened on, so a variable set elsewhere (the command line) while the form was
+// open is neither removed nor counted as an edit.
+describe.each([
+  ["the agent's environment", AgentEnvDialog],
+  ["the project settings", ProjectSettingsDialog],
+])("%s' environment save", (_name, Dialog) => {
+  it("leaves a variable set elsewhere while it was open alone", async () => {
+    vi.mocked(store.updateProjectSettings).mockResolvedValue(true)
+    const { rerender } = render(<Dialog />)
+    mockState = {
+      ...mockState,
+      spine: {
+        ...mockState.spine!,
+        projects: [{ ...project, env: { ...project.env, FROM_SHELL: "x" } }],
+      },
+    } as DuxState
+    rerender(<Dialog />)
+    const field = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(field, { target: { value: "PATH=/bin" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(store.updateProjectSettings).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(store.updateProjectSettings).mock.calls[0].slice(0, 2)).toEqual([
+      "p1",
+      { env: { PATH: "/bin", http_proxy: null } },
+    ])
   })
 })

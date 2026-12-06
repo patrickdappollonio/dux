@@ -36,11 +36,14 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
       (p) => session !== undefined && p.id === workspaceProjectId(session.workspace),
     ),
   )
-  const [opened] = useState(() => envToText(project?.env ?? {}))
+  // The variables as the form opened on them: Save sends only what the text
+  // changes against these, so one set elsewhere meanwhile is left alone.
+  const [openedTable] = useState(() => project?.env ?? {})
+  const [opened] = useState(() => envToText(openedTable))
   const [text, setText] = useState(opened)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
-  const edit = envEdit(project?.env ?? {}, opened, text)
+  const edit = envEdit(openedTable, opened, text)
   const leftOutNote = envLeftOutNote(edit.leftOut)
   const phone = useIsMobile()
 
@@ -48,7 +51,7 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
     if (project === undefined || edit.changed === 0 || saving) return
     setSaving(true)
     try {
-      if (await updateProjectSettings(project.id, { env: edit.env }, "environment")) {
+      if (await updateProjectSettings(project.id, { env: edit.changes }, "environment")) {
         closeAgentEnv()
       }
     } finally {

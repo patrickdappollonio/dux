@@ -27483,6 +27483,7 @@ mod tests {
                 return_to: None,
                 project_id: "p1".to_string(),
                 project_name: "demo".to_string(),
+                opened: std::collections::BTreeMap::new(),
                 input: field(),
                 focus,
             },

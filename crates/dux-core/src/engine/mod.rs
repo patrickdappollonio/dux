@@ -2032,18 +2032,12 @@ fn write_project_action(
         } => {
             store.update_project_startup_command(project_id, startup_command.as_deref())?;
         }
-        ProjectPersistenceAction::UpdateEnv {
-            project_id, env, ..
-        } => {
-            store.update_project_env(project_id, env)?;
-        }
-        ProjectPersistenceAction::ChangeEnvVar {
+        ProjectPersistenceAction::ChangeEnv {
             project_id,
-            name,
-            value,
+            changes,
             ..
         } => {
-            store.change_project_env_var(project_id, name, value.as_deref())?;
+            store.change_project_env(project_id, changes)?;
         }
     }
     Ok(())
