@@ -31,8 +31,10 @@ macro_rules! enum_with_all {
 }
 
 /// What a person is told to do about a [`Reason::NotSent`] answer, on the
-/// server and on the command line alike.
-pub const NOT_SENT_ADVICE: &str = "It is starting or stopping; try again in a moment.";
+/// server and on the command line alike. The request is refused while dux is
+/// stopping and after its engine has stopped working, and in both only a new
+/// dux helps.
+pub const NOT_SENT_ADVICE: &str = "Restart dux, then try again.";
 
 /// The header that names an answer's [`Reason`].
 pub const REASON_HEADER: &str = "x-dux-reason";

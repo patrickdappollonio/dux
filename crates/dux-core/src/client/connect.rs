@@ -1164,7 +1164,7 @@ mod tests {
         let take_over = "\nThe command line cannot take over. Add --dangerously-ignore-connected \
                          to make the change anyway.";
         let not_sent = "Work (http://box:3890) could not hand the request to its engine, so the \
-                        provider was not changed.\nIt is starting or stopping; try again in a moment.";
+                        provider was not changed.\nRestart dux, then try again.";
         let no_answer = "Work (http://box:3890) stopped answering before it said whether the \
                          provider was changed, so it may or may not have been.\nCheck what is \
                          set now before running the command again.";
@@ -1203,7 +1203,7 @@ mod tests {
             (remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider")], envelope("not-sent", "Gone."), Exit::NotRunning, not_sent.into()),
             (
                 remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider"), (DONE_HEADER, "title")], envelope("not-sent", "Gone."), Exit::Failed,
-                "Work (http://box:3890) could not hand the request to its engine, so the provider was not changed. Already changed before that: the name.\nIt is starting or stopping; try again in a moment.".into(),
+                "Work (http://box:3890) could not hand the request to its engine, so the provider was not changed. Already changed before that: the name.\nRestart dux, then try again.".into(),
             ),
             (remote, 503, vec![(REASON, "no-answer"), (FIELD_HEADER, "provider")], envelope("no-answer", "Gone."), Exit::Unknown, no_answer.into()),
             (remote, 503, vec![(REASON, "at-capacity")], envelope("at-capacity", "Full."), Exit::Refused, "Full.".into()),

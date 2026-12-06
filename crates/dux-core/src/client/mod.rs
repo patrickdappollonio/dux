@@ -55,10 +55,12 @@ impl Exit {
             Exit::Failed => "the change failed, or what was named does not exist",
             Exit::Usage => "the command line is wrong",
             Exit::Refused => {
-                "refused: another device is driving it or lost its connection while driving \
-                 it, another change is in the way, the change was not confirmed, there were \
-                 too many sign-in attempts, or the server is at capacity; wait and \
-                 try again"
+                "refused: somebody is connected, another device is driving it or lost its \
+                 connection while driving it, what the change was based on has changed, the \
+                 new agent's branch already exists, or the change was not confirmed; waiting \
+                 and trying again helps only when another change is in the way, another agent \
+                 is being created, there were too many sign-in attempts, or the server is at \
+                 capacity"
             }
             Exit::NotRunning => "dux isn't running, or does not answer",
             Exit::PasswordNeeded => {
@@ -131,10 +133,10 @@ pub fn print_failure(error: &std::io::Error) -> Option<CliError> {
 mod tests {
     use super::Exit;
 
-    /// Exit 3 is also what a sign-in refused for too many attempts and a
-    /// server at its cap end with, so the code's text and the docs say so.
+    /// Every reason that exits 3 is in the code's text and the page's row, and
+    /// "wait and try again" is said only of the reasons where waiting helps.
     #[test]
-    fn exit_three_is_documented_for_waiting_and_for_a_full_server() {
+    fn exit_three_names_every_reason_and_waits_only_where_waiting_helps() {
         let code_text = Exit::Refused.meaning();
         let page = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -145,9 +147,33 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("| `3` |"))
             .expect("the exit code table has a row for 3");
+        let marker = "waiting and trying again helps";
+        let no_wait = [
+            "somebody is connected",
+            "another device is driving it",
+            "has changed",
+            "already exists",
+            "was not confirmed",
+        ];
+        let wait = [
+            "another change is in the way",
+            "another agent is being created",
+            "too many sign-in attempts",
+            "server is at capacity",
+        ];
         for (what, text) in [("code", code_text), ("page", row)] {
-            assert!(text.contains("too many sign-in attempts"), "{what}: {text}");
-            assert!(text.contains("capacity"), "{what}: {text}");
+            let at = text
+                .find(marker)
+                .unwrap_or_else(|| panic!("{what}: no {marker:?}: {text}"));
+            for phrase in no_wait {
+                let found = text.find(phrase);
+                assert!(found.is_some_and(|i| i < at), "{what}: {phrase:?}: {text}");
+            }
+            for phrase in wait {
+                let found = text.find(phrase);
+                assert!(found.is_some_and(|i| i > at), "{what}: {phrase:?}: {text}");
+            }
+            assert!(!text.contains("wait and try again"), "{what}: {text}");
         }
     }
 }
