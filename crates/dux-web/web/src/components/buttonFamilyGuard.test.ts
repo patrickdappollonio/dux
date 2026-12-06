@@ -2,12 +2,12 @@
 // `IconButtonGroup`) or by a named shared component built on it. This guard
 // reads every source file under `src` (tests excluded) and fails on
 //
-// - a value import or re-export of the older base `Button` or `buttonVariants`
-//   (`components/ui/button`) or of base-ui's button primitive, outside the
-//   files allowed to draw with it, and
-// - a native `<button>` element, `createElement("button")`, or a base-ui
-//   trigger or close with no `render=` (which draws a native button of its
-//   own), that is not a named exception: a list row, a tab's own part, a tree
+// - a value import, a lazy import or a re-export of the older base `Button` or
+//   `buttonVariants` (`components/ui/button`) or of base-ui's button
+//   primitive, outside the files allowed to draw with it, and
+// - a native `<button>` element, `createElement("button")`, or a component
+//   named as a trigger or a close with no `render=` (which draws a native
+//   button of its own), that is not a named exception: a list row, a tab's own part, a tree
 //   row, a swatch, a menu's own item and the like, which are not buttons in
 //   the family's sense.
 //
@@ -133,12 +133,18 @@ const NOT_A_FAMILY_BUTTON: { file: string; contains: string; what: string }[] = 
   { file: "components/WorktreesDialog.tsx", contains: "handleSelect(entry)", what: "a list row: a worktree" },
 ]
 
-const BASE_IMPORT =
-  /^\s*(?:import|export)\s+(?!type\b)(?:(?!\b(?:import|export)\b)[^;])*?from\s+["'](?:@\/components\/ui\/button|\.{1,2}\/(?:[\w.-]+\/)*button|@base-ui\/react\/button)["']/gm
+// The older base's module, or the primitive under it, with or without a file ending.
+const BASE_PATH = String.raw`(?:@\/components\/ui\/button|\.{1,2}\/(?:[\w.-]+\/)*button|@base-ui\/react\/button)(?:\.[cm]?[jt]sx?)?`
+const BASE_IMPORT = new RegExp(
+  String.raw`^\s*(?:import|export)\s+(?!type\b)(?:(?!\b(?:import|export)\b)[^;])*?from\s+["']${BASE_PATH}["']`,
+  "gm",
+)
+const BASE_LAZY_IMPORT = new RegExp(String.raw`\bimport\s*\(\s*["']${BASE_PATH}["']\s*\)`, "g")
 
 /** Whether `source` imports or re-exports the older base (or the primitive under it) as a value. */
 export function importsBase(source: string): boolean {
-  return [...withoutComments(source).matchAll(BASE_IMPORT)].length > 0
+  const code = withoutComments(source)
+  return [...code.matchAll(BASE_IMPORT), ...code.matchAll(BASE_LAZY_IMPORT)].length > 0
 }
 
 // Where the opening tag that starts at `from` ends, past braces and strings.
@@ -157,11 +163,36 @@ function tagEnd(source: string, from: number): number {
   return source.length
 }
 
-// A base-ui part that draws a native button of its own unless `render=` hands
-// it another element: a menu's, a popover's, a dialog's or a tooltip's trigger
-// or close, under the app's own name for it or the primitive's.
-const NATIVE_BUTTON_PART =
-  /<(?:(?:DropdownMenu|Popover|Dialog|AlertDialog|Sheet|Tooltip|Collapsible)(?:Trigger|Close)|[A-Z]\w*\.(?:Trigger|Close))(?![\w.-])/g
+// A part that draws a native button of its own unless `render=` hands it
+// another element, known by its shape: any component whose name ends in
+// `Trigger` or `Close`, under the app's own name for it or the primitive's
+// (`X.Trigger`). A submenu's trigger is a menu's own item, and an icon by
+// such a name is not a part.
+const NATIVE_BUTTON_PART = /<((?:[A-Z]\w*\.)?(?:[A-Z]\w*)?(?:Trigger|Close))(?![\w.-])/g
+const SUBMENU_TRIGGER = /Sub(?:menu)?Trigger$/
+
+/** The app's own components named as a trigger that draw no native button
+ * without a family button in it, each with what it draws. */
+const DRAWS_ITS_OWN: Record<string, string> = {
+  EllipsisMenuTrigger: "the shared ⋯ menu trigger, drawn with the family",
+  SidebarTrigger: "the sidebar's fold button, an ActionButton",
+  DisabledTrigger: "the macro button's disabled stand-in: a focusable span around the floating set's button",
+  SelectTrigger: "a select's own field, which shows its value",
+  TabsTrigger: "a tab",
+  ContextMenuTrigger: "the area a right-click opens a context menu on, not a button",
+}
+
+// The names a file imports from the icon set.
+function iconNames(code: string): Set<string> {
+  const names = new Set<string>()
+  for (const m of code.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']lucide-react["']/g)) {
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/\s+as\s+/).at(-1)
+      if (name) names.add(name)
+    }
+  }
+  return names
+}
 
 /** Each native button in `source`: its line and its opening tag's text. */
 export function nativeButtons(source: string): { line: number; tag: string }[] {
@@ -175,7 +206,10 @@ export function nativeButtons(source: string): { line: number; tag: string }[] {
     const end = m[0].startsWith("<") ? tagEnd(code, m.index) : code.indexOf(")", m.index) + 1
     found.push(at(m.index, end))
   }
+  const icons = iconNames(code)
   for (const m of code.matchAll(NATIVE_BUTTON_PART)) {
+    const name = m[1]
+    if (SUBMENU_TRIGGER.test(name) || icons.has(name) || name in DRAWS_ITS_OWN) continue
     const hit = at(m.index, tagEnd(code, m.index))
     if (!/\srender=/.test(hit.tag)) found.push(hit)
   }
@@ -212,6 +246,14 @@ describe("guard: every button is drawn by the button family", () => {
     expect(
       Object.keys(DRAWS_WITH_BASE).filter((file) => !importers.includes(file)),
       "an allowed file no longer draws with the base: remove its entry",
+    ).toEqual([])
+  })
+
+  it("names only components the app draws with", () => {
+    const sources = Object.values(shippedFiles()).join("\n")
+    expect(
+      Object.keys(DRAWS_ITS_OWN).filter((name) => !new RegExp(`<${name}(?![\\w.-])`).test(sources)),
+      "a named component is no longer drawn: remove its entry",
     ).toEqual([])
   })
 
@@ -258,6 +300,32 @@ describe("guard: every button is drawn by the button family", () => {
       "<DropdownMenuSubTrigger>",
       '<EllipsisMenuTrigger placement="row" aria-label="Row" />',
       "<SelectTrigger className={x}>",
+    ]) {
+      expect(nativeButtons(tag), tag).toEqual([])
+    }
+  })
+
+  it("sees the base imported lazily or with a file ending, and any part's trigger or close by its shape", () => {
+    expect(importsBase('const { Button } = await import("@/components/ui/button")')).toBe(true)
+    expect(importsBase("lazy(() => import('./button'))")).toBe(true)
+    expect(importsBase('import { Button } from "@/components/ui/button.tsx"')).toBe(true)
+    expect(importsBase('export { buttonVariants } from "./button.ts"')).toBe(true)
+    expect(importsBase('const m = await import("@/components/ui/button-group")')).toBe(false)
+    expect(importsBase('import("@/components/ui/action-button")')).toBe(false)
+    for (const tag of [
+      '<HoverCardTrigger className="h-7">',
+      "<NavigationMenuTrigger>",
+      "<AccordionPrimitive.Trigger className={x}>",
+      "<DrawerClose className={x} />",
+      "<Menubar.Trigger>",
+    ]) {
+      expect(nativeButtons(tag), tag).toHaveLength(1)
+    }
+    for (const tag of [
+      "<ContextMenuSubTrigger>",
+      "<MenuPrimitive.SubmenuTrigger>",
+      'import { PanelLeftClose } from "lucide-react"\n<PanelLeftClose />',
+      '<SidebarTrigger label="Fold" />',
     ]) {
       expect(nativeButtons(tag), tag).toEqual([])
     }
