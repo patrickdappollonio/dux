@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import type { ReactNode } from "react"
 
 import type { DuxState } from "@/lib/store"
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
 import { walkConfirmAnswers, walkFocusBack, walkLateMade } from "@/test/confirmWaits"
+import { pointerRuleSelector } from "@/test/pointerRule"
 
 // Override `useDux` so the dialog reads our seeded state, and spy the actions a
 // test presses; the other store exports stay intact.
@@ -53,14 +52,6 @@ vi.mock("@/components/SimpleTooltip", () => ({
 // provide those as bare globals, so stub them before the component loads.
 installBootStubs()
 const { WorktreesDialog } = await import("./WorktreesDialog")
-
-/** The selector of the app-wide rule in index.css that gives the pointer. */
-function pointerRuleSelector(): string {
-  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8")
-  const rule = /^(:is\(button[^{]*)\{\s*cursor:\s*pointer;\s*\}/m.exec(css)
-  expect(rule, "index.css gives buttons the pointer").not.toBeNull()
-  return rule![1].trim()
-}
 
 // A path and branch long enough that both would overflow the fixed-width dialog
 // without the truncation fix.
