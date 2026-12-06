@@ -696,7 +696,12 @@ fn provider_change(
                 note(err, notice);
             }
             ask(&planned.question, client.target(), consent, Stdin::Free)?;
-            providers::send(&client, &planned, if_attached)
+            providers::send(
+                &client,
+                &planned,
+                if_attached,
+                wait::wait_timeout(None, &paths.config_path),
+            )
         }
     }
 }

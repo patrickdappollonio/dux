@@ -254,9 +254,12 @@ command returns. If part of a change failed, the command says which part and exi
 Changing an agent's provider or auto-reopen, a tab's provider, a project's settings, and
 every `dux providers` change are saved before dux answers, so they have no separate
 operation to follow and take no `--no-wait` or `--wait-timeout`. When dux answers that a
-project setting is still being written to `config.toml` (the disk is slow, or another
-program holds the file), `dux projects set` waits the usual time for that write to end and
-prints how it ended; a wait that runs out says the outcome is unknown and exits 6. `dux agents rename` is followed as an operation
+project setting or a provider change is still being written to `config.toml` (the disk is
+slow, or another program holds the file), `dux projects set` and `dux providers` wait the
+usual time for that write to end and print how it ended; a wait that runs out says the
+outcome is unknown and exits 6. While that write runs, another change to the same project,
+setting or provider list is refused, exit 3, and nothing of it is saved; run it again once
+the write has ended. `dux agents rename` is followed as an operation
 like any other change; with `--rename-branch` the branch moves on a worker after dux
 accepts it, so the command waits for git's outcome and offers the same two flags. So do
 `dux projects set-base`, `dux agents recreate` and `dux agents startup rerun`: each waits

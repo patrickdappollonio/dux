@@ -393,16 +393,18 @@ pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<P
 }
 
 /// Save `planned` through the running dux, refused as changed when the set is no
-/// longer the one it was planned on; prints the dux's own sentence.
+/// longer the one it was planned on; prints the dux's own sentence. A save still
+/// being written is waited for, up to `wait`, and prints how it ended.
 ///
 /// # Errors
 ///
-/// Fails when the dux cannot be reached or refuses the change, or when whether it
-/// was saved is unknown.
+/// Fails when the dux cannot be reached or refuses the change, when the write
+/// fails, or when whether it was saved is unknown.
 pub fn send(
     client: &Client,
     planned: &Planned,
     if_attached: IfAttached,
+    wait: std::time::Duration,
 ) -> Result<String, CliError> {
     #[derive(Deserialize)]
     struct Saved {
@@ -433,6 +435,13 @@ pub fn send(
                     ),
                 )
             });
+    }
+    if reply.status == 202 {
+        let (_, record) = super::workspace::wait_for_the_write(client, &reply, wait)?;
+        if record.state == super::wait::RecordState::Succeeded {
+            return Ok(format!("{}\n", record.message));
+        }
+        return Err(CliError::new(Exit::Failed, record.message));
     }
     if reply.status == 409 && answered_changed(&reply) {
         return Err(CliError::new(
@@ -524,6 +533,7 @@ mod tests {
                 }
                 ("GET", PROVIDERS_PATH) => Reply::json(200, &list),
                 ("PUT", _) => saved(seen),
+                ("GET", path) if path.starts_with("/api/v1/operations/") => saved(seen),
                 _ => Reply::json(404, "{}"),
             }
         });
@@ -542,6 +552,93 @@ mod tests {
             crate::client::connect::connect(&crate::client::connect::Target::Local, &lock_path)
                 .unwrap();
         (fake, lock, client)
+    }
+
+    /// A wait long enough for any answer here.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A save still being written, whose record `op-7` reads `state` when asked.
+    fn still_writing_then(state: &'static str, message: &'static str) -> impl Fn(&Seen) -> Reply {
+        move |seen| {
+            if seen.method == "PUT" {
+                return Reply::with_headers(
+                    202,
+                    &[
+                        (FAILURE_HEADER, Failure::StillWriting.token().to_string()),
+                        (crate::client::stated::OPERATION_HEADER, "op-7".to_string()),
+                    ],
+                    r#"{"version":"v1","message":"dux is still writing the provider settings to config.toml, because the disk is slow or another program or an earlier write holds the file; it says here when the write ends."}"#,
+                );
+            }
+            Reply::json(
+                200,
+                &format!(
+                    r#"{{"id":"op-7","kind":"config.write","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
+                ),
+            )
+        }
+    }
+
+    /// A provider save still being written is waited for: it prints how the write
+    /// ended and exits by it, never with a sentence promising a later message.
+    #[test]
+    fn a_save_still_being_written_waits_for_how_the_write_ended() {
+        let landed = "dux finished writing the provider settings to config.toml and is \
+                      reloading it, so the change is in use now.";
+        let failed = "dux could not write the provider settings to config.toml: denied. \
+                      Nothing changed; make the change again once the file can be written.";
+        for (state, message, wait, exit) in [
+            ("succeeded", landed, WAIT, None),
+            ("failed", failed, WAIT, Some(Exit::Failed)),
+            ("running", "", std::time::Duration::from_millis(600), Some(Exit::Unknown)),
+        ] {
+            let dir = private_dir();
+            let (_fake, _lock, client) = running(dir.path(), still_writing_then(state, message));
+            let planned = planned(
+                &client,
+                &Change::SetDefault {
+                    name: "claude".into(),
+                },
+            )
+            .unwrap();
+            let answer = send(&client, &planned, IfAttached::Refuse, wait);
+            match (answer, exit) {
+                (Ok(printed), None) => assert_eq!(printed, format!("{landed}\n")),
+                (Err(error), Some(exit)) => {
+                    assert_eq!(error.exit, exit, "{}", error.message);
+                    assert!(!error.message.contains("says here"), "{}", error.message);
+                    if state == "failed" {
+                        assert_eq!(error.message, failed);
+                    }
+                }
+                (other, _) => panic!("{state}: {other:?}"),
+            }
+        }
+    }
+
+    /// A save refused because an earlier one is still being written is a refusal.
+    #[test]
+    fn a_save_refused_while_one_is_still_being_written_is_a_refusal() {
+        let dir = private_dir();
+        let (_fake, _lock, client) = running(dir.path(), |_| {
+            Reply::with_headers(
+                409,
+                &[(FAILURE_HEADER, Failure::InTheWay.token().to_string())],
+                "Another change is still running here: an earlier change to the same thing is \
+                 still being written to config.toml (operation op-7), so dux did not make this \
+                 one. Try again once dux says that write has ended.",
+            )
+        });
+        let planned = planned(
+            &client,
+            &Change::SetDefault {
+                name: "claude".into(),
+            },
+        )
+        .unwrap();
+        let refused = send(&client, &planned, IfAttached::Refuse, WAIT).unwrap_err();
+        assert_eq!(refused.exit, Exit::Refused, "{}", refused.message);
+        assert!(refused.message.contains("still being written"));
     }
 
     fn planned(client: &Client, change: &Change) -> Result<Planned, CliError> {
@@ -577,7 +674,7 @@ mod tests {
              until they restart"
         );
         assert_eq!(
-            send(&client, &planned, IfAttached::Refuse).unwrap(),
+            send(&client, &planned, IfAttached::Refuse, WAIT).unwrap(),
             "Removed mine and moved it all.\n"
         );
         let saved = saves(&fake);
@@ -611,7 +708,7 @@ mod tests {
             "Rename provider mine to yours, moving the default for new agents, project web, \
              agent feat (running) and a tab on agent fix to yours with it"
         );
-        send(&client, &planned, IfAttached::GoAhead).unwrap();
+        send(&client, &planned, IfAttached::GoAhead, WAIT).unwrap();
         let saved = saves(&fake);
         assert_eq!(saved[0].path, "/api/v1/providers?force_connected=true");
         let body: serde_json::Value = serde_json::from_str(&saved[0].body).unwrap();
@@ -864,7 +961,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let refused = send(&client, &planned, IfAttached::Refuse).unwrap_err();
+            let refused = send(&client, &planned, IfAttached::Refuse, WAIT).unwrap_err();
             assert_eq!(refused.exit, exit, "{}", refused.message);
             assert!(refused.message.contains(said), "{}", refused.message);
             assert!(!refused.message.contains("dialog"), "{}", refused.message);

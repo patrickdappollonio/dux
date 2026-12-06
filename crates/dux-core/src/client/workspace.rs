@@ -1536,6 +1536,28 @@ fn still_writing(
     reply: &super::transport::Response,
     wait: Duration,
 ) -> Result<String, CliError> {
+    let (stated, record) = wait_for_the_write(client, reply, wait)?;
+    let others = stated.others_sentence();
+    if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
+        return Ok(format!("{}\n", change.success));
+    }
+    Err(CliError::new(
+        Exit::Failed,
+        format!("{}{others}", record.message),
+    ))
+}
+
+/// What a reply that answered "still being written" stated, and the record it
+/// named once that record ended, waited for up to `wait`.
+///
+/// # Errors
+///
+/// An unknown outcome when the reply names no record or the wait runs out.
+pub(crate) fn wait_for_the_write(
+    client: &Client,
+    reply: &super::transport::Response,
+    wait: Duration,
+) -> Result<(super::stated::Stated, OperationRecord), CliError> {
     let stated = super::stated::Stated::read(reply)
         .filter(|stated| stated.failure == super::stated::Failure::StillWriting);
     let operation = reply.header(super::stated::OPERATION_HEADER);
@@ -1559,15 +1581,7 @@ fn still_writing(
         removed: Vec::new(),
         parts: Vec::new(),
     };
-    let record = client.wait(pending, wait)?;
-    let others = stated.others_sentence();
-    if record.state == RecordState::Succeeded && stated.not_tried.is_empty() {
-        return Ok(format!("{}\n", change.success));
-    }
-    Err(CliError::new(
-        Exit::Failed,
-        format!("{}{others}", record.message),
-    ))
+    Ok((stated, client.wait(pending, wait)?))
 }
 
 /// Wait for the create `refused` named to finish, or, when it named none, send the create
@@ -8031,7 +8045,7 @@ mod settings_tests {
         Reply::json(
             200,
             &format!(
-                r#"{{"id":"op-9","kind":"project.set","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
+                r#"{{"id":"op-9","kind":"config.write","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
             ),
         )
     }
