@@ -748,9 +748,16 @@ async fn change_project_env_var(
     if let Err(response) = require_project(state, &id).await {
         return *response;
     }
+    let changes = BTreeMap::from([(name, value)]);
+    if let Err(error) = dux_core::wire::check_project_env_changes(&changes) {
+        let reason = dux_core::answer::reason_of(&error).reason;
+        return Answer::new(reason, error.to_string())
+            .field("env".to_string())
+            .into_response();
+    }
     let command = WireCommand::ChangeProjectEnv {
         project_id: id,
-        changes: BTreeMap::from([(name, value)]),
+        changes,
     };
     let scope = scope_from_headers(headers, &state.connections);
     match state.engine.save_project_setting(command, scope).await {
@@ -2070,16 +2077,20 @@ mod tests {
             ("GOOD", "secret-first-line\nsecond-line"),
         ] {
             let refused = change_variable(&app, &id, name, Some(value)).await;
-            assert_eq!(
-                refused.status(),
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY
-            );
-            assert_eq!(
+            assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+            let header = |name: &str| {
                 refused
                     .headers()
-                    .get(dux_core::answer::REASON_HEADER)
-                    .and_then(|header| header.to_str().ok()),
-                Some("refused")
+                    .get(name)
+                    .and_then(|header| header.to_str().ok())
+                    .map(str::to_string)
+            };
+            assert_eq!(
+                (
+                    header(dux_core::answer::REASON_HEADER),
+                    header(dux_core::client::stated::FIELD_HEADER)
+                ),
+                (Some("invalid".to_string()), Some("env".to_string()))
             );
             let bytes = axum::body::to_bytes(refused.into_body(), 64 * 1024)
                 .await
