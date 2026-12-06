@@ -3708,12 +3708,10 @@ impl StatusEmitter {
         self
     }
 
-    /// Upsert the status in the controller, refresh the snapshot, then broadcast it
-    /// live. Returns the receivers reached, which every call site discards.
-    fn send(&mut self, status: WireStatus) -> usize {
+    /// End the operation records and attachment reservations waiting on a
+    /// final's key, without showing the final anywhere.
+    fn finish_records(&mut self, status: &WireStatus) {
         let tone = StatusTone::from_wire(&status.tone);
-        // Before the quiet gate below: a final withheld from the web is still
-        // the outcome of the change a client is waiting on.
         if tone != StatusTone::Busy
             && let Some(key) = status.key.as_deref()
         {
@@ -3726,6 +3724,15 @@ impl StatusEmitter {
             );
             self.attachments.finish_key(key);
         }
+    }
+
+    /// Upsert the status in the controller, refresh the snapshot, then broadcast it
+    /// live. Returns the receivers reached, which every call site discards.
+    fn send(&mut self, status: WireStatus) -> usize {
+        let tone = StatusTone::from_wire(&status.tone);
+        // Before the quiet gate below: a final withheld from the web is still
+        // the outcome of the change a client is waiting on.
+        self.finish_records(&status);
         // A status quiet on the web already rode back to its caller, so it must not enter
         // the controller or be broadcast; only an info may be withheld.
         if status.quiet_on.web && tone == StatusTone::Info {
@@ -4369,6 +4376,10 @@ fn handle_apply_wire_request(
             .and_then(|followed| followed.accepted_connected.clone()),
         asker: origin.asker.asker(),
     });
+    let asker = match &origin.scope {
+        StatusScope::Connection(id) => Some(id.clone()),
+        StatusScope::All => None,
+    };
     engine.current_origin = origin.scope;
     let result = match origin.operation {
         Some(Followed {
@@ -4397,7 +4408,12 @@ fn handle_apply_wire_request(
         let _ = config_reload_tx.send(());
     }
     if let Ok(outcome) = &result {
-        for status in outcome.status.iter().chain(outcome.settled.iter()) {
+        let answered = answered_to_asker(outcome, asker.as_deref());
+        if let Some(status) = answered {
+            status_tx.finish_records(status);
+        }
+        let shown = outcome.status.iter().filter(|_| answered.is_none());
+        for status in shown.chain(outcome.settled.iter()) {
             if for_every_surface && status.scope == StatusScope::All {
                 status_tx.keep_for_terminal(status);
             }
@@ -4405,6 +4421,21 @@ fn handle_apply_wire_request(
         }
     }
     let _ = reply.send(result);
+}
+
+/// The status of a create, delete or project removal the engine declined, when
+/// it is meant for the connection `asker` alone: the route answers that
+/// connection with the same sentence, so its stream is not told it again.
+fn answered_to_asker<'a>(
+    outcome: &'a WireCommandOutcome,
+    asker: Option<&str>,
+) -> Option<&'a WireStatus> {
+    let asker = asker?;
+    outcome.not_made.as_ref()?;
+    outcome.status.as_ref().filter(|status| {
+        StatusTone::from_wire(&status.tone) == StatusTone::Error
+            && matches!(&status.scope, StatusScope::Connection(id) if id == asker)
+    })
 }
 
 fn handle_attach_pull_request(

@@ -145,6 +145,15 @@ fn probe_routes() -> Router<AppState> {
 /// Also injects a test-only gated probe route `/api/_interest` returning the bus's
 /// currently-interested session ids (so a test can assert interest exactness).
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    let (addr, tmp, ()) = boot_with(|_, _| ()).await;
+    (addr, tmp)
+}
+
+/// [`boot`], with `setup` handed the engine and the scratch root before the
+/// engine starts; what it returns is kept for the test.
+async fn boot_with<T>(
+    setup: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path) -> T,
+) -> (SocketAddr, dux_core::test_scratch::ScratchDir, T) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -209,13 +218,14 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
+    let kept = setup(&mut engine, &root);
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
 
     let probe = probe_routes();
     let app = build_app(handle, probe, RouterParams::plain_http());
 
     let addr = serve_on_loopback(app).await;
-    (addr, tmp)
+    (addr, tmp, kept)
 }
 
 /// Read text frames from a WS until `pred` matches one or the deadline elapses.
@@ -937,4 +947,99 @@ async fn a_held_failure_reaches_the_page_that_opens_and_is_then_gone() {
         .await
         .unwrap();
     assert_eq!(left, 0, "the join took it, so no later page is told again");
+}
+
+/// A create, a delete and a project removal the engine declines are answered
+/// to the connection that asked, so that connection's stream does not tell it
+/// the same thing again; asked by a client with no connection here (the
+/// command line), every connection still hears it as a status.
+#[tokio::test]
+async fn a_declined_change_is_told_to_the_asker_once_and_to_the_others_as_a_status() {
+    let (addr, _tmp, (going, _removal)) = boot_with(|engine, root| {
+        // An agent of `p1` whose tab is still launching declines its delete and
+        // the removal of its project.
+        let slot = engine
+            .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
+            .to_owned();
+        engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(slot));
+        // A folder being removed declines an agent created in it.
+        let going = root.join("going");
+        std::fs::create_dir_all(&going).expect("create the test directory");
+        let removal = engine.worktree_ops().announce_removal(&going);
+        (going, removal)
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let (mut a, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+        .await
+        .unwrap();
+    let (mut b, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+        .await
+        .unwrap();
+    let a_id = read_connection_id(&mut a).await;
+    let _ = read_connection_id(&mut b).await;
+
+    let create = serde_json::json!({
+        "kind": "standalone",
+        "folder": going.to_string_lossy(),
+        "name": "mine",
+    });
+    let declined = [
+        (
+            reqwest::Method::POST,
+            "/api/v1/sessions",
+            Some(&create),
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "dux is removing the worktree at",
+        ),
+        (
+            reqwest::Method::DELETE,
+            "/api/v1/sessions/s1",
+            None,
+            reqwest::StatusCode::CONFLICT,
+            "A tab is still launching for this agent",
+        ),
+        (
+            reqwest::Method::DELETE,
+            "/api/v1/projects/p1",
+            None,
+            reqwest::StatusCode::CONFLICT,
+            "while an agent tab is still launching",
+        ),
+    ];
+    for (method, path, body, status, sentence) in declined {
+        let send = |connection: Option<&str>| {
+            let mut request = client.request(method.clone(), format!("http://{addr}{path}"));
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            if let Some(connection) = connection {
+                request = request.header("x-connection-id", connection);
+            }
+            request.send()
+        };
+        let told = |t: &str| t.contains("\"event\":\"status\"") && t.contains(sentence);
+
+        let response = send(Some(&a_id)).await.unwrap();
+        assert_eq!(response.status(), status, "{sentence}");
+        let answer: serde_json::Value = response.json().await.unwrap();
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(sentence)),
+            "the answer says it: {answer}"
+        );
+        let again = wait_for_frame(&mut a, 2, told).await;
+        assert!(
+            again.is_none(),
+            "the asker is not told again on its stream: {again:?}"
+        );
+
+        let response = send(None).await.unwrap();
+        assert_eq!(response.status(), status, "{sentence}");
+        assert!(
+            wait_for_frame(&mut b, 5, told).await.is_some(),
+            "another connection hears it: {sentence}"
+        );
+    }
 }
