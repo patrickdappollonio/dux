@@ -27,12 +27,18 @@ pub enum ReloadAnswer {
     /// The running dux could not take the file on, so its settings are
     /// unchanged.
     Refused(String),
-    /// A dux is running but could not be asked, or did not answer the request.
+    /// Something else was in the way, so the reload did not run; nothing is
+    /// wrong with the file, and asking again in a moment can work.
+    InTheWay(String),
+    /// A dux is running but could not be asked, or did not take the request.
     NotReached(String),
     /// The running dux accepted the reload but cannot say how it ends; the
     /// sentence is its own.
     Accepted(String),
-    /// The reload was still running when the wait ended.
+    /// Whether the running dux reloaded is not known: the reload was still
+    /// running when the wait ended, or dux stopped answering, answered with a
+    /// server error or an answer that could not be read, or was lost after it
+    /// accepted the reload.
     Unknown(String),
 }
 
@@ -57,13 +63,19 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
     let started = match client.try_change(Method::Post, RELOAD_PATH, None, None) {
         Ok(record) => record,
         Err(refused) if refused.accepted => return ReloadAnswer::Accepted(refused.error.message),
-        Err(refused) if matches!(refused.error.exit, Exit::Refused | Exit::Failed) => {
-            return ReloadAnswer::Refused(refused.error.message);
+        Err(refused) => {
+            let message = refused.error.message;
+            return match refused.error.exit {
+                Exit::Refused => ReloadAnswer::InTheWay(message),
+                Exit::Unknown => ReloadAnswer::Unknown(message),
+                Exit::NotRunning => ReloadAnswer::NotReached(message),
+                Exit::Failed | Exit::Usage | Exit::PasswordNeeded => ReloadAnswer::Refused(message),
+            };
         }
-        Err(refused) => return ReloadAnswer::NotReached(refused.error.message),
     };
-    let ended = client.wait(started, wait);
-    match ended {
+    // Once dux has accepted the reload, a wait that ends without its record
+    // leaves the reload's outcome unknown, however the wait ended.
+    match client.wait(started, wait) {
         Ok(record) => {
             let message = record.message;
             match record.state {
@@ -73,11 +85,7 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
                 RecordState::Running | RecordState::Unknown => ReloadAnswer::Unknown(message),
             }
         }
-        Err(CliError {
-            exit: Exit::Unknown,
-            message,
-        }) => ReloadAnswer::Unknown(message),
-        Err(error) => ReloadAnswer::NotReached(error.message),
+        Err(error) => ReloadAnswer::Unknown(error.message),
     }
 }
 
@@ -177,7 +185,8 @@ mod tests {
                 record("failed", "Config reload failed: bad toml"),
                 ReloadAnswer::Refused("Config reload failed: bad toml".to_string()),
             ),
-            // Refused as it was asked: the running dux answered, and said no.
+            // Refused as it was asked: the running dux answered, and said no,
+            // for the file or because something else was in the way.
             (
                 (
                     400,
@@ -192,7 +201,7 @@ mod tests {
                     r#"{"message":"another change is in the way"}"#.to_string(),
                 ),
                 String::new(),
-                ReloadAnswer::Refused("another change is in the way".to_string()),
+                ReloadAnswer::InTheWay("another change is in the way".to_string()),
             ),
         ];
         for (asked, outcome, expected) in cases {
