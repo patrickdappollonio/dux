@@ -1,7 +1,7 @@
-import { ErrorLine } from "@/components/ErrorLine"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useEffect } from "react"
 
 import { countWords, deletableFileCount } from "@/lib/changedFiles"
@@ -40,7 +40,7 @@ export function ConfirmDiscardFileDialog() {
     "it",
   )
 
-  const { pending, refusal, confirmChange } = useAttachedOverride(
+  const { pending, refusal, confirm } = useConfirmWait(
     discardTarget !== null && live !== undefined,
     discardTarget && `${discardTarget.sessionId}/${discardTarget.path}`,
   )
@@ -48,7 +48,7 @@ export function ConfirmDiscardFileDialog() {
   async function handleConfirm() {
     if (!discardTarget) return
     const { sessionId, row: confirmed } = discardTarget
-    if (await confirmChange(() => discardFile(sessionId, confirmed))) closeDiscard()
+    if (await confirm(() => discardFile(sessionId, confirmed))) closeDiscard()
   }
 
   return (
@@ -132,7 +132,7 @@ export function ConfirmDiscardFileDialog() {
           </>
         )}
       </p>
-      <ErrorLine announce="silent">{refusal}</ErrorLine>
+      <ConfirmRefusal refusal={refusal} />
     </Modal>
   )
 }

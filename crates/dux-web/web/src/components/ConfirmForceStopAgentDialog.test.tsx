@@ -34,6 +34,7 @@ installBootStubs()
 const { ConfirmForceStopAgentDialog } = await import(
   "./ConfirmForceStopAgentDialog"
 )
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 
 function tab(over: Partial<AgentTabView> & { id: string }): AgentTabView {
   return {
@@ -207,7 +208,14 @@ describe("ConfirmForceStopAgentDialog", () => {
       spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
     } as Partial<DuxState>)
     render(<ConfirmForceStopAgentDialog />)
-    await expectClosesWhenGone({ confirm: "Force stop", send: killSessionPty, closed: closeForceStopAgent })
+    await expectClosesWhenGone({
+      confirm: "Force stop",
+      send: killSessionPty,
+      real: actual.killSessionPty,
+      route: "/api/v1/sessions/s1/kill",
+      subject: "session",
+      closed: closeForceStopAgent,
+    })
   })
 
   it("cancels without stopping, and Cancel is the default focus", async () => {

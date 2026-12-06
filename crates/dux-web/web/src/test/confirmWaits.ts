@@ -1,7 +1,9 @@
 import { fireEvent, screen } from "@testing-library/react"
 import { expect, vi, type Mock } from "vitest"
 
+import { chip } from "@/lib/prose"
 import type { ConfirmAnswer } from "@/lib/store"
+import { goneAnswer } from "@/test/duxAnswer"
 
 export function deferred<T>() {
   let resolve!: (value: T) => void
@@ -11,12 +13,12 @@ export function deferred<T>() {
   return { promise, resolve }
 }
 
-const REFUSAL = "dux refused this, and nothing was changed."
+const REFUSAL = ["dux refused ", chip("fix-auth"), ", and nothing was changed."]
 
 /** Presses a confirm dialog's button as a person does and holds dux's answer:
  * the button loads and takes no second press while Cancel stays, a refusal
- * keeps the dialog open with dux's sentence and the button free again, and the
- * next press that went closes it. */
+ * keeps the dialog open with dux's sentence, its name a chip, and the button
+ * free again, and the next press that went closes it. */
 export async function walkConfirmAnswers({
   confirm,
   send,
@@ -35,8 +37,15 @@ export async function walkConfirmAnswers({
   fireEvent.click(button)
   expect(send).toHaveBeenCalledTimes(1)
 
-  held.resolve({ kind: "refused", message: REFUSAL })
-  expect(await screen.findByText(REFUSAL)).toBeTruthy()
+  held.resolve({ kind: "refused", message: REFUSAL, notice: "error" })
+  const said = await vi.waitFor(() => {
+    const line = screen
+      .getAllByRole("alert")
+      .find((el) => el.textContent === "dux refused fix-auth, and nothing was changed.")
+    expect(line).toBeDefined()
+    return line!
+  })
+  expect(said.querySelector("code")?.textContent).toBe("fix-auth")
   expect(closed).not.toHaveBeenCalled()
   const again = screen.getByRole("button", { name: confirm })
   expect(again.getAttribute("aria-busy")).toBeNull()
@@ -47,17 +56,30 @@ export async function walkConfirmAnswers({
   await vi.waitFor(() => expect(closed).toHaveBeenCalled())
 }
 
-/** Presses the confirm and lets dux answer that its target is gone: the dialog closes. */
+/** Presses the confirm, sends through the real store function `real`, and has
+ * dux answer the request to `route` that its `subject` is gone: the dialog closes. */
 export async function expectClosesWhenGone({
   confirm,
   send,
+  real,
+  route,
+  subject,
   closed,
 }: {
   confirm: string
   send: Mock
+  real: (...args: never[]) => Promise<ConfirmAnswer>
+  route: string
+  subject: string
   closed: Mock
 }) {
-  send.mockResolvedValueOnce({ kind: "gone" })
+  send.mockImplementationOnce(real)
+  const fetchMock = vi.fn(async (input: unknown) => {
+    if (!String(input).startsWith(route)) throw new Error("offline test")
+    return goneAnswer(subject)
+  })
+  vi.stubGlobal("fetch", fetchMock)
   fireEvent.click(await screen.findByRole("button", { name: confirm }))
-  await vi.waitFor(() => expect(closed).toHaveBeenCalled())
+  await vi.waitFor(() => expect(closed).toHaveBeenCalled(), { timeout: 3000 })
+  expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith(route))).toBe(true)
 }

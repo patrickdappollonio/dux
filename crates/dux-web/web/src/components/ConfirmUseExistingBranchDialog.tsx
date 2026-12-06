@@ -1,7 +1,7 @@
-import { ErrorLine } from "@/components/ErrorLine"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import {
   closeExistingBranch,
   confirmCreateWithExistingBranch,
@@ -15,13 +15,13 @@ export function ConfirmUseExistingBranchDialog() {
     existingBranchTarget?.location === "remote"
       ? "on the remote (origin)"
       : "locally"
-  const { pending, refusal, confirmChange } = useAttachedOverride(
+  const { pending, refusal, confirm } = useConfirmWait(
     existingBranchTarget !== null,
     existingBranchTarget && `${existingBranchTarget.projectId}/${existingBranchTarget.name}`,
   )
 
   async function handleConfirm() {
-    if (await confirmChange(() => confirmCreateWithExistingBranch())) closeExistingBranch()
+    if (await confirm(() => confirmCreateWithExistingBranch())) closeExistingBranch()
   }
 
   return (
@@ -53,7 +53,7 @@ export function ConfirmUseExistingBranchDialog() {
         onSelect: () => void handleConfirm(),
       }}
     >
-      {refusal !== null ? <ErrorLine announce="silent">{refusal}</ErrorLine> : null}
+      {refusal !== null ? <ConfirmRefusal refusal={refusal} /> : null}
     </Modal>
   )
 }

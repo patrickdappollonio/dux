@@ -32,10 +32,13 @@ vi.mock("@/lib/notify", async (importOriginal) => {
   return { ...actual, notifySuccess, notifyWarning }
 })
 
+import { GitRequestError } from "@/lib/git"
 import { proseText } from "@/lib/prose"
 import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
+import { goneAnswer } from "@/test/duxAnswer"
 
 installBootStubsAndMatchMedia()
+const realGit = await vi.importActual<typeof import("@/lib/git")>("@/lib/git")
 const { ConfirmDiscardFileDialog } = await import("./ConfirmDiscardFileDialog")
 const { ConfirmDiscardFilesDialog } = await import("./ConfirmDiscardFilesDialog")
 
@@ -199,7 +202,16 @@ describe("the single discard dialog", () => {
     fireEvent.click(button)
     expect(discard).toHaveBeenCalledTimes(1)
 
-    refuse(new Error("Firefox on Linux is driving this agent right now."))
+    const said = "Firefox on Linux is driving this agent right now."
+    refuse(
+      new GitRequestError(said, 423, {
+        reason: "driven",
+        subject: null,
+        stopped: null,
+        said,
+        unsure: false,
+      }),
+    )
     expect(await screen.findByText("Firefox on Linux is driving this agent right now.")).toBeTruthy()
     expect(closeDiscard).not.toHaveBeenCalled()
     expect(notifySuccess).not.toHaveBeenCalled()
@@ -207,6 +219,23 @@ describe("the single discard dialog", () => {
     fireEvent.click(button)
     await vi.waitFor(() => expect(closeDiscard).toHaveBeenCalled())
     expect(notifySuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it("closes when dux answers that the agent no longer exists", async () => {
+    discard.mockImplementationOnce(realGit.git.discard)
+    const fetchMock = vi.fn(async (input: unknown) => {
+      if (!String(input).startsWith("/api/v1/sessions/s1/git/discard")) {
+        throw new Error("offline test")
+      }
+      return goneAnswer("session")
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    openOn("notes.md")
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }))
+    await vi.waitFor(() => expect(closeDiscard).toHaveBeenCalled(), { timeout: 3000 })
+    expect(fetchMock).toHaveBeenCalled()
+    expect(notifySuccess).not.toHaveBeenCalled()
+    installBootStubsAndMatchMedia()
   })
 
   // A file row is confirmed as a file, so the server refuses it once a

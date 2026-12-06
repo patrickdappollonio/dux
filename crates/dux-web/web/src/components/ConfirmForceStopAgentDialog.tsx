@@ -1,8 +1,8 @@
 import { AttachedSection } from "@/components/AttachedSection"
-import { ErrorLine } from "@/components/ErrorLine"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import { forceStopConfirmProse } from "@/lib/detachAgent"
 import { renderProse } from "@/lib/prose"
@@ -17,7 +17,7 @@ export function ConfirmForceStopAgentDialog() {
   const label = session ? sessionLabel(session) : ""
 
   const isOpen = forceStopAgentTarget !== null && session !== undefined
-  const { blockers, pending, refusal, cancelRef, confirmChange } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
     isOpen,
     forceStopAgentTarget,
   )
@@ -25,7 +25,7 @@ export function ConfirmForceStopAgentDialog() {
   async function handleConfirm() {
     if (!forceStopAgentTarget) return
     const target = forceStopAgentTarget
-    const done = await confirmChange((accepted) =>
+    const done = await confirm((accepted) =>
       killSessionPty(target, true, accepted),
     )
     if (done) closeForceStopAgent()
@@ -52,7 +52,7 @@ export function ConfirmForceStopAgentDialog() {
       {blockers?.length || refusal !== null ? (
         <>
           <AttachedSection blockers={blockers} />
-          <ErrorLine announce="silent">{refusal}</ErrorLine>
+          <ConfirmRefusal refusal={refusal} />
         </>
       ) : null}
     </Modal>

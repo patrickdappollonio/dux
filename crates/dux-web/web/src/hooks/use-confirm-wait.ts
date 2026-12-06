@@ -1,0 +1,82 @@
+import { useEffect, useRef, useState } from "react"
+
+import type { AttachedBlocker } from "@/lib/attached"
+import { type Notice, notifyError, notifyWarning } from "@/lib/notify"
+import type { ConfirmAnswer } from "@/lib/store"
+
+/** A confirm dialog's wait for dux, reset per opening and target: the confirm
+ * loads until dux answers; a refusal keeps the dialog open with dux's sentence
+ * in `refusal`, and an `attached` one names who is attached in `blockers` and
+ * turns the confirm into the override.
+ * @returns `confirm(send)`, resolving true when the dialog may close; `send`
+ * gets the on-screen blockers' keys (null on a plain confirm) and resolves
+ * dux's answer. An answer that arrives after the person left the dialog is
+ * raised as a notice instead. */
+export function useConfirmWait(open: boolean, target: string | null) {
+  const [blockers, setBlockers] = useState<AttachedBlocker[] | null>(null)
+  const [pending, setPending] = useState(false)
+  const [refusal, setRefusal] = useState<Notice | null>(null)
+  const [opening, setOpening] = useState({ open, target, generation: 0 })
+  const generation = useRef(0)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+
+  if (opening.open !== open || opening.target !== target) {
+    setOpening({ open, target, generation: opening.generation + 1 })
+    setBlockers(null)
+    setPending(false)
+    setRefusal(null)
+  }
+
+  useEffect(() => {
+    generation.current = opening.generation
+  }, [opening.generation])
+
+  // Move focus back to Cancel when blockers appear so a repeat keystroke cannot override.
+  useEffect(() => {
+    if (blockers !== null) cancelRef.current?.focus()
+  }, [blockers])
+
+  async function confirm(
+    send: (accepted: readonly string[] | null) => Promise<ConfirmAnswer>,
+  ): Promise<boolean> {
+    const sentIn = generation.current
+    setPending(true)
+    setRefusal(null)
+    const answer = await send(
+      blockers === null ? null : blockers.map((blocker) => blocker.key),
+    )
+    if (generation.current !== sentIn) {
+      raiseForLeft(answer)
+      return false
+    }
+    setPending(false)
+    switch (answer.kind) {
+      case "went":
+      case "gone":
+        return true
+      case "attached":
+        setBlockers(answer.blockers)
+        return false
+      case "refused":
+        setRefusal(answer.message)
+        return false
+    }
+  }
+
+  return { blockers, pending, refusal, cancelRef, confirm }
+}
+
+function raiseForLeft(answer: ConfirmAnswer): void {
+  switch (answer.kind) {
+    case "went":
+    case "gone":
+      return
+    case "attached":
+      notifyWarning(answer.message)
+      return
+    case "refused":
+      if (answer.notice === "error") notifyError(answer.message)
+      if (answer.notice === "warning") notifyWarning(answer.message)
+      return
+  }
+}

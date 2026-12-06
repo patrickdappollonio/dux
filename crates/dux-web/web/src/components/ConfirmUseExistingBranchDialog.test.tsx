@@ -16,7 +16,7 @@ vi.mock("@/lib/store", () => ({
 }))
 
 import { ConfirmUseExistingBranchDialog } from "@/components/ConfirmUseExistingBranchDialog"
-import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
+import { walkConfirmAnswers } from "@/test/confirmWaits"
 
 afterEach(() => cleanup())
 
@@ -58,16 +58,16 @@ describe("ConfirmUseExistingBranchDialog", () => {
     })
   })
 
-  it("closes when dux answers that the project no longer exists", async () => {
+  // `confirmCreateWithExistingBranch` reads the store's own target, so its
+  // answer to a gone project is shown in `restActionsStore.test.ts`.
+  it("closes when the answer is that the project no longer exists", async () => {
     vi.mocked(closeExistingBranch).mockClear()
     mockState = {
       existingBranchTarget: { projectId: "p1", name: "fix-auth", location: "local" },
     } as unknown as DuxState
     render(<ConfirmUseExistingBranchDialog />)
-    await expectClosesWhenGone({
-      confirm: "Attach to branch",
-      send: vi.mocked(confirmCreateWithExistingBranch),
-      closed: vi.mocked(closeExistingBranch),
-    })
+    vi.mocked(confirmCreateWithExistingBranch).mockResolvedValueOnce({ kind: "gone" })
+    fireEvent.click(screen.getByRole("button", { name: "Attach to branch" }))
+    await vi.waitFor(() => expect(closeExistingBranch).toHaveBeenCalled())
   })
 })

@@ -27,6 +27,7 @@ const { ConfirmDeleteTerminalDialog, ConfirmDeleteTerminalRowDialog } = await im
   "./ConfirmDeleteTerminalDialog"
 )
 const store = await import("@/lib/store")
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 const { RowReasonContext } = await import("@/components/modal/rowReason")
 const { useRowChangeReason } = await import("@/hooks/use-agent-active-elsewhere")
 const { registerPaneCover, resetPaneCovers } = await import("@/lib/paneCover")
@@ -134,6 +135,7 @@ describe("ConfirmDeleteTerminalDialog", () => {
           key: "k1",
         },
       ],
+      message: "Somebody is attached.",
     })
     render(<ConfirmDeleteTerminalDialog />)
 
@@ -161,12 +163,16 @@ describe("ConfirmDeleteTerminalDialog", () => {
     await walkConfirmAnswers({ confirm: "Close terminal", send, closed })
   })
 
-  it("closes when dux answers that the terminal no longer exists", async () => {
+  // `deleteTerminal` finds the terminal's owner in the store's own workspace,
+  // so its answer to a gone terminal is shown in `restActionsStore.test.ts`.
+  it("closes when the answer is that the terminal no longer exists", async () => {
     seed(term({}))
     const closed = vi.mocked(store.closeDeleteTerminal)
     closed.mockClear()
     render(<ConfirmDeleteTerminalDialog />)
-    await expectClosesWhenGone({ confirm: "Close terminal", send: vi.mocked(store.deleteTerminal), closed })
+    vi.mocked(store.deleteTerminal).mockResolvedValueOnce({ kind: "gone" })
+    fireEvent.click(screen.getByRole("button", { name: "Close terminal" }))
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled())
   })
 
   // Closing changes the terminal's row, so the dialog cannot be confirmed over
@@ -241,7 +247,14 @@ describe("ConfirmDeleteTerminalRowDialog", () => {
     const closed = vi.mocked(store.closeDeleteTerminalRow)
     closed.mockClear()
     render(<ConfirmDeleteTerminalRowDialog />)
-    await expectClosesWhenGone({ confirm: "Close 2 tabs", send: vi.mocked(store.deleteTerminalRow), closed })
+    await expectClosesWhenGone({
+      confirm: "Close 2 tabs",
+      send: vi.mocked(store.deleteTerminalRow),
+      real: actual.deleteTerminalRow,
+      route: "/api/v1/terminal-rows/trow-1",
+      subject: "terminal-row",
+      closed,
+    })
   })
 
   it("keeps its words right as the row's tab count drops to one while it is open", () => {

@@ -31,6 +31,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
 
 installBootStubs()
 const { ConfirmDetachAgentDialog } = await import("./ConfirmDetachAgentDialog")
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 
 function tab(over: Partial<AgentTabView> & { id: string }): AgentTabView {
   return {
@@ -194,7 +195,14 @@ describe("ConfirmDetachAgentDialog", () => {
       spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
     } as Partial<DuxState>)
     render(<ConfirmDetachAgentDialog />)
-    await expectClosesWhenGone({ confirm: "Detach", send: killSessionPty, closed: closeStopAgent })
+    await expectClosesWhenGone({
+      confirm: "Detach",
+      send: killSessionPty,
+      real: actual.killSessionPty,
+      route: "/api/v1/sessions/s1/kill",
+      subject: "session",
+      closed: closeStopAgent,
+    })
   })
 
   // The override's press waits and is refused the same way as the first.
@@ -216,6 +224,7 @@ describe("ConfirmDetachAgentDialog", () => {
           key: "k1",
         },
       ],
+      message: "Somebody is attached.",
     })
     render(<ConfirmDetachAgentDialog />)
     fireEvent.click(await screen.findByRole("button", { name: "Detach" }))

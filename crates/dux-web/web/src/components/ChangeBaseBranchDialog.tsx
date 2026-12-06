@@ -7,7 +7,8 @@ import { MatchHighlight } from "@/components/MatchHighlight"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { InlineCode } from "@/components/ui/inline-code"
 import { EmptyState, ListLine } from "@/components/ui/empty"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useSearchPick } from "@/hooks/use-search-pick"
 import { sessionLabel, workspaceDirectory } from "@/lib/agentWorkspace"
 import { changeBaseBranchProse } from "@/lib/changeBaseBranch"
@@ -58,7 +59,7 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
     onPick: (branch) => setPicked(branch.name),
   })
 
-  const { pending, refusal, confirmChange } = useAttachedOverride(
+  const { pending, refusal, confirm } = useConfirmWait(
     open && picked !== null,
     picked,
   )
@@ -67,7 +68,7 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
     if (!project || picked === null) return
     const projectId = project.id
     const branch = picked
-    if (await confirmChange(() => changeBaseBranch(projectId, branch))) closeChangeBaseBranch()
+    if (await confirm(() => changeBaseBranch(projectId, branch))) closeChangeBaseBranch()
   }
 
   function holder(path: string): ReactNode {
@@ -172,7 +173,7 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
           onSelect: () => void handleConfirm(),
         }}
       >
-        {refusal !== null ? <ErrorLine announce="silent">{refusal}</ErrorLine> : null}
+        {refusal !== null ? <ConfirmRefusal refusal={refusal} /> : null}
       </Modal>
     </>
   )

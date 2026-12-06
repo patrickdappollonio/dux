@@ -22,6 +22,7 @@ const { ConfirmForceReconnectDialog } = await import(
   "./ConfirmForceReconnectDialog"
 )
 const store = await import("@/lib/store")
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 const reconnectSession = vi.mocked(store.reconnectSession)
 const closeForceReconnect = vi.mocked(store.closeForceReconnect)
 
@@ -86,6 +87,7 @@ describe("ConfirmForceReconnectDialog", () => {
           key: "k1",
         },
       ],
+      message: "Somebody is attached.",
     })
     render(<ConfirmForceReconnectDialog />)
     fireEvent.click(screen.getByText("Force recreate"))
@@ -111,7 +113,14 @@ describe("ConfirmForceReconnectDialog", () => {
   it("closes when dux answers that the agent no longer exists", async () => {
     seed("s1", [session])
     render(<ConfirmForceReconnectDialog />)
-    await expectClosesWhenGone({ confirm: "Force recreate", send: reconnectSession, closed: closeForceReconnect })
+    await expectClosesWhenGone({
+      confirm: "Force recreate",
+      send: reconnectSession,
+      real: actual.reconnectSession,
+      route: "/api/v1/sessions/s1/reconnect",
+      subject: "session",
+      closed: closeForceReconnect,
+    })
   })
 
   it("cancel closes without reconnecting", () => {

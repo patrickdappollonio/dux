@@ -29,6 +29,8 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
+import { AttachedReplyError, ReplyError } from "./jsonRequest"
+import type { Subject } from "./reply"
 import {
   type DeleteBranchAnswers,
   type ExistingBranchConflict,
@@ -4562,7 +4564,9 @@ export function deleteTerminalRow(
   rowId: string,
   accepted: readonly string[] | null = null,
 ): Promise<ConfirmAnswer> {
-  return confirmedChange(terminalsApi.removeRow(rowId, accepted), "Could not close the terminal.")
+  return confirmedChange(terminalsApi.removeRow(rowId, accepted), "close the terminal", [
+    "terminal-row",
+  ])
 }
 
 /** Returns the last shown tab in `terminalId`'s row if still live, else `terminalId`. */
@@ -4618,10 +4622,12 @@ export function deleteTerminal(
 ): Promise<ConfirmAnswer> {
   const owner = findTerminalOwner(terminalId)
   if (owner === undefined) return Promise.resolve({ kind: "gone" })
-  return confirmedChange(
-    terminalDeleteRequest(owner, terminalId, accepted),
-    "Could not close the terminal.",
-  )
+  // A terminal whose owner is gone is gone with it.
+  return confirmedChange(terminalDeleteRequest(owner, terminalId, accepted), "close the terminal", [
+    "terminal",
+    "session",
+    "project",
+  ])
 }
 
 // --- Agent tabs ---
@@ -4692,7 +4698,10 @@ export function stopTab(
   tabId: string,
   accepted: readonly string[] | null = null,
 ): Promise<ConfirmAnswer> {
-  return confirmedChange(tabsApi.stop(sessionId, tabId, accepted), "Could not stop the tab.")
+  return confirmedChange(tabsApi.stop(sessionId, tabId, accepted), "stop the tab", [
+    "tab",
+    "session",
+  ])
 }
 
 /** Opens the polite detach confirmation (graceful shutdown; agent remains listed as Detached). */
@@ -4771,7 +4780,7 @@ export function closeTab(
       const landing = neighbour ?? slotTabIdFor(sessionId)
       fallBackTo(() => selectTab(sessionId, landing, { urlMode: "replace" }))
     })
-  return confirmedChange(closing, "Could not close the tab.")
+  return confirmedChange(closing, "close the tab", ["tab", "session"])
 }
 
 /** Optimistically reorders a session's tab strip (`orderedIds` must be a complete permutation). */
@@ -4879,7 +4888,8 @@ export function discardFile(sessionId: string, row: ChangedFileView): Promise<Co
       .then((went) =>
         notifySuccess(discardOutcome([row], went === undefined ? {} : { [row.path]: went })),
       ),
-    "discard failed",
+    row.kind === undefined ? "discard the changes" : "delete the folder",
+    ["session", "file", "folder"],
   )
 }
 
@@ -5425,7 +5435,8 @@ export function reconnectSession(
 ): Promise<ConfirmAnswer> {
   const answer = confirmedChange(
     sessionsApi.reconnect(sessionId, force, accepted),
-    "Could not reconnect the session.",
+    force ? "recreate the agent's session" : "reconnect the agent",
+    ["session"],
   ).then((answered) => {
     if (answered.kind === "went") setState({ terminalEpoch: state.terminalEpoch + 1 })
     return answered
@@ -6367,7 +6378,9 @@ export function closeCheckoutDefaultBranch(): void {
 }
 
 export function checkoutDefaultBranch(projectId: string): Promise<ConfirmAnswer> {
-  return confirmedChange(projectsApi.checkoutDefault(projectId), "checkout failed")
+  return confirmedChange(projectsApi.checkoutDefault(projectId), "check out the default branch", [
+    "project",
+  ])
 }
 
 // Bumped on every open/close so stale branch-listing replies from earlier opens are ignored.
@@ -6419,7 +6432,8 @@ export function closeChangeBaseBranch(): void {
 export function changeBaseBranch(projectId: string, branch: string): Promise<ConfirmAnswer> {
   return confirmedChange(
     projectsApi.changeBaseBranch(projectId, branch),
-    "Could not change the base branch.",
+    "change the base branch",
+    ["project"],
   )
 }
 
@@ -6750,7 +6764,6 @@ export function createAgent(
     .then(
       (): ConfirmAnswer => ({ kind: "went" }),
       (e: unknown): ConfirmAnswer => {
-        const message = errorText(e, "Could not create the agent.")
         const conflict = existingBranchConflict(e)
         if (conflict) {
           setState({
@@ -6761,22 +6774,39 @@ export function createAgent(
               location: conflict.location,
             },
           })
-          return { kind: "refused", message }
+          return { kind: "refused", message: confirmSentence(e, "create the agent"), notice: null }
         }
-        toastCreateError(e, "Could not create the agent.")
-        return answeredUnknown(e) ? { kind: "gone" } : { kind: "refused", message }
+        if (answeredUnknown(e, ["project"])) return { kind: "gone" }
+        if (mayHaveBeenMade(e)) {
+          const agent = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
+          const said = e instanceof ReplyError ? e.said : null
+          return {
+            kind: "refused",
+            message: prose`It is not known whether ${agent} was created. ${said ?? "dux did not answer."} The agent may still appear in the list, so look there before creating it again.`,
+            notice: "warning",
+          }
+        }
+        const answer = e instanceof SessionsApiError ? e : null
+        return {
+          kind: "refused",
+          message: confirmSentence(e, "create the agent"),
+          notice: onTheStatusStream(answer, [409, 422]) ? null : "error",
+        }
       },
     )
 }
 
 /** Confirms attaching to an existing branch and retries agent creation with
  * `use_existing_branch: true`; the New agent form under the prompt closes once
- * dux takes the create. */
+ * dux takes the create, unless another form took its place meanwhile. */
 export async function confirmCreateWithExistingBranch(): Promise<ConfirmAnswer> {
   const target = state.existingBranchTarget
   if (!target) return { kind: "gone" }
+  const form = state.createAgentTarget
   const answer = await createAgent(target.projectId, target.name, target.copyChanges, true)
-  if (answer.kind === "went" && state.createAgentTarget?.kind === "new") closeCreateAgent()
+  if (answer.kind === "went" && form?.kind === "new" && state.createAgentTarget === form) {
+    closeCreateAgent()
+  }
   return answer
 }
 
@@ -8768,40 +8798,68 @@ export function killSessionPty(
 ): Promise<ConfirmAnswer> {
   return confirmedChange(
     sessionsApi.kill(sessionId, force, accepted),
-    "Could not kill the agent.",
+    force ? "force stop the agent" : "detach the agent",
+    ["session"],
   )
 }
 
 /** What a confirmed change came to, for the dialog that asked for it: `went`
  * when dux did it or took it to run on, `gone` when dux no longer knows what
  * the dialog is about, `attached` when it names who it would cut off, and
- * `refused` with dux's sentence for every other answer, or none. */
+ * `refused` for every other answer. `message` is dux's sentence, or the app's
+ * own when dux gave none; `notice` is how to raise it for a person who left
+ * the dialog before the answer came, or null when the status stream says it. */
 export type ConfirmAnswer =
   | { kind: "went" }
   | { kind: "gone" }
-  | { kind: "attached"; blockers: AttachedBlocker[] }
-  | { kind: "refused"; message: string }
+  | { kind: "attached"; blockers: AttachedBlocker[]; message: Notice }
+  | { kind: "refused"; message: Notice; notice: "error" | "warning" | null }
 
-// Every failure but `attached` is also raised as a notice, which is what a
-// person who left the dialog while the request was out still sees.
-function confirmedChange(request: Promise<unknown>, fallback: string): Promise<ConfirmAnswer> {
+/** `what` is the change as a verb phrase ("stop the tab"); `targets` are the
+ * subjects whose `unknown` means the thing the dialog is about is gone. */
+function confirmedChange(
+  request: Promise<unknown>,
+  what: string,
+  targets: readonly Subject[],
+): Promise<ConfirmAnswer> {
   return request.then(
     (): ConfirmAnswer => ({ kind: "went" }),
     (e: unknown): ConfirmAnswer => {
-      if (e instanceof AttachedError) return { kind: "attached", blockers: e.blockers }
-      const message = errorText(e, fallback)
-      notifyError(message)
-      return answeredUnknown(e) ? { kind: "gone" } : { kind: "refused", message }
+      if (e instanceof AttachedError) {
+        return { kind: "attached", blockers: e.blockers, message: confirmSentence(e, what) }
+      }
+      if (answeredUnknown(e, targets)) return { kind: "gone" }
+      return {
+        kind: "refused",
+        message: confirmSentence(e, what),
+        notice: mayHaveBeenMade(e) ? "warning" : "error",
+      }
     },
   )
 }
 
-// Only the agent and project clients keep the reason a reply was read as; on
-// their routes a missing thing is the agent or project the request names.
-function answeredUnknown(e: unknown): boolean {
+function answeredUnknown(e: unknown, targets: readonly Subject[]): boolean {
   return (
-    (e instanceof SessionsApiError || e instanceof ProjectsApiError) && e.reason === "unknown"
+    e instanceof ReplyError &&
+    e.reason === "unknown" &&
+    e.subject !== null &&
+    targets.includes(e.subject)
   )
+}
+
+// A rejection that is no reply error was never answered.
+function mayHaveBeenMade(e: unknown): boolean {
+  return e instanceof ReplyError ? e.unsure : !(e instanceof AttachedError)
+}
+
+/** dux's sentence for a change it did not make, or a full sentence of the
+ * app's own that says what was not done and what to do next. */
+function confirmSentence(e: unknown, what: string): Notice {
+  if (e instanceof AttachedReplyError && e.said !== null) return e.said
+  if (e instanceof AttachedError) return e.message
+  if (e instanceof ReplyError && e.said !== null) return e.said
+  if (!mayHaveBeenMade(e)) return `dux did not ${what} and did not say why. Try again, or cancel.`
+  return `dux did not answer, so it is not known whether it could ${what}. Look before trying again.`
 }
 
 // Resolves attached blockers on `AttachedError`, or null after invoking `onError` on any other error.

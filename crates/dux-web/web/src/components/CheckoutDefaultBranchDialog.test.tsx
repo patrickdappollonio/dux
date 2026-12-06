@@ -16,9 +16,16 @@ vi.mock("@/lib/store", () => ({
 }))
 
 import { CheckoutDefaultBranchDialog } from "@/components/CheckoutDefaultBranchDialog"
+import { installBootStubs } from "@/test/bootStubs"
 import { expectClosesWhenGone, walkConfirmAnswers } from "@/test/confirmWaits"
 
-afterEach(() => cleanup())
+installBootStubs()
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
+
+afterEach(() => {
+  cleanup()
+  installBootStubs()
+})
 
 function openFor(projectId: string) {
   mockState = {
@@ -82,6 +89,9 @@ describe("CheckoutDefaultBranchDialog", () => {
       await expectClosesWhenGone({
         confirm: "Check out default branch",
         send: vi.mocked(checkoutDefaultBranch),
+        real: actual.checkoutDefaultBranch,
+        route: "/api/v1/projects/p1/checkout-default",
+        subject: "project",
         closed: vi.mocked(closeCheckoutDefaultBranch),
       })
     })

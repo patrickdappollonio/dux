@@ -11,6 +11,7 @@ import {
 
 import type { DuxState } from "@/lib/store"
 import { holdCloseAnimations } from "@/test/closeAnimation"
+import { goneAnswer } from "@/test/duxAnswer"
 import type { Spine } from "@/lib/types"
 
 // Journeys through "Change base branch…" with the REAL store and dialog: only
@@ -304,6 +305,15 @@ describe("ChangeBaseBranchDialog", () => {
     fireEvent.click(confirm)
     await waitFor(() => expect(screen.queryByTestId("branch-row")).toBeNull())
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(2)
+  })
+
+  it("closes when dux answers that the project no longer exists", async () => {
+    baseBranchAnswers = [Promise.resolve(goneAnswer("project"))]
+    await openFor()
+    fireEvent.click(branchRow("release"))
+    fireEvent.click(await screen.findByRole("button", { name: "Change base branch" }))
+    await waitFor(() => expect(screen.queryByTestId("branch-row")).toBeNull())
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
   })
 
   it("returns to the list when the confirmation is cancelled", async () => {

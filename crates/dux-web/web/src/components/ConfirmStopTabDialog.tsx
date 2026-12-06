@@ -1,8 +1,8 @@
 import { AttachedSection } from "@/components/AttachedSection"
-import { ErrorLine } from "@/components/ErrorLine"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { InlineCode } from "@/components/ui/inline-code"
 import { closeDetachesAgent, tabProseLabel } from "@/lib/agentTabs"
 import { sessionLabel } from "@/lib/agentWorkspace"
@@ -23,7 +23,7 @@ export function ConfirmStopTabDialog() {
   const willDetach = closeDetachesAgent(session, tab)
 
   const isOpen = stopTabTarget !== null && tab !== undefined
-  const { blockers, pending, refusal, cancelRef, confirmChange } = useAttachedOverride(
+  const { blockers, pending, refusal, cancelRef, confirm } = useConfirmWait(
     isOpen,
     stopTabTarget && `${stopTabTarget.sessionId}/${stopTabTarget.tabId}`,
   )
@@ -31,7 +31,7 @@ export function ConfirmStopTabDialog() {
   async function handleConfirm() {
     if (!stopTabTarget) return
     const { sessionId, tabId } = stopTabTarget
-    const done = await confirmChange((accepted) => stopTab(sessionId, tabId, accepted))
+    const done = await confirm((accepted) => stopTab(sessionId, tabId, accepted))
     if (done) closeStopTab()
   }
 
@@ -66,7 +66,7 @@ export function ConfirmStopTabDialog() {
       {blockers?.length || refusal !== null ? (
         <>
           <AttachedSection blockers={blockers} />
-          <ErrorLine announce="silent">{refusal}</ErrorLine>
+          <ConfirmRefusal refusal={refusal} />
         </>
       ) : null}
     </Modal>

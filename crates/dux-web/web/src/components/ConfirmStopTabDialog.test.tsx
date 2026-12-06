@@ -21,6 +21,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
 installBootStubs()
 const { ConfirmStopTabDialog } = await import("./ConfirmStopTabDialog")
 const store = await import("@/lib/store")
+const actual = await vi.importActual<typeof import("@/lib/store")>("@/lib/store")
 const closeStopTab = vi.mocked(store.closeStopTab)
 const stopTab = vi.mocked(store.stopTab)
 
@@ -80,6 +81,7 @@ describe("ConfirmStopTabDialog", () => {
           key: "k1",
         },
       ],
+      message: "Somebody is attached.",
     })
     seed("b2", [
       tab({ id: "s1", provider: "claude" }),
@@ -115,7 +117,14 @@ describe("ConfirmStopTabDialog", () => {
   it("closes when dux answers that the tab no longer exists", async () => {
     seed("b2", [tab({ id: "s1" }), tab({ id: "b2", provider: "codex" })])
     render(<ConfirmStopTabDialog />)
-    await expectClosesWhenGone({ confirm: "Stop tab", send: stopTab, closed: closeStopTab })
+    await expectClosesWhenGone({
+      confirm: "Stop tab",
+      send: stopTab,
+      real: actual.stopTab,
+      route: "/api/v1/sessions/s1/tabs/b2/stop",
+      subject: "tab",
+      closed: closeStopTab,
+    })
   })
 
   it("warns the agent detaches when this is its last running tab", () => {

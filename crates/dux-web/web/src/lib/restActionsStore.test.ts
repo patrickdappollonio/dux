@@ -25,6 +25,7 @@ vi.mock("sonner", () => {
 })
 
 import { toast } from "sonner"
+import { type Prose, proseText } from "./prose"
 import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The confirmations the browser raises itself, read as their plain spelling.
@@ -103,6 +104,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         json: async () => ({
           projects: [{ id: "p1", name: "web" }],
           sessions: [],
+          terminals: workspaceTerminals,
           sidebar: { groups: [], agentless_start: null },
         }),
         text: async () => "",
@@ -171,9 +173,12 @@ let actionOkStatus = 200
 let actionData: Record<string, unknown> = {}
 // Every action's request fails without a reply, as a lost network does.
 let actionThrows = false
+// The terminals the workspace document lists.
+let workspaceTerminals: unknown[] = []
 
 beforeEach(() => {
   vi.clearAllMocks()
+  workspaceTerminals = []
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -449,19 +454,29 @@ describe("store write actions route to REST", () => {
   })
 })
 
-describe("store write actions surface REST errors as a toast", () => {
-  it("createAgent shows an error toast on a non-2xx", async () => {
+// The Attach to branch dialog is the one caller of `createAgent`: it shows the
+// sentence, and raises the notice the answer names only once it was left.
+describe("createAgent answers the dialog with the notice for a person who left it", () => {
+  it.each([
+    ["an error for a reasonless refusal", 400, null, "error"],
+    ["none for a 409 the status stream reports", 409, null, null],
+    ["none for a 422 the status stream reports", 422, null, null],
+    ["an error for a 422 refused before anything started", 422, "refused", "error"],
+  ] as const)("names %s, and raises nothing itself", async (_, status, reason, notice) => {
     const mod = await loadStore()
     actionFails = true
-    mod.createAgent("p1", "feat")
-    await vi.waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith("the server said no", {
-        duration: ERROR_DURATION,
-        description: expect.anything(),
-      }),
-    )
+    actionStatus = status
+    actionReason = reason
+    expect(await mod.createAgent("p1", "feat")).toEqual({
+      kind: "refused",
+      message: "the server said no",
+      notice,
+    })
+    expect(toast.error).not.toHaveBeenCalled()
   })
+})
 
+describe("store write actions surface REST errors as a toast", () => {
   it("submitAttachPullRequest shows an error toast on a non-2xx", async () => {
     const mod = await loadStore()
     actionFails = true
@@ -509,47 +524,6 @@ describe("store write actions surface REST errors as a toast", () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
-  it("createAgent does NOT toast a 409 (already surfaced via the /ws status stream)", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    actionStatus = 409
-    mod.createAgent("p1", "feat")
-    // Wait until the create POST has fired and let its rejection chain fully
-    // settle (a macrotask flush drains the request's await chain + the .catch).
-    await vi.waitFor(() => expect(actionCalls.length).toBe(1))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // The in-flight guard's 409 is broadcast over /ws (scoped to this client); the
-    // REST .catch must stay silent so the user sees exactly one toast, not two.
-    expect(toast.error).not.toHaveBeenCalled()
-  })
-
-  it("createAgent does NOT toast a 422 (the failed create's own final rides /ws)", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    actionStatus = 422
-    mod.createAgent("p1", "feat")
-    await vi.waitFor(() => expect(actionCalls.length).toBe(1))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // The 422 body IS the operation's error final, and that final also reaches
-    // this connection over /ws, so the REST .catch stays silent.
-    expect(toast.error).not.toHaveBeenCalled()
-  })
-
-  it("createAgent toasts once a 422 the server refused before it started, which no status reports", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    actionStatus = 422
-    actionReason = "refused"
-    mod.createAgent("p1", "feat")
-    await vi.waitFor(() => expect(actionCalls.length).toBe(1))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(toast.error).toHaveBeenCalledTimes(1)
-    expect(toast.error).toHaveBeenCalledWith("the server said no", {
-      duration: ERROR_DURATION,
-      description: expect.anything(),
-    })
-  })
-
   it("replaces the warning of a create it stopped waiting for with the refusal that came after", async () => {
     bootstrapExtra = { new_agent_request_timeout_seconds: 5 }
     const mod = await loadStore()
@@ -587,19 +561,6 @@ describe("store write actions surface REST errors as a toast", () => {
     }
   })
 
-  it("createAgent still toasts a non-409 REST error", async () => {
-    const mod = await loadStore()
-    actionFails = true
-    actionStatus = 400
-    mod.createAgent("p1", "feat")
-    await vi.waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith("the server said no", {
-        duration: ERROR_DURATION,
-        description: expect.anything(),
-      }),
-    )
-  })
-
   it("clears the connection id when the socket drops", async () => {
     const mod = await loadStore()
     // Read connection from the SAME (post-resetModules) module graph the store
@@ -624,9 +585,27 @@ describe("a button's change answers the button once dux answered", () => {
   })
 })
 
+const discarded = {
+  path: "notes.md",
+  status: "??",
+  additions: 1,
+  deletions: 0,
+  binary: false,
+  diff_excluded: false,
+}
+
+const listedTerminal = {
+  id: "st-1",
+  owner: { kind: "standalone", cwd_label: "~" },
+  label: "Terminal 1",
+  has_output: false,
+  foreground_cmd: null,
+}
+
 // What a confirm dialog's change answers the dialog: it went (done, or taken to
-// run on), its target is gone, or dux's own sentence for every other answer,
-// which is also raised as a notice for a person who has left the dialog.
+// run on), its target is gone, or a sentence for every other answer, with the
+// notice to raise for a person who has left the dialog; the change itself
+// raises none.
 describe("a confirmed change answers the dialog that asked for it", () => {
   const guarded = [
     ["killSessionPty", (m: Store) => m.killSessionPty("s1", true)],
@@ -634,6 +613,9 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     ["closeTab", (m: Store) => m.closeTab("s1", "t1")],
     ["deleteTerminalRow", (m: Store) => m.deleteTerminalRow("trow-1")],
     ["reconnectSession", (m: Store) => m.reconnectSession("s1", true)],
+    ["discardFile", (m: Store) => m.discardFile("s1", discarded)],
+    ["changeBaseBranch", (m: Store) => m.changeBaseBranch("p1", "release")],
+    ["checkoutDefaultBranch", (m: Store) => m.checkoutDefaultBranch("p1")],
   ] as const
 
   it.each(guarded)("%s went when dux did it", async (_, act) => {
@@ -641,7 +623,8 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     expect(await act(mod)).toEqual({ kind: "went" })
   })
 
-  it.each(guarded)("%s went when dux took it to run on", async (_, act) => {
+  // A discard is done when dux answers, so it never runs on.
+  it.each(guarded.filter(([name]) => name !== "discardFile"))("%s went when dux took it to run on", async (_, act) => {
     const mod = await loadStore()
     actionOkStatus = 202
     expect(await act(mod)).toEqual({ kind: "went" })
@@ -651,56 +634,90 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     guarded.flatMap(([name, act]) =>
       (
         [
-          ["refused", 422, "refused"],
-          ["driven", 423, "driven"],
-          ["in the way", 409, "in-the-way"],
-          ["failed", 500, "failed"],
-          ["not answered", 503, "no-answer"],
+          ["refused", 422, "refused", "error"],
+          ["driven", 423, "driven", "error"],
+          ["in the way", 409, "in-the-way", "error"],
+          ["failed", 500, "failed", "error"],
+          ["not answered", 503, "no-answer", "warning"],
         ] as const
-      ).map(([kind, status, reason]) => [name, kind, act, status, reason] as const),
+      ).map(
+        ([kind, status, reason, notice]) => [name, kind, act, status, reason, notice] as const,
+      ),
     ),
-  )("%s keeps dux's sentence when %s, and raises it as a notice", async (_, __, act, status, reason) => {
+  )("%s keeps dux's sentence when %s, and raises nothing itself", async (_, __, act, status, reason, notice) => {
     const mod = await loadStore()
     actionFails = true
     actionStatus = status
     actionReason = reason
-    expect(await act(mod)).toEqual({ kind: "refused", message: "the server said no" })
-    expect(alerts).toContainEqual({ tone: "error", text: "the server said no", id: undefined })
+    expect(await act(mod)).toEqual({ kind: "refused", message: "the server said no", notice })
+    expect(alerts).toEqual([])
   })
 
-  it.each(guarded)("%s keeps a sentence when no reply came", async (_, act) => {
-    const mod = await loadStore()
-    actionThrows = true
-    expect(await act(mod)).toEqual({ kind: "refused", message: "Could not reach the server." })
-  })
-
-  const projectChanges = [
-    ["changeBaseBranch", (m: Store) => m.changeBaseBranch("p1", "release")],
-    ["checkoutDefaultBranch", (m: Store) => m.checkoutDefaultBranch("p1")],
-  ] as const
-
-  it.each(projectChanges)("%s went when dux took it to run on", async (_, act) => {
-    const mod = await loadStore()
-    actionOkStatus = 202
-    expect(await act(mod)).toEqual({ kind: "went" })
-  })
-
-  it.each(projectChanges)("%s keeps dux's sentence when refused", async (_, act) => {
+  it.each(guarded)("%s keeps the names dux sent as chips", async (_, act) => {
     const mod = await loadStore()
     actionFails = true
     actionStatus = 422
     actionReason = "refused"
-    expect(await act(mod)).toEqual({ kind: "refused", message: "the server said no" })
-    expect(alerts).toContainEqual({ tone: "error", text: "the server said no", id: undefined })
+    actionData = { segments: ["the server said ", { name: "no", quoted: false }] }
+    expect(await act(mod)).toMatchObject({
+      kind: "refused",
+      message: ["the server said ", { name: "no", quoted: false }],
+    })
   })
 
-  it.each(projectChanges)("%s says the project is gone when dux no longer knows it", async (_, act) => {
+  it.each(guarded)("%s says what was not done when dux gave no sentence", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 422
+    actionReason = "refused"
+    actionData = { message: undefined }
+    const answer = await act(mod)
+    expect(answer).toMatchObject({ kind: "refused", notice: "error" })
+    expect(answer.kind === "refused" && answer.message).toMatch(
+      /^dux did not [a-z' ]+ and did not say why\. Try again, or cancel\.$/,
+    )
+  })
+
+  it.each(guarded)("%s says it is unknown whether it was done when no reply came", async (_, act) => {
+    const mod = await loadStore()
+    actionThrows = true
+    const answer = await act(mod)
+    expect(answer).toMatchObject({ kind: "refused", notice: "warning" })
+    expect(answer.kind === "refused" && answer.message).toMatch(
+      /^dux did not answer, so it is not known whether it could [a-z' ]+\. Look before trying again\.$/,
+    )
+  })
+
+  it.each([
+    ["killSessionPty", "session", (m: Store) => m.killSessionPty("s1", true)],
+    ["reconnectSession", "session", (m: Store) => m.reconnectSession("s1", true)],
+    ["stopTab", "tab", (m: Store) => m.stopTab("s1", "t1")],
+    ["stopTab", "session", (m: Store) => m.stopTab("s1", "t1")],
+    ["closeTab", "tab", (m: Store) => m.closeTab("s1", "t1")],
+    ["closeTab", "session", (m: Store) => m.closeTab("s1", "t1")],
+    ["deleteTerminalRow", "terminal-row", (m: Store) => m.deleteTerminalRow("trow-1")],
+    ["deleteTerminal", "terminal", (m: Store) => m.deleteTerminal("st-1")],
+    ["discardFile", "session", (m: Store) => m.discardFile("s1", discarded)],
+    ["changeBaseBranch", "project", (m: Store) => m.changeBaseBranch("p1", "release")],
+    ["checkoutDefaultBranch", "project", (m: Store) => m.checkoutDefaultBranch("p1")],
+  ] as const)("%s says its target is gone when dux no longer knows the %s", async (_, subject, act) => {
+    workspaceTerminals = [listedTerminal]
     const mod = await loadStore()
     actionFails = true
     actionStatus = 404
     actionReason = "unknown"
-    actionSubject = "project"
+    actionSubject = subject
     expect(await act(mod)).toEqual({ kind: "gone" })
+    expect(actionCalls).toHaveLength(1)
+  })
+
+  it.each(guarded)("%s keeps the dialog open when dux does not know the route", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 404
+    actionReason = "unknown"
+    actionSubject = "route"
+    expect(await act(mod)).toMatchObject({ kind: "refused" })
   })
 
   // The New agent form under the prompt goes only with a create dux took.
@@ -720,6 +737,7 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     expect(await mod.confirmCreateWithExistingBranch()).toEqual({
       kind: "refused",
       message: "the server said no",
+      notice: "error",
     })
     expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "new", projectId: "p1" })
     expect(actionCalls.at(-1)?.body).toMatchObject({ use_existing_branch: true })
@@ -730,15 +748,55 @@ describe("a confirmed change answers the dialog that asked for it", () => {
     expect(mod.getSnapshot().createAgentTarget).toBeNull()
   })
 
-  it.each([
-    ["killSessionPty", (m: Store) => m.killSessionPty("s1", true)],
-    ["reconnectSession", (m: Store) => m.reconnectSession("s1", true)],
-  ] as const)("%s says the agent is gone when dux no longer knows it", async (_, act) => {
-    const mod = await loadStore()
+  async function conflictOn(mod: Store) {
+    mod.openCreateAgent("p1")
     actionFails = true
+    actionStatus = 409
+    actionReason = "existing-branch"
+    actionData = { existing_branch: { name: "feat", location: "local" } }
+    mod.createAgent("p1", "feat")
+    await vi.waitFor(() => expect(mod.getSnapshot().existingBranchTarget).not.toBeNull())
+    actionData = {}
+  }
+
+  it("confirmCreateWithExistingBranch leaves a New agent form opened after the person cancelled", async () => {
+    const mod = await loadStore()
+    await conflictOn(mod)
+    let answer: ((resp: Response) => void) | null = null
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    )
+    const created = mod.confirmCreateWithExistingBranch()
+    await vi.waitFor(() => expect(answer).not.toBeNull())
+
+    mod.closeExistingBranch()
+    mod.closeCreateAgent()
+    mod.openCreateAgent("p1")
+    const other = mod.getSnapshot().createAgentTarget
+    answer!(new Response(null, { status: 202 }))
+    expect(await created).toEqual({ kind: "went" })
+    expect(mod.getSnapshot().createAgentTarget).toBe(other)
+  })
+
+  it("confirmCreateWithExistingBranch warns to look in the list when dux did not answer", async () => {
+    const mod = await loadStore()
+    await conflictOn(mod)
+    actionStatus = 503
+    actionReason = "no-answer"
+    const answer = await mod.confirmCreateWithExistingBranch()
+    expect(answer).toMatchObject({ kind: "refused", notice: "warning" })
+    expect(answer.kind === "refused" && proseText(answer.message as Prose)).toBe(
+      "It is not known whether the agent feat was created. the server said no The agent may still appear in the list, so look there before creating it again.",
+    )
+    expect(mod.getSnapshot().createAgentTarget).toEqual({ kind: "new", projectId: "p1" })
+  })
+
+  it("confirmCreateWithExistingBranch says the project is gone when dux no longer knows it", async () => {
+    const mod = await loadStore()
+    await conflictOn(mod)
     actionStatus = 404
     actionReason = "unknown"
-    actionSubject = "session"
-    expect(await act(mod)).toEqual({ kind: "gone" })
+    actionSubject = "project"
+    expect(await mod.confirmCreateWithExistingBranch()).toEqual({ kind: "gone" })
   })
 })

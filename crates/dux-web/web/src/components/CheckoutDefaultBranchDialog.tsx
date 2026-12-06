@@ -1,6 +1,6 @@
-import { ErrorLine } from "@/components/ErrorLine"
+import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
-import { useAttachedOverride } from "@/hooks/use-attached-override"
+import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { checkoutDefaultBranchProse } from "@/lib/checkoutDefaultBranch"
 import { renderProse } from "@/lib/prose"
 import {
@@ -17,7 +17,7 @@ export function CheckoutDefaultBranchDialog() {
     (p) => p.id === checkoutDefaultBranchTarget,
   )
   const name = project?.name ?? "this project"
-  const { pending, refusal, confirmChange } = useAttachedOverride(
+  const { pending, refusal, confirm } = useConfirmWait(
     checkoutDefaultBranchTarget !== null && project !== undefined,
     checkoutDefaultBranchTarget,
   )
@@ -25,7 +25,7 @@ export function CheckoutDefaultBranchDialog() {
   async function handleConfirm() {
     if (!checkoutDefaultBranchTarget) return
     const target = checkoutDefaultBranchTarget
-    if (await confirmChange(() => checkoutDefaultBranch(target))) closeCheckoutDefaultBranch()
+    if (await confirm(() => checkoutDefaultBranch(target))) closeCheckoutDefaultBranch()
   }
 
   return (
@@ -46,7 +46,7 @@ export function CheckoutDefaultBranchDialog() {
         onSelect: () => void handleConfirm(),
       }}
     >
-      {refusal !== null ? <ErrorLine announce="silent">{refusal}</ErrorLine> : null}
+      {refusal !== null ? <ConfirmRefusal refusal={refusal} /> : null}
     </Modal>
   )
 }

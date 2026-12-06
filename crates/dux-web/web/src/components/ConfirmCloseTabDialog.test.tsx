@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView } from "@/lib/types"
 import { installBootStubs } from "@/test/bootStubs"
+import { goneAnswer } from "@/test/duxAnswer"
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -343,6 +344,20 @@ describe("ConfirmCloseTabDialog", () => {
     expect(
       fetchMock.mock.calls.filter((call) => String(call[0]).startsWith(closeRoute)),
     ).toHaveLength(2)
+  })
+
+  it("closes when dux answers that the tab no longer exists", async () => {
+    seed("s1", [tab({ id: "s1", provider: "claude" })])
+    const closeRoute = "/api/v1/sessions/s1/tabs/s1"
+    const fetchMock = vi.fn(async (input: unknown) => {
+      if (!String(input).startsWith(closeRoute)) throw new Error("offline test")
+      return goneAnswer("tab")
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    render(<ConfirmCloseTabDialog />)
+    fireEvent.click(screen.getByRole("button", { name: "Close tab" }))
+    await vi.waitFor(() => expect(closeCloseTab).toHaveBeenCalled(), { timeout: 3000 })
+    expect(fetchMock).toHaveBeenCalled()
   })
 
   it("links to the docs, safely, in a new tab", () => {
