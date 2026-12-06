@@ -47,6 +47,14 @@ describe("the button sample page", () => {
     expect(link.className.split(/\s+/), "the address adds no fixed height").not.toContain("h-8")
   })
 
+  it("says that the split button's disabled state covers both halves", () => {
+    const { container } = render(<ButtonGallery />)
+    for (const purpose of ["primary", "standard"]) {
+      const section = container.querySelector(`[data-split="${purpose}"]`) as HTMLElement
+      expect(section.textContent).toMatch(/disabled disables both halves/i)
+    }
+  })
+
   it("draws the split button in both its purposes at every size, with its arrow and disabled state", () => {
     const { container } = render(<ButtonGallery />)
     for (const purpose of ["primary", "standard"]) {

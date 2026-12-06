@@ -157,7 +157,7 @@ export function ButtonGallery() {
           </h2>
           <p className="text-sm text-muted-foreground">
             A main action and an arrow that opens a menu of further choices. The states show the main half; focus and
-            open are the arrow's.
+            open are the arrow's. Disabled disables both halves.
           </p>
           <div className="mt-2 w-full overflow-x-auto">
             <table className="min-w-max border-separate border-spacing-y-2">
