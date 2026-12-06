@@ -1,0 +1,33 @@
+// Compile-time type contract for ActionButton and SplitButton, verified by
+// `tsc -b` (unimported so excluded from the bundle).
+import { Plus, X } from "lucide-react"
+
+import { ActionButton } from "./action-button"
+import { SplitButton } from "./split-button"
+
+export function ActionButtonTypeContract() {
+  return (
+    <>
+      <ActionButton purpose="standard" icon={Plus}>Add</ActionButton>
+      <ActionButton purpose="quiet" icon={X} iconOnly>Close</ActionButton>
+      {/* @ts-expect-error the purpose decides the look, never a class */}
+      <ActionButton purpose="standard" className="border-0">Add</ActionButton>
+      {/* @ts-expect-error nor a style */}
+      <ActionButton purpose="standard" style={{ color: "red" }}>Add</ActionButton>
+      {/* @ts-expect-error nor an old variant */}
+      <ActionButton purpose="standard" variant="ghost">Add</ActionButton>
+      {/* @ts-expect-error a button says what it does */}
+      <ActionButton purpose="standard" icon={Plus} />
+      {/* @ts-expect-error an icon-only button needs its icon */}
+      <ActionButton purpose="quiet" iconOnly>Close</ActionButton>
+      {/* @ts-expect-error a link is words */}
+      <ActionButton purpose="link" icon={X} iconOnly>Close</ActionButton>
+      {/* @ts-expect-error a split button is primary or standard */}
+      <SplitButton purpose="quiet" onClick={() => {}} menuLabel="More" menu={null}>Go</SplitButton>
+      {/* @ts-expect-error its arrow says what it opens */}
+      <SplitButton purpose="primary" onClick={() => {}} menu={null}>Go</SplitButton>
+      {/* @ts-expect-error nor a class */}
+      <SplitButton purpose="primary" onClick={() => {}} menuLabel="More" menu={null} className="w-full">Go</SplitButton>
+    </>
+  )
+}

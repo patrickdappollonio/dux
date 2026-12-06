@@ -1,0 +1,105 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { FolderOpen, Plus } from "lucide-react"
+
+import { BUTTON_SIZES } from "@/components/ui/action-button"
+import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import { SplitButton, type SplitButtonPurpose } from "@/components/ui/split-button"
+
+afterEach(() => cleanup())
+
+const settle = () => new Promise((r) => setTimeout(r, 40))
+
+function draw(purpose: SplitButtonPurpose, onMain = () => {}, onItem = () => {}) {
+  render(
+    <SplitButton
+      purpose={purpose}
+      icon={Plus}
+      onClick={onMain}
+      menuLabel="More ways to start"
+      menu={
+        <DropdownMenuContent>
+          <DropdownMenuItem onClick={onItem}>
+            <FolderOpen />
+            Open a folder…
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      }
+    >
+      New agent…
+    </SplitButton>,
+  )
+  return {
+    main: screen.getByRole("button", { name: "New agent…" }),
+    more: screen.getByRole("button", { name: "More ways to start" }),
+  }
+}
+
+describe.each(["primary", "standard"] as const)("SplitButton (%s)", (purpose) => {
+  it("runs the main action from its main half and opens no menu", () => {
+    const main = vi.fn()
+    const halves = draw(purpose, main)
+    fireEvent.click(halves.main)
+    expect(main).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+
+  // Base UI's jsdom run does not always turn aria-expanded true on an open
+  // menu trigger (see AppMenu.test.tsx), so the open state is read from it.
+  it("says its arrow opens a menu, and marks it open while it is", async () => {
+    const { more } = draw(purpose)
+    expect(more.getAttribute("aria-haspopup")).toBe("menu")
+    expect(more.getAttribute("aria-expanded")).toBe("false")
+    expect(more.hasAttribute("data-popup-open")).toBe(false)
+    fireEvent.click(more)
+    const menu = await screen.findByRole("menu")
+    await settle()
+    expect(more.hasAttribute("data-popup-open")).toBe(true)
+    expect(more.getAttribute("aria-controls")).toBe(menu.id)
+  })
+
+  it("runs a further choice from its menu and not the main action", async () => {
+    const main = vi.fn()
+    const item = vi.fn()
+    const { more } = draw(purpose, main, item)
+    fireEvent.click(more)
+    await screen.findByRole("menu")
+    await settle()
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }))
+    expect(item).toHaveBeenCalledTimes(1)
+    expect(main).not.toHaveBeenCalled()
+  })
+
+  it("opens its menu from the keyboard", async () => {
+    const { more } = draw(purpose)
+    more.focus()
+    fireEvent.keyDown(more, { key: "ArrowDown" })
+    expect(await screen.findByRole("menu")).toBeTruthy()
+  })
+
+  it("keeps both halves in one group, at every size, at the touch floor", () => {
+    for (const size of BUTTON_SIZES) {
+      render(
+        <SplitButton
+          purpose={purpose}
+          size={size}
+          onClick={() => {}}
+          menuLabel="More"
+          menu={<DropdownMenuContent />}
+        >
+          Go
+        </SplitButton>,
+      )
+      const main = screen.getByRole("button", { name: "Go" })
+      const more = screen.getByRole("button", { name: "More" })
+      expect(main.closest('[role="group"]'), size).toBe(more.closest('[role="group"]'))
+      for (const half of [main, more]) {
+        const tokens = half.className.split(/\s+/)
+        expect(tokens, size).toContain("max-md:min-h-11")
+        expect(tokens, size).toContain("pointer-coarse:min-h-11")
+      }
+      cleanup()
+    }
+  })
+})
