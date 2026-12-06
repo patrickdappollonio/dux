@@ -53,10 +53,14 @@ export function Modal(props: ModalProps) {
   // Last focused control outside the footer, so "Keep editing" restores focus
   // there rather than on Cancel.
   const editing = useRef<HTMLElement | null>(null)
+  const leaveWhileBusy = kind === "form" ? (props.leaveWhileBusy ?? null) : null
+  const offersLeave = leaveWhileBusy !== null
 
   const leave = (reason: ModalCloseReason): boolean => {
     if (busy) {
-      if (reason === "back") backWaits.current = "leave"
+      // A save that frees a modal offering Close while saving left it open to
+      // show why it did not go, so a Back meanwhile is not answered later.
+      if (reason === "back" && !offersLeave) backWaits.current = "leave"
       return false
     }
     if (asked !== null) {
@@ -76,10 +80,8 @@ export function Modal(props: ModalProps) {
     return true
   }
 
-  const leaveWhileBusy = kind === "form" ? (props.leaveWhileBusy ?? null) : null
   const [busyLong, setBusyLong] = useState(false)
   if (busyLong && !busy) setBusyLong(false)
-  const offersLeave = leaveWhileBusy !== null
   useEffect(() => {
     if (!busy || !offersLeave) return
     const timer = setTimeout(() => setBusyLong(true), LEAVE_WHILE_BUSY_AFTER_MS)

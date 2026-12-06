@@ -293,6 +293,24 @@ describe("MacrosDialog writes nothing before Save", () => {
     expect(closeMacrosDialogMock).not.toHaveBeenCalled()
   })
 
+  it("stays, with dux's reason and the edits, when dux refuses a save Back was pressed during", async () => {
+    seed(seedMacros)
+    const { rerender } = render(<MacrosDialog />)
+    await typeInto("Text", "review this twice")
+    await click(save())
+    mockState = { ...mockState, macrosSaving: true } as DuxState
+    rerender(<MacrosDialog />)
+    await back()
+    mockState = { ...mockState, macrosSaving: false, macrosRefusal: "macros rejected" } as DuxState
+    rerender(<MacrosDialog />)
+    await settle()
+    expect(setAsideMock).not.toHaveBeenCalled()
+    expect(closeMacrosDialogMock).not.toHaveBeenCalled()
+    expect(screen.getByRole("dialog", { name: "Macros" })).toBeTruthy()
+    expect(screen.getByText("macros rejected")).toBeTruthy()
+    expect(screen.getByRole("textbox", { name: "Text" })).toHaveProperty("value", "review this twice")
+  })
+
   it("offers Close while saving once the save has been out for five seconds, and it closes the dialog", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     try {

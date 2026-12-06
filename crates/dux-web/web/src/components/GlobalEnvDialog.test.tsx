@@ -176,6 +176,29 @@ describe("GlobalEnvDialog", () => {
     expect(store.closeGlobalEnv).not.toHaveBeenCalled()
   })
 
+  it("stays, with dux's reason and the edits and no question over them, when dux refuses a save Back was pressed during", async () => {
+    const { rerender } = render(<GlobalEnvDialog />)
+    const text = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(text, { target: { value: "FOO=2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    mockState = { ...mockState, globalEnvSaving: true } as DuxState
+    rerender(<GlobalEnvDialog />)
+    await act(async () => {
+      openModals().at(-1)!.close()
+    })
+    mockState = {
+      ...mockState,
+      globalEnvSaving: false,
+      globalEnvRefusal: "dux could not write config.toml.",
+    } as DuxState
+    rerender(<GlobalEnvDialog />)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(screen.queryByText("Discard unsaved changes?")).toBeNull()
+    expect(store.closeGlobalEnv).not.toHaveBeenCalled()
+    expect(screen.getByText("dux could not write config.toml.")).toBeTruthy()
+    expect(text.value).toBe("FOO=2")
+  })
+
   it("offers Close while saving once the save has been out for five seconds, and it closes the dialog", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     try {
