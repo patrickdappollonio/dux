@@ -473,7 +473,7 @@ pub(crate) fn effective_changes_request_timeout_seconds(configured: u32) -> u32 
         .min(MAX_CHANGES_REQUEST_TIMEOUT_SECONDS)
 }
 
-/// The longest the web UI's New agent form waits for the server's first answer.
+/// The longest the web UI waits for the server's first answer to a create, an add or an attach.
 pub(crate) const MAX_NEW_AGENT_REQUEST_TIMEOUT_SECONDS: u32 = 600;
 
 /// `[server] new_agent_request_timeout_seconds`: `0` means the default, and

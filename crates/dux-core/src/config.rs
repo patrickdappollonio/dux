@@ -1069,11 +1069,13 @@ pub struct ServerConfig {
     /// shows. Default 30. The browser treats 0 as the default and caps it at
     /// ten minutes. Browser-side, hot-reloadable.
     pub changes_request_timeout_seconds: u32,
-    /// How long, in seconds, the New agent form waits for the server's first
-    /// answer to its create before freeing the form and warning that the
-    /// server has not answered. Default 30. It bounds that answer, not the
-    /// creation itself. The browser treats 0 as the default and caps it at
-    /// ten minutes. Browser-side, hot-reloadable.
+    /// How long, in seconds, the web UI waits for the server's first answer
+    /// when an agent is created, a project is added or a pull request is
+    /// attached, before freeing the dialog and warning that the server has not
+    /// answered. Default 30. It bounds that answer, not the work itself, and
+    /// the request is not cancelled: a later answer replaces the warning. The
+    /// browser treats 0 as the default and caps it at ten minutes.
+    /// Browser-side, hot-reloadable.
     pub new_agent_request_timeout_seconds: u32,
     /// How often, in seconds, a visible page checks that its terminal connection
     /// is alive: it asks the server to answer and treats silence as a dead

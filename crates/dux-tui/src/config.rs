@@ -1535,16 +1535,17 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "new_agent_request_timeout_seconds",
             comment: Some(CommentSource::Static(
-                "# How long the web UI's New agent form waits for the server to answer\n\
-                 # Create: either the agent has started being created, or it was refused.\n\
-                 # This bounds that first answer only, not the creation itself, which can\n\
-                 # take as long as it needs once it has started. When it passes, the form\n\
-                 # is freed with what you typed still in it and a warning says the server\n\
-                 # has not answered; the agent may still appear in the list, so look there\n\
-                 # before creating it again. Too small and a slow server gets a second\n\
-                 # create it did not need; too large and a stalled connection keeps the\n\
-                 # form waiting. 0 means the default; values above 600 are treated as 600.\n\
-                 # Default 30.\n\
+                "# How long the web UI waits for the server's first answer when you create\n\
+                 # an agent, add a project or attach a pull request: either dux has taken\n\
+                 # the request, or it refused it. This bounds that first answer only, not\n\
+                 # the work itself, which can take as long as it needs once it has\n\
+                 # started. When it passes, the dialog is freed with what you typed still\n\
+                 # in it and a warning says the server has not answered; the request is\n\
+                 # not cancelled, so what you asked for may still appear in the list, and\n\
+                 # when the answer does come it replaces the warning. Too small and a slow\n\
+                 # server gets a second request it did not need; too large and a stalled\n\
+                 # connection keeps the dialog waiting. 0 means the default; values above\n\
+                 # 600 are treated as 600. Default 30.\n\
                  # A config reload applies this to every open browser tab right away.",
             )),
             value_fn: |c| {
