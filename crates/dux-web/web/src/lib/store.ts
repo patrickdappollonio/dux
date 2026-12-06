@@ -6452,8 +6452,9 @@ export async function updateProjectSettings(
     return false
   }
   try {
-    await projectsApi.patch(projectId, patch)
-    notifySuccess(projectSettingsSaved(projectName, patch))
+    const taken = await projectsApi.patch(projectId, patch)
+    if (taken.kind === "saved") notifySuccess(projectSettingsSaved(projectName, patch))
+    if (taken.kind === "stopped-writing") notifyWarning(taken.said)
     return true
   } catch (e) {
     // Sticky when dux could not write config.toml, or wrote only part of the

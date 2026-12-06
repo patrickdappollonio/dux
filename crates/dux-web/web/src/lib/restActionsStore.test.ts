@@ -142,6 +142,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   })
   if (actionThrows) throw new TypeError("Failed to fetch")
   await beforeAnswer?.()
+  if (actionAnswer !== null) return actionAnswer()
   if (actionFails) {
     const reason = actionReason
     const subject = actionSubject
@@ -181,11 +182,14 @@ let actionThrows = false
 let workspaceTerminals: unknown[] = []
 // Runs after an action is sent and before dux answers it.
 let beforeAnswer: (() => Promise<void> | void) | null = null
+// The whole reply every action gets, in place of the ones above.
+let actionAnswer: (() => Response) | null = null
 
 beforeEach(() => {
   vi.clearAllMocks()
   workspaceTerminals = []
   beforeAnswer = null
+  actionAnswer = null
   actionFails = false
   actionStatus = 400
   actionReason = null
@@ -305,6 +309,44 @@ describe("store write actions route to REST", () => {
       {
         tone: "success",
         text: "Saved the default provider, startup command and environment for project web.",
+      },
+    ])
+  })
+
+  // A save whose config.toml write dux is still running is taken: the dialog
+  // closes, and dux's own keyed status tells how it ends.
+  const stillWriting = (extra: Record<string, string> = {}) => () =>
+    new Response("dux is still writing the startup command for project web to config.toml.", {
+      status: 202,
+      headers: {
+        "x-dux-failure": "still-writing",
+        "x-dux-operation": "op-7",
+        "x-dux-field": "startup_command",
+        ...extra,
+      },
+    })
+
+  it("updateProjectSettings never calls saved a change dux is still writing", async () => {
+    const mod = await loadStore()
+    actionAnswer = stillWriting()
+    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(true)
+    expect(actionCalls[0].method).toBe("PATCH")
+    expect(raised).toEqual([])
+    expect(alerts).toEqual([])
+  })
+
+  it("updateProjectSettings tells dux's sentence when it stopped at a field it is still writing", async () => {
+    const mod = await loadStore()
+    actionAnswer = stillWriting({ "x-dux-not-tried": "env" })
+    expect(
+      await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
+    ).toBe(true)
+    expect(raised).toEqual([])
+    expect(alerts).toEqual([
+      {
+        tone: "warning",
+        text: "dux is still writing the startup command for project web to config.toml.",
+        id: undefined,
       },
     ])
   })
