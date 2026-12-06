@@ -99,6 +99,9 @@ pub(crate) struct Followed {
 #[derive(Debug)]
 pub(crate) struct WireError {
     pub(crate) message: String,
+    /// The parts `message` was built from when it names things, so the browser
+    /// draws each name as a chip.
+    pub(crate) segments: Option<Vec<dux_core::prose::ProseSegment>>,
     pub(crate) reason: dux_core::answer::Reason,
     /// What kind of thing the reason is about, when it names one.
     pub(crate) subject: Option<dux_core::answer::Subject>,
@@ -117,6 +120,7 @@ impl WireError {
         let reasoned = dux_core::answer::reason_of(error);
         Self {
             message: error.to_string(),
+            segments: None,
             reason: reasoned.reason,
             subject: reasoned.subject,
             field: reasoned.field,
@@ -140,6 +144,7 @@ impl From<String> for WireError {
     fn from(message: String) -> Self {
         Self {
             message,
+            segments: None,
             reason: dux_core::answer::Reason::Refused,
             subject: None,
             field: None,
@@ -1088,6 +1093,9 @@ impl From<WireFailure> for crate::answer::Answer {
             WireFailure::NotSent => return crate::answer::not_sent(),
         };
         let mut answer = Self::new(error.reason, error.message);
+        if let Some(segments) = error.segments {
+            answer = answer.segments(segments);
+        }
         if let Some(subject) = error.subject {
             answer = answer.subject(subject);
         }

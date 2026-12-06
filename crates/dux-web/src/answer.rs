@@ -53,6 +53,18 @@ impl Answer {
         }
     }
 
+    /// The parts the sentence was built from, so the browser draws each name
+    /// as a chip; they spell the sentence the answer already says.
+    pub fn segments(mut self, segments: Vec<ProseSegment>) -> Self {
+        debug_assert_eq!(
+            Prose::from_segments(segments.clone()).plain(),
+            self.message,
+            "the segments spell another sentence"
+        );
+        self.segments = Some(segments);
+        self
+    }
+
     /// What kind of thing an [`Reason::Unknown`] or [`Reason::Changed`] answer is about.
     pub fn subject(mut self, subject: Subject) -> Self {
         debug_assert!(

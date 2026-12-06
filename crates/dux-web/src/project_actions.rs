@@ -2456,6 +2456,33 @@ mod tests {
         assert!(String::from_utf8_lossy(&body).contains("still launching"));
     }
 
+    /// A declined removal is answered with the engine's sentence and the parts
+    /// it was built from, so the browser draws the project's name as a chip.
+    #[tokio::test]
+    async fn a_declined_removal_keeps_the_names_of_its_sentence() {
+        let (_tmp, app) = router_with_launching_project_session();
+
+        let response = app.oneshot(delete_project_req("p1")).await.unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(
+            body["message"],
+            "Cannot remove project \"Project\" while an agent tab is still launching. Wait a \
+             moment, then try again.",
+            "{body}"
+        );
+        assert_eq!(
+            body["segments"],
+            serde_json::json!([
+                "Cannot remove project ",
+                { "name": "Project", "quoted": true },
+                " while an agent tab is still launching. Wait a moment, then try again.",
+            ]),
+            "{body}"
+        );
+    }
+
     #[tokio::test]
     async fn delete_project_with_worktrees_flag_removes_the_project_and_keeps_the_source_checkout()
     {

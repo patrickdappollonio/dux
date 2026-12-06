@@ -276,13 +276,14 @@ pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::Wire
             Reason::Failed
         }
     };
+    let (message, segments) = outcome
+        .status
+        .map_or_default(|status| (status.message, status.segments));
     crate::engine_actor::WireError {
         reason,
         operation,
-        ..outcome
-            .status
-            .map_or_default(|status| status.message)
-            .into()
+        segments,
+        ..message.into()
     }
 }
 
