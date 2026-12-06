@@ -958,7 +958,17 @@ pub(crate) fn passing_through(
 /// `handle` with every change the engine applies answered without its
 /// operation record, as when the record cannot be found.
 #[cfg(test)]
-pub(crate) fn answering_without_records(mut handle: EngineHandle) -> EngineHandle {
+pub(crate) fn answering_without_records(handle: EngineHandle) -> EngineHandle {
+    rewriting_outcomes(handle, |outcome| outcome.operation = None)
+}
+
+/// `handle` with every change the engine applies answered with its outcome
+/// passed through `rewrite` first, as the engine could have answered it.
+#[cfg(test)]
+pub(crate) fn rewriting_outcomes(
+    mut handle: EngineHandle,
+    rewrite: fn(&mut WireCommandOutcome),
+) -> EngineHandle {
     let engine = handle.req_tx.clone();
     let (tx, mut rx) = mpsc::channel(REQ_CHANNEL_CAPACITY);
     handle.req_tx = tx;
@@ -971,7 +981,7 @@ pub(crate) fn answering_without_records(mut handle: EngineHandle) -> EngineHandl
                     tokio::spawn(async move {
                         if let Ok(result) = answer.await {
                             let _ = reply.send(result.map(|mut outcome| {
-                                outcome.operation = None;
+                                rewrite(&mut outcome);
                                 outcome
                             }));
                         }

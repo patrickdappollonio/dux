@@ -3368,6 +3368,52 @@ mod tests {
         }
     }
 
+    /// A create whose record ended succeeded at dispatch answers `201` with
+    /// the agent it made and its `Location`, and the same request sent again
+    /// under its key answers that agent with `200`.
+    #[tokio::test]
+    async fn a_create_that_ended_at_once_answers_created_with_the_agent() {
+        let (tmp, handle) = seeded_session_handle("s1", |_, _| {});
+        let app =
+            crate::server::router(crate::engine_actor::rewriting_outcomes(handle, |outcome| {
+                if let Some(record) = outcome.operation.as_mut() {
+                    record.state = dux_core::operations::OperationState::Succeeded;
+                    record.created = vec!["s1".to_string()];
+                }
+            }));
+        let folder = tmp.path().join("plain");
+        std::fs::create_dir_all(&folder).unwrap();
+        let create = || {
+            Request::post("/api/v1/sessions")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "made-at-once")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "kind": "standalone", "folder": folder }).to_string(),
+                ))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(create()).await.unwrap();
+        let status = resp.status();
+        let location = resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .map(|value| value.to_str().unwrap().to_string());
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(location.as_deref(), Some("/api/v1/sessions/s1"));
+        assert_eq!(body["id"], "s1", "{body}");
+        assert_eq!(body["title"], "seeded", "the agent itself: {body}");
+
+        let resp = app.oneshot(create()).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], "s1", "{body}");
+    }
+
     /// Every followed ordering and pull-request change whose record cannot be
     /// found is accepted without it, never answered as dux's failure.
     #[tokio::test]

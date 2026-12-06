@@ -1685,24 +1685,13 @@ async fn rest_create_session_answers_its_record_and_scopes_status() {
 
     // A change sent by a client with no connection of its own, as the
     // command line is, raises its status for everybody watching.
-    // A delete that ended at once answers 204; one still running answers its
-    // record, which ends with the agent removed.
+    // A delete that keeps the worktree ends at once, and answers 204.
     let resp = client
         .delete(format!("http://{addr}/api/v1/sessions/{new_id}"))
         .send()
         .await
         .expect("DELETE session");
-    match resp.status().as_u16() {
-        204 => {}
-        202 => {
-            let op = followed(resp).await;
-            let record = operation_outcome(addr, &op).await;
-            assert_eq!(record["kind"], "agent.delete");
-            assert_eq!(record["state"], "succeeded", "{record}");
-            assert_eq!(record["removed"][0], new_id);
-        }
-        other => panic!("a delete answers 204 or 202, got {other}"),
-    }
+    assert_eq!(resp.status().as_u16(), 204);
     for ws in [&mut ws_a, &mut ws_b] {
         assert!(
             saw_status_with(
