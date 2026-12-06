@@ -150,9 +150,7 @@ pub(crate) async fn resolve_worktree(
             Some(in_the_way) => Err((StatusCode::CONFLICT, in_the_way.to_string())
                 .into_response()
                 .into()),
-            None => Err((StatusCode::NOT_FOUND, "unknown session")
-                .into_response()
-                .into()),
+            None => Err(unknown_session().into()),
         },
     }
 }
@@ -378,9 +376,7 @@ async fn resolve_git_directory(
     let access = match state.engine.session_git_access(session_id).await {
         Ok(Some(access)) => access,
         Ok(None) => {
-            return Err((StatusCode::NOT_FOUND, "unknown session")
-                .into_response()
-                .into());
+            return Err(unknown_session().into());
         }
         Err(unanswered) => return Err(unanswered.into_response().into()),
     };

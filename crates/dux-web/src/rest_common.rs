@@ -218,12 +218,12 @@ pub(crate) fn scope_from_headers(
 /// 404 for an unknown or over-length session id; the over-length guard calls this
 /// before the engine lookup, so an outsized id never reaches the actor.
 pub fn unknown_session() -> Response {
-    (StatusCode::NOT_FOUND, "unknown session").into_response()
+    crate::answer::unknown(dux_core::answer::Subject::Session).into_response()
 }
 
 /// 404 for an unknown or over-length project id.
 pub fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
+    crate::answer::unknown(dux_core::answer::Subject::Project).into_response()
 }
 
 /// The 500 for a blocking task that panicked or was cancelled, naming the task.
@@ -249,26 +249,47 @@ pub(crate) fn refusal(failure: impl Into<crate::engine_actor::WireFailure>) -> R
     crate::answer::Answer::from(failure.into()).into_response()
 }
 
-/// The answer to a delete whose outcome came back as an error status rather
-/// than an engine error, said in the status's sentence, by why the engine
-/// says it was not made. One it gives no why for is answered as a failure.
-pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
+/// The refusal a create or delete whose outcome came back as an error status
+/// rather than an engine error stands for, said in the status's sentence, by
+/// why the engine says it was not made. One it gives no why for is a failure.
+pub(crate) fn not_made(outcome: WireCommandOutcome) -> crate::engine_actor::WireError {
     use dux_core::answer::Reason;
     use dux_core::wire::NotMade;
+    let mut operation = None;
     let reason = match outcome.not_made {
         Some(NotMade::Refused) => Reason::Refused,
         Some(NotMade::InTheWay) => Reason::InTheWay,
+        Some(NotMade::CreateInFlight { operation: holder }) => {
+            operation = holder;
+            Reason::CreateInFlight
+        }
         Some(NotMade::Failed) => Reason::Failed,
+        Some(NotMade::HalfSaved) => {
+            operation = outcome.operation.as_ref().map(|record| record.id.clone());
+            Reason::HalfSaved
+        }
         None => {
             dux_core::logger::warn(&format!(
-                "a delete came back error-toned with no reason it was not made: {:?}",
+                "a change came back error-toned with no reason it was not made: {:?}",
                 outcome.status
             ));
             Reason::Failed
         }
     };
-    let message = outcome.status.map_or_default(|status| status.message);
-    crate::answer::Answer::new(reason, message).into_response()
+    crate::engine_actor::WireError {
+        reason,
+        operation,
+        ..outcome
+            .status
+            .map_or_default(|status| status.message)
+            .into()
+    }
+}
+
+/// The answer to a delete whose outcome came back as an error status rather
+/// than an engine error: see [`not_made`].
+pub(crate) fn error_outcome(outcome: WireCommandOutcome) -> Response {
+    refusal(not_made(outcome))
 }
 
 /// Map a delete command's accepted, soft-refused, and hard-error outcomes.

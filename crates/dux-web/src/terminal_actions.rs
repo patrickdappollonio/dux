@@ -523,9 +523,9 @@ fn terminal_ticket(
 }
 
 fn unknown_terminal() -> Response {
-    (StatusCode::NOT_FOUND, "unknown terminal").into_response()
+    crate::answer::unknown(dux_core::answer::Subject::Terminal).into_response()
 }
 
 fn unknown_terminal_row() -> Response {
-    (StatusCode::NOT_FOUND, "unknown terminal").into_response()
+    crate::answer::unknown(dux_core::answer::Subject::TerminalRow).into_response()
 }

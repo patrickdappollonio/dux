@@ -21,12 +21,12 @@ use super::output::{self, Listing, Row, Shape};
 use super::transport::Method;
 use super::wait::{self, OperationRecord, RecordState, segment};
 use super::{CliError, Exit};
+use crate::answer::Reason;
 use crate::flat_list::{AgentRowFacts, FlatRow, TerminalRowFacts};
 use crate::model::{
     AgentSession, AgentWorkspace, BranchProvenance, FolderWorkspace, ManagedWorkspace,
     ProviderKind, SessionStatus,
 };
-use crate::answer::Reason;
 use crate::pr_reference::TypedReference;
 use crate::prose::Prose;
 use crate::status_text::ReviewCopyOutlook;
@@ -2515,31 +2515,6 @@ fn refuse_or_note_review_copy(
     Ok(())
 }
 
-/// A create refused because the branch it would make already exists answers
-/// with that branch, not a sentence; this is the sentence.
-pub fn existing_branch_refusal(error: CliError) -> CliError {
-    #[derive(Deserialize)]
-    struct Existing {
-        name: String,
-        location: String,
-    }
-    #[derive(Deserialize)]
-    struct Refusal {
-        existing_branch: Existing,
-    }
-    match serde_json::from_str::<Refusal>(&error.message) {
-        Ok(Refusal { existing_branch }) => CliError::new(
-            Exit::Refused,
-            format!(
-                "A branch named {} already exists ({}); add --existing-branch to create the \
-                 agent on it, or pick another --name",
-                existing_branch.name, existing_branch.location
-            ),
-        ),
-        Err(_) => error,
-    }
-}
-
 /// What `branch-unpushed` answers: the branches a delete would offer, each
 /// pinned to the commit it points at, and what ticking each box loses.
 #[derive(Deserialize)]
@@ -5008,31 +4983,6 @@ pub fn agents_sort(client: &Client, mode: &str) -> Result<Planned, CliError> {
         "/api/v1/ui/agent-sort".to_string(),
         Some(json!({ "sort": mode })),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refusal_naming_an_existing_branch_says_how_to_go_ahead() {
-        let refused = existing_branch_refusal(CliError::new(
-            Exit::Refused,
-            r#"{"existing_branch":{"name":"feat-a","location":"local"}}"#,
-        ));
-        assert_eq!(refused.exit, Exit::Refused);
-        assert!(refused.message.contains("feat-a"), "{}", refused.message);
-        assert!(
-            refused.message.contains("--existing-branch"),
-            "{}",
-            refused.message
-        );
-        let other = CliError::new(
-            Exit::Refused,
-            "An agent is already being created or forked.",
-        );
-        assert_eq!(existing_branch_refusal(other.clone()), other);
-    }
 }
 
 #[cfg(test)]

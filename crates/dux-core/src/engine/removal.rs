@@ -335,6 +335,7 @@ impl Engine {
             ]));
         }
         if self.project_has_launching_tab(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return EventReaction::Status(StatusUpdate::error(crate::status_text![
                 "Cannot delete project ",
                 q(project_name),

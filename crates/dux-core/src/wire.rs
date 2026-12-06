@@ -1016,12 +1016,17 @@ impl std::fmt::Display for PartlySaved {
 
 impl std::error::Error for PartlySaved {}
 
-/// Whether an engine error's text is a [`StaleSet`] refusal, which a route
-/// answers `409 {"error":"changed"}` rather than `400`.
-pub fn is_stale_set(message: &str) -> bool {
-    [StaleSet::Macros, StaleSet::GlobalEnv, StaleSet::Providers]
+/// The refusal of an agent sort mode dux does not know, naming the ones it does.
+fn unknown_agent_sort(sort: &str) -> crate::status_text::StatusText {
+    let known: Vec<&str> = crate::config_effective::AGENT_SORTS
         .iter()
-        .any(|stale| stale.to_string() == message)
+        .map(|(name, _)| *name)
+        .collect();
+    crate::status_text![
+        "Unknown agent sort ",
+        q(sort),
+        format!(". Expected one of: {}.", known.join(", "))
+    ]
 }
 
 /// A move refused because the list changed after the command read it. Nothing
@@ -1374,22 +1379,32 @@ pub struct WireCommandOutcome {
     /// The key of the busy following that write, whose final ends the change's record.
     #[serde(skip)]
     pub still_writing_key: Option<String>,
-    /// Why an agent delete or a project removal whose `status` is error-toned
-    /// did not do what it asked; `None` for every other command.
+    /// Why an agent create, an agent delete or a project removal whose `status`
+    /// is error-toned did not do what it asked; `None` for every other command.
     #[serde(skip)]
     pub not_made: Option<NotMade>,
 }
 
-/// Why a delete the engine answered with an error-toned status was not made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a create or a delete the engine answered with an error-toned status was
+/// not made, or not wholly.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotMade {
     /// Declined for good: the same request fails the same way.
     Refused,
     /// Declined while something it needs is busy: the same request can
     /// succeed once that ends.
     InTheWay,
+    /// Declined while another agent create or fork holds the one-at-a-time
+    /// guard.
+    CreateInFlight {
+        /// The record that follows the create holding the guard, when one does.
+        operation: Option<String>,
+    },
     /// Tried, and it failed part of the way.
     Failed,
+    /// Made in the session database, and `config.toml` could not be updated
+    /// after it, so the next start can undo it.
+    HalfSaved,
 }
 
 impl WireCommandOutcome {
@@ -2333,22 +2348,14 @@ impl Engine {
             }
         }
         let core = self.wire_to_command(pending)?;
-        let removal_waits = match &core {
-            Command::RemoveProject { project_id, .. }
-            | Command::DeleteProject { project_id, .. } => {
-                Some(self.project_removal_waits(project_id))
-            }
-            _ => None,
-        };
+        self.declined = None;
         let reaction = self.apply(core)?;
+        let declined = self.declined.take();
         let mut status = wire_status_from_reaction(&reaction);
         if status.is_none() {
             status = self.drive_delete_followup(&reaction).into_iter().next();
         }
         let settled = settled_final_from_reaction(&reaction, status.as_ref());
-        let errored = status
-            .as_ref()
-            .is_some_and(|status| StatusTone::from_wire(&status.tone) == StatusTone::Error);
         let not_made = match &reaction {
             EventReaction::BeginDeleteSessionView(view) => match &view.outcome {
                 BeginDeleteSessionOutcome::Refused { .. } => Some(NotMade::Refused),
@@ -2365,11 +2372,7 @@ impl Engine {
                 | BeginDeleteSessionOutcome::NotFound
                 | BeginDeleteSessionOutcome::AsyncStarted { .. } => None,
             },
-            _ => match removal_waits {
-                Some(true) if errored => Some(NotMade::InTheWay),
-                Some(false) if errored => Some(NotMade::Failed),
-                Some(_) | None => None,
-            },
+            _ => declined,
         };
         Ok(WireCommandOutcome {
             settled,
@@ -2673,6 +2676,13 @@ impl Engine {
                 )))
             }
             WireCommand::SetAgentSort { sort } => {
+                if crate::config_effective::parse_agent_sort(&sort).is_none() {
+                    return Err(crate::answer::Refused::invalid(
+                        Some("sort"),
+                        unknown_agent_sort(&sort).message(),
+                    )
+                    .into());
+                }
                 let status = self.set_agent_sort(&sort);
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     status,
@@ -3068,18 +3078,7 @@ impl Engine {
     /// rejected because the wire is a trust boundary. `pub` so the TUI's palette can drive it.
     pub fn set_agent_sort(&mut self, sort: &str) -> WireStatus {
         if crate::config_effective::parse_agent_sort(sort).is_none() {
-            let known: Vec<&str> = crate::config_effective::AGENT_SORTS
-                .iter()
-                .map(|(name, _)| *name)
-                .collect();
-            return WireStatus::new(
-                "error",
-                crate::status_text![
-                    "Unknown agent sort ",
-                    q(sort),
-                    format!(". Expected one of: {}.", known.join(", "))
-                ],
-            );
+            return WireStatus::new("error", unknown_agent_sort(sort));
         }
         if self.config.ui.agent_sort == sort {
             // Loud: nothing reorders, because the list is already in the order
@@ -3283,7 +3282,7 @@ impl Engine {
     fn detach_agent(&mut self, session_id: &str) -> anyhow::Result<WireStatus> {
         match self.begin_detach_session(session_id) {
             crate::engine::DetachSessionOutcome::UnknownSession => {
-                Err(anyhow::anyhow!("unknown session: {session_id}"))
+                Err(crate::engine::unknown_session(session_id))
             }
             // Loud, like the kill's own no-op arm: nothing happened because the state already
             // held, and an unchanged row cannot be told from a silent failure.
@@ -3307,7 +3306,7 @@ impl Engine {
         // An unknown id is a 404, not a refusal about an agent: without this bail it fell
         // through to "dux only recreates a working copy it manages", about an agent not there.
         if !self.sessions.iter().any(|s| s.id == session_id) {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(crate::engine::unknown_session(session_id));
         }
         let reaction = self.begin_recreate_working_copy(session_id, tabs)?;
         wire_status_from_reaction(&reaction)
@@ -3332,7 +3331,7 @@ impl Engine {
     fn force_detach_agent(&mut self, session_id: &str) -> anyhow::Result<WireStatus> {
         match self.force_detach_session(session_id) {
             crate::engine::ForceDetachOutcome::UnknownSession => {
-                Err(anyhow::anyhow!("unknown session: {session_id}"))
+                Err(crate::engine::unknown_session(session_id))
             }
             crate::engine::ForceDetachOutcome::NotRunning { label } => Ok(WireStatus::new(
                 "info",
@@ -3486,7 +3485,9 @@ impl Engine {
         tab_id: &str,
     ) -> anyhow::Result<(WireStatus, bool)> {
         if self.owning_session_for_tab(tab_id).as_deref() != Some(session_id) {
-            anyhow::bail!("unknown tab: {tab_id} is not a tab of agent {session_id}");
+            return Err(crate::engine::unknown_tab(format!(
+                "unknown tab: {tab_id} is not a tab of agent {session_id}"
+            )));
         }
         let label = self
             .tab_prose_label(SessionIdRef::new(session_id), TabIdRef::new(tab_id))
@@ -5774,7 +5775,7 @@ impl Engine {
 
     fn session_or_unknown(&self, session_id: &str) -> anyhow::Result<&crate::model::AgentSession> {
         self.session_by_id(session_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))
+            .ok_or_else(|| crate::engine::unknown_session(session_id))
     }
 
     fn project_or_unknown(&self, project_id: &str) -> anyhow::Result<&Project> {
@@ -5793,7 +5794,7 @@ impl Engine {
     fn changes_worktree(&self, session_id: &str) -> anyhow::Result<PathBuf> {
         let access = self
             .session_git_access(session_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+            .ok_or_else(|| crate::engine::unknown_session(session_id))?;
         if !access.mutations_allowed() {
             anyhow::bail!(
                 "{}",
@@ -7536,13 +7537,17 @@ mod tests {
             "flushed config must carry the sort, got:\n{disk}"
         );
 
-        // An unknown mode is rejected with an error tone and leaves the value alone.
-        let outcome = engine
+        // An unknown mode is a malformed request, blaming the sort, and leaves the value alone.
+        let refused = engine
             .apply_wire(WireCommand::SetAgentSort {
                 sort: "bogus".to_string(),
             })
-            .expect("apply set-agent-sort (invalid)");
-        assert_eq!(outcome.status.map(|s| s.tone), Some("error".to_string()));
+            .expect_err("an unknown mode is refused");
+        let reasoned = crate::answer::reason_of(&refused);
+        assert_eq!(
+            (reasoned.reason, reasoned.field.as_deref()),
+            (crate::answer::Reason::Invalid, Some("sort"))
+        );
         assert_eq!(engine.config.ui.agent_sort, "name_desc");
     }
 
@@ -13503,6 +13508,39 @@ mod tests {
         assert_eq!(status.tone, "error", "{status:?}");
         assert_eq!(outcome.not_made, Some(NotMade::Failed));
         assert!(engine.sessions.iter().any(|s| s.id == "s1"));
+    }
+
+    /// A create refused while another create holds the one-at-a-time guard says
+    /// so, naming the record that follows the create holding it.
+    #[test]
+    fn a_create_while_another_runs_is_not_made_naming_the_holder() {
+        let repo = init_repo_with_commit();
+        let (mut engine, _tmp) = test_engine();
+        engine
+            .projects
+            .push(sample_project("p1", &repo.path().to_string_lossy()));
+        engine.mark_in_flight(crate::engine::InFlightKey::CreateAgent);
+        engine.open_operation("op-first", crate::operations::OperationKind::AgentCreate);
+        engine.operations.set_create_guard("op-first");
+
+        let outcome = engine
+            .apply_wire(WireCommand::CreateAgent {
+                project_id: "p1".to_string(),
+                name: "second".to_string(),
+                copy_uncommitted_changes: None,
+                use_existing_branch: false,
+                name_checked: None,
+            })
+            .expect("apply_wire");
+
+        let status = outcome.status.expect("status");
+        assert_eq!(status.message, crate::operations::CREATE_IN_FLIGHT_REFUSAL);
+        assert_eq!(
+            outcome.not_made,
+            Some(NotMade::CreateInFlight {
+                operation: Some("op-first".to_string())
+            })
+        );
     }
 
     #[test]

@@ -130,7 +130,6 @@ pub(crate) use pending_removals::{
 };
 pub use pending_removals::{created_folder_occupant, recorded_at_or_through_link};
 pub use pr_sync_control::PrSyncControl;
-pub use pull_requests::UNKNOWN_PULL_REQUEST_MARKER;
 pub use removal::{
     ProjectDeletionOutcome, RemovalCoordination, StartupRerunClaim, project_deletion_final,
     removal_waiting_message,
@@ -764,6 +763,11 @@ pub struct Engine {
     /// The opaque create-op id minted by the most recent synchronous
     /// `DispatchCreateAgentRequest` in this `apply_wire` call; `None` for every other command.
     pub last_created_op_id: Option<String>,
+
+    /// Why the command [`Engine::apply`] last carried out was not made, when it
+    /// answered with an error-toned status rather than an error: set by the
+    /// create and removal paths that decline, and taken by `apply_wire`.
+    pub declined: Option<crate::wire::NotMade>,
 
     /// What a client that asked for a change can learn about how it ended. See
     /// [`crate::operations`] for the ids and the completion points.
@@ -1716,17 +1720,32 @@ pub(crate) const FOREGROUND_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 /// pruning: longer than the slowest create-await, short enough to self-trim.
 pub(crate) const CREATED_SESSION_TTL: Duration = Duration::from_secs(120);
 
-/// The phrase every "an attach is already resolving for this agent" refusal carries,
-/// which the surfaces match on to classify it; the engine is its authority.
+/// The phrase every "an attach is already resolving for this agent" refusal carries.
 pub const PR_ATTACH_IN_FLIGHT_MARKER: &str = "already being attached";
 
 /// The refusal a session's pull-request operations give while a manual attach is
-/// resolving for it; actionable because every attach ends in a success or a failure.
-pub(crate) fn pr_attach_in_flight_message(agent_name: &str) -> String {
-    format!(
+/// resolving for it, in the way of the change; actionable because every attach ends
+/// in a success or a failure.
+pub(crate) fn pr_attach_in_flight(agent_name: &str) -> anyhow::Error {
+    crate::wire::BusyRefusal(format!(
         "A pull request is {PR_ATTACH_IN_FLIGHT_MARKER} to agent \"{agent_name}\". Wait for \
          that attach to finish or fail, then try again."
+    ))
+    .into()
+}
+
+/// The refusal of a change to agent `session_id`, which the engine does not know.
+pub(crate) fn unknown_session(session_id: &str) -> anyhow::Error {
+    crate::answer::Refused::unknown(
+        crate::answer::Subject::Session,
+        format!("unknown session: {session_id}"),
     )
+    .into()
+}
+
+/// The refusal of a change to a tab that is not one of the agent's, said in `message`.
+pub(crate) fn unknown_tab(message: impl Into<String>) -> anyhow::Error {
+    crate::answer::Refused::unknown(crate::answer::Subject::Tab, message).into()
 }
 
 /// What git dux may do for one agent, resolved in one engine round trip. Branch-identity
@@ -5307,7 +5326,7 @@ impl Engine {
         url: &str,
     ) -> anyhow::Result<StatusText> {
         let Some(session) = self.session_by_id(session_id) else {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(unknown_session(session_id));
         };
         // The stored state column is constrained to the values
         // `reconstruct_pr_from_stored` understands; anything else would seed a row it silently drops.
@@ -5396,7 +5415,7 @@ impl Engine {
             );
         }
         let Some(session) = self.session_by_id(session_id) else {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(unknown_session(session_id));
         };
         let agent_name = session.display_label();
         // A standalone agent has no branch and never has a pull request; refused here,
@@ -5409,7 +5428,7 @@ impl Engine {
         // One attach at a time per agent, so arrival order cannot decide which pin wins.
         // Only `PrAttach` blocks: a running check must never stop a manual attach.
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
-            anyhow::bail!(pr_attach_in_flight_message(&agent_name));
+            return Err(pr_attach_in_flight(&agent_name));
         }
         let Some(project) = session
             .project_id()
@@ -5752,7 +5771,7 @@ impl Engine {
         remedy: &str,
     ) -> anyhow::Result<&crate::model::ManagedWorkspace> {
         let Some(session) = self.session_by_id(session_id) else {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(unknown_session(session_id));
         };
         match session.workspace.as_managed() {
             Some(managed) => Ok(managed),
@@ -5881,7 +5900,7 @@ impl Engine {
         let session = self
             .session_by_id(session_id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+            .ok_or_else(|| unknown_session(session_id))?;
 
         // Check order mirrors the surfaces: normal reconnect refuses while a provider
         // is live, force skips that, and both then guard the worktree.
@@ -6360,7 +6379,7 @@ impl Engine {
             .sessions
             .iter()
             .position(|session| session.id == session_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+            .ok_or_else(|| unknown_session(session_id))?;
 
         let running = self
             .providers
@@ -6424,7 +6443,7 @@ impl Engine {
         let session = self
             .session_by_id(session_id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
+            .ok_or_else(|| unknown_session(session_id))?;
 
         // Refuse if the agent is mid-deletion: its worktree is about to go, and a
         // fresh provider would race `git::remove_worktree`.
@@ -6447,14 +6466,20 @@ impl Engine {
         // Per-agent cap. Every tab is a row, the slot tab included, so the
         // stored count is the whole count.
         let max_per_agent = i64::from(self.agent_tabs_max());
-        if self.session_store.count_agent_tabs(session_id)? >= max_per_agent {
+        if self
+            .session_store
+            .count_agent_tabs(session_id)
+            .map_err(crate::answer::Failed)?
+            >= max_per_agent
+        {
             anyhow::bail!("this agent already has the maximum of {max_per_agent} tabs");
         }
 
         let tab_id = uuid::Uuid::new_v4().to_string();
         let sort_order = self
             .session_store
-            .max_tab_sort_order(session_id)?
+            .max_tab_sort_order(session_id)
+            .map_err(crate::answer::Failed)?
             .unwrap_or(0)
             + 1;
         let tab = crate::model::AgentTab {
@@ -6464,7 +6489,9 @@ impl Engine {
             sort_order,
             created_at: Utc::now(),
         };
-        self.session_store.insert_agent_tab(&tab)?;
+        self.session_store
+            .insert_agent_tab(&tab)
+            .map_err(crate::answer::Failed)?;
         self.agent_tabs.insert(TabId::new(tab_id.clone()), tab);
 
         let status_message = format!("Started a fresh {} tab.", provider.as_str());
@@ -6671,7 +6698,7 @@ impl Engine {
         }
         let provider = match self.agent_tabs.get(TabIdRef::new(tab_id)) {
             Some(tab) if tab.session_id == session_id => tab.provider.clone(),
-            _ => anyhow::bail!("{MAKE_FIRST_UNKNOWN_TAB}"),
+            _ => return Err(unknown_tab(MAKE_FIRST_UNKNOWN_TAB)),
         };
         let old_slot = self.slot_tab_id_of(sid).to_owned();
         // The memory spells the first tab as absence, so the tab the user is on stays
@@ -6750,25 +6777,27 @@ impl Engine {
         // Transport-facing: two path segments arrive as bare strings, a pair a caller
         // can swap unnoticed. Owner and provider are read before the slot moves and the row goes.
         let owner = self.terminating_owner_for_tab(session_id, TabIdRef::new(tab_id));
-        let promoted = if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id))
-        {
-            Some(
-                self.promote_next_tab_into_slot(
+        let promoted =
+            if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id)) {
+                Some(self.promote_next_tab_into_slot(
                     SessionIdRef::new(session_id),
                     TabIdRef::new(tab_id),
-                )?,
-            )
-        } else {
-            match self.agent_tabs.get(TabIdRef::new(tab_id)) {
-                Some(tab) if tab.session_id == session_id => {}
-                Some(_) => anyhow::bail!("tab {tab_id} does not belong to session {session_id}"),
-                None => anyhow::bail!("unknown tab: {tab_id}"),
-            }
+                )?)
+            } else {
+                match self.agent_tabs.get(TabIdRef::new(tab_id)) {
+                    Some(tab) if tab.session_id == session_id => {}
+                    Some(_) => {
+                        return Err(unknown_tab(format!(
+                            "tab {tab_id} does not belong to session {session_id}"
+                        )));
+                    }
+                    None => return Err(unknown_tab(format!("unknown tab: {tab_id}"))),
+                }
 
-            // Persist first.
-            self.session_store.delete_agent_tab(tab_id)?;
-            None
-        };
+                // Persist first.
+                self.session_store.delete_agent_tab(tab_id)?;
+                None
+            };
         // A tab a recreate waits to restart is closed, not restarted; only once the
         // close is past its refusals, which leave the tab and its restart in place.
         self.stop_tab_restart(TabIdRef::new(tab_id));
@@ -6830,7 +6859,7 @@ impl Engine {
             .get(tab_id_ref)
             .filter(|t| t.session_id == session_id)
             .map(|t| t.provider.clone())
-            .ok_or_else(|| anyhow::anyhow!("unknown tab: {tab_id}"))?;
+            .ok_or_else(|| unknown_tab(format!("unknown tab: {tab_id}")))?;
         self.session_store
             .update_agent_tab_provider(tab_id, provider.as_str())?;
         if let Some(tab) = self.agent_tabs.get_mut(tab_id_ref) {
@@ -6875,7 +6904,7 @@ impl Engine {
         tab_id: Option<&str>,
     ) -> anyhow::Result<()> {
         if !self.sessions.iter().any(|s| s.id == session_id) {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(unknown_session(session_id));
         }
         // The slot tab is absence. That question goes to the resolver, never to an inline
         // `id != session_id`, since the slot is a stored pointer.
@@ -12496,9 +12525,16 @@ mod tests {
 
         let unknown = engine
             .hide_pull_request("s1", &crate::model::PrKey::new("github.com", "o/r", 99))
-            .unwrap_err()
-            .to_string();
-        assert!(unknown.contains(UNKNOWN_PULL_REQUEST_MARKER), "{unknown}");
+            .unwrap_err();
+        let reasoned = crate::answer::reason_of(&unknown);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::PullRequest)
+            ),
+            "{unknown}"
+        );
         assert!(engine.shown_pr("s1").is_none());
         let view = &engine.spine().sessions[0];
         assert!(

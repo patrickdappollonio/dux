@@ -314,6 +314,24 @@ impl std::fmt::Display for CreateInFlight {
 
 impl std::error::Error for CreateInFlight {}
 
+/// dux's own failure while carrying out a change, such as a program that could
+/// not be launched or a pseudo-terminal that could not be opened, answered as
+/// [`Reason::Failed`]. It reads as the error it wraps, causes included.
+#[derive(Debug)]
+pub struct Failed(pub anyhow::Error);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for Failed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 /// What [`reason_of`] reads off an engine error, beside its sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reasoned {
@@ -369,6 +387,7 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
     } else if error
         .downcast_ref::<crate::wire::PersistenceError>()
         .is_some()
+        || error.downcast_ref::<Failed>().is_some()
     {
         reasoned.reason = Reason::Failed;
     }
@@ -547,6 +566,28 @@ mod tests {
         assert_eq!(
             reasoned(anyhow::anyhow!("an unknown tab, said in words")),
             (Reason::Refused, None, None)
+        );
+    }
+
+    /// dux's own failure is answered as one under added context, and reads as
+    /// the error it wraps, causes included.
+    #[test]
+    fn a_failure_is_answered_as_failed_and_reads_as_what_it_wraps() {
+        let failed = || {
+            anyhow::Error::new(Failed(
+                anyhow::anyhow!("no such program").context("could not open a terminal"),
+            ))
+        };
+        assert_eq!(
+            reason_of(&failed().context("while opening")).reason,
+            Reason::Failed
+        );
+        assert_eq!(
+            (failed().to_string(), format!("{:#}", failed())),
+            (
+                "could not open a terminal".to_string(),
+                "could not open a terminal: no such program".to_string()
+            )
         );
     }
 }

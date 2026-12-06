@@ -2331,7 +2331,11 @@ impl SessionStore {
             .optional()
             .context("failed to read the new first tab's owning agent")?;
         if owner.as_deref() != Some(session_id) {
-            anyhow::bail!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::Tab,
+                format!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}"),
+            )
+            .into());
         }
         let old_row = tx
             .query_row(

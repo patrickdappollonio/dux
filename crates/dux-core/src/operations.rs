@@ -236,8 +236,7 @@ pub struct InTheWay {
 /// from the route's answer instead.
 pub const CREATE_IN_FLIGHT_REFUSAL: &str = "An agent is already being created or forked.";
 
-/// How every [`InTheWay`] sentence starts, so a route can tell this refusal
-/// from the others an engine error carries (see [`is_in_the_way`]).
+/// How every [`InTheWay`] sentence starts (see [`is_in_the_way`]).
 const IN_THE_WAY_LEAD: &str = "Another change is still running here";
 
 impl std::fmt::Display for InTheWay {
@@ -272,8 +271,7 @@ pub(crate) fn project_change_still_saving() -> String {
     )
 }
 
-/// Whether an engine error's text is an [`InTheWay`] refusal: engine errors
-/// reach the routes as text, and this one answers `409` rather than `400`.
+/// Whether an engine error's text is an [`InTheWay`] refusal.
 pub fn is_in_the_way(message: &str) -> bool {
     message.starts_with(IN_THE_WAY_LEAD)
 }

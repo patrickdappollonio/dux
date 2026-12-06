@@ -343,14 +343,23 @@ async fn checked_create_command(
                             dux_core::git::BranchLocation::Local => "local",
                             dux_core::git::BranchLocation::Remote => "remote",
                         };
-                        return Err((
-                            StatusCode::CONFLICT,
-                            Json(serde_json::json!({
-                                "existing_branch": { "name": trimmed, "location": location }
-                            })),
+                        let sentence = dux_core::prose::Prose::new()
+                            .text("A branch named ")
+                            .name(trimmed.clone())
+                            .text(format!(
+                                " already exists ({location}), so dux did not create the agent. \
+                                 Create it on that branch, or choose another name."
+                            ));
+                        return Err(crate::answer::Answer::prose(
+                            dux_core::answer::Reason::ExistingBranch,
+                            sentence,
                         )
-                            .into_response()
-                            .into());
+                        .data(
+                            "existing_branch",
+                            serde_json::json!({ "name": trimmed, "location": location }),
+                        )
+                        .into_response()
+                        .into());
                     }
                     Ok(Some(_)) => name_checked = Some(trimmed),
                     Ok(None) => {}
@@ -393,8 +402,9 @@ async fn checked_adopt_command(
     };
     match state.engine.wire_admission_refusal(unchecked).await {
         // The admission refuses only for a change in the way, never for a create.
-        Ok(Some(refused)) => {
-            return Err(create_refusal(refused.into(), state, &OperationQuery::default()).into());
+        Ok(Some(in_the_way)) => {
+            let refused = crate::engine_actor::WireError::of(&in_the_way.into());
+            return Err(create_refusal(refused.into(), &OperationQuery::default()).into());
         }
         Ok(None) => {}
         Err(unanswered) => return Err(unanswered.into_response().into()),
@@ -445,8 +455,8 @@ async fn checked_adopt_command(
 }
 
 /// Dispatch a create and tell an accepted outcome from a refusal to serve back;
-/// an outcome that came back as an error status is answered as in the way, as
-/// [`dux_core::wire::WireCommandOutcome::refused`] is never set for a create.
+/// an outcome that came back as an error status is refused by why the engine
+/// says it was not made.
 async fn dispatch_create(
     state: &AppState,
     command: WireCommand,
@@ -467,41 +477,34 @@ async fn dispatch_create(
             .await
     }?;
     if outcome_is_error(&outcome) {
-        let msg = outcome
-            .status
-            .map_or_else(|| "create rejected".to_string(), |s| s.message);
-        return Err(crate::engine_actor::WireError {
-            reason: dux_core::answer::Reason::InTheWay,
-            ..msg.into()
-        }
-        .into());
+        return Err(crate::rest_common::not_made(outcome).into());
     }
     Ok(outcome)
 }
 
-/// A refused create's answer; refused for another create running, it is
-/// `409 create-in-flight`, whose header names that create's operation record
-/// when it has one, and whose body names it too when the client asked to follow
-/// its change.
+/// A refused create's answer, by its reason; refused for another create
+/// running, the record following that create, named in the header, is named in
+/// the body too when the client asked to follow its change.
 fn create_refusal(
     failure: crate::engine_actor::WireFailure,
-    state: &AppState,
     followed: &OperationQuery,
 ) -> Response {
-    if failure.refusal() == Some(dux_core::operations::CREATE_IN_FLIGHT_REFUSAL) {
-        let mut answer = crate::answer::Answer::new(
-            dux_core::answer::Reason::CreateInFlight,
-            dux_core::operations::CREATE_IN_FLIGHT_REFUSAL,
-        );
-        if let Some(operation) = state.engine.operations().create_guard_record() {
-            answer = answer.operation(operation.clone());
-            if followed.asked() {
-                answer = answer.data("operation", operation);
-            }
+    let holder = match &failure {
+        crate::engine_actor::WireFailure::Refused(error)
+            if error.reason == dux_core::answer::Reason::CreateInFlight =>
+        {
+            error.operation.clone()
         }
-        return answer.into_response();
+        crate::engine_actor::WireFailure::Refused(_)
+        | crate::engine_actor::WireFailure::NoAnswer
+        | crate::engine_actor::WireFailure::NotSent => None,
+    };
+    let answer = crate::answer::Answer::from(failure);
+    match holder {
+        Some(operation) if followed.asked() => answer.data("operation", operation),
+        Some(_) | None => answer,
     }
-    refusal(failure)
+    .into_response()
 }
 
 async fn create_session(
@@ -548,7 +551,7 @@ async fn create_session(
                     crate::engine_actor::MISSING_OPERATION_RECORD,
                 )),
             },
-            Err(failure) => create_refusal(failure, &state, &operation),
+            Err(failure) => create_refusal(failure, &operation),
         };
     }
 
@@ -569,7 +572,7 @@ async fn create_session(
 
     let outcome = match dispatch_create(&state, command, &headers, &operation).await {
         Ok(outcome) => outcome,
-        Err(failure) => return create_refusal(failure, &state, &operation),
+        Err(failure) => return create_refusal(failure, &operation),
     };
 
     resolve_created_session(&state, outcome, default_window, &pre, key).await
@@ -1446,13 +1449,6 @@ async fn kill_session(
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        // The engine returns "unknown session: …" when the row is gone (e.g. a
-        // concurrent delete); surface that as 404, not a generic 400.
-        Err(crate::engine_actor::WireFailure::Refused(e))
-            if e.message.contains("unknown session") =>
-        {
-            (StatusCode::NOT_FOUND, e.message).into_response()
-        }
         Err(e) => refusal(e),
     }
 }
@@ -1518,11 +1514,6 @@ async fn recreate_working_copy(
         };
     match result {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(crate::engine_actor::WireFailure::Refused(e))
-            if e.message.contains("unknown session") =>
-        {
-            (StatusCode::NOT_FOUND, e.message).into_response()
-        }
         Err(e) => refusal(e),
     }
 }
@@ -1642,27 +1633,8 @@ async fn attach_pull_request(
         Ok(record) => accepted(Accepted {
             op_id: Some(record.id),
         }),
-        Err(e) => pull_request_refusal(e),
+        Err(e) => refusal(e),
     }
-}
-
-/// How a pull-request change's refusal answers: a missing session or pull request
-/// is a 404, an attach still resolving is in the way, and anything else answers
-/// by its reason.
-fn pull_request_refusal(failure: crate::engine_actor::WireFailure) -> Response {
-    let Some(error) = failure.refusal() else {
-        return refusal(failure);
-    };
-    if error.contains("unknown session")
-        || error.contains(dux_core::engine::UNKNOWN_PULL_REQUEST_MARKER)
-    {
-        return (StatusCode::NOT_FOUND, error.to_string()).into_response();
-    }
-    if error.contains(dux_core::engine::PR_ATTACH_IN_FLIGHT_MARKER) {
-        return crate::answer::Answer::new(dux_core::answer::Reason::InTheWay, error)
-            .into_response();
-    }
-    refusal(failure)
 }
 
 /// Run one synchronous pull-request change: `200` with its status, or with
@@ -1686,12 +1658,12 @@ async fn change_pull_requests(
             .await
         {
             Ok((_, record)) => operation_accepted(&record),
-            Err(e) => pull_request_refusal(e),
+            Err(e) => refusal(e),
         };
     }
     match state.engine.apply_wire_recorded(command, scope, kind).await {
         Ok(outcome) => Json(outcome.status).into_response(),
-        Err(e) => pull_request_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -1873,7 +1845,7 @@ async fn pull_request_branches(State(state): State<AppState>, Path(id): Path<Str
         Err(crate::engine_actor::WireFailure::NoAnswer) => {
             crate::engine_actor::Unanswered::NoAnswer.into_response()
         }
-        Err(e) => pull_request_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -2708,6 +2680,82 @@ mod tests {
         );
     }
 
+    /// Stopping or recreating an agent the engine does not know answers that
+    /// the agent is not there, with the engine's own sentence.
+    #[tokio::test]
+    async fn kill_and_recreate_of_an_unknown_agent_answer_that_it_is_not_there() {
+        let (_tmp, app) = router_no_auth();
+        for uri in [
+            "/api/v1/sessions/ghost/kill",
+            "/api/v1/sessions/ghost/recreate-working-copy",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                response.headers()[dux_core::answer::REASON_HEADER],
+                "unknown",
+                "{uri}"
+            );
+            assert_eq!(
+                response.headers()[dux_core::answer::SUBJECT_HEADER],
+                "session",
+                "{uri}"
+            );
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["message"], "unknown session: ghost", "{uri}");
+        }
+    }
+
+    /// A create the engine declines for good (its folder is being removed) is
+    /// refused, not answered as something to wait for.
+    #[tokio::test]
+    async fn a_create_in_a_folder_being_removed_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(tmp.path());
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        let folder = tmp.path().join("going");
+        std::fs::create_dir_all(&folder).unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let _removal = engine.worktree_ops().announce_removal(&folder);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let app = crate::server::router(handle);
+
+        let response = post_create(
+            &app,
+            serde_json::json!({
+                "kind": "standalone",
+                "folder": folder.to_string_lossy(),
+                "name": "mine",
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "refused"
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("dux is removing the worktree at ")),
+            "{body}"
+        );
+    }
+
     /// An adopt into a project whose removal is running is refused as in the
     /// way, before any worktree listing, as the engine refuses it.
     #[tokio::test]
@@ -3375,6 +3423,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            resp.headers()[dux_core::answer::SUBJECT_HEADER],
+            "pull-request"
+        );
 
         let resp = send_json(
             &app,

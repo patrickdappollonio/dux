@@ -353,6 +353,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         pending_web_launch_ops: std::collections::HashMap::new(),
         live_status_keys: LiveStatusKeys::default(),
         last_created_op_id: None,
+        declined: None,
         operations: Operations::default(),
         operation_in_dispatch: None,
         attachments: Attachments::default(),

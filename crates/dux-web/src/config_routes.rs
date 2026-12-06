@@ -285,7 +285,7 @@ fn set_answer(outcome: dux_core::wire::WireCommandOutcome) -> Response {
     .into_response()
 }
 
-/// Run a whole-set save: [`set_answer`]'s answer, or [`config_refusal`]'s.
+/// Run a whole-set save: [`set_answer`]'s answer, or [`refusal`]'s.
 async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine
@@ -293,7 +293,7 @@ async fn save_whole_set(state: &AppState, headers: &HeaderMap, cmd: WireCommand)
         .await
     {
         Ok(outcome) => set_answer(outcome),
-        Err(e) => config_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -314,24 +314,13 @@ async fn change_one_entry(
                 outcome.still_writing_key.as_deref(),
             ),
             Ok((_, record)) => operation_accepted(&record),
-            Err(e) => config_refusal(e),
+            Err(e) => refusal(e),
         };
     }
     match state.engine.apply_wire_recorded(cmd, scope, kind).await {
         Ok(outcome) => set_answer(outcome),
-        Err(e) => config_refusal(e),
+        Err(e) => refusal(e),
     }
-}
-
-/// How a macro, environment or provider change's refusal answers: by its
-/// reason, an unknown entry being a 404.
-fn config_refusal(failure: crate::engine_actor::WireFailure) -> Response {
-    if let Some(error) = failure.refusal()
-        && (error.starts_with("unknown macro") || error.starts_with("unknown global environment"))
-    {
-        return (StatusCode::NOT_FOUND, error.to_string()).into_response();
-    }
-    refusal(failure)
 }
 
 // ── Config-file listings ─────────────────────────────────────────────────────
@@ -430,7 +419,7 @@ async fn save_providers(
             }
             reply
         }
-        Err(failure) => config_refusal(failure),
+        Err(failure) => refusal(failure),
     }
 }
 
@@ -512,7 +501,7 @@ async fn reload_config(
         .await
     {
         Ok((_, record)) => operation_accepted(&record),
-        Err(e) => config_refusal(e),
+        Err(e) => refusal(e),
     }
 }
 
@@ -947,7 +936,7 @@ mod tests {
     /// half-saved statement and the record a program reads it by, not a bare 500.
     #[tokio::test]
     async fn a_partly_saved_provider_save_names_its_record() {
-        let refusal = config_refusal(crate::engine_actor::WireFailure::Refused(
+        let refusal = refusal(crate::engine_actor::WireFailure::Refused(
             crate::engine_actor::WireError::of(&anyhow::Error::new(dux_core::wire::PartlySaved {
                 message: "Could not save provider settings.".to_string(),
                 record: "op-9".to_string(),
@@ -1037,9 +1026,8 @@ mod tests {
         assert_eq!(providers[1]["source"], "built in");
     }
 
-    /// Followed, the sort answers a record that says what the engine did,
-    /// failed for a mode it does not know; unfollowed, the browser's `200` as
-    /// before, even for that mode.
+    /// Followed, the sort answers a record that says what the engine did; a
+    /// mode the engine does not know is a malformed request, followed or not.
     #[tokio::test]
     async fn a_followed_sort_answers_what_the_engine_did() {
         let (_tmp, app) = router_no_auth();
@@ -1051,34 +1039,83 @@ mod tests {
                     .await
                     .unwrap();
                 let status = resp.status();
+                let header = |name: &str| {
+                    resp.headers()
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string)
+                };
+                let stated = (
+                    header(dux_core::answer::REASON_HEADER),
+                    header(dux_core::client::stated::FIELD_HEADER),
+                );
                 let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
                     .await
                     .unwrap();
-                (status, String::from_utf8_lossy(&body).into_owned())
+                (status, stated, String::from_utf8_lossy(&body).into_owned())
             }
         };
 
-        let (status, body) = sort("/api/v1/ui/agent-sort?operation=1", "manual").await;
+        let (status, _, body) = sort("/api/v1/ui/agent-sort?operation=1", "manual").await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         let record: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(record["kind"], "sidebar.sort", "{record}");
         assert_eq!(record["state"], "succeeded", "{record}");
 
-        let (status, body) = sort("/api/v1/ui/agent-sort?operation=1", "mystery").await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        let record: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(record["state"], "failed", "{record}");
-        assert!(
-            record["message"]
-                .as_str()
-                .unwrap()
-                .contains("Unknown agent sort"),
-            "{record}"
-        );
+        for uri in ["/api/v1/ui/agent-sort?operation=1", "/api/v1/ui/agent-sort"] {
+            let (status, stated, body) = sort(uri, "mystery").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert_eq!(
+                stated,
+                (Some("invalid".to_string()), Some("sort".to_string())),
+                "{uri}"
+            );
+            let refusal: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(
+                refusal["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Unknown agent sort \"mystery\"."),
+                "{uri}: {refusal}"
+            );
+        }
+    }
 
-        let (status, body) = sort("/api/v1/ui/agent-sort", "mystery").await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body, "");
+    /// Removing a macro or a global variable that is not there answers that it
+    /// is not there, naming which kind of thing, with the engine's sentence.
+    #[tokio::test]
+    async fn removing_an_entry_that_is_not_there_names_its_kind() {
+        let (_tmp, app) = router_no_auth();
+        for (uri, subject, message) in [
+            ("/api/v1/macros/nope", "macro", "unknown macro \"nope\""),
+            (
+                "/api/v1/global-env/NOPE",
+                "env-var",
+                "unknown global environment variable \"NOPE\"",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("DELETE", uri, ""))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                resp.headers()[dux_core::answer::REASON_HEADER],
+                "unknown",
+                "{uri}"
+            );
+            assert_eq!(
+                resp.headers()[dux_core::answer::SUBJECT_HEADER],
+                subject,
+                "{uri}"
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["message"], message, "{uri}");
+        }
     }
 
     #[tokio::test]

@@ -513,10 +513,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        // Assert the BODY too: an unregistered path also 404s through the SPA
-        // fallback, so the status alone would pass without the route existing.
-        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(&body[..], b"unknown project");
+        // Assert what is missing too: an unregistered path also 404s through the
+        // SPA fallback, so the status alone would pass without the route existing.
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "project");
     }
 
     #[tokio::test]
@@ -532,8 +531,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(&body[..], b"unknown project");
+        assert_eq!(resp.headers()[dux_core::answer::SUBJECT_HEADER], "project");
     }
 
     #[tokio::test]

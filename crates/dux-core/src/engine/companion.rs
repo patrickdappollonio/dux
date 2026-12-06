@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::model::{CompanionTerminal, TerminalOwner};
 use crate::pty::PtyClient;
@@ -34,7 +34,9 @@ impl Engine {
             .iter()
             .find(|s| s.id == session_id)
             .cloned()
-            .context("unknown session")?;
+            .ok_or_else(|| {
+                crate::answer::Refused::unknown(crate::answer::Subject::Session, "unknown session")
+            })?;
         // A shell cannot start in a directory that is gone, and the error the
         // spawn would give says nothing about which directory or what to do.
         if let Some(reason) = self.missing_directory_reason(session_id) {
@@ -113,9 +115,11 @@ impl Engine {
         cols: u16,
     ) -> Result<(String, String)> {
         let Some(row) = self.terminal_rows.get(row_id) else {
-            bail!(
-                "That terminal is no longer open, so dux did not add a tab to it. Open a new terminal instead."
-            );
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::TerminalRow,
+                "That terminal is no longer open, so dux did not add a tab to it. Open a new terminal instead.",
+            )
+            .into());
         };
         if let Some(full) = self.terminal_row_full_refusal(row_id) {
             bail!("{full}");
@@ -187,7 +191,9 @@ impl Engine {
             .projects
             .iter()
             .find(|p| p.id == project_id)
-            .context("unknown project")?;
+            .ok_or_else(|| {
+                crate::answer::Refused::unknown(crate::answer::Subject::Project, "unknown project")
+            })?;
 
         if !Path::new(&project.path).is_dir() {
             bail!(
@@ -253,7 +259,8 @@ impl Engine {
                 // same terminal an agent would.
                 identity: &self.resolved_identity(),
             },
-        )?;
+        )
+        .map_err(crate::answer::Failed)?;
 
         // An agent's terminal is remembered for the agent's whole life so a
         // worktree removal can end it; a project or standalone terminal is

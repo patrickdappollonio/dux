@@ -918,12 +918,18 @@ impl Engine {
 
     /// Why a create may not start, before anything of it is minted: another
     /// create is running, or its project is being deleted.
-    fn create_agent_refusal(&self, request: &CreateAgentRequest) -> Option<StatusUpdate> {
+    fn create_agent_refusal(
+        &self,
+        request: &CreateAgentRequest,
+    ) -> Option<(crate::wire::NotMade, StatusUpdate)> {
         // Pre-check the in-flight guard before minting the op, so a rejected
         // dispatch cannot leak an unresolved op into `pending_create_ops`.
         if self.is_in_flight(&InFlightKey::CreateAgent) {
-            return Some(StatusUpdate::error(
-                crate::operations::CREATE_IN_FLIGHT_REFUSAL,
+            return Some((
+                crate::wire::NotMade::CreateInFlight {
+                    operation: self.operations.create_guard_record(),
+                },
+                StatusUpdate::error(crate::operations::CREATE_IN_FLIGHT_REFUSAL),
             ));
         }
         // A project being deleted takes no new agents: the deletion
@@ -937,11 +943,14 @@ impl Engine {
             .iter()
             .find(|project| project.id == project_id)
             .map_or_else(|| project_id.to_string(), |project| project.name.clone());
-        Some(StatusUpdate::error(crate::status_text![
-            "Project ",
-            q(name),
-            " is being deleted, so dux did not create an agent in it."
-        ]))
+        Some((
+            crate::wire::NotMade::Refused,
+            StatusUpdate::error(crate::status_text![
+                "Project ",
+                q(name),
+                " is being deleted, so dux did not create an agent in it."
+            ]),
+        ))
     }
 
     /// The request's project, and a fork's source agent, as they are now: a
@@ -1005,7 +1014,8 @@ impl Engine {
         busy_message: crate::status_text::StatusText,
         term_size: (u16, u16),
     ) -> EventReaction {
-        if let Some(refusal) = self.create_agent_refusal(&request) {
+        if let Some((declined, refusal)) = self.create_agent_refusal(&request) {
+            self.declined = Some(declined);
             return EventReaction::Status(refusal);
         }
         // An agent created on an existing folder (an adopted worktree or the
@@ -1049,6 +1059,11 @@ impl Engine {
                 crate::worktree_ops::WorktreeOpKind::CreateAgent,
             )
         {
+            // A folder being removed goes for good; a destructive edit in it ends.
+            self.declined = Some(match refused.by {
+                None => crate::wire::NotMade::Refused,
+                Some(_) => crate::wire::NotMade::InTheWay,
+            });
             return EventReaction::Status(StatusUpdate::error(
                 refused.sentence("create an agent there"),
             ));
@@ -1599,7 +1614,11 @@ impl Engine {
             ConfigSetChange::RemoveMacro { name } => {
                 let mut macros = self.config.macros.clone();
                 if macros.entries.shift_remove(&name).is_none() {
-                    anyhow::bail!("unknown macro \"{name}\"");
+                    return Err(crate::answer::Refused::unknown(
+                        crate::answer::Subject::Macro,
+                        format!("unknown macro \"{name}\""),
+                    )
+                    .into());
                 }
                 (
                     ConfigSetSave::Macros(macros),
@@ -1621,7 +1640,7 @@ impl Engine {
             ConfigSetChange::RemoveEnvVar { name } => {
                 let mut env = self.config.env.clone();
                 if env.remove(&name).is_none() {
-                    anyhow::bail!("{}", crate::config_resources::unknown_env_var(&name));
+                    return Err(crate::config_resources::unknown_env_var(&name).into());
                 }
                 // A name that is no variable name may be a token pasted
                 // where a name goes, so the status does not repeat it.
@@ -1766,6 +1785,7 @@ impl Engine {
         project_name: &str,
     ) -> anyhow::Result<EventReaction> {
         if self.project_has_pending_deletion(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return Ok(EventReaction::Status(StatusUpdate::error(
                 crate::status_text![
                     "An agent in ",
@@ -1777,6 +1797,7 @@ impl Engine {
         // Removing the project removes its agents' records, so an agent still
         // coming up in it would come up with no record behind it.
         if self.project_has_launching_tab(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return Ok(EventReaction::Status(StatusUpdate::error(
                 crate::status_text![
                     "Cannot remove project ",
@@ -1786,6 +1807,7 @@ impl Engine {
             )));
         }
         if self.project_has_create_in_flight(project_id) {
+            self.declined = Some(crate::wire::NotMade::InTheWay);
             return Ok(EventReaction::Status(StatusUpdate::error(
                 crate::status_text![
                     "Cannot remove project ",
@@ -1796,7 +1818,10 @@ impl Engine {
             )));
         }
         let was_real = self.projects.iter().any(|project| project.id == project_id);
-        let removed = self.session_store.remove_project_records(project_id)?;
+        let removed = self
+            .session_store
+            .remove_project_records(project_id)
+            .map_err(crate::answer::Failed)?;
         // What became of each worktree, decided here: kept on disk.
         let kept: Vec<crate::operations::OperationPart> = self
             .sessions
@@ -1835,31 +1860,25 @@ impl Engine {
             crate::status_text!["the removal of project ", q(project_name)],
         ) {
             crate::engine::ProjectSave::Saved => Ok(EventReaction::Status(removed_status)),
-            crate::engine::ProjectSave::NotSaved(error) => Ok(EventReaction::Status(
-                StatusUpdate::error(crate::status_text![
-                    "Removed ",
-                    q(project_name),
-                    format!(
-                        "{} from dux, but updating config.toml failed: \
+            crate::engine::ProjectSave::NotSaved(error) => {
+                self.declined = Some(crate::wire::NotMade::HalfSaved);
+                Ok(EventReaction::Status(StatusUpdate::error(
+                    crate::status_text![
+                        "Removed ",
+                        q(project_name),
+                        format!(
+                            "{} from dux, but updating config.toml failed: \
                      {}. The project may reappear on restart. Check the file is writable.",
-                        detail, error
-                    )
-                ]),
-            )),
+                            detail, error
+                        )
+                    ],
+                )))
+            }
             crate::engine::ProjectSave::StillWriting(busy) => Ok(EventReaction::Multi(vec![
                 EventReaction::Status(removed_status),
                 EventReaction::Status(busy),
             ])),
         }
-    }
-
-    /// Whether project `project_id` holds something its removal must wait
-    /// for: an agent still being removed, a tab still launching, or an agent
-    /// still being created.
-    pub(crate) fn project_removal_waits(&self, project_id: &str) -> bool {
-        self.project_has_pending_deletion(project_id)
-            || self.project_has_launching_tab(project_id)
-            || self.project_has_create_in_flight(project_id)
     }
 
     fn project_has_pending_deletion(&self, project_id: &str) -> bool {

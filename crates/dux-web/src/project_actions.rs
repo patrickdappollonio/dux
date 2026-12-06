@@ -2323,6 +2323,41 @@ mod tests {
         })
     }
 
+    /// A terminal whose shell dux cannot launch is dux's own failure, not a
+    /// refusal of what was asked.
+    #[tokio::test]
+    async fn a_terminal_whose_shell_cannot_be_launched_is_a_failure() {
+        let (_tmp, app) = router_with_project_engine(|engine| {
+            engine.config.terminal.command = "/nonexistent/dux-test-dir/cat".to_string();
+        });
+        for uri in ["/api/v1/projects/p1/terminals", "/api/v1/terminals"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "{uri}"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(dux_core::answer::REASON_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+                Some(dux_core::answer::Reason::Failed.token()),
+                "{uri}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_project_removal_in_the_way_of_an_operation_is_stated_in_the_header() {
         let (_tmp, app) = router_with_p1_held_by_an_operation();
@@ -2346,6 +2381,37 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("op-remove"), "{body}");
+    }
+
+    /// A removal that took the project out of the session database and could
+    /// not update `config.toml` is answered as saved in one and not the other.
+    #[tokio::test]
+    async fn a_removal_config_toml_could_not_follow_is_half_saved() {
+        let (_tmp, app) = router_with_project_engine(|engine| {
+            std::fs::remove_file(&engine.paths.config_path).unwrap();
+            std::fs::create_dir(&engine.paths.config_path).unwrap();
+        });
+
+        let response = app.oneshot(delete_project_req("p1")).await.unwrap();
+
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some(dux_core::answer::Reason::HalfSaved.token())
+        );
+        let body = json_body(response).await;
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("updating config.toml failed")),
+            "{body}"
+        );
     }
 
     #[tokio::test]

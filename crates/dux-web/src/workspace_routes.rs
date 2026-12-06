@@ -24,7 +24,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::header,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -260,7 +260,7 @@ async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> R
         Ok(Some((session, terminals))) => {
             Json(SessionWithTerminals::new(session, terminals)).into_response()
         }
-        Ok(None) => (StatusCode::NOT_FOUND, "unknown session").into_response(),
+        Ok(None) => crate::rest_common::unknown_session(),
         Err(unanswered) => unanswered.into_response(),
     }
 }
@@ -270,7 +270,7 @@ mod tests {
     use std::time::Instant;
 
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
     use dux_core::operations::OperationKind;
     use dux_core::statusline::StatusTone;
     use tower::ServiceExt;

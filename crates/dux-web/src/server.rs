@@ -5379,14 +5379,27 @@ mod tests {
             );
         }
 
-        // Contrast: a surviving git route still reaches its handler (an unknown
-        // session resolves there), so it does NOT match the fallback status,
-        // proving the equality above is route removal, not a blanket fallthrough
-        // of everything under /api/v1/git. The git mutations now live under the
-        // session-nested path.
-        assert_ne!(
-            oneshot_status(&app, "POST", "/api/v1/sessions/nope/git/push", Some("{}")).await,
-            fallback,
+        // Contrast: a surviving git route still reaches its handler, which answers
+        // that the agent is not there, proving the equality above is route
+        // removal, not a blanket fallthrough of everything under /api/v1/git. The
+        // git mutations now live under the session-nested path.
+        let push = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sessions/nope/git/push")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            push.headers()
+                .get(dux_core::answer::SUBJECT_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("session"),
             "the surviving push route must still reach the git handler"
         );
     }

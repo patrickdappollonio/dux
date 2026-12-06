@@ -114,7 +114,7 @@ impl Engine {
             .session_by_id(session_id)
             .map(|s| s.branch_name().map(str::to_string))
         else {
-            anyhow::bail!("unknown session: {session_id}");
+            return Err(super::unknown_session(session_id));
         };
         let scope = self.current_origin.clone();
         let status = match self.prepare_branch_rename(session_id, name, branch_rename) {

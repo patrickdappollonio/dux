@@ -115,7 +115,7 @@ impl WireError {
     /// The refusal an engine error is answered with, its reason read from its type.
     pub(crate) fn of(error: &anyhow::Error) -> Self {
         let reasoned = dux_core::answer::reason_of(error);
-        let mut wire = Self {
+        Self {
             message: error.to_string(),
             reason: reasoned.reason,
             subject: reasoned.subject,
@@ -123,9 +123,7 @@ impl WireError {
             operation: reasoned.operation,
             attached: (reasoned.reason == dux_core::answer::Reason::Attached)
                 .then_some(reasoned.blockers),
-        };
-        wire.in_the_way_by_its_words();
-        wire
+        }
     }
 
     /// dux's own failure, said in `message`.
@@ -135,31 +133,19 @@ impl WireError {
             ..Self::from(message.into())
         }
     }
-
-    /// An in-the-way refusal the engine raises only as words (a project change
-    /// while an earlier one is still being saved) is answered as in the way.
-    fn in_the_way_by_its_words(&mut self) {
-        if self.reason == dux_core::answer::Reason::Refused
-            && dux_core::operations::is_in_the_way(&self.message)
-        {
-            self.reason = dux_core::answer::Reason::InTheWay;
-        }
-    }
 }
 
 impl From<String> for WireError {
     /// A refusal the engine gave only as a sentence.
     fn from(message: String) -> Self {
-        let mut wire = Self {
+        Self {
             message,
             reason: dux_core::answer::Reason::Refused,
             subject: None,
             field: None,
             operation: None,
             attached: None,
-        };
-        wire.in_the_way_by_its_words();
-        wire
+        }
     }
 }
 
@@ -243,20 +229,20 @@ pub(crate) enum EngineRequest {
         String,
         Option<OperationTicket>,
         RowAsker,
-        oneshot::Sender<Result<(String, String), String>>,
+        oneshot::Sender<Result<(String, String), WireError>>,
     ),
     /// Create a project terminal for a project (a plain shell at the project's
     /// repo root with no agent attached), replying `(terminal_id, label)`.
     CreateProjectTerminal(
         String,
         Option<OperationTicket>,
-        oneshot::Sender<Result<(String, String), String>>,
+        oneshot::Sender<Result<(String, String), WireError>>,
     ),
     /// Create a standalone terminal (a plain shell in the user's home directory),
     /// replying `(terminal_id, label)`. It carries no owner id.
     CreateStandaloneTerminal(
         Option<OperationTicket>,
-        oneshot::Sender<Result<(String, String), String>>,
+        oneshot::Sender<Result<(String, String), WireError>>,
     ),
     /// Add a terminal as the last tab of a row of project or standalone terminals,
     /// by row id, replying `(terminal_id, label)`.
@@ -264,7 +250,7 @@ pub(crate) enum EngineRequest {
         String,
         Option<OperationTicket>,
         RowAsker,
-        oneshot::Sender<Result<(String, String), String>>,
+        oneshot::Sender<Result<(String, String), WireError>>,
     ),
     /// The id of the row a project or standalone terminal is a tab of, `None`
     /// for an agent's terminal and an unknown id.
@@ -287,7 +273,7 @@ pub(crate) enum EngineRequest {
         Option<String>,
         Option<OperationTicket>,
         RowAsker,
-        oneshot::Sender<Result<(String, String), String>>,
+        oneshot::Sender<Result<(String, String), WireError>>,
     ),
     /// Start a dormant tab explicitly, the one launch path past a recorded failure
     /// verdict, which dispatching clears. Already running is `Ok`.
@@ -295,7 +281,7 @@ pub(crate) enum EngineRequest {
         String,
         Option<OperationTicket>,
         RowAsker,
-        oneshot::Sender<Result<(), String>>,
+        oneshot::Sender<Result<(), WireError>>,
     ),
     /// Ask whether the asker may make a change the web layer carries out itself: `Err`
     /// is the refusal, `Ok` the folders a write must still be checked against.
@@ -427,13 +413,13 @@ pub(crate) enum EngineRequest {
         String,
         String,
         StatusScope,
-        oneshot::Sender<Result<OperationView, String>>,
+        oneshot::Sender<Result<OperationView, WireError>>,
     ),
     /// The branch list behind the Pull requests views: every branch the
     /// agent's worktree has been on, with its pull requests. Read-only.
     PullRequestBranches(
         String,
-        oneshot::Sender<Result<dux_core::viewmodel::PrBranchesView, String>>,
+        oneshot::Sender<Result<dux_core::viewmodel::PrBranchesView, WireError>>,
     ),
     /// Bump and return the next monotonic changed-files revision for a session; the
     /// counter is persisted, so it never resets across restarts.
@@ -455,7 +441,10 @@ pub(crate) enum EngineRequest {
     ProjectWorktreeInputs(String, oneshot::Sender<Option<ProjectWorktreeInputs>>),
     /// The refusal a wire command would meet at admission now, so a route answers it
     /// before running slow checks.
-    WireAdmissionRefusal(Box<WireCommand>, oneshot::Sender<Option<String>>),
+    WireAdmissionRefusal(
+        Box<WireCommand>,
+        oneshot::Sender<Option<dux_core::operations::InTheWay>>,
+    ),
     /// Decide a worktree-manager removal against the engine's live state and announce
     /// it. `None` when the project id is unknown; the slow checks run off-thread.
     AdmitManagerRemoval {
@@ -1028,11 +1017,10 @@ pub(crate) enum ProjectSaveFailure {
 impl ProjectSaveFailure {
     /// The engine refused the change before it reached the worker.
     fn refused(error: &anyhow::Error) -> Self {
-        let error = error.to_string();
-        if dux_core::operations::is_in_the_way(&error) {
-            Self::InTheWay(error)
+        if dux_core::answer::reason_of(error).reason == dux_core::answer::Reason::InTheWay {
+            Self::InTheWay(error.to_string())
         } else {
-            Self::NotSaved(error)
+            Self::NotSaved(error.to_string())
         }
     }
 }
@@ -1049,14 +1037,6 @@ pub(crate) enum WireFailure {
 }
 
 impl WireFailure {
-    /// The engine's own sentence, when it refused the change.
-    pub(crate) fn refusal(&self) -> Option<&str> {
-        match self {
-            Self::Refused(error) => Some(&error.message),
-            Self::NoAnswer | Self::NotSent => None,
-        }
-    }
-
     /// The reason the change is answered with.
     pub(crate) fn reason(&self) -> dux_core::answer::Reason {
         match self {
@@ -1683,11 +1663,14 @@ impl EngineHandle {
 
     /// Send `request`, whose reply comes back on `rx`, and wait for it: what the
     /// engine answered, its refusal, or why it never took or answered it.
-    async fn ask<T>(
+    async fn ask<T, E>(
         &self,
         request: EngineRequest,
-        rx: oneshot::Receiver<Result<T, String>>,
-    ) -> Result<T, WireFailure> {
+        rx: oneshot::Receiver<Result<T, E>>,
+    ) -> Result<T, WireFailure>
+    where
+        WireFailure: From<E>,
+    {
         self.req_tx
             .send(request)
             .await
@@ -2320,7 +2303,7 @@ impl EngineHandle {
     pub(crate) async fn wire_admission_refusal(
         &self,
         command: WireCommand,
-    ) -> Result<Option<String>, Unanswered> {
+    ) -> Result<Option<dux_core::operations::InTheWay>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(
             EngineRequest::WireAdmissionRefusal(Box::new(command), tx),
@@ -4338,11 +4321,12 @@ fn admit_request(engine: &mut Engine, req: EngineRequest) -> Option<EngineReques
     };
     let sentence = driven.to_string();
     asker.refuse(sentence.clone());
+    let refused = || WireError::of(&anyhow::Error::new(driven.clone()));
     match req {
         EngineRequest::CreateTerminal(_, _, _, reply)
         | EngineRequest::CreateTerminalRowTab(_, _, _, reply)
-        | EngineRequest::CreateAgentTab(_, _, _, _, reply) => answer(reply, Err(sentence)),
-        EngineRequest::StartAgentTab(_, _, _, reply) => answer(reply, Err(sentence)),
+        | EngineRequest::CreateAgentTab(_, _, _, _, reply) => answer(reply, Err(refused())),
+        EngineRequest::StartAgentTab(_, _, _, reply) => answer(reply, Err(refused())),
         EngineRequest::AdmitRowChange(_, _, reply) => answer(reply, Err(sentence)),
         EngineRequest::SubscribePty(_, _, _, reply) => answer(reply, Err(sentence)),
         // Only the requests `request_row_change` names a change for get here.
@@ -4428,7 +4412,7 @@ fn handle_attach_pull_request(
     session_id: &str,
     raw: &str,
     origin: StatusScope,
-    reply: oneshot::Sender<Result<OperationView, String>>,
+    reply: oneshot::Sender<Result<OperationView, WireError>>,
     status_tx: &mut StatusEmitter,
 ) {
     engine.current_origin = origin;
@@ -4447,9 +4431,9 @@ fn handle_attach_pull_request(
             engine
                 .operations
                 .peek(&op_id, Instant::now())
-                .ok_or_else(|| MISSING_OPERATION_RECORD.to_string())
+                .ok_or_else(|| WireError::failed(MISSING_OPERATION_RECORD))
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(WireError::of(&error)),
     };
     let _ = reply.send(result);
 }
@@ -4774,7 +4758,10 @@ fn handle_request(
                 reply,
                 engine
                     .pull_request_branches(&session_id)
-                    .map_err(|err| format!("{err:#}")),
+                    .map_err(|err| WireError {
+                        message: format!("{err:#}"),
+                        ..WireError::of(&err)
+                    }),
             );
         }
         EngineRequest::NoteChangedFilesOutcome(session_id, outcome) => {
@@ -4897,7 +4884,7 @@ fn create_owned_terminal(
     engine: &mut Engine,
     owner: &dux_core::model::TerminalOwner,
     ticket: Option<&OperationTicket>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), WireError> {
     create_terminal_operation(engine, owner, ticket, |engine| match owner {
         dux_core::model::TerminalOwner::Session(session_id) => {
             engine.create_companion_terminal(session_id, 24, 80)
@@ -4915,7 +4902,7 @@ fn create_terminal_row_tab_request(
     engine: &mut Engine,
     row_id: &str,
     ticket: Option<&OperationTicket>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), WireError> {
     let Some(owner) = engine
         .terminal_rows
         .get(row_id)
@@ -4923,7 +4910,7 @@ fn create_terminal_row_tab_request(
     else {
         return engine
             .create_terminal_row_tab(row_id, 24, 80)
-            .map_err(|e| e.to_string());
+            .map_err(|e| WireError::of(&e));
     };
     create_terminal_operation(engine, &owner, ticket, |engine| {
         engine.create_terminal_row_tab(row_id, 24, 80)
@@ -4955,7 +4942,7 @@ fn create_agent_tab_request(
     session_id: &str,
     provider: Option<String>,
     ticket: Option<&OperationTicket>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), WireError> {
     if let Some(ticket) = ticket {
         engine.open_operation(&ticket.id, ticket.kind);
     }
@@ -4965,7 +4952,7 @@ fn create_agent_tab_request(
             ticket.map(|ticket| ticket.id.as_str()),
             &engine.inside_admission(&owner),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|in_the_way| WireError::of(&in_the_way.into()))
         .and_then(|()| create_agent_tab_inner(engine, session_id, provider));
     if let Some(ticket) = ticket {
         match &res {
@@ -5002,7 +4989,7 @@ fn start_agent_tab_request(
     engine: &mut Engine,
     tab_id: &str,
     ticket: Option<&OperationTicket>,
-) -> Result<(), String> {
+) -> Result<(), WireError> {
     if let Some(ticket) = ticket {
         engine.open_operation(&ticket.id, ticket.kind);
     }
@@ -5018,7 +5005,7 @@ fn start_agent_tab_request(
     // pressed from a page whose spine has not caught up yet.
     let running = engine.providers.contains_key(TabIdRef::new(tab_id));
     let res = match admitted {
-        Err(in_the_way) => Err(in_the_way.to_string()),
+        Err(in_the_way) => Err(WireError::of(&in_the_way.into())),
         Ok(()) if running => Ok(()),
         Ok(()) => launch_agent(engine, tab_id),
     };
@@ -5412,7 +5399,7 @@ fn handle_subscribe(
             deadline: Instant::now() + LAUNCH_TIMEOUT,
         }),
         Err(e) => {
-            let _ = reply.send(Err(e));
+            let _ = reply.send(Err(e.message));
         }
     }
 }
@@ -5424,7 +5411,7 @@ fn create_terminal_operation(
     owner: &dux_core::model::TerminalOwner,
     ticket: Option<&OperationTicket>,
     create: impl FnOnce(&mut Engine) -> anyhow::Result<(String, String)>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), WireError> {
     if let Some(ticket) = ticket {
         engine.open_operation(&ticket.id, ticket.kind);
     }
@@ -5434,8 +5421,8 @@ fn create_terminal_operation(
         &engine.inside_admission(owner),
     );
     let res = admitted
-        .map_err(|e| e.to_string())
-        .and_then(|()| create(engine).map_err(|e| e.to_string()));
+        .map_err(|in_the_way| WireError::of(&in_the_way.into()))
+        .and_then(|()| create(engine).map_err(|e| WireError::of(&e)));
     if let Some(ticket) = ticket {
         match &res {
             Ok((terminal_id, _)) => {
@@ -5463,17 +5450,22 @@ fn create_agent_tab_inner(
     engine: &mut Engine,
     session_id: &str,
     provider: Option<String>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), WireError> {
     let session = engine
         .sessions
         .iter()
         .find(|s| s.id == session_id)
         .cloned()
-        .ok_or_else(|| format!("unknown session {session_id}"))?;
+        .ok_or_else(|| {
+            unknown(
+                dux_core::answer::Subject::Session,
+                format!("unknown session {session_id}"),
+            )
+        })?;
     let provider = match provider {
         Some(p) => {
             if !engine.config.providers.commands.contains_key(&p) {
-                return Err(dux_core::provider::provider_not_configured(&p));
+                return Err(dux_core::provider::provider_not_configured(&p).into());
             }
             dux_core::model::ProviderKind::new(p)
         }
@@ -5484,13 +5476,18 @@ fn create_agent_tab_inner(
     let provider_str = provider.as_str().to_string();
     let tab_id = engine
         .create_tab(session_id, provider, (24, 80))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| WireError::of(&e))?;
     Ok((tab_id, provider_str))
+}
+
+/// The refusal of a request naming a `subject` the engine does not know, said in `message`.
+fn unknown(subject: dux_core::answer::Subject, message: String) -> WireError {
+    WireError::of(&dux_core::answer::Refused::unknown(subject, message).into())
 }
 
 /// Launch or resume the provider for a subscribed id, a session's slot tab or one of its
 /// extra tabs. The provider arrives later through the worker-event drain.
-fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), String> {
+fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), WireError> {
     // A launch is already running for this id: just wait for it. The guard keys by the
     // subscribed id, matching the tab-keyed in-flight lock.
     let subscribed_tab = TabIdRef::new(subscribed_id);
@@ -5530,31 +5527,42 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), String> 
         .agent_tabs
         .get(subscribed_tab)
         .cloned()
-        .ok_or_else(|| format!("unknown session {subscribed_id}"))?;
+        .ok_or_else(|| {
+            unknown(
+                dux_core::answer::Subject::Tab,
+                format!("unknown session {subscribed_id}"),
+            )
+        })?;
     // Refuse to launch an extra tab into a session that is mid-deletion, whose worktree
     // is about to be removed, so a fresh provider cannot race `git::remove_worktree`.
     if engine.closing_sessions.contains(&tab.session_id) {
         return Err(format!(
             "session {} is being deleted; not launching its tab",
             tab.session_id
-        ));
+        )
+        .into());
     }
     // Resolution, the per-provider resume decision, the wording and the request build
     // are the single-source `dormant_tab_launch_request`; `None` is unreachable here.
     let request = engine
         .dormant_tab_launch_request(subscribed_id, (24, 80))
-        .ok_or_else(|| format!("unknown session {subscribed_id}"))?;
+        .ok_or_else(|| {
+            unknown(
+                dux_core::answer::Subject::Tab,
+                format!("unknown session {subscribed_id}"),
+            )
+        })?;
     dispatch_launch(engine, request)
 }
 
 /// Run a built launch request through the dispatch chokepoint and turn a refusal into an
 /// `Err`: the chokepoint answers `Ok(view { launched: false })`, not an `Err`.
-fn dispatch_launch(engine: &mut Engine, request: AgentLaunchRequest) -> Result<(), String> {
+fn dispatch_launch(engine: &mut Engine, request: AgentLaunchRequest) -> Result<(), WireError> {
     let reaction = engine
         .apply(Command::DispatchAgentLaunch {
             request: Box::new(request),
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| WireError::of(&e))?;
     if let EventReaction::DispatchAgentLaunchView(view) = &reaction
         && !view.launched
     {
@@ -5562,7 +5570,7 @@ fn dispatch_launch(engine: &mut Engine, request: AgentLaunchRequest) -> Result<(
             || "Agent launch was refused.".to_string(),
             |s| s.message.clone(),
         );
-        return Err(message);
+        return Err(message.into());
     }
     Ok(())
 }
@@ -6575,7 +6583,9 @@ mod tests {
         let slot = engine
             .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
             .to_string();
-        let err = launch_agent(&mut engine, &slot).expect_err("closing session must refuse");
+        let err = launch_agent(&mut engine, &slot)
+            .expect_err("closing session must refuse")
+            .message;
         assert!(
             err.contains("being deleted"),
             "refusal message should be surfaced verbatim: {err}"
@@ -6890,7 +6900,9 @@ mod tests {
             "nothing was launched"
         );
 
-        let err = launch_agent(&mut engine, slot.as_str()).expect_err("the start is refused");
+        let err = launch_agent(&mut engine, slot.as_str())
+            .expect_err("the start is refused")
+            .message;
         assert!(err.contains(said), "{err}");
         assert!(!engine.is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(slot)));
     }
@@ -6940,7 +6952,9 @@ mod tests {
         let mut engine = engine_with_a_promoted_codex_slot(&paths);
         engine.closing_sessions.insert("s1".to_string());
 
-        let err = launch_agent(&mut engine, "t2").expect_err("closing session must refuse");
+        let err = launch_agent(&mut engine, "t2")
+            .expect_err("closing session must refuse")
+            .message;
 
         assert!(
             err.contains("cannot be launched"),

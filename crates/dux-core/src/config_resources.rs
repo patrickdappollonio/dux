@@ -80,19 +80,21 @@ pub(crate) fn macro_label(name: &str) -> String {
 }
 
 /// The refusal for removing a macro the list does not hold.
-pub(crate) fn unknown_macro(name: &str) -> String {
-    match shown_name("", "macros", name) {
+pub(crate) fn unknown_macro(name: &str) -> crate::answer::Refused {
+    let message = match shown_name("", "macros", name) {
         (name, false) => format!("unknown macro \"{name}\""),
         (label, true) => format!("unknown macro: {label}"),
-    }
+    };
+    crate::answer::Refused::unknown(crate::answer::Subject::Macro, message)
 }
 
 /// The refusal for removing a variable the global environment does not hold.
-pub(crate) fn unknown_env_var(name: &str) -> String {
-    match shown_name("", "env", name) {
+pub(crate) fn unknown_env_var(name: &str) -> crate::answer::Refused {
+    let message = match shown_name("", "env", name) {
         (name, false) => format!("unknown global environment variable \"{name}\""),
         (label, true) => format!("unknown global environment variable: {label}"),
-    }
+    };
+    crate::answer::Refused::unknown(crate::answer::Subject::EnvVar, message)
 }
 
 /// A request path as the access log may print it: a macro or global environment
