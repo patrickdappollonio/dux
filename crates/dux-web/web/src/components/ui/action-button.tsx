@@ -1,5 +1,6 @@
-import type { ComponentProps, ComponentType } from "react"
+import type { ComponentProps, ComponentType, ReactNode } from "react"
 
+import { Spinner, type RingSize } from "@/components/Spinner"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -50,6 +51,45 @@ export function purposeLook(purpose: Exclude<ButtonPurpose, "link">, size: Butto
 
 const FILLED: readonly ButtonPurpose[] = ["primary", "danger"]
 
+// The spinner is the size of the icon it stands in for: a button's icon follows
+// its size, a standing-alone link's is always 16px.
+const SPINNER = { xs: "xs", sm: "sm", md: "md", lg: "md" } as const satisfies Record<ButtonSize, RingSize>
+const LINK_SPINNER: RingSize = "md"
+
+// A button without an icon that can load keeps room for the spinner at rest:
+// the size's own side padding plus half the spinner and its gap on each side,
+// which the spinner takes over while it shows, so the width never changes.
+// Button: xs 8px + (12px + 4px) / 2, sm 10px + (14px + 4px) / 2, md and lg 10px + (16px + 6px) / 2.
+const ROOM_FOR_SPINNER = { xs: "px-4", sm: "px-[19px]", md: "px-[21px]", lg: "px-[21px]" } as const satisfies Record<ButtonSize, string>
+// Link: its size's padding plus (16px + 4px) / 2.
+const LINK_ROOM_FOR_SPINNER = { xs: "px-[18px]", sm: "px-5", md: "px-5", lg: "px-5" } as const satisfies Record<ButtonSize, string>
+
+// A button that takes no press but keeps the keyboard focus: base-ui marks it
+// aria-disabled rather than disabled, so the dimming is keyed to that.
+const KEEPS_FOCUS = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
+
+/** What a family button shows before its words, and the class that keeps its
+ * width, for a `loading` state that is `undefined` on a button that never loads. */
+export function loadingLead(
+  size: ButtonSize,
+  Icon: ButtonIcon | undefined,
+  iconOnly: boolean,
+  loading: boolean | undefined,
+  link = false,
+): { lead: ReactNode; room: string | false } {
+  const spinner = <Spinner kind="ring" size={link ? LINK_SPINNER : SPINNER[size]} />
+  const lead = loading
+    ? Icon && !iconOnly
+      ? // Marked as the icon it replaces, so the button keeps that icon's padding.
+        <span data-icon="inline-start" className="contents">{spinner}</span>
+      : spinner
+    : Icon
+      ? <Icon data-icon="inline-start" />
+      : null
+  const room = loading === false && !Icon && !iconOnly && (link ? LINK_ROOM_FOR_SPINNER : ROOM_FOR_SPINNER)[size]
+  return { lead, room }
+}
+
 /** Whether a link runs inside a line of text or stands alone on its own row. */
 export type LinkPlacement = "text" | "standalone"
 export const LINK_PLACEMENTS = ["text", "standalone"] as const satisfies readonly LinkPlacement[]
@@ -84,7 +124,14 @@ export const QUIET_PLACES = ["toolbar", "menu", "tabStrip", "list", "controlStri
 type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
 type AnchorPassed = Omit<ComponentProps<"a">, "className" | "style" | "children" | "href" | "target" | "rel">
 
-type Shared = { size?: ButtonSize; children: string }
+type Shared = {
+  size?: ButtonSize
+  children: string
+  /** A spinner in place of the icon, no press, busy to a screen reader, and the
+   * keyboard focus kept. Pass it, `false` at rest, on any button that can load:
+   * one without an icon keeps the spinner's room at rest so its width holds. */
+  loading?: boolean
+}
 type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined; newTab?: undefined; linkIn?: undefined }
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace }
 type OtherWords = WordsBase & { purpose: Exclude<ButtonPurpose, "link" | "quiet">; quietIn?: undefined }
@@ -97,7 +144,15 @@ type LinkBase = {
 }
 // In a sentence a link is a plain anchor: no size of its own, and always its address.
 type LinkInText = AnchorPassed &
-  LinkBase & { children: string; linkIn: "text"; href: string; newTab?: boolean; size?: undefined; disabled?: undefined }
+  LinkBase & {
+    children: string
+    linkIn: "text"
+    href: string
+    newTab?: boolean
+    size?: undefined
+    disabled?: undefined
+    loading?: undefined
+  }
 type LinkWithAddress = AnchorPassed & Shared & LinkBase & { linkIn: "standalone"; href: string; newTab?: boolean; disabled?: boolean }
 // Without an address a link only stands alone, as a button, so anchor-only attributes would be ignored.
 type LinkWithoutAddress = AnchorPassed & Shared & LinkBase & {
@@ -131,12 +186,22 @@ export type ActionButtonProps = ButtonProps | LinkProps
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
 export function ActionButton(props: ActionButtonProps) {
   if (props.purpose === "link") return <LinkAction {...props} />
-  const { purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, children, ...rest } = props
+  const { purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, loading, children, ...rest } = props
   const look = purposeLook(purpose, size, iconOnly)
-  const icon = Icon ? <Icon data-icon="inline-start" /> : null
+  const { lead, room } = loadingLead(size, Icon, iconOnly, loading)
+  const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
   return (
-    <Button {...rest} {...look} aria-label={iconOnly ? children : rest["aria-label"]}>
-      {icon}
+    <Button
+      {...rest}
+      variant={look.variant}
+      size={look.size}
+      className={cn(look.className, room, keepsFocus && KEEPS_FOCUS)}
+      disabled={rest.disabled === true || loading === true}
+      focusableWhenDisabled={rest.focusableWhenDisabled ?? (loading ? true : undefined)}
+      aria-busy={loading ? true : undefined}
+      aria-label={iconOnly ? children : rest["aria-label"]}
+    >
+      {lead}
       {iconOnly ? null : children}
     </Button>
   )
@@ -152,6 +217,7 @@ function LinkAction({
   href,
   newTab = false,
   disabled = false,
+  loading,
   children,
   onClick,
   onAuxClick,
@@ -159,12 +225,13 @@ function LinkAction({
   ...anchor
 }: LinkProps) {
   const look = linkLook(linkIn, size ?? "md")
-  const icon = Icon ? (
-    <Icon
-      data-icon="inline-start"
-      className={linkIn === "text" ? "inline size-[1em] align-[-0.125em]" : undefined}
-    />
-  ) : null
+  const standalone = loadingLead(size ?? "md", Icon, false, loading, true)
+  const icon =
+    linkIn === "text" ? (
+      Icon ? <Icon data-icon="inline-start" className="inline size-[1em] align-[-0.125em]" /> : null
+    ) : (
+      standalone.lead
+    )
   const content = (
     <>
       {icon}
@@ -172,7 +239,15 @@ function LinkAction({
       {children}
     </>
   )
-  const className = cn(look.className, disabled && "opacity-50 cursor-not-allowed!")
+  const busy = loading === true
+  const className = cn(
+    look.className,
+    standalone.room,
+    disabled && "opacity-50 cursor-not-allowed!",
+    busy && KEEPS_FOCUS,
+  )
+  // Loading takes no press, as disabled does, but keeps the focus it has.
+  const inert = disabled || busy
   const block = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault()
     event.stopPropagation()
@@ -185,10 +260,23 @@ function LinkAction({
         data-slot="button"
         className={className}
         disabled={disabled}
-        aria-disabled={disabled || undefined}
-        onClick={onClick as ComponentProps<"button">["onClick"]}
+        aria-disabled={inert || undefined}
+        aria-busy={busy || undefined}
+        onClick={(event) => {
+          if (busy) {
+            block(event)
+            return
+          }
+          ;(onClick as ComponentProps<"button">["onClick"])?.(event)
+        }}
         onAuxClick={onAuxClick as ComponentProps<"button">["onAuxClick"]}
-        onKeyDown={onKeyDown as ComponentProps<"button">["onKeyDown"]}
+        onKeyDown={(event) => {
+          if (busy && (event.key === "Enter" || event.key === " ")) {
+            block(event)
+            return
+          }
+          ;(onKeyDown as ComponentProps<"button">["onKeyDown"])?.(event)
+        }}
       >
         {content}
       </button>
@@ -198,27 +286,28 @@ function LinkAction({
     <a
       {...anchor}
       data-slot="button"
-      {...(disabled ? { role: "link", tabIndex: -1 } : { href })}
-      target={newTab && !disabled ? "_blank" : undefined}
-      rel={newTab && !disabled ? "noopener noreferrer" : undefined}
-      aria-disabled={disabled || undefined}
+      {...(disabled ? { role: "link", tabIndex: -1 } : busy ? { role: "link", tabIndex: 0 } : { href })}
+      target={newTab && !inert ? "_blank" : undefined}
+      rel={newTab && !inert ? "noopener noreferrer" : undefined}
+      aria-disabled={inert || undefined}
+      aria-busy={busy || undefined}
       className={className}
       onClick={(event) => {
-        if (disabled) {
+        if (inert) {
           block(event)
           return
         }
         onClick?.(event)
       }}
       onAuxClick={(event) => {
-        if (disabled) {
+        if (inert) {
           block(event)
           return
         }
         onAuxClick?.(event)
       }}
       onKeyDown={(event) => {
-        if (disabled && (event.key === "Enter" || event.key === " ")) {
+        if (inert && (event.key === "Enter" || event.key === " ")) {
           block(event)
           return
         }

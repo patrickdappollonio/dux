@@ -22,6 +22,10 @@ export function ActionButtonTypeContract() {
       {/* @ts-expect-error a link in text always goes to its address */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" disabled>Open the docs</ActionButton>
       <ActionButton purpose="link" linkIn="standalone" href="https://example.com/docs" size="lg" disabled>Open the docs</ActionButton>
+      {/* @ts-expect-error nor does it load: it is words in a sentence */}
+      <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" loading>Open the docs</ActionButton>
+      <ActionButton purpose="link" linkIn="standalone" loading>Open the notes</ActionButton>
+      <ActionButton purpose="danger" icon={X} iconOnly loading={false}>Delete</ActionButton>
       {/* @ts-expect-error a new tab is a named choice, never a raw target */}
       <ActionButton purpose="link" linkIn="text" href="https://example.com/docs" target="_blank">Open the docs</ActionButton>
       {/* @ts-expect-error a new tab needs an address to open */}

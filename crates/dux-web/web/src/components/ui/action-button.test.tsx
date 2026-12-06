@@ -16,7 +16,7 @@ afterEach(() => cleanup())
 
 // Class tokens with no variant prefix: what the button looks like at rest,
 // before a hover, a focus, a press or a layout changes it.
-const atRest = (el: Element) => el.className.split(/\s+/).filter((t) => t !== "" && !t.includes(":"))
+const atRest = (el: Element) => (el.getAttribute("class") ?? "").split(/\s+/).filter((t) => t !== "" && !t.includes(":"))
 const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
 
 describe("ActionButton", () => {
@@ -255,6 +255,153 @@ describe("ActionButton", () => {
         cleanup()
       }
     }
+  })
+
+  describe("loading", () => {
+    // Every purpose but the in-text link, drawn by `draw`, with words or icon-only.
+    type Kind = { purpose: ButtonPurpose; iconOnly: boolean; href?: string }
+    const KINDS: Kind[] = [
+      ...(["primary", "standard", "quiet", "danger"] as const).flatMap((purpose) => [
+        { purpose, iconOnly: false },
+        { purpose, iconOnly: true },
+      ]),
+      { purpose: "link", iconOnly: false },
+      { purpose: "link", iconOnly: false, href: "https://example.com/docs" },
+    ]
+    const label = (k: Kind, size: string) => `${k.purpose}${k.iconOnly ? " icon" : ""}${k.href ? " address" : ""} ${size}`
+    function draw(k: Kind, size: (typeof BUTTON_SIZES)[number], loading: boolean | undefined, withIcon: boolean, onClick = () => {}) {
+      const icon = withIcon || k.iconOnly ? Trash2 : undefined
+      if (k.purpose === "link") {
+        return k.href ? (
+          <ActionButton purpose="link" linkIn="standalone" href={k.href} size={size} icon={icon} loading={loading} onClick={onClick}>
+            Save
+          </ActionButton>
+        ) : (
+          <ActionButton purpose="link" linkIn="standalone" size={size} icon={icon} loading={loading} onClick={onClick}>
+            Save
+          </ActionButton>
+        )
+      }
+      if (k.iconOnly) {
+        return (
+          <ActionButton purpose={k.purpose} size={size} icon={Trash2} iconOnly loading={loading} onClick={onClick}>
+            Save
+          </ActionButton>
+        )
+      }
+      if (k.purpose === "quiet") {
+        return (
+          <ActionButton purpose="quiet" quietIn="toolbar" size={size} icon={icon} loading={loading} onClick={onClick}>
+            Save
+          </ActionButton>
+        )
+      }
+      return (
+        <ActionButton purpose={k.purpose} size={size} icon={icon} loading={loading} onClick={onClick}>
+          Save
+        </ActionButton>
+      )
+    }
+    const control = (k: Kind) => screen.getByRole(k.href ? "link" : "button", { name: "Save" })
+    const spinners = (el: Element) => el.querySelectorAll('[class*="animate-spin"]')
+
+    it("shows a spinner in the icon's place, takes no press and says it is busy, for every purpose and size", () => {
+      for (const k of KINDS) {
+        for (const size of BUTTON_SIZES) {
+          for (const withIcon of [false, true]) {
+            const press = vi.fn()
+            render(draw(k, size, true, withIcon, press))
+            const el = control(k)
+            const name = `${label(k, size)} ${withIcon ? "icon" : "no icon"}`
+            expect(spinners(el), name).toHaveLength(1)
+            expect(el.querySelectorAll("svg"), `${name}: the spinner is the only glyph`).toHaveLength(1)
+            expect(el.getAttribute("aria-busy"), name).toBe("true")
+            expect(el.getAttribute("href"), name).toBeNull()
+            fireEvent.click(el)
+            fireEvent.keyDown(el, { key: "Enter" })
+            expect(press, name).not.toHaveBeenCalled()
+            if (!k.iconOnly) {
+              const first = el.firstElementChild
+              expect(first?.contains(spinners(el)[0]), `${name}: the spinner comes before the words`).toBe(true)
+            }
+            cleanup()
+          }
+        }
+      }
+    })
+
+    it("keeps the focus it had when loading began, and gives the press back when it ends", () => {
+      for (const k of KINDS) {
+        const press = vi.fn()
+        const { rerender } = render(draw(k, "md", false, false, press))
+        control(k).focus()
+        rerender(draw(k, "md", true, false, press))
+        expect(control(k).getAttribute("aria-busy"), label(k, "md")).toBe("true")
+        expect(document.activeElement, label(k, "md")).toBe(control(k))
+        expect(control(k).hasAttribute("disabled"), label(k, "md")).toBe(false)
+        rerender(draw(k, "md", false, false, press))
+        expect(control(k).getAttribute("aria-busy"), label(k, "md")).toBeNull()
+        expect(spinners(control(k)), label(k, "md")).toHaveLength(0)
+        if (k.href) control(k).addEventListener("click", (event) => event.preventDefault())
+        fireEvent.click(control(k))
+        expect(press, label(k, "md")).toHaveBeenCalledTimes(1)
+        cleanup()
+      }
+    })
+
+    // jsdom lays nothing out, so the width is summed from the tokens that set
+    // it: both side paddings, and the spinner with its gap while it shows.
+    const PX = (token: string) => {
+      const arbitrary = /^\[(\d+(?:\.\d+)?)px\]$/.exec(token)
+      return arbitrary ? Number(arbitrary[1]) : Number(token) * 4
+    }
+    function width(el: Element): number {
+      const found = atRest(el)
+      const last = (re: RegExp) => found.filter((t) => re.test(t)).map((t) => t.replace(re, "$1")).at(-1)
+      const pad = last(/^px-(.+)$/)
+      expect(pad, el.outerHTML).toBeDefined()
+      let total = 2 * PX(pad!)
+      const spinner = spinners(el)[0]
+      if (spinner !== undefined) {
+        const gap = last(/^gap-(.+)$/)
+        const size = atRest(spinner).find((t) => t.startsWith("size-"))
+        expect(gap, el.outerHTML).toBeDefined()
+        total += PX(gap!) + PX(size!.slice("size-".length))
+      }
+      return total
+    }
+
+    it("keeps the width of a button without an icon as loading starts and ends", () => {
+      for (const k of KINDS.filter((kind) => !kind.iconOnly)) {
+        for (const size of BUTTON_SIZES) {
+          render(draw(k, size, false, false))
+          const atRestWidth = width(control(k))
+          cleanup()
+          render(draw(k, size, true, false))
+          expect(width(control(k)), label(k, size)).toBe(atRestWidth)
+          cleanup()
+        }
+      }
+    })
+
+    it("keeps a button with an icon at its padding, the spinner taking the icon's size", () => {
+      for (const k of KINDS.filter((kind) => !kind.iconOnly)) {
+        for (const size of BUTTON_SIZES) {
+          render(draw(k, size, false, true))
+          const icon = control(k).querySelector("svg")!
+          const before = control(k).className
+          cleanup()
+          render(draw(k, size, true, true))
+          expect(control(k).className.replace(/ ?aria-disabled:\S+/g, ""), label(k, size)).toBe(before)
+          const spinner = spinners(control(k))[0]
+          const iconSize = atRest(icon).find((t) => t.startsWith("size-"))
+          const iconFromButton = /\[&_svg:not\(\[class\*='size-'\]\)\]:(size-[\d.]+)/
+          const expected = iconSize ?? tokens(control(k)).map((t) => iconFromButton.exec(t)?.[1]).filter(Boolean).at(-1)
+          expect(atRest(spinner).find((t) => t.startsWith("size-")), label(k, size)).toBe(expected)
+          cleanup()
+        }
+      }
+    })
   })
 
   // A transparent border around a fill clipped to the padding paints the fill
