@@ -13015,19 +13015,22 @@ mod tests {
 
     /// Set variable `name` of the only project the way another client does.
     fn change_env_elsewhere(app: &mut App, name: &str, value: &str) {
+        try_change_env_elsewhere(app, name, value).expect("change one variable");
+    }
+
+    /// [`change_env_elsewhere`], answering the engine's refusal instead of failing.
+    fn try_change_env_elsewhere(app: &mut App, name: &str, value: &str) -> anyhow::Result<()> {
         let project = app.engine.projects[0].clone();
-        let reaction = app
-            .engine
-            .apply(Command::PersistProject {
-                action: Box::new(ProjectPersistenceAction::ChangeEnv {
-                    project_id: project.id.clone(),
-                    project_name: project.name.clone(),
-                    changes: BTreeMap::from([(name.to_string(), Some(value.to_string()))]),
-                }),
-                status_op_id: None,
-            })
-            .expect("change one variable");
+        let reaction = app.engine.apply(Command::PersistProject {
+            action: Box::new(ProjectPersistenceAction::ChangeEnv {
+                project_id: project.id.clone(),
+                project_name: project.name.clone(),
+                changes: BTreeMap::from([(name.to_string(), Some(value.to_string()))]),
+            }),
+            status_op_id: None,
+        })?;
         app.apply_reaction(reaction);
+        Ok(())
     }
 
     /// Replace the open environment editor's text with `text` and save it.
@@ -13095,9 +13098,43 @@ mod tests {
     fn the_environment_editor_leaves_a_value_ending_in_whitespace_alone() {
         let mut app =
             crate::app::test_support::test_app(crate::app::test_support::default_bindings());
-        change_env_elsewhere(&mut app, "B", "2");
-        change_env_elsewhere(&mut app, "TOKEN", "tok ");
-        change_env_elsewhere(&mut app, "TABBED", "x\t");
+        let wanted = [("B", "2"), ("TOKEN", "tok "), ("TABBED", "x\t")];
+        // Sent without waiting, the first lands and each one sent while it is
+        // still being saved is refused with that sentence and saves nothing.
+        let mut refused = Vec::new();
+        for (name, value) in wanted {
+            if let Err(error) = try_change_env_elsewhere(&mut app, name, value) {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("an earlier change to this project is still being saved"),
+                    "{error:#}"
+                );
+                refused.push((name, value));
+            }
+        }
+        assert_ne!(refused.len(), wanted.len(), "at least one change lands");
+        let landed: Vec<(&str, &str)> = wanted
+            .iter()
+            .copied()
+            .filter(|change| !refused.contains(change))
+            .collect();
+        wait_for_project_env(&mut app, &landed);
+        // Sent again one after the other, each lands next to the others.
+        for (name, value) in refused {
+            let mut after: Vec<(String, String)> = app.engine.projects[0]
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            after.push((name.to_string(), value.to_string()));
+            change_env_elsewhere(&mut app, name, value);
+            let after: Vec<(&str, &str)> = after
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            wait_for_project_env(&mut app, &after);
+        }
         wait_for_project_env(
             &mut app,
             &[("B", "2"), ("TABBED", "x\t"), ("TOKEN", "tok ")],

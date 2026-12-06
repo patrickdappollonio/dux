@@ -1972,10 +1972,11 @@ mod tests {
         assert!(config.contains("X = \"from-the-shell\""), "{config}");
     }
 
-    /// Each change is merged by the dux, so changes of different variables sent
-    /// at the same moment all land.
+    /// Changes sent at the same moment are each either saved and kept, or
+    /// refused because an earlier change to the project is still being saved
+    /// and left out; at least one lands, and none answered as saved is lost.
     #[tokio::test]
-    async fn variables_changed_at_the_same_moment_all_land() {
+    async fn variables_changed_at_the_same_moment_land_or_are_refused() {
         let repo = tempfile::tempdir().unwrap();
         init_repo_with_commit(repo.path());
         let (tmp, app) = router_no_auth();
@@ -1988,30 +1989,72 @@ mod tests {
             .map(|name| change_variable(&app, &id, name, Some(name)))
             .collect();
         changes.push(change_variable(&app, &id, "GONE", None));
-        for answer in futures_util::future::join_all(changes).await {
-            assert_eq!(answer.status(), axum::http::StatusCode::OK);
+        let mut expected =
+            serde_json::Map::from_iter([("GONE".to_string(), serde_json::json!("x"))]);
+        let mut landed = 0;
+        let sent = names.iter().map(Some).chain([None]);
+        for (name, answer) in sent.zip(futures_util::future::join_all(changes).await) {
+            match answer.status() {
+                axum::http::StatusCode::OK => {
+                    landed += 1;
+                    match name {
+                        Some(name) => {
+                            expected.insert(name.clone(), serde_json::json!(name));
+                        }
+                        None => {
+                            expected.remove("GONE");
+                        }
+                    }
+                }
+                axum::http::StatusCode::CONFLICT => {
+                    assert_eq!(
+                        answer
+                            .headers()
+                            .get(dux_core::client::stated::FAILURE_HEADER)
+                            .and_then(|header| header.to_str().ok()),
+                        Some("in-the-way")
+                    );
+                    let bytes = axum::body::to_bytes(answer.into_body(), 64 * 1024)
+                        .await
+                        .unwrap();
+                    let body = String::from_utf8_lossy(&bytes);
+                    assert!(
+                        body.contains("an earlier change to this project is still being saved"),
+                        "{body}"
+                    );
+                }
+                other => panic!("{name:?} answered {other}"),
+            }
         }
+        assert!(landed > 0, "at least one change lands");
 
-        let expected: serde_json::Map<String, serde_json::Value> = names
-            .iter()
-            .map(|name| (name.clone(), serde_json::json!(name)))
-            .collect();
         assert_eq!(
             listed_env(&app, &id).await,
-            serde_json::Value::Object(expected)
+            serde_json::Value::Object(expected.clone())
         );
         let config = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
         for name in &names {
-            assert!(config.contains(&format!("{name} = \"{name}\"")), "{config}");
+            assert_eq!(
+                config.contains(&format!("{name} = \"{name}\"")),
+                expected.contains_key(name),
+                "{config}"
+            );
         }
-        assert!(!config.contains("GONE"), "{config}");
+        assert_eq!(
+            config.contains("GONE"),
+            expected.contains_key("GONE"),
+            "{config}"
+        );
         let stored =
             dux_core::storage::SessionStore::open_live(&tmp.path().join("sessions.sqlite3"))
                 .unwrap()
                 .load_projects()
                 .unwrap();
         let stored = stored.iter().find(|p| p.id == id).expect("stored");
-        assert_eq!(stored.env.keys().cloned().collect::<Vec<_>>(), names);
+        assert_eq!(
+            stored.env.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        );
     }
 
     /// A name or value an agent's launch would refuse is refused before it is
