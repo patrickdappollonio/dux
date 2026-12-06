@@ -729,12 +729,50 @@ pub(crate) enum Remembered {
     Record(String),
 }
 
+/// What the cache holds for a key: what a request under it was answered
+/// with, or that a request under it is being taken now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    Answered(Remembered),
+    Taking,
+}
+
+/// What [`IdempotencyCache::claim`] found for a key.
+pub(crate) enum Claimed {
+    /// Nothing: this request takes the key until its [`KeyClaim`] drops.
+    Mine(KeyClaim),
+    /// What an earlier request under the key was answered with.
+    Answered(Remembered),
+    /// An earlier request under the key is being taken now.
+    Taking,
+}
+
+/// A request's hold on its key. Dropped before the request recorded what it
+/// was answered with, it frees the key for the next request.
+pub(crate) struct KeyClaim {
+    cache: Arc<IdempotencyCache>,
+    key: String,
+}
+
+impl Drop for KeyClaim {
+    fn drop(&mut self) {
+        let mut map = self.cache.lock();
+        if map
+            .get(&self.key)
+            .is_some_and(|(held, _)| *held == Held::Taking)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
 /// Records `Idempotency-Key -> ` what the create made or the record it was
-/// answered with, until a deadline, so a retried create answers the same one;
-/// expired entries are pruned lazily on read.
+/// answered with, until a deadline, so a retried create answers the same one,
+/// and holds a key while a request under it is taken; expired entries are
+/// pruned lazily on read.
 #[derive(Default)]
 pub(crate) struct IdempotencyCache {
-    entries: Mutex<HashMap<String, (Remembered, Instant)>>,
+    entries: Mutex<HashMap<String, (Held, Instant)>>,
 }
 
 impl IdempotencyCache {
@@ -742,16 +780,43 @@ impl IdempotencyCache {
         Self::default()
     }
 
-    /// What `key` points at until its deadline; prunes expired entries under
-    /// the lock so one-shot keys cannot grow the map.
-    pub(crate) fn get(&self, key: &str) -> Option<Remembered> {
-        let now = Instant::now();
-        let mut map = self
-            .entries
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Held, Instant)>> {
+        self.entries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Take `key` for this request when nothing holds it, in the same step as
+    /// looking, so two requests sent at once under one key never both take it;
+    /// prunes expired entries under the lock so one-shot keys cannot grow the map.
+    pub(crate) fn claim(self: &Arc<Self>, key: &str) -> Claimed {
+        let now = Instant::now();
+        let mut map = self.lock();
         map.retain(|_, (_, until)| now < *until);
-        map.get(key).map(|(remembered, _)| remembered.clone())
+        match map.get(key) {
+            Some((Held::Answered(remembered), _)) => Claimed::Answered(remembered.clone()),
+            Some((Held::Taking, _)) => Claimed::Taking,
+            None => {
+                map.insert(key.to_string(), (Held::Taking, now + IDEMPOTENCY_TTL));
+                Claimed::Mine(KeyClaim {
+                    cache: Arc::clone(self),
+                    key: key.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Forget that `key` was answered with `remembered`, when what it points
+    /// at is gone, so the next [`Self::claim`] takes it; a no-op once the key
+    /// points elsewhere.
+    pub(crate) fn forget(&self, key: &str, remembered: &Remembered) {
+        let mut map = self.lock();
+        if map
+            .get(key)
+            .is_some_and(|(held, _)| matches!(held, Held::Answered(r) if r == remembered))
+        {
+            map.remove(key);
+        }
     }
 
     /// Record `key -> ` the id of what the create made, for
@@ -768,11 +833,19 @@ impl IdempotencyCache {
     }
 
     fn insert(&self, key: String, remembered: Remembered, until: Instant) {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, (remembered, until));
+        self.lock().insert(key, (Held::Answered(remembered), until));
     }
+}
+
+/// The answer to a request whose key an earlier request is still being taken
+/// under.
+pub(crate) fn key_still_taken() -> Response {
+    crate::answer::Answer::new(
+        dux_core::answer::Reason::InTheWay,
+        "An earlier request with the same idempotency key is still being taken. Wait for its \
+         answer, then send this one again if you still need it.",
+    )
+    .into_response()
 }
 
 #[cfg(test)]
@@ -1288,10 +1361,21 @@ mod tests {
 
     #[test]
     fn idempotency_cache_replays_then_records() {
-        let cache = IdempotencyCache::new();
-        assert_eq!(cache.get("k"), None);
+        let cache = Arc::new(IdempotencyCache::new());
+        let Claimed::Mine(claim) = cache.claim("k") else {
+            panic!("a fresh key is taken");
+        };
+        assert!(matches!(cache.claim("k"), Claimed::Taking));
         cache.record_made("k".to_string(), "s_1".to_string());
-        assert_eq!(cache.get("k"), Some(Remembered::Made("s_1".to_string())));
-        assert_eq!(cache.get("other"), None);
+        drop(claim);
+        assert!(matches!(
+            cache.claim("k"),
+            Claimed::Answered(Remembered::Made(id)) if id == "s_1"
+        ));
+        let Claimed::Mine(other) = cache.claim("other") else {
+            panic!("another key is free");
+        };
+        drop(other);
+        assert!(matches!(cache.claim("other"), Claimed::Mine(_)));
     }
 }

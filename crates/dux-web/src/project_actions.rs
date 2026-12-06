@@ -23,9 +23,10 @@ use dux_core::wire::WireCommand;
 use crate::answer::Answer;
 use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
-    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
-    error_outcome, followed_change, id_within_bound, idempotency_key, operation_accepted, refusal,
-    require_configured_provider, scope_from_headers, settled_or_accepted, unknown_project,
+    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer,
+    dispatch_guarded, error_outcome, followed_change, id_within_bound, idempotency_key,
+    key_still_taken, operation_accepted, refusal, require_configured_provider, scope_from_headers,
+    settled_or_accepted, unknown_project,
 };
 use crate::server::AppState;
 
@@ -231,15 +232,27 @@ async fn add_project(
     DuxJson(body): DuxJson<AddProjectBody>,
 ) -> Response {
     // Idempotency replay: a key that already produced a still-present project
-    // returns it without adding another, and one whose add is still under its
-    // record answers that record.
+    // returns it without adding another, one whose add is still under its
+    // record answers that record, and one another request is being taken
+    // under now is in the way.
     let key = idempotency_key(&headers);
-    if let Some(key) = &key
-        && let Some(previous) = state.idempotency.get(key)
-        && let Some(response) = replay_added_project(&state, previous, &operation).await
-    {
-        return response;
-    }
+    let _claim = match &key {
+        Some(key) => loop {
+            match state.idempotency.claim(key) {
+                Claimed::Mine(claim) => break Some(claim),
+                Claimed::Taking => return key_still_taken(),
+                Claimed::Answered(previous) => {
+                    if let Some(response) =
+                        replay_added_project(&state, previous.clone(), &operation).await
+                    {
+                        return response;
+                    }
+                    state.idempotency.forget(key, &previous);
+                }
+            }
+        },
+        None => None,
+    };
 
     let registered: Vec<String> = match state.engine.spine().await {
         Ok(spine) => spine.projects.into_iter().map(|p| p.path).collect(),
@@ -1816,6 +1829,54 @@ mod tests {
         )
         .await;
         assert_eq!(projects.as_array().map(Vec::len), Some(0), "{projects}");
+    }
+
+    /// Two adds sent at once under the same key make one project: the second
+    /// is told the first is still being taken, or answers what the first made.
+    #[tokio::test]
+    async fn two_adds_at_once_under_one_key_make_one_project() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_with_commit(repo.path());
+        let path = repo.path().to_string_lossy().to_string();
+        let (_tmp, app) = router_no_auth();
+        let keyed = || {
+            let mut request = post_add(&path);
+            request
+                .headers_mut()
+                .insert("idempotency-key", "at-once-1".parse().unwrap());
+            request
+        };
+        let (first, second) =
+            tokio::join!(app.clone().oneshot(keyed()), app.clone().oneshot(keyed()));
+        let first_status = first.as_ref().unwrap().status();
+        let first = json_body(first.unwrap()).await;
+        let second = second.unwrap();
+        let second_status = second.status();
+        let second_reason = second
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .cloned();
+        let second = json_body(second).await;
+        assert_eq!(first_status, axum::http::StatusCode::CREATED, "{first}");
+        let still_taken = second_status == axum::http::StatusCode::CONFLICT
+            && second_reason == Some(axum::http::HeaderValue::from_static("in-the-way"))
+            && second["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("earlier request with the same idempotency key is still being taken");
+        let replayed = second_status == axum::http::StatusCode::OK && second["id"] == first["id"];
+        assert!(still_taken || replayed, "{second_status} {second}");
+        let projects = json_body(
+            app.oneshot(
+                Request::get("/api/v1/projects")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
     }
 
     /// A keyed, followed plain add ends at dispatch. With finished records

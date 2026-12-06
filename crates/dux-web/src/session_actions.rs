@@ -259,12 +259,14 @@ impl CreateSessionBody {
     }
 }
 
+/// The answer to a create sent again under the key that `previous` was
+/// recorded under, or `None` when what it points at is gone.
 async fn replay_created_session(
     state: &AppState,
-    key: &str,
+    previous: crate::rest_common::Remembered,
     operation: &OperationQuery,
 ) -> Option<Response> {
-    let made = match state.idempotency.get(key)? {
+    let made = match previous {
         crate::rest_common::Remembered::Made(id) => id,
         // A create not made at dispatch keeps its key under its record, kept
         // for as long as the key: a retry answers that record while it runs or
@@ -497,13 +499,28 @@ async fn create_session(
     DuxJson(body): DuxJson<CreateSessionBody>,
 ) -> Response {
     // Idempotency replay: if this key already produced a session that still
-    // exists, return it without creating another.
+    // exists, return it without creating another; a key another request is
+    // being taken under now is in the way.
     let key = idempotency_key(&headers);
-    if let Some(key) = &key
-        && let Some(response) = replay_created_session(&state, key, &operation).await
-    {
-        return response;
-    }
+    let _claim = match &key {
+        Some(key) => loop {
+            match state.idempotency.claim(key) {
+                crate::rest_common::Claimed::Mine(claim) => break Some(claim),
+                crate::rest_common::Claimed::Taking => {
+                    return crate::rest_common::key_still_taken();
+                }
+                crate::rest_common::Claimed::Answered(previous) => {
+                    if let Some(response) =
+                        replay_created_session(&state, previous.clone(), &operation).await
+                    {
+                        return response;
+                    }
+                    state.idempotency.forget(key, &previous);
+                }
+            }
+        },
+        None => None,
+    };
 
     let command = match checked_create_command(&state, body).await {
         Ok(command) => command,
@@ -2850,6 +2867,55 @@ mod tests {
                 "{uri}: {body}"
             );
         }
+    }
+
+    /// Two creates sent at once under the same key never both do the work:
+    /// the second is told the first is still being taken, or answers what the
+    /// first one made.
+    #[tokio::test]
+    async fn two_creates_at_once_under_one_key_create_once() {
+        let (_tmp, app, project_id) = router_with_project_and_branch("other");
+        let keyed = || {
+            Request::post("/api/v1/sessions")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "at-once-agent")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "kind": "new",
+                        "project_id": project_id,
+                        "name": "twin",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+        let (first, second) =
+            tokio::join!(app.clone().oneshot(keyed()), app.clone().oneshot(keyed()));
+        let first = first.unwrap();
+        let first_status = first.status();
+        let first_bytes = to_bytes(first.into_body(), usize::MAX).await.unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first_bytes).unwrap();
+        let second = second.unwrap();
+        let second_status = second.status();
+        let second_reason = second
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .cloned();
+        let second_bytes = to_bytes(second.into_body(), usize::MAX).await.unwrap();
+        let second: serde_json::Value = serde_json::from_slice(&second_bytes).unwrap();
+        assert!(
+            matches!(first_status, StatusCode::CREATED | StatusCode::ACCEPTED),
+            "{first_status} {first}"
+        );
+        let still_taken = second_status == StatusCode::CONFLICT
+            && second_reason == Some(axum::http::HeaderValue::from_static("in-the-way"))
+            && second["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("earlier request with the same idempotency key is still being taken");
+        let replayed = matches!(second_status, StatusCode::OK | StatusCode::ACCEPTED)
+            && second["id"] == first["id"];
+        assert!(still_taken || replayed, "{second_status} {second}");
     }
 
     /// An adopt whose check could not list the project's worktrees, because
