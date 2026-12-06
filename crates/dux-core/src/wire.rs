@@ -5394,7 +5394,7 @@ impl Engine {
             .iter()
             .find(|p| p.id == managed.project_id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {}", managed.project_id))?;
+            .ok_or_else(|| crate::engine::unknown_project(&managed.project_id))?;
         let source_label = source_session.display_label();
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -5782,7 +5782,7 @@ impl Engine {
         self.projects
             .iter()
             .find(|p| p.id == project_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))
+            .ok_or_else(|| crate::engine::unknown_project(project_id))
     }
 
     fn project_name(&self, project_id: &str) -> anyhow::Result<String> {
@@ -14988,6 +14988,40 @@ mod tests {
             .map(|_| ())
             .unwrap_err();
         assert!(err.to_string().contains("unknown session"), "err: {err}");
+    }
+
+    /// A project that is not there is refused as an unknown project, by every
+    /// command that names one and by a fork whose agent's project is gone.
+    #[test]
+    fn an_unknown_project_is_refused_as_unknown_by_every_command() {
+        use crate::answer::{Reason, Subject};
+        let (mut engine, _tmp) = test_engine();
+        engine.sessions.push(sample_session("s1", "gone", "feat"));
+        let ghost = || "ghost".to_string();
+        for command in [
+            WireCommand::PullProject {
+                project_id: ghost(),
+            },
+            WireCommand::CheckoutProjectDefaultBranch {
+                project_id: ghost(),
+            },
+            WireCommand::ChangeProjectBaseBranch {
+                project_id: ghost(),
+                branch: "main".to_string(),
+            },
+            WireCommand::ForkSession {
+                session_id: "s1".to_string(),
+                name: "feature-y".to_string(),
+            },
+        ] {
+            let err = engine.apply_wire(command).map(|_| ()).unwrap_err();
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(
+                (reasoned.reason, reasoned.subject),
+                (Reason::Unknown, Some(Subject::Project)),
+                "{err}"
+            );
+        }
     }
 
     #[test]

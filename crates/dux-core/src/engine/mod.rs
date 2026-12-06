@@ -1748,6 +1748,15 @@ pub(crate) fn unknown_tab(message: impl Into<String>) -> anyhow::Error {
     crate::answer::Refused::unknown(crate::answer::Subject::Tab, message).into()
 }
 
+/// The refusal of a change to project `project_id`, which the engine does not know.
+pub(crate) fn unknown_project(project_id: &str) -> anyhow::Error {
+    crate::answer::Refused::unknown(
+        crate::answer::Subject::Project,
+        format!("unknown project: {project_id}"),
+    )
+    .into()
+}
+
 /// What git dux may do for one agent, resolved in one engine round trip. Branch-identity
 /// features are agent driven and never exist for a standalone agent; the changes panel is folder driven.
 #[derive(Clone, Debug, PartialEq, Eq)]

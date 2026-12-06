@@ -896,7 +896,11 @@ impl Engine {
     /// whole row rather than one per tab.
     fn apply_delete_terminal_row(&mut self, row_id: &str) -> anyhow::Result<EventReaction> {
         let Some(row) = self.terminal_rows.get(row_id) else {
-            anyhow::bail!("That terminal is no longer open, so there is nothing of it to close.");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::TerminalRow,
+                "That terminal is no longer open, so there is nothing of it to close.",
+            )
+            .into());
         };
         let tabs = row.tabs.clone();
         let name = self.terminal_row_name(row_id);
@@ -2093,7 +2097,11 @@ impl Engine {
         terminal_ids: &[String],
     ) -> anyhow::Result<()> {
         let Some(row) = self.terminal_rows.get_mut(row_id) else {
-            anyhow::bail!("That terminal is no longer open, so its tabs cannot be reordered.");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::TerminalRow,
+                "That terminal is no longer open, so its tabs cannot be reordered.",
+            )
+            .into());
         };
         validate_reorder(&row.tabs, terminal_ids, "tab")?;
         row.tabs = terminal_ids.to_vec();
@@ -2108,9 +2116,13 @@ impl Engine {
         after_agent: Option<String>,
     ) -> anyhow::Result<()> {
         let Some(terminal) = self.companion_terminals.get(terminal_id) else {
-            anyhow::bail!(
-                "Terminal {terminal_id} is no longer running, so it has no place in the list to move."
-            );
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::Terminal,
+                format!(
+                    "Terminal {terminal_id} is no longer running, so it has no place in the list to move."
+                ),
+            )
+            .into());
         };
         match terminal.owner.as_ref() {
             crate::model::TerminalOwnerRef::Session(_) => anyhow::bail!(
@@ -2128,7 +2140,7 @@ impl Engine {
     /// [`Command::ReorderAgentTabs`]. Memory moves only after the store write.
     fn reorder_agent_tabs(&mut self, session_id: &str, tab_ids: &[String]) -> anyhow::Result<()> {
         if !self.sessions.iter().any(|s| s.id == session_id) {
-            anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
+            return Err(unknown_agent_tabs(session_id));
         }
         let current: Vec<String> = self
             .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
@@ -2201,7 +2213,7 @@ impl Engine {
         tab_ids: &[String],
     ) -> anyhow::Result<()> {
         if !self.sessions.iter().any(|s| s.id == session_id) {
-            anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
+            return Err(unknown_agent_tabs(session_id));
         }
         let current: Vec<String> = self
             .ordered_tab_ids_for_session(SessionIdRef::new(session_id))
@@ -2337,6 +2349,15 @@ fn saved_global_env_message(count: usize) -> String {
 /// The status line confirming a macro save, counting the macros written.
 fn saved_macros_message(count: usize) -> String {
     format!("Saved {}.", count_of(count, "macro"))
+}
+
+/// The refusal of a tab reorder for agent `session_id`, which the engine does not know.
+fn unknown_agent_tabs(session_id: &str) -> anyhow::Error {
+    crate::answer::Refused::unknown(
+        crate::answer::Subject::Session,
+        format!("unknown agent {session_id}: its tabs cannot be reordered"),
+    )
+    .into()
 }
 
 /// Strict reorder validation: `requested` must be a permutation of `current`,
@@ -4315,6 +4336,54 @@ mod tests {
             .map(|_| ())
             .expect_err("an unknown terminal is refused");
         assert!(err.to_string().contains("no longer running"), "err: {err}");
+    }
+
+    /// A terminal or a terminal row that is not open is refused as unknown,
+    /// naming which.
+    #[test]
+    fn a_terminal_or_row_that_is_not_open_is_refused_as_unknown() {
+        use crate::answer::{Reason, Subject};
+        let (mut engine, _tmp) = test_engine();
+        for (command, subject) in [
+            (
+                Command::PlaceTerminalInList {
+                    terminal_id: "term-gone".into(),
+                    after_agent: None,
+                },
+                Subject::Terminal,
+            ),
+            (
+                Command::DeleteTerminalRow {
+                    row_id: "trow-gone".into(),
+                },
+                Subject::TerminalRow,
+            ),
+            (
+                Command::ReorderTerminalRowTabs {
+                    row_id: "trow-gone".into(),
+                    terminal_ids: vec!["term-gone".into()],
+                },
+                Subject::TerminalRow,
+            ),
+            (
+                Command::ReorderAgentTabs {
+                    session_id: "ghost".into(),
+                    tab_ids: vec!["t-gone".into()],
+                },
+                Subject::Session,
+            ),
+        ] {
+            let err = engine
+                .apply(command)
+                .map(|_| ())
+                .expect_err("nothing of it is open");
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(
+                (reasoned.reason, reasoned.subject),
+                (Reason::Unknown, Some(subject)),
+                "{err}"
+            );
+        }
     }
 
     // Macro update tests.

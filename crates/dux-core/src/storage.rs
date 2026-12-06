@@ -2272,7 +2272,13 @@ impl SessionStore {
                 "tab {new_slot_tab_id} belongs to agent {other}, not {session_id}, so it cannot \
                  take its slot"
             ),
-            None => anyhow::bail!("unknown tab {new_slot_tab_id}: it cannot take a slot"),
+            None => {
+                return Err(crate::answer::Refused::unknown(
+                    crate::answer::Subject::Tab,
+                    format!("unknown tab {new_slot_tab_id}: it cannot take a slot"),
+                )
+                .into());
+            }
         }
         let sessions_updated = tx
             .execute(
@@ -2290,7 +2296,11 @@ impl SessionStore {
             )
             .context("failed to point the agent at its new slot tab")?;
         if sessions_updated == 0 {
-            anyhow::bail!("unknown agent {session_id}: its slot cannot be moved");
+            return Err(crate::answer::Refused::unknown(
+                crate::answer::Subject::Session,
+                format!("unknown agent {session_id}: its slot cannot be moved"),
+            )
+            .into());
         }
         let removed = tx
             .execute(
@@ -5689,10 +5699,17 @@ mod tests {
         let store = test_store();
         session_with_one_extra_tab(&store);
 
-        assert!(
-            store
-                .promote_tab_to_slot("s1", "ghost", "slot-1", "codex", Utc::now())
-                .is_err()
+        let err = store
+            .promote_tab_to_slot("s1", "ghost", "slot-1", "codex", Utc::now())
+            .expect_err("no such tab");
+        let reasoned = crate::answer::reason_of(&err);
+        assert_eq!(
+            (reasoned.reason, reasoned.subject),
+            (
+                crate::answer::Reason::Unknown,
+                Some(crate::answer::Subject::Tab)
+            ),
+            "{err}"
         );
         assert_eq!(store.load_sessions().unwrap()[0].slot_tab_id, "slot-1");
         assert_eq!(store.count_agent_tabs("s1").unwrap(), 2);
