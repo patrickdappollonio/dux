@@ -15,6 +15,7 @@ installBrowserHistory()
 const warnings: string[] = []
 const warningIds: Array<string | undefined> = []
 const errors: string[] = []
+const errorIds: Array<string | undefined> = []
 const successes: string[] = []
 // dux's own statuses that reached the page's notices, and the notices taken away.
 const statuses: string[] = []
@@ -34,6 +35,7 @@ vi.mock("@/lib/notify", async (importOriginal) => {
     },
     notifyError: (...args: Parameters<typeof actual.notifyError>) => {
       errors.push(actual.noticeText(args[0]))
+      errorIds.push(args[1]?.id)
       actual.notifyError(...args)
     },
     notifyStatus: (...args: Parameters<typeof actual.notifyStatus>) => {
@@ -137,6 +139,7 @@ beforeEach(() => {
   warnings.length = 0
   warningIds.length = 0
   errors.length = 0
+  errorIds.length = 0
   successes.length = 0
   fetchMock.mockClear()
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 })
@@ -345,6 +348,76 @@ describe("the New agent form's from-PR create", () => {
         expect(errors).toEqual([])
         expect(form()).not.toBeNull()
         expect(nameField().value).toBe(value)
+        expect(screen.queryByRole("checkbox", { name: "Create a review copy" })).toBeNull()
+      } finally {
+        publishConnectionTiming(undefined)
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  // A 202 whose record already failed: the create dux took ended on the
+  // question about a review copy.
+  const failedAnswer = () =>
+    json(record("failed", { id: "op-failed-lookup", message: "The branch feat is checked out elsewhere." }), 202, {
+      location: "/api/v1/operations/op-failed-lookup",
+      "x-dux-operation": "op-failed-lookup",
+    })
+
+  // dux's late answer and its question, in the order given.
+  async function answerAndAsk(askId: string, answerFirst: boolean) {
+    if (answerFirst) {
+      act(() => held[0](failedAnswer()))
+      await waitFor(() => expect(errors).toHaveLength(1))
+      question(askId)
+    } else {
+      question(askId)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      act(() => held[0](failedAnswer()))
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+
+  // Every error notice raised for the failure was taken away again.
+  const noErrorLeft = () => errorIds.every((id) => id !== undefined && dismissed.includes(id))
+
+  it.each([
+    ["dux's late answer", true],
+    ["dux's question", false],
+  ] as const)(
+    "opens again on dux's question about a review copy, with no error notice beside it, when %s comes first past the app's wait",
+    async (_first, answerFirst) => {
+      try {
+        const askId = await fromPrPastTheWait()
+        await answerAndAsk(askId, answerFirst)
+        await waitFor(() => expect(form()).not.toBeNull())
+        expect(screen.getByRole("checkbox", { name: "Create a review copy" })).not.toBeNull()
+        expect(nameField().value).toBe("feat")
+        expect(noErrorLeft()).toBe(true)
+        expect(dismissed).toContain(warningIds[0])
+        expect(statuses).toEqual([])
+        expect(successes).toEqual([])
+      } finally {
+        publishConnectionTiming(undefined)
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([
+    ["dux's late answer", true],
+    ["dux's question", false],
+  ] as const)(
+    "tells dux's question about a review copy as the one notice over a form the person changed, when %s comes first past the app's wait",
+    async (_first, answerFirst) => {
+      try {
+        const askId = await fromPrPastTheWait()
+        fireEvent.change(nameField(), { target: { value: "feat-two" } })
+        await answerAndAsk(askId, answerFirst)
+        expect(statuses).toEqual(["The branch feat is checked out elsewhere."])
+        expect(noErrorLeft()).toBe(true)
+        expect(dismissed).toContain(warningIds[0])
+        expect(nameField().value).toBe("feat-two")
         expect(screen.queryByRole("checkbox", { name: "Create a review copy" })).toBeNull()
       } finally {
         publishConnectionTiming(undefined)

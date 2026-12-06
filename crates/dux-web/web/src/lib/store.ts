@@ -1088,14 +1088,17 @@ registerPageRevisit(refreshChangesOnRevisit)
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
-  // A question this page asked dux to raise opens its dialog even when the
-  // failure it ends was already told here, and takes that notice away.
+  // A question this page asked dux to raise opens its dialog, or shows as dux's
+  // notice, even when the failure it ends was already told here, and takes
+  // that notice away.
+  let question: "opened" | "notice" | null = null
   if (event.tone === "error") {
     // Skip replayed refusals already prompted to the user.
     if (event.key && askedKeys.has(event.key)) return
-    if (askReviewCopy(event)) return
+    question = askReviewCopy(event)
+    if (question === "opened") return
   }
-  if (event.key && toldHere.has(event.key)) return
+  if (question === null && event.key && toldHere.has(event.key)) return
   // The final still reaches the toast; the dialog opens beside it.
   if (event.tone === "error") askReviewCopyForPrClone(event)
   forgetFinishedPrClone(event)
@@ -7354,7 +7357,8 @@ export function forkAgent(sessionId: string, name: string): Promise<ConfirmAnswe
 /** Creates an agent from a PR reference and answers the dialog that asked for
  * it, as the other creates do; registers an `ask_id` so dux's question about a
  * review copy, which ends the create's record as failed, reopens the dialog in
- * place of telling that failure. */
+ * place of telling that failure, whether it comes before or after the answer
+ * whose record already failed. */
 export function createAgentFromPr(
   projectId: string,
   pr: string,
@@ -7366,10 +7370,23 @@ export function createAgentFromPr(
     if (now - old.at > PENDING_PR_SUBMISSION_MS) pendingPrSubmissions.delete(id)
   }
   const askId = randomAskId()
-  pendingPrSubmissions.set(askId, { projectId, pr, name, at: now, sent: createFormHolds(), late: false })
-  return createdChange(
-    () =>
-      sessionsApi.create({
+  const noticeId = `pr-create:${askId}`
+  const pending: PendingPrSubmission = {
+    projectId,
+    pr,
+    name,
+    at: now,
+    sent: createFormHolds(),
+    late: false,
+    noticeId,
+    asked: false,
+  }
+  pendingPrSubmissions.set(askId, pending)
+  const making = agentMaking(name)
+  const targets = { project: projectNamed(projectId) }
+  const answer = (waited: Waited) =>
+    sessionsApi
+      .create({
         kind: "from_pr",
         project_id: projectId,
         pr,
@@ -7378,30 +7395,39 @@ export function createAgentFromPr(
         ...(reviewCopyWarned === null
           ? {}
           : { review_copy: true, review_copy_warned: reviewCopyWarned }),
-      }),
-    agentMaking(name),
-    "create the agent",
-    { project: projectNamed(projectId) },
-  ).then((answer) => {
-    // A create dux did not take asks nothing.
-    const forget = (answered: ConfirmAnswer) => {
-      if (answered.kind !== "went") pendingPrSubmissions.delete(askId)
-    }
-    if (answer.kind === "unanswered") {
-      const pending = pendingPrSubmissions.get(askId)
-      if (pending) pending.late = true
-      void answer.later.then(forget)
-    } else forget(answer)
-    return answer
+      })
+      .then(
+        (taken): ConfirmAnswer => tookIt(taken, making, waited),
+        (e: unknown): ConfirmAnswer => {
+          const answered = createAnswer(e, making.thing, making.done, "create the agent", targets)
+          // A record that failed may have failed on dux's question, which
+          // tells it when it came first and may still come otherwise.
+          if (!(e instanceof RecordFailedError)) pendingPrSubmissions.delete(askId)
+          else if (pending.asked && answered.kind === "refused") return { ...answered, notice: null }
+          return answered
+        },
+      )
+  return outwaited(answer, makingUnanswered(making), noticeId).then((answered) => {
+    if (answered.kind === "unanswered") pending.late = true
+    return answered
   })
 }
 
 // `sent` is what the New agent form held when the create was sent; `late` is
-// true once the app's wait for its answer passed.
-const pendingPrSubmissions = new Map<
-  string,
-  { projectId: string; pr: string; name: string; at: number; sent: readonly unknown[]; late: boolean }
->()
+// true once the app's wait for its answer passed; `noticeId` names the notice
+// the app raises for the create after that wait; `asked` is true once dux's
+// question about a review copy for it came.
+interface PendingPrSubmission {
+  projectId: string
+  pr: string
+  name: string
+  at: number
+  sent: readonly unknown[]
+  late: boolean
+  noticeId: string
+  asked: boolean
+}
+const pendingPrSubmissions = new Map<string, PendingPrSubmission>()
 
 // Uses `getRandomValues` because `crypto.randomUUID` is unavailable on plain-HTTP origins.
 function randomAskId(): string {
@@ -7506,19 +7532,25 @@ function forgetFinishedPrClone(event: EventsServerMessage): void {
   }
 }
 
-// Reopens the PR dialog on a review-copy refusal if this tab submitted
-// `asked.request`, unless the app's wait for that create passed and the New
-// agent form is open on something the person changed or opened since: then
-// the question is left to dux's status notice.
-function askReviewCopy(event: EventsServerMessage): boolean {
+/** Reopens the PR dialog on a review-copy refusal if this tab submitted
+ * `asked.request` ("opened"), unless the app's wait for that create passed and
+ * the New agent form is open on something the person changed or opened since:
+ * then the question is dux's status notice to show ("notice"). Either way the
+ * question takes the place of the app's own notice for that create. Null for
+ * a status that is no such question. */
+function askReviewCopy(event: EventsServerMessage): "opened" | "notice" | null {
   const asked = readReviewCopyAsk(event.ask)
-  if (!asked) return false
+  if (!asked) return null
   const pending = pendingPrSubmissions.get(asked.request)
-  if (!pending) return false
-  pendingPrSubmissions.delete(asked.request)
-  if (Date.now() - pending.at > PENDING_PR_SUBMISSION_MS) return false
+  if (!pending || pending.asked) return null
+  if (Date.now() - pending.at > PENDING_PR_SUBMISSION_MS) {
+    pendingPrSubmissions.delete(asked.request)
+    return null
+  }
+  pending.asked = true
+  dismissNotification(pending.noticeId)
   if (pending.late && state.createAgentTarget !== null && !createFormStillHolds(pending.sent)) {
-    return false
+    return "notice"
   }
   if (event.key) {
     if (askedKeys.size >= 20) askedKeys.clear()
@@ -7543,7 +7575,7 @@ function askReviewCopy(event: EventsServerMessage): boolean {
       agreed: false,
     },
   })
-  return true
+  return "opened"
 }
 
 export function setCreateAgentReviewCopyAgreed(agreed: boolean): void {
