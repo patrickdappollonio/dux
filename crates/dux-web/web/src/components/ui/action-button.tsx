@@ -46,11 +46,18 @@ export function purposeLook(purpose: ButtonPurpose, size: ButtonSize, iconOnly: 
 
 type Passed = Omit<ComponentProps<typeof Button>, "className" | "style" | "children" | "render" | "variant" | "size" | "toggle">
 
-type Words = { iconOnly?: false; icon?: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined }
+/** Where a quiet button with words sits, which is what makes it read as an action. */
+export type QuietPlace = "toolbar" | "menu" | "tabStrip" | "list" | "controlStrip"
+export const QUIET_PLACES = ["toolbar", "menu", "tabStrip", "list", "controlStrip"] as const satisfies readonly QuietPlace[]
+
+type WordsBase = { iconOnly?: false; icon?: ButtonIcon; href?: undefined }
+type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace }
+type OtherWords = WordsBase & { purpose: Exclude<ButtonPurpose, "link" | "quiet">; quietIn?: undefined }
 // A link is words, and an address makes it a real link.
-type Link = { iconOnly?: false; icon?: ButtonIcon; purpose: "link"; href?: string }
+type Link = { iconOnly?: false; icon?: ButtonIcon; purpose: "link"; href?: string; quietIn?: undefined }
 // An icon-only button says its words to a screen reader only.
-type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined }
+type IconOnly = { iconOnly: true; icon: ButtonIcon; purpose: Exclude<ButtonPurpose, "link">; href?: undefined; quietIn?: undefined }
+type Words = QuietWords | OtherWords
 
 export type ActionButtonProps = Passed & (Words | Link | IconOnly) & {
   size?: ButtonSize
@@ -59,7 +66,7 @@ export type ActionButtonProps = Passed & (Words | Link | IconOnly) & {
 }
 
 /** The app's button: a screen picks it by purpose and passes words and an icon. */
-export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, children, href, ...props }: ActionButtonProps) {
+export function ActionButton({ purpose, size = "md", icon: Icon, iconOnly = false, quietIn: _quietIn, children, href, ...props }: ActionButtonProps) {
   const look = purposeLook(purpose, size, iconOnly)
   const icon = Icon ? <Icon data-icon="inline-start" /> : null
   if (purpose === "link" && href !== undefined) {

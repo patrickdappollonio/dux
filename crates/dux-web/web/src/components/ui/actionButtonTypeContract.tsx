@@ -9,8 +9,15 @@ export function ActionButtonTypeContract() {
   return (
     <>
       <ActionButton purpose="standard" icon={Plus}>Add</ActionButton>
+      <ActionButton purpose="quiet" quietIn="toolbar" icon={X}>Close</ActionButton>
       <ActionButton purpose="quiet" icon={X} iconOnly>Close</ActionButton>
       <ActionButton purpose="link" href="https://example.com/docs">Open the docs</ActionButton>
+      {/* @ts-expect-error a quiet button with words names where it sits */}
+      <ActionButton purpose="quiet" icon={X}>Close</ActionButton>
+      {/* @ts-expect-error the place is one of the named kinds, not a class */}
+      <ActionButton purpose="quiet" quietIn="row" icon={X}>Close</ActionButton>
+      {/* @ts-expect-error only a quiet button with words names a place */}
+      <ActionButton purpose="standard" quietIn="toolbar" icon={X}>Add</ActionButton>
       {/* @ts-expect-error only the link purpose takes an address */}
       <ActionButton purpose="standard" href="https://example.com">Add</ActionButton>
       {/* @ts-expect-error the purpose decides the look, never a class */}

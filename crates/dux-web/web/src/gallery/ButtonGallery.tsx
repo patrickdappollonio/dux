@@ -59,6 +59,10 @@ function Cell({ purpose, size, iconOnly, state }: { purpose: ButtonPurpose; size
       <ActionButton purpose={purpose} size={size} icon={icon ?? Plus} iconOnly disabled={state === "disabled"}>
         {words}
       </ActionButton>
+    ) : purpose === "quiet" ? (
+      <ActionButton purpose="quiet" quietIn="controlStrip" size={size} icon={icon} disabled={state === "disabled"}>
+        {words}
+      </ActionButton>
     ) : (
       <ActionButton purpose={purpose} size={size} icon={icon} disabled={state === "disabled"}>
         {words}
