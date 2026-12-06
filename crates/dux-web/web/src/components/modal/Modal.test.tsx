@@ -757,7 +757,7 @@ describe("the footer", () => {
           historyEntry={false}
           doors={[{ label: "Add a project…", icon: FolderPlus, onSelect: () => {} }]}
         />,
-        <ActionButton purpose="link" linkIn="standalone" size="lg" icon={FolderPlus}>
+        <ActionButton purpose="link" linkIn="standalone" size="lg" width="row" icon={FolderPlus}>
           Add a project…
         </ActionButton>,
       ],
@@ -877,6 +877,41 @@ describe("the footer", () => {
     expect(footer()!.className).toContain("grid-cols-1")
     expect(footer()!.querySelector('[data-slot="footer-divider"]')).toBeNull()
     expect(button("Add an agent…").className).toContain("min-h-11")
+  })
+
+  // A door fills its grid cell, its words at the cell's left edge; a label too
+  // long for the cell ends in an ellipsis on a computer and wraps on a phone.
+  it("keeps each door to its cell, its words at the left, at both widths", () => {
+    const doors = (
+      <Modal
+        kind="picker"
+        open
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        doors={[
+          { label: "Add a project with a name far too long for its cell…", icon: FolderPlus, onSelect: () => {} },
+          { label: "Add an agent…", icon: FolderPlus, onSelect: () => {} },
+        ]}
+      />
+    )
+    for (const [width, ends] of [
+      [COMPUTER, "truncate"],
+      [PHONE, "whitespace-normal"],
+    ] as const) {
+      at(width)
+      render(doors)
+      const door = button("Add a project with a name far too long for its cell…")
+      const found = door.className.split(/\s+/)
+      expect(found, String(width)).toEqual(expect.arrayContaining(["w-full", "min-w-0", "justify-start", "text-left"]))
+      expect(found, String(width)).not.toContain("justify-center")
+      const words = door.lastElementChild!
+      expect(words.textContent).toBe("Add a project with a name far too long for its cell…")
+      expect(words.className.split(/\s+/), String(width)).toContain("min-w-0")
+      expect([...words.className.split(/\s+/), ...found], String(width)).toContain(ends)
+      expect(words.className.split(/\s+/).includes("truncate"), String(width)).toBe(width === COMPUTER)
+      cleanup()
+    }
   })
 
   it("says why a disabled action is disabled", async () => {

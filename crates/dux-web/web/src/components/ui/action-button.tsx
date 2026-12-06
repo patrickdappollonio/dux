@@ -81,6 +81,20 @@ const ICON_ONLY_SPINNER = { xs: "xs", sm: "md", md: "md", lg: "md" } as const sa
 const LINK_SPINNER: RingSize = "md"
 
 const FILL = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
+const ROW = "w-full min-w-0 justify-start text-left"
+const WIDTH = {
+  fit: "",
+  fill: FILL,
+  row: ROW,
+  rowWrap: cn(ROW, "h-auto min-h-11 py-1 leading-tight whitespace-normal"),
+} as const satisfies Record<ButtonWidth, string>
+
+// A row's words are an item of their own, so a label too long can shrink.
+function words(children: string, width: ButtonWidth): ReactNode {
+  if (width === "row") return <span className="min-w-0 truncate">{children}</span>
+  if (width === "rowWrap") return <span className="min-w-0">{children}</span>
+  return children
+}
 
 // A button that takes no press but keeps the keyboard focus: base-ui marks it
 // aria-disabled rather than disabled, so the dimming is keyed to that.
@@ -147,9 +161,14 @@ type Shared = {
    * press, busy to a screen reader, and the keyboard focus kept. */
   loading?: boolean
 }
-/** `fill` stretches the button across the cell that holds it and lets its
- * words wrap, at least a finger tall at any width: a phone's stacked buttons. */
-export type ButtonWidth = "fit" | "fill"
+/** How wide a button is.
+ * - `fit`: as wide as its words.
+ * - `fill`: across the cell that holds it, its words centred and wrapping, at
+ *   least a finger tall at any width: a phone's stacked buttons.
+ * - `row`: across the cell that holds it, its words at the left edge as a
+ *   list's rows are; a label too long ends in an ellipsis.
+ * - `rowWrap`: as `row`, but a label too long wraps, at least a finger tall. */
+export type ButtonWidth = "fit" | "fill" | "row" | "rowWrap"
 
 type WordsBase = { iconOnly?: false; icon?: ButtonIcon; linkIn?: undefined; width?: ButtonWidth; touch?: ButtonTouch }
 type QuietWords = WordsBase & { purpose: "quiet"; quietIn: QuietPlace; href?: undefined; newTab?: undefined }
@@ -248,7 +267,7 @@ export function ActionButton(props: ActionButtonProps) {
   const look = purposeLook(purpose, size, iconOnly, touch)
   const lead = loadingLead(size, Icon, iconOnly, loading)
   const keepsFocus = loading === true || (rest.disabled === true && rest.focusableWhenDisabled === true)
-  const className = cn(look.className, width === "fill" && FILL, keepsFocus && KEEPS_FOCUS)
+  const className = cn(look.className, WIDTH[width], keepsFocus && KEEPS_FOCUS)
   return (
     <Button
       {...rest}
@@ -261,7 +280,7 @@ export function ActionButton(props: ActionButtonProps) {
       aria-label={iconOnly ? children : rest["aria-label"]}
     >
       {lead}
-      {iconOnly ? null : children}
+      {iconOnly ? null : words(children, width)}
     </Button>
   )
 }
@@ -290,10 +309,10 @@ function AddressButton({
       href={href}
       target={newTab ? "_blank" : undefined}
       rel={newTab ? "noopener noreferrer" : undefined}
-      className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className, width === "fill" && FILL)}
+      className={cn(buttonVariants({ variant: look.variant, size: look.size }), look.className, WIDTH[width])}
     >
       {Icon ? <Icon data-icon="inline-start" /> : null}
-      {children}
+      {words(children, width)}
     </a>
   )
 }
@@ -328,13 +347,13 @@ function LinkAction({
     <>
       {icon}
       {Icon && linkIn === "text" ? " " : null}
-      {children}
+      {linkIn === "text" ? children : words(children, width)}
     </>
   )
   const busy = loading === true
   const className = cn(
     look.className,
-    linkIn === "standalone" && width === "fill" && FILL,
+    linkIn === "standalone" && WIDTH[width],
     disabled && "opacity-50 cursor-not-allowed!",
     busy && KEEPS_FOCUS,
   )

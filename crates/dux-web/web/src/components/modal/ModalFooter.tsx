@@ -263,8 +263,8 @@ export function ModalFooter({
   )
 }
 
-/** A picker's footer. Its doors are quieter than the rows above: they leave
- * the list rather than pick from it. */
+/** A picker's footer. Its doors leave the list for another place in the app
+ * rather than pick from it. */
 export function ModalDoors({
   doors,
   phone,
@@ -309,8 +309,8 @@ export function ModalDoors({
   )
 }
 
-// A door leaves the list for another place in the app, so it is a link that
-// stands alone in its cell, quieter than the rows above it.
+// A door goes to another place in the app, so it is a link standing alone in
+// its cell: it fills the cell with its words at the left edge.
 function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
   const reason = door.disabledReason ?? null
   return (
@@ -320,7 +320,7 @@ function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
         linkIn="standalone"
         size="lg"
         // A phone gives each door a row of its own, where a long label wraps.
-        width={phone ? "fill" : "fit"}
+        width={phone ? "rowWrap" : "row"}
         icon={door.icon}
         disabled={reason !== null}
         onClick={door.onSelect}
