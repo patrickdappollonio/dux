@@ -62,7 +62,10 @@ export function envEdit(
   text.split("\n").forEach((raw, i) => {
     if (parseLine(raw) === null) leftOut.push(i + 1)
   })
-  const changes = envChanges(saved, env)
+  // A line's trailing spaces and tabs do not reach its value, so a saved value
+  // ending in them is compared as its untouched line reads, not as a change.
+  const shown = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, v.trimEnd()]))
+  const changes = envChanges(shown, env)
   const changed = Object.keys(changes).length
   const edits = changed + leftOut.length
   return { env, changes, changed, leftOut, edits: edits === 0 && text !== opened ? 1 : edits }

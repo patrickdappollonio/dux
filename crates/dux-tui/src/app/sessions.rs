@@ -3749,10 +3749,22 @@ impl App {
             input: TextInput::with_text(crate::config::project_env_to_lines(&project.env))
                 .with_multiline(8)
                 .with_placeholder("KEY=value"),
-            opened: project.env,
+            // As its untouched line parses back: a line's trailing spaces and
+            // tabs do not reach its value, so such a value is no edit.
+            opened: project
+                .env
+                .into_iter()
+                .map(|(name, value)| {
+                    let shown = value.trim_end().to_string();
+                    (name, shown)
+                })
+                .collect(),
             focus: ConfigureFieldFocus::default(),
         };
-        self.set_info("Enter one environment variable per line as KEY=value. Empty clears them.");
+        self.set_info(
+            "Enter one environment variable per line as KEY=value. Save sets the lines you add \
+             or change and removes the ones you delete; variables set elsewhere meanwhile stay.",
+        );
     }
 
     pub(crate) fn open_configure_global_env(&mut self) {
@@ -3856,17 +3868,15 @@ impl App {
             self.set_error(format!("Could not find project \"{project_name}\"."));
             return Ok(());
         }
-        let env_count = env.len();
-        let success_name = project_name.clone();
+        let changes = dux_core::worker::env_changes(&opened, &env);
+        let saved_message = super::render::project_env_saved_message(&changes, &project_name);
         let db_fail_name = project_name.clone();
         let config_fail_name = project_name.clone();
         let op = dux_core::engine::status_op(format!(
             "Saving environment variables for project \"{project_name}\"..."
         ))
         .resolve_in_handler(move |o: &PersistFinalOutcome| match o {
-            PersistFinalOutcome::Saved => dux_core::engine::Final::info(
-                super::render::project_env_saved_message(env_count, &success_name),
-            ),
+            PersistFinalOutcome::Saved => dux_core::engine::Final::info(saved_message.clone()),
             PersistFinalOutcome::DbFailed(error) => dux_core::engine::Final::error(format!(
                 "Could not save environment variables for project \"{db_fail_name}\": {error}"
             )),
@@ -3881,7 +3891,7 @@ impl App {
             action: Box::new(ProjectPersistenceAction::ChangeEnv {
                 project_id,
                 project_name: project_name.clone(),
-                changes: dux_core::worker::env_changes(&opened, &env),
+                changes,
             }),
             status_op_id: Some(op_id),
         })?;
@@ -12767,6 +12777,108 @@ mod tests {
                 ("X".to_string(), "from-the-shell".to_string()),
             ])
         );
+    }
+
+    /// Set variable `name` of the only project the way another client does.
+    fn change_env_elsewhere(app: &mut App, name: &str, value: &str) {
+        let project = app.engine.projects[0].clone();
+        let reaction = app
+            .engine
+            .apply(Command::PersistProject {
+                action: Box::new(ProjectPersistenceAction::ChangeEnv {
+                    project_id: project.id.clone(),
+                    project_name: project.name.clone(),
+                    changes: BTreeMap::from([(name.to_string(), Some(value.to_string()))]),
+                }),
+                status_op_id: None,
+            })
+            .expect("change one variable");
+        app.apply_reaction(reaction);
+    }
+
+    /// Replace the open environment editor's text with `text` and save it.
+    fn save_env_editor_text(app: &mut App, text: impl FnOnce(&str) -> String) {
+        match &mut app.prompt {
+            PromptState::ConfigureProjectEnv { input, .. } => {
+                let text = text(&input.text);
+                input.set_text(text);
+            }
+            other => panic!("expected the environment editor, got {other:?}"),
+        }
+        app.apply_configure_project_env().expect("save");
+    }
+
+    /// The status after a save says what the save changed, never that the
+    /// project's variables were cleared or that agents get only the saved ones
+    /// while one set elsewhere remains.
+    #[test]
+    fn the_environment_editor_says_what_its_save_changed() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        change_env_elsewhere(&mut app, "A", "1");
+        wait_for_project_env(&mut app, &[("A", "1")]);
+        change_env_elsewhere(&mut app, "B", "2");
+        wait_for_project_env(&mut app, &[("A", "1"), ("B", "2")]);
+        let name = app.engine.projects[0].name.clone();
+
+        let opened = app.engine.projects[0].clone();
+        app.open_configure_project_env_for(&opened, None);
+        change_env_elsewhere(&mut app, "X", "from-the-shell");
+        wait_for_project_env(&mut app, &[("A", "1"), ("B", "2"), ("X", "from-the-shell")]);
+        save_env_editor_text(&mut app, |_| String::new());
+        wait_for_project_env(&mut app, &[("X", "from-the-shell")]);
+        assert_eq!(
+            app.status.text(),
+            format!(
+                "Removed 2 environment variables from project \"{name}\". Agents and terminals \
+                 started from now on get the variables the project sets now; running ones keep \
+                 what they started with."
+            )
+        );
+
+        let opened = app.engine.projects[0].clone();
+        app.open_configure_project_env_for(&opened, None);
+        change_env_elsewhere(&mut app, "Y", "also-from-the-shell");
+        wait_for_project_env(
+            &mut app,
+            &[("X", "from-the-shell"), ("Y", "also-from-the-shell")],
+        );
+        save_env_editor_text(&mut app, |_| "B=3".to_string());
+        wait_for_project_env(&mut app, &[("B", "3"), ("Y", "also-from-the-shell")]);
+        assert_eq!(
+            app.status.text(),
+            format!(
+                "Set 1 environment variable and removed 1 in project \"{name}\". Agents and \
+                 terminals started from now on get the variables the project sets now; running \
+                 ones keep what they started with."
+            )
+        );
+    }
+
+    /// A value ending in spaces or tabs, as the command line can set it, is
+    /// left alone by a save that did not edit its line.
+    #[test]
+    fn the_environment_editor_leaves_a_value_ending_in_whitespace_alone() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        change_env_elsewhere(&mut app, "B", "2");
+        change_env_elsewhere(&mut app, "TOKEN", "tok ");
+        change_env_elsewhere(&mut app, "TABBED", "x\t");
+        wait_for_project_env(
+            &mut app,
+            &[("B", "2"), ("TABBED", "x\t"), ("TOKEN", "tok ")],
+        );
+
+        let opened = app.engine.projects[0].clone();
+        app.open_configure_project_env_for(&opened, None);
+        save_env_editor_text(&mut app, |text| text.replace("B=2", "B=3"));
+
+        wait_for_project_env(
+            &mut app,
+            &[("B", "3"), ("TABBED", "x\t"), ("TOKEN", "tok ")],
+        );
+        let stored = app.engine.session_store.load_projects().expect("load");
+        assert_eq!(stored[0].env.get("TOKEN").map(String::as_str), Some("tok "));
     }
 
     #[test]

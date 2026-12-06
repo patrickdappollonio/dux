@@ -313,4 +313,26 @@ describe.each([
       { env: { PATH: "/bin", http_proxy: null } },
     ])
   })
+
+  it("leaves a value ending in spaces or tabs alone, and holds Save while nothing was edited", async () => {
+    vi.mocked(store.updateProjectSettings).mockResolvedValue(true)
+    mockState = {
+      ...mockState,
+      spine: {
+        ...mockState.spine!,
+        projects: [{ ...project, env: { ...project.env, TOKEN: "tok ", TABBED: "x\t" } }],
+      },
+    } as DuxState
+    render(<Dialog />)
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    const field = screen.getByPlaceholderText("KEY=VALUE") as HTMLTextAreaElement
+    fireEvent.change(field, { target: { value: field.value.replace("PATH=/usr/bin", "PATH=/bin") } })
+    fireEvent.click(save)
+    await waitFor(() => expect(store.updateProjectSettings).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(store.updateProjectSettings).mock.calls[0].slice(0, 2)).toEqual([
+      "p1",
+      { env: { PATH: "/bin" } },
+    ])
+  })
 })

@@ -1796,10 +1796,10 @@ impl App {
     fn apply_env_update(
         &mut self,
         project_name: &str,
-        env_count: usize,
+        changes: &std::collections::BTreeMap<String, Option<String>>,
         status_op_id: Option<&str>,
     ) {
-        let success_message = super::render::project_env_saved_message(env_count, project_name);
+        let success_message = super::render::project_env_saved_message(changes, project_name);
         self.save_runtime_projects_and_finish_status(
             status_op_id,
             &format!(
@@ -1903,9 +1903,9 @@ impl App {
             }
             ProjectPersistenceView::EnvUpdated {
                 project_name,
-                env_count,
+                changes,
             } => {
-                self.apply_env_update(&project_name, env_count, status_op_id.as_deref());
+                self.apply_env_update(&project_name, &changes, status_op_id.as_deref());
             }
         }
     }

@@ -637,8 +637,9 @@ pub enum ProjectPersistenceView {
     EnvUpdated {
         /// Its display name.
         project_name: String,
-        /// How many variables the project now sets.
-        env_count: usize,
+        /// Each variable the save changed, by name: its new value, or `None`
+        /// for removed. The project may set others it did not name.
+        changes: std::collections::BTreeMap<String, Option<String>>,
     },
 }
 
@@ -2413,27 +2414,27 @@ impl Engine {
                 project_id,
                 project_name,
                 changes,
-            } => ProjectPersistenceView::EnvUpdated {
-                project_name: project_name.clone(),
-                env_count: self.apply_env_changes(project_id, changes),
-            },
+            } => {
+                self.apply_env_changes(project_id, changes);
+                ProjectPersistenceView::EnvUpdated {
+                    project_name: project_name.clone(),
+                    changes: changes.clone(),
+                }
+            }
         }
     }
 
     /// Set (`Some`) or remove (`None`) each saved variable `changes` names of a
-    /// project in memory, answering how many it now sets. Completions arrive in
-    /// the order the saves ran, so applying each change keeps memory what was
-    /// saved.
+    /// project in memory. Completions arrive in the order the saves ran, so
+    /// applying each change keeps memory what was saved.
     fn apply_env_changes(
         &mut self,
         project_id: &str,
         changes: &std::collections::BTreeMap<String, Option<String>>,
-    ) -> usize {
-        let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) else {
-            return 0;
-        };
-        crate::storage::apply_env_changes(&mut project.env, changes);
-        project.env.len()
+    ) {
+        if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
+            crate::storage::apply_env_changes(&mut project.env, changes);
+        }
     }
 
     /// Clear every runtime map entry for all of a session's tabs, the slot tab
@@ -10300,8 +10301,8 @@ mod tests {
     // ── process_project_persistence_completed ────────────────────────────
 
     /// A saved change of some variables changes only those in memory, so one
-    /// saved before it by another client is still there, and the count is of
-    /// every variable the project now sets.
+    /// saved before it by another client is still there, and the view names
+    /// only what this save changed.
     #[test]
     fn a_saved_env_change_changes_only_the_variables_it_names_in_memory() {
         let (mut engine, _tmp) = test_engine();
@@ -10334,13 +10335,15 @@ mod tests {
                 ("X".to_string(), "shell".to_string()),
             ])
         );
-        assert!(
-            matches!(
-                outcome.view,
-                ProjectPersistenceView::EnvUpdated { env_count: 2, .. }
-            ),
-            "{:?}",
-            outcome.view
+        let ProjectPersistenceView::EnvUpdated { changes, .. } = outcome.view else {
+            panic!("{:?}", outcome.view);
+        };
+        assert_eq!(
+            changes,
+            BTreeMap::from([
+                ("A".to_string(), None),
+                ("B".to_string(), Some("3".to_string()))
+            ])
         );
     }
 
