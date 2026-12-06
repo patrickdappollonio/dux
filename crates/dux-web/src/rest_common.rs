@@ -591,6 +591,15 @@ fn unreadable_body(rejection: &axum::extract::rejection::JsonRejection) -> crate
     unreadable_request(&rejection.body_text())
 }
 
+/// A JSON body [`DuxJson`] already read as a value, read as `T` by a route
+/// that looks at something else first; one that does not fit `T` is answered
+/// as [`DuxJson`] answers it.
+pub(crate) fn body_as<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, crate::answer::Answer> {
+    serde_json::from_value(value).map_err(|error| unreadable_request(&error.to_string()))
+}
+
 /// 400 `invalid` for a request body or query axum could not read, saying why.
 /// It says nothing of whether anything changed: both serve reads as well as
 /// changes.

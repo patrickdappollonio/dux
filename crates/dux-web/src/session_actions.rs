@@ -37,7 +37,7 @@ use dux_core::wire::WireCommand;
 
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
-    DuxJson, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
+    DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
     dispatch_guarded_unrecorded, followed_change, id_within_bound, idempotency_key,
     operation_accepted, outcome_is_error, refusal, require_configured_provider, scope_from_headers,
     unknown_session,
@@ -1494,27 +1494,24 @@ struct AttachPullRequestBody {
 async fn attach_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(_): Query<OperationQuery>,
+    DuxQuery(_): DuxQuery<OperationQuery>,
     headers: HeaderMap,
-    Json(raw): Json<serde_json::Value>,
+    DuxJson(raw): DuxJson<serde_json::Value>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // Existence first, before even reading the body: the dispatch checks the gh
-    // gate before its session lookup, which would turn an unknown id into a 400.
+    // Existence first, before the body is read as an attach: the dispatch
+    // checks the gh gate before its session lookup, which would turn an
+    // unknown id into a 400.
     match state.engine.session(id.clone()).await {
         Err(unanswered) => return unanswered.into_response(),
         Ok(None) => return unknown_session(),
         Ok(Some(_)) => {}
     }
-    // Parse the body ourselves so a malformed shape is a clean 400 (axum's
-    // typed `Json` rejection would be a 422), matching the create handler.
-    let body: AttachPullRequestBody = match serde_json::from_value(raw) {
-        Ok(b) => b,
-        Err(e) => {
-            return (StatusCode::BAD_REQUEST, format!("invalid attach body: {e}")).into_response();
-        }
+    let body: AttachPullRequestBody = match crate::rest_common::body_as(raw) {
+        Ok(body) => body,
+        Err(invalid) => return invalid.into_response(),
     };
     match state
         .engine
@@ -3159,21 +3156,45 @@ mod tests {
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     }
 
-    /// A body without the `pr` field on a REAL session is a clean 400 (the
-    /// manual parse), never a 422 or a dispatch. On a ghost id the existence
-    /// check runs first, so even a malformed body gets the truthful 404.
+    /// A body without the `pr` field, or a query that cannot be read, on a
+    /// REAL session is an invalid request said in the envelope, never a 422 or
+    /// a dispatch. On a ghost id the existence check runs first, so even a
+    /// malformed body gets the truthful 404.
     #[tokio::test]
     async fn attach_pull_request_400_for_malformed_body() {
         let (_tmp, app) = router_with_seeded_session("s1");
-        let resp = send_json(
-            &app,
-            "POST",
-            "/api/v1/sessions/s1/pull-requests",
-            Some(serde_json::json!({ "reference": "#12" })),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        for (uri, body) in [
+            (
+                "/api/v1/sessions/s1/pull-requests",
+                serde_json::json!({ "reference": "#12" }),
+            ),
+            (
+                "/api/v1/sessions/s1/pull-requests?operation=yes",
+                serde_json::json!({ "pr": "#12" }),
+            ),
+        ] {
+            let resp = send_json(&app, "POST", uri, Some(body)).await;
+            let status = resp.status();
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{uri}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{uri}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("dux could not read the request")),
+                "{uri}: {body}"
+            );
+        }
 
         let resp = send_json(
             &app,
