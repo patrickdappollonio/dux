@@ -8,6 +8,7 @@ const notifySpies = {
   notifySuccess: vi.fn(),
   notifyError: vi.fn(),
   notifyInfo: vi.fn(),
+  notifyWarning: vi.fn(),
   dismissNotification: vi.fn(),
 }
 
@@ -18,6 +19,7 @@ vi.mock("./notify", async (importOriginal) => {
     notifySuccess: (...args: unknown[]) => notifySpies.notifySuccess(...args),
     notifyError: (...args: unknown[]) => notifySpies.notifyError(...args),
     notifyInfo: (...args: unknown[]) => notifySpies.notifyInfo(...args),
+    notifyWarning: (...args: unknown[]) => notifySpies.notifyWarning(...args),
     dismissNotification: (...args: unknown[]) => notifySpies.dismissNotification(...args),
   }
 })
@@ -198,6 +200,7 @@ beforeEach(() => {
   notifySpies.notifySuccess.mockClear()
   notifySpies.notifyError.mockClear()
   notifySpies.notifyInfo.mockClear()
+  notifySpies.notifyWarning.mockClear()
   notifySpies.dismissNotification.mockClear()
   vi.stubGlobal("location", { host: "localhost:0" })
   vi.stubGlobal("localStorage", {
@@ -487,4 +490,53 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersDraft?.items[1].command).toBe("aider-next")
     expect(store.getSnapshot().providersConflict).toContain("changed elsewhere")
   })
+
+  it.each([
+    [
+      "saved",
+      () => {},
+      "notifySuccess",
+      ["Saved provider settings for ", { name: "aider", quoted: false }, "."],
+    ],
+    [
+      "refused as changed underneath",
+      () => (putOutcome = { kind: "stale" }),
+      "notifyWarning",
+      "The provider list changed after its dialog read it, so your edits were not saved. Open Providers to edit the list as it is now.",
+    ],
+    [
+      "refused",
+      () => (putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }),
+      "notifyError",
+      "Provider \"aider\" has no command.",
+    ],
+  ] as const)(
+    "tells a save dux %s after Close while saving in a notice, once, and leaves the dialog opened since alone",
+    async (_answer, answering, level, said) => {
+      const store = await loadStore()
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      answering()
+      let releasePut!: () => void
+      holdPut = new Promise<void>((resolve) => {
+        releasePut = resolve
+      })
+      const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+      store.leaveProvidersWhileSaving()
+      expect(store.getSnapshot().providersDialogOpen).toBe(false)
+      store.openProvidersDialog()
+      await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+      const draft = store.getSnapshot().providersDraft
+      const epoch = store.getSnapshot().providersDraftEpoch
+      releasePut()
+      await saving
+      expect(notifySpies[level]).toHaveBeenCalledTimes(1)
+      expect(notifySpies[level].mock.calls[0][0]).toEqual(said)
+      expect(store.getSnapshot().providersDialogOpen).toBe(true)
+      expect(store.getSnapshot().providersDraft).toBe(draft)
+      expect(store.getSnapshot().providersDraftEpoch).toBe(epoch)
+      expect(store.getSnapshot().providersConflict).toBeNull()
+      expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+    },
+  )
 })

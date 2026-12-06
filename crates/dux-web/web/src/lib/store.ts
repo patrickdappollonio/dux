@@ -7846,11 +7846,16 @@ let providersReturnFocus: (() => HTMLElement | null) | null = null
 let providersSetAside: ProvidersEdit | null = null
 let providersReadEpoch = 0
 let providersSaveEpoch = 0
+// The save whose dialog Close while saving closed: its answer is a notice.
+let providersSaveLeft = 0
 
 const PROVIDERS_SET_ASIDE_ID = "providers-set-aside"
 
 const PROVIDERS_SAVE_REFUSED =
   "The provider list changed after this dialog read it, so nothing was saved. Reload providers shows the list as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
+
+const PROVIDERS_LEFT_REFUSED =
+  "The provider list changed after its dialog read it, so your edits were not saved. Open Providers to edit the list as it is now."
 
 const PROVIDERS_EDIT_BEHIND =
   "The providers were changed elsewhere after these edits were made, so saving them would be refused. Reload to start again from the saved list, which drops these edits."
@@ -7945,6 +7950,14 @@ export function closeProvidersDialog(): void {
   })
 }
 
+/** Closes the Providers dialog while its save carries on; the save's answer
+ * is then told in a notice. */
+export function leaveProvidersWhileSaving(): void {
+  if (!state.providersSaving) return
+  providersSaveLeft = providersSaveEpoch
+  closeProvidersDialog()
+}
+
 export function setAsideProvidersDraft(edit: ProvidersEdit, changes: number): void {
   if (state.providersSaving || state.providersReloading) return
   providersSetAside = edit
@@ -8014,14 +8027,20 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     providersConflict: null,
     providersDrivenRefusal: null,
   })
+  const left = () => saveEpoch === providersSaveLeft
   try {
     const result = await providersApi.save(buildSaveRequest(edit))
-    if (saveEpoch !== providersSaveEpoch) return
-    closeProvidersDialog()
+    if (saveEpoch !== providersSaveEpoch && !left()) return
+    if (!left()) closeProvidersDialog()
     // Coalesce with the WebSocket status event in the same anonymous toast slot.
     notifySuccess(wireProse(result.message, result.segments), { id: ANON_TOAST_ID })
     void refetchBootstrap().catch(() => {})
   } catch (e) {
+    if (left()) {
+      if (e instanceof SetChangedError) notifyWarning(PROVIDERS_LEFT_REFUSED)
+      else notifyError(errorNotice(e, "Could not save the providers."))
+      return
+    }
     if (saveEpoch !== providersSaveEpoch) return
     if (e instanceof SetChangedError) {
       setState({

@@ -48,6 +48,7 @@ const reloadProvidersDraftMock = vi.fn<() => Promise<void>>(() => Promise.resolv
 const dismissProvidersConflictMock = vi.fn<() => void>()
 const dismissProvidersDrivenRefusalMock = vi.fn<() => void>()
 const setAsideProvidersDraftMock = vi.fn<(edit: ProvidersEdit, changes: number) => void>()
+const leaveProvidersWhileSavingMock = vi.fn<() => void>()
 
 vi.mock("@/lib/store", () => ({
   useDux: () => mockState,
@@ -60,6 +61,7 @@ vi.mock("@/lib/store", () => ({
   dismissProvidersDrivenRefusal: () => dismissProvidersDrivenRefusalMock(),
   setAsideProvidersDraft: (edit: ProvidersEdit, changes: number) =>
     setAsideProvidersDraftMock(edit, changes),
+  leaveProvidersWhileSaving: () => leaveProvidersWhileSavingMock(),
 }))
 
 const { ProvidersDialog } = await import("./ProvidersDialog")
@@ -308,6 +310,23 @@ describe("ProvidersDialog framing, loading and list", () => {
     expect(screen.getByText("Could not read config.toml.")).toBeTruthy()
     await click(screen.getByRole("button", { name: "Retry" }))
     expect(retryLoadProvidersMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers Close while saving once the save has been out for five seconds, and it leaves the save to the store", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      seed({ providersSaving: true })
+      render(<ProvidersDialog />)
+      act(() => vi.advanceTimersByTime(4900))
+      expect(screen.queryByRole("button", { name: "Close while saving" })).toBeNull()
+      act(() => vi.advanceTimersByTime(100))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(leaveProvidersWhileSavingMock).toHaveBeenCalledTimes(1)
+      expect(closeProvidersDialogMock).not.toHaveBeenCalled()
+      expect(setAsideProvidersDraftMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
