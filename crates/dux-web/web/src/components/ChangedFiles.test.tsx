@@ -1053,25 +1053,13 @@ describe("the changes pane's multi-select", () => {
     expect(within(row).getAllByTestId("tooltip-content")).toHaveLength(1)
   })
 
-  // One centred line: the path and the +N/-N counts share a line whose items
-  // centre, and each text box is trimmed to its glyphs so the ink, not the
-  // font's taller line box, lands on the row's centre.
-  it("puts the path and its counts in one centred, ink-trimmed line, in that order", () => {
+  // The counts follow the path inside its row, so a screen reader reads the
+  // name first; where they sit on the row is the browser checks' to measure.
+  it("puts the path's counts after it in its row", () => {
     render(<ChangedFiles />)
     const path = screen.getByText("a.ts")
-    const name = path.closest('[data-truncate="start"]') as HTMLElement
     const row = path.closest('[role="row"]') as HTMLElement
     const counts = within(row).getByText("+1")
-    const line = name.parentElement!.parentElement!
-    expect(line.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(["flex-wrap", "overflow-hidden", "h-5", "items-center"]),
-    )
-    expect(line.contains(counts)).toBe(true)
-    expect(name.className).toContain("[text-box:trim-both_cap_alphabetic]")
-    const figure = [...line.children].find(
-      (el) => /font-mono/.test(el.className) && /text-xs/.test(el.className),
-    )!
-    expect(figure.className).toContain("[text-box:trim-both_cap_alphabetic]")
     expect(
       path.compareDocumentPosition(counts) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
