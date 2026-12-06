@@ -10,6 +10,7 @@ import {
   type ButtonPurpose,
 } from "@/components/ui/action-button"
 import { Button } from "@/components/ui/button"
+import { takesSpaceInText } from "@/components/ui/linkTextSpaceGuard"
 
 afterEach(() => cleanup())
 
@@ -17,12 +18,6 @@ afterEach(() => cleanup())
 // before a hover, a focus, a press or a layout changes it.
 const atRest = (el: Element) => el.className.split(/\s+/).filter((t) => t !== "" && !t.includes(":"))
 const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
-
-// A size token at any breakpoint or pointer kind: a link on a line must have none.
-function forbiddenSize(token: string): boolean {
-  const base = token.slice(token.lastIndexOf(":") + 1)
-  return /^(?:min-h-|h-(?!auto$)|p[xlrtbse]?-|m[xlrtbse]?-)/.test(base)
-}
 
 describe("ActionButton", () => {
   it.each(BUTTON_PURPOSES)("names a %s button by its words and runs its action", (purpose) => {
@@ -136,6 +131,22 @@ describe("ActionButton", () => {
     expect(sameTab.getAttribute("rel")).toBeNull()
   })
 
+  it("recognises every way an in-text link could take a line of its own", () => {
+    const takesSpace = [
+      "p-1", "px-2", "py-1", "pt-1", "pr-1", "pb-1", "pl-1", "ps-1", "pe-1",
+      "m-1", "mx-2", "my-1", "mt-1", "mr-1", "mb-1", "ml-1", "ms-1", "me-1",
+      "max-md:py-2", "pointer-coarse:py-3", "h-8", "min-h-11", "size-8",
+      "inline-flex", "inline-block", "flex", "leading-8",
+    ]
+    const keepsItsLine = [
+      "inline", "leading-[inherit]", "underline", "text-primary",
+      "align-[-0.125em]", "hover:decoration-2", "[&_svg]:pointer-events-none",
+      "[&_svg:not([class*='size-'])]:size-4",
+    ]
+    expect(takesSpace.filter(takesSpaceInText)).toEqual(takesSpace)
+    expect(keepsItsLine.filter(takesSpaceInText)).toEqual([])
+  })
+
   it("keeps an in-text link on its line with or without an icon", () => {
     for (const Icon of [undefined, FolderOpen]) {
       render(
@@ -145,7 +156,7 @@ describe("ActionButton", () => {
       )
       const link = screen.getByRole("link", { name: "the docs" })
       const found = tokens(link)
-      expect(found.filter(forbiddenSize), Icon ? "icon" : "no icon").toEqual([])
+      expect(found.filter(takesSpaceInText), Icon ? "icon" : "no icon").toEqual([])
       expect(found).toContain("leading-[inherit]")
       expect(link.querySelector("svg") !== null).toBe(Icon !== undefined)
       cleanup()

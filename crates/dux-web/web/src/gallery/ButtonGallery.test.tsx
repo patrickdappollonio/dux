@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { BUTTON_PURPOSES, BUTTON_SIZES } from "@/components/ui/action-button"
+import { takesSpaceInText } from "@/components/ui/linkTextSpaceGuard"
 import { ButtonGallery } from "@/gallery/ButtonGallery"
 import { STATES } from "@/gallery/states"
 import { sourceFilesUnder } from "@/test/sourceFiles"
@@ -14,10 +15,6 @@ afterEach(() => cleanup())
 
 const webDir = `${resolve(dirname(fileURLToPath(import.meta.url)), "../..")}/`
 const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
-const forbiddenSize = (token: string) => {
-  const base = token.slice(token.lastIndexOf(":") + 1)
-  return /^(?:min-h-|h-(?!auto$)|p[xlrtbse]?-|m[xlrtbse]?-)/.test(base)
-}
 
 describe("the button sample page", () => {
   it("draws every purpose at every size in every state that applies", () => {
@@ -61,7 +58,7 @@ describe("the button sample page", () => {
     expect(link.getAttribute("href")).toBe("https://example.com/docs")
     expect(withIcon.querySelector("svg")).not.toBeNull()
     for (const inText of [link, withIcon]) {
-      expect(tokens(inText).filter(forbiddenSize), "in-text link takes no size").toEqual([])
+      expect(tokens(inText).filter(takesSpaceInText), "in-text link takes no size").toEqual([])
     }
     const alone = container.querySelector("[data-link-standalone]") as HTMLElement
     const standalone = within(alone).getByRole("link", { name: "Open the docs on its own" })
