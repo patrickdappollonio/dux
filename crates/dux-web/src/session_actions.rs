@@ -4151,6 +4151,14 @@ mod tests {
                 "hide",
                 "{query}"
             );
+            // The change's record is discarded with the answer, so the answer
+            // names none.
+            assert_eq!(
+                resp.headers()
+                    .get(dux_core::client::stated::OPERATION_HEADER),
+                None,
+                "{query}"
+            );
             let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["error"], "half-saved", "{query}: {body}");

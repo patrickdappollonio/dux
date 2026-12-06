@@ -303,7 +303,7 @@ pub(crate) fn delete_answer(
 }
 
 /// The answer to a change dispatched under its record: the refusal when the
-/// engine declined it, whose record goes since nothing ran; `202` with the
+/// engine declined it, whose record goes and is not named; `202` with the
 /// record when the client follows it; otherwise `done` when the record ended
 /// succeeded at dispatch, and `202` with the record while it runs or when it
 /// ended in a way only the record states.
@@ -326,10 +326,12 @@ pub(crate) fn recorded_answer_applying(
     done: impl FnOnce(WireCommandOutcome) -> Response,
 ) -> Response {
     match result {
-        Ok(outcome) if outcome.not_made.is_some() => {
+        Ok(mut outcome) if outcome.not_made.is_some() => {
             if let Some(record) = &outcome.operation_id {
                 state.engine.operations().discard(record);
             }
+            // The answer names no record it discarded.
+            outcome.operation = None;
             let mut error = not_made(outcome);
             if error.reason == dux_core::answer::Reason::HalfSaved {
                 error.done.extend(applied.map(str::to_string));
