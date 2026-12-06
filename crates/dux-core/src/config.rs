@@ -1098,8 +1098,9 @@ pub struct ServerConfig {
     pub operation_unknown_after_seconds: u64,
     /// How long, in seconds, a finished change's operation record can still be
     /// read by its id. Default 1800. Read when the change starts. A create or
-    /// add followed under an `Idempotency-Key` keeps its record for at least as
-    /// long as the key, whatever this says.
+    /// add sent with an `Idempotency-Key` and answered with its record keeps
+    /// that record from the moment it opens for as long as the key lives, ten
+    /// minutes, whatever this says.
     pub operation_retention_seconds: u64,
     /// How long, in seconds, a browser tab still counts as attached to a terminal
     /// whose connection was lost (not closed) while it was looked at, from its last

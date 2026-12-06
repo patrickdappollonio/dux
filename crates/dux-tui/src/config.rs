@@ -1615,9 +1615,14 @@ fn config_schema() -> Vec<ConfigEntry> {
                  # look it up. After this the outcome is forgotten, and asking about it says\n\
                  # dux knows no such change. Outcomes live in memory only, so a restart\n\
                  # forgets them all. Default 1800 (30 minutes).\n\
-                 # An agent create or project add sent with an Idempotency-Key keeps its\n\
-                 # outcome for at least 10 minutes whatever this says, so sending the same\n\
-                 # request again within them answers what the first one made.\n\
+                 # An agent create or project add sent with an Idempotency-Key is remembered\n\
+                 # under that key for 10 minutes from when dux took it, whatever this says.\n\
+                 # The same request sent again within them answers the first one rather\n\
+                 # than making a second: the agent or project it made, or, when the first\n\
+                 # one was answered with its outcome to follow, that outcome while it runs,\n\
+                 # if it failed, or when the repeat asks to follow it. Once what it made is\n\
+                 # gone, the same request makes a new one, as it does when dux refused the\n\
+                 # first one or after the 10 minutes. Keys live in memory too.\n\
                  # A config reload applies this to the changes started after it.",
             )),
             value_fn: |c| FieldValue::Usize(u64_to_usize(c.server.operation_retention_seconds)),

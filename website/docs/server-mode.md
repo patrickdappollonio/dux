@@ -705,8 +705,13 @@ open tab picks them up on its own within a moment, so you do not have to refresh
 - **`operation_retention_seconds`**: so the program that asked for it can still look it up.
   Outcomes are kept in memory only, so restarting dux forgets them. A config reload applies
   it to the changes started after it. An agent create or project add sent with an
-  `Idempotency-Key` keeps its outcome for at least 10 minutes whatever this says, so the same
-  request sent again within them answers what the first one made.
+  `Idempotency-Key` is remembered under that key for 10 minutes from when dux took it,
+  whatever this says. The same request sent again within them answers the first one rather
+  than making a second: the agent or project it made, or, when the first one was answered
+  with its outcome to follow, that outcome while it runs, if it failed, or when the repeat
+  asks to follow it. Once what it made is gone, the same request makes a new one, as it does
+  when dux refused the first one or after the 10 minutes. Keys live in memory too, so
+  restarting dux forgets them.
 - **`presence_grace_seconds`**: applies to a browser tab whose connection to a terminal was
   lost (not closed) while the tab was driving and showing it, such as a phone in a pocket. It is counted
   from the last moment the terminal was on screen, whether or not the phone is still
