@@ -1,10 +1,8 @@
 // HTTP client for per-session git mutations; changed-files updates still arrive over the socket.
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
-import { apiFetch } from "./apiFetch"
-import { stampConnectionId } from "./connection"
+import { NO_TIMEOUT, type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 import { isRowDriven } from "./rowDriven"
-import { refusalDetail } from "./refusalDetail"
 
 export class GitRequestError extends Error {
   readonly status: number
@@ -15,29 +13,30 @@ export class GitRequestError extends Error {
   }
 }
 
-async function refusal(resp: Response): Promise<GitRequestError> {
-  return new GitRequestError(await refusalDetail(resp), resp.status)
+function refusal(outcome: Outcome<unknown>): Error {
+  return new GitRequestError(outcome.message, outcome.reply.status)
+}
+
+// A request the network lost rejects with the network's own error.
+function throwIfLost(outcome: Outcome<unknown>): void {
+  if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
+    throw outcome.cause
+  }
 }
 
 async function postGit(
   path: string,
   body: Record<string, unknown>,
-  opts?: { scopeToConnection?: boolean },
+  opts?: { scopeToConnection?: boolean; timeoutMs?: number },
 ): Promise<void> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-  }
   // Scopes async status-stream toasts to this client; absent until the `connected` frame.
-  if (opts?.scopeToConnection) {
-    stampConnectionId(headers)
-  }
-  const resp = await apiFetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers,
-    body: JSON.stringify(body),
+  const outcome = await send("POST", path, {
+    json: body,
+    connection: opts?.scopeToConnection === true,
+    timeoutMs: opts?.timeoutMs,
   })
-  if (!resp.ok) throw await refusal(resp)
+  throwIfLost(outcome)
+  bodyOr(outcome, refusal)
 }
 
 // Nested repos and worktrees skipped during folder staging so git does not record gitlinks.
@@ -65,14 +64,9 @@ async function postGitJson<T>(
   path: string,
   body: Record<string, unknown>,
 ): Promise<T> {
-  const resp = await apiFetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  if (!resp.ok) throw await refusal(resp)
-  return (await resp.json()) as T
+  const outcome = await send<T>("POST", path, { json: body })
+  throwIfLost(outcome)
+  return jsonBodyOr(outcome, refusal)
 }
 
 const gitUrl = (sessionId: string, action: string) =>
@@ -138,8 +132,9 @@ export const git = {
     )
     return answer.files_deleted
   },
+  // Answered when git's own commit ends, hooks included, however long they run.
   commit: (sessionId: string, message: string) =>
-    postGit(gitUrl(sessionId, "commit"), { message }),
+    postGit(gitUrl(sessionId, "commit"), { message }, { timeoutMs: NO_TIMEOUT }),
   // Triggers an immediate changed-files recompute without mutating git state.
   refreshChanges: (sessionId: string) =>
     postGit(gitUrl(sessionId, "refresh-changes"), {}),

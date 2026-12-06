@@ -377,3 +377,47 @@ describe("discardMany", () => {
     })
   })
 })
+
+describe("the git client's deadlines", () => {
+  function hangUntilAborted() {
+    fetchMock.mockImplementationOnce(
+      (_path: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"))
+          })
+        }),
+    )
+  }
+
+  it("says a stage that outlived its deadline may have been made", async () => {
+    vi.useFakeTimers()
+    try {
+      hangUntilAborted()
+      let error: unknown = null
+      void git.stage("s1", "a.txt").catch((e: unknown) => {
+        error = e
+      })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(error).toMatchObject({ status: 0 })
+      expect((error as Error).message).toMatch(/not known whether/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("waits for a commit as long as its hooks take", async () => {
+    vi.useFakeTimers()
+    try {
+      hangUntilAborted()
+      let settled = false
+      void git.commit("s1", "msg").finally(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(settled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
