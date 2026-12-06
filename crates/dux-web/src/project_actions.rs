@@ -2081,7 +2081,9 @@ mod tests {
                 .as_str()
                 .unwrap_or_default()
                 .contains("earlier request with the same idempotency key is still being taken");
-        let replayed = second_status == axum::http::StatusCode::OK && second["id"] == first["id"];
+        let replayed = second_status == axum::http::StatusCode::OK
+            && first["id"].as_str().is_some_and(|id| !id.is_empty())
+            && second["id"] == first["id"];
         assert!(still_taken || replayed, "{second_status} {second}");
         let projects = json_body(
             app.oneshot(

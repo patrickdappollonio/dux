@@ -2933,6 +2933,7 @@ mod tests {
                 .unwrap_or_default()
                 .contains("earlier request with the same idempotency key is still being taken");
         let replayed = matches!(second_status, StatusCode::OK | StatusCode::ACCEPTED)
+            && first["id"].as_str().is_some_and(|id| !id.is_empty())
             && second["id"] == first["id"];
         assert!(still_taken || replayed, "{second_status} {second}");
     }
