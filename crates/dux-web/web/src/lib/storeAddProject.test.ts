@@ -202,7 +202,6 @@ describe("add-project slice", () => {
   // what came of it in the words it always did.
   it.each([
     ["a fetch that never reached the server", null, "Could not reach the server."],
-    ["a reasonless 422 with no sentence", { status: 422, text: "" }, "request failed (422)"],
     [
       "a plain error",
       { status: 500, text: "the change was made, but its operation record did not come back" },
@@ -216,6 +215,17 @@ describe("add-project slice", () => {
     await tick()
     await tick()
     expect(notifyErrorMock.mock.calls).toEqual([[said]])
+    expect(notifyWarningMock).not.toHaveBeenCalled()
+  })
+
+  // Before the dialogs waited, this answer was left to the status stream and shown nowhere.
+  it("toasts a reasonless 422 with no sentence once, in the words of the reply", async () => {
+    createRefusal = { status: 422, text: "" }
+    const mod = await loadStore()
+    mod.initProject("/home/u/plain", "My Folder")
+    await tick()
+    await tick()
+    expect(notifyErrorMock.mock.calls).toEqual([["request failed (422)"]])
     expect(notifyWarningMock).not.toHaveBeenCalled()
   })
 
