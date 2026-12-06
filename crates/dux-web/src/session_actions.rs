@@ -2855,6 +2855,47 @@ mod tests {
         }
     }
 
+    /// An adopt whose check could not list the project's worktrees, because
+    /// the project's folder is gone, is dux's failure, not a refusal.
+    #[tokio::test]
+    async fn an_adopt_whose_worktree_listing_fails_is_dux_failure() {
+        let (tmp, app, project_id) = router_with_project_and_branch("other");
+        std::fs::remove_dir_all(tmp.path().join("repo")).unwrap();
+        let response = post_create(
+            &app,
+            serde_json::json!({
+                "kind": "from_worktree",
+                "project_id": project_id,
+                "worktree_path": tmp.path().join("repo-wt").to_string_lossy(),
+                "name": "adopted",
+            }),
+        )
+        .await;
+        let status = response.status();
+        let reason = response
+            .headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .cloned();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&body).unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+        assert_eq!(
+            (status, reason),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some(axum::http::HeaderValue::from_static("failed"))
+            ),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("dux could not list this project's worktrees"),
+            "{body}"
+        );
+    }
+
     /// An unconfirmed create whose name matches an existing branch is
     /// REFUSED with a confirmable 409 carrying the branch info, instead of
     /// silently attaching to that branch's history.

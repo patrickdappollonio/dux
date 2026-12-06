@@ -1542,6 +1542,52 @@ mod tests {
         assert_eq!(projects.as_array().map(Vec::len), Some(1), "{projects}");
     }
 
+    /// An add whose check could not read which branch the repository is on,
+    /// because the ref its HEAD names is unreadable to git, is dux's failure,
+    /// not a refusal, and adds nothing.
+    #[tokio::test]
+    async fn an_add_whose_check_cannot_read_the_branch_is_dux_failure() {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo_no_commit(repo.path());
+        std::fs::write(repo.path().join(".git/refs/heads/main"), "not a ref\n").unwrap();
+        let path = repo.path().to_string_lossy().to_string();
+        let (_tmp, app) = router_no_auth();
+        let resp = app
+            .clone()
+            .oneshot(post_add_with_initial_commit(&path))
+            .await
+            .unwrap();
+        let status = resp.status();
+        let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+        let body = json_body(resp).await;
+        assert_eq!(
+            (status, reason),
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Some(axum::http::HeaderValue::from_static("failed"))
+            ),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("dux could not read which branch"),
+            "{body}"
+        );
+        let projects = json_body(
+            app.oneshot(
+                Request::get("/api/v1/projects")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(projects.as_array().map(Vec::len), Some(0), "{projects}");
+    }
+
     /// A keyed, followed plain add ends at dispatch. With finished records
     /// kept for no time and pruned all the while, the same add sent again
     /// answers that record, naming the project it made, and adds nothing.

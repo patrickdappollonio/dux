@@ -68,8 +68,8 @@ pub struct AdoptChecked {
 ///
 /// # Errors
 ///
-/// The add's refusal: not an addable repository root, already a project, no
-/// commits yet, or git could not read its branch.
+/// The add's refusal: not an addable repository root, already a project, or
+/// no commits yet; [`crate::answer::Failed`] when git could not read its branch.
 pub fn check_add_project(path: &str, registered: &[String]) -> anyhow::Result<AddProjectChecked> {
     let validated = crate::project_browser::validate_add_path(path, registered)
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -83,7 +83,7 @@ pub fn check_add_project(path: &str, registered: &[String]) -> anyhow::Result<Ad
 }
 
 fn plain_add_checked(validated: PathBuf) -> anyhow::Result<AddProjectChecked> {
-    let branch = git::current_branch_opt(&validated)?;
+    let branch = current_branch_for_add(&validated)?;
     // The add dialog's unticked box: the folder stays where it is.
     let base = crate::project_browser::project_base_for_add(
         &validated,
@@ -103,7 +103,8 @@ fn plain_add_checked(validated: PathBuf) -> anyhow::Result<AddProjectChecked> {
 /// # Errors
 ///
 /// The add's refusal: not an addable repository root, already a project, no
-/// commits yet, or no default branch dux can name for certain.
+/// commits yet, or no default branch dux can name for certain;
+/// [`crate::answer::Failed`] when git could not read its branch.
 pub fn check_add_project_checkout_default(
     path: &str,
     registered: &[String],
@@ -116,7 +117,7 @@ pub fn check_add_project_checkout_default(
             validated.display()
         );
     }
-    let branch = git::current_branch_opt(&validated)?;
+    let branch = current_branch_for_add(&validated)?;
     let default_branch = crate::wire::checkout_default_target(&validated, branch.as_deref())?;
     Ok(CheckoutDefaultChecked {
         validated,
@@ -129,8 +130,9 @@ pub fn check_add_project_checkout_default(
 ///
 /// # Errors
 ///
-/// The add's refusal: not an addable repository root, already a project, a
-/// commit state git cannot settle, or git could not read its branch.
+/// The add's refusal: not an addable repository root, or already a project;
+/// [`crate::answer::Failed`] when git cannot settle the commit state or read
+/// the branch.
 pub fn check_add_project_create_initial_commit(
     path: &str,
     registered: &[String],
@@ -145,13 +147,14 @@ pub fn check_add_project_create_initial_commit(
             return plain_add_checked(validated).map(InitialCommitChecked::Born);
         }
         git::CommitState::Indeterminate => {
-            anyhow::bail!(
+            return Err(crate::answer::Failed(anyhow::anyhow!(
                 "Couldn't determine the commit state of \"{}\"; not creating an initial commit. Check the repository and retry.",
                 validated.to_string_lossy()
-            );
+            ))
+            .into());
         }
     }
-    let branch = git::current_branch_opt(&validated)?.unwrap_or_default();
+    let branch = current_branch_for_add(&validated)?.unwrap_or_default();
     let leading_branch = crate::project_browser::leading_branch_for_project(
         &validated,
         (!branch.is_empty()).then_some(branch.as_str()),
@@ -168,8 +171,8 @@ pub fn check_add_project_create_initial_commit(
 ///
 /// # Errors
 ///
-/// Git cannot list the project's worktrees, or the path is not one of those
-/// an agent may adopt.
+/// [`crate::answer::Failed`] when git cannot list the project's worktrees;
+/// the refusal when the path is not one of those an agent may adopt.
 pub fn check_adopt_worktree(
     project: &Project,
     paths: &crate::config::DuxPaths,
@@ -177,7 +180,12 @@ pub fn check_adopt_worktree(
     worktree_path: &str,
 ) -> anyhow::Result<AdoptChecked> {
     let requested = crate::project_browser::canonical_or_original(Path::new(worktree_path));
-    let worktrees = git::list_worktrees(Path::new(&project.path))?;
+    let worktrees = git::list_worktrees(Path::new(&project.path)).map_err(|error| {
+        check_failed(
+            "dux could not list this project's worktrees, so it did not adopt the worktree",
+            &error,
+        )
+    })?;
     crate::project_browser::classify_project_worktrees(project, paths, sessions, worktrees)
         .into_iter()
         .filter(|entry| entry.is_selectable() && entry.is_managed_by_dux)
@@ -187,6 +195,31 @@ pub fn check_adopt_worktree(
             branch_name: entry.branch_name,
         })
         .ok_or_else(|| not_adoptable(worktree_path, &project.name))
+}
+
+/// The branch the repository at `validated` is on, `None` on a detached HEAD.
+///
+/// # Errors
+///
+/// [`crate::answer::Failed`] when git cannot read it.
+fn current_branch_for_add(validated: &Path) -> anyhow::Result<Option<String>> {
+    git::current_branch_opt(validated).map_err(|error| {
+        check_failed(
+            "dux could not read which branch the repository is on, so it did not add it",
+            &error,
+        )
+    })
+}
+
+/// A check that could not be carried out, as dux's failure rather than a
+/// refusal: `what` happened, then git's own words and what to do next.
+fn check_failed(what: &str, error: &anyhow::Error) -> anyhow::Error {
+    let why = format!("{error:#}");
+    let why = why.trim_end().trim_end_matches('.');
+    crate::answer::Failed(anyhow::anyhow!(
+        "{what}: {why}. Check that the folder is there and git can read it, then try again."
+    ))
+    .into()
 }
 
 /// The refusal for a worktree no agent may be started in.
