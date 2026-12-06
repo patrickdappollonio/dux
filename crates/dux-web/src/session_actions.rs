@@ -1946,65 +1946,6 @@ mod tests {
         );
     }
 
-    /// A take-over refusing a later field of a PATCH answers 423 with one
-    /// plain sentence, and still says which fields were changed before it.
-    #[tokio::test]
-    async fn a_driven_refusal_after_an_applied_field_says_what_was_done() {
-        let app = axum::Router::new()
-            .route(
-                "/patch",
-                axum::routing::patch(|| async {
-                    let sentence =
-                        "Firefox on Linux drives this agent, so dux did not make the change.";
-                    crate::row_asker::RowAsker::current().refuse(sentence.to_string());
-                    super::stopped_at(
-                        &[("the name", "title"), ("the provider", "provider")],
-                        1,
-                        &crate::engine_actor::WireFailure::Refused(
-                            crate::engine_actor::WireError::from(sentence.to_string()),
-                        ),
-                    )
-                }),
-            )
-            .layer(axum::middleware::from_fn(crate::row_asker::identify));
-
-        let response = app
-            .oneshot(
-                Request::patch("/patch")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::LOCKED);
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .map(|value| value.to_str().unwrap().to_string())
-        };
-        assert_eq!(
-            header(dux_core::answer::REASON_HEADER).as_deref(),
-            Some("driven")
-        );
-        assert_eq!(
-            header(dux_core::client::stated::DONE_HEADER).as_deref(),
-            Some("title")
-        );
-        assert_eq!(
-            header(dux_core::client::stated::FIELD_HEADER).as_deref(),
-            Some("provider")
-        );
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&body),
-            "Only part of this request was applied. dux changed the name and that stays changed; \
-             it did not change the provider. What stopped it: Firefox on Linux drives this \
-             agent, so dux did not make the change."
-        );
-    }
-
     #[tokio::test]
     async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
         let (_tmp, app) = router_no_auth();

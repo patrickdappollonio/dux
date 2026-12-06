@@ -4504,6 +4504,67 @@ mod tests {
         );
     }
 
+    /// Another device taking the agent over after a PATCH changed its first
+    /// field has the engine refuse the next one: 423 with one plain sentence
+    /// saying what was changed, and the headers naming the field it stopped at
+    /// and the one done before it.
+    #[tokio::test]
+    async fn session_patch_taken_over_partway_says_what_was_done() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        use dux_core::pty_owners::{ResizeIntent, RowKey};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = seeded_engine_handle(tmp.path());
+        let owners = handle.pty_input_owners();
+        let handle = passing_through(handle, move |request| {
+            if let EngineRequest::ApplyWire(
+                dux_core::wire::WireCommand::ChangeAgentProvider { .. },
+                ..,
+            ) = request
+            {
+                owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+                let seat = owners.next_conn_id();
+                owners.claim_for_resize(
+                    "s1-slot",
+                    seat,
+                    ResizeIntent::TakeOver {
+                        expected_owner: None,
+                    },
+                    Some("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"),
+                    |_| {},
+                );
+            }
+            Pass::Forward
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1",
+            r#"{"title":"renamed","provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 423);
+        assert_eq!(
+            reply.header(dux_core::answer::REASON_HEADER),
+            Some("driven")
+        );
+        assert_eq!(
+            reply.header(dux_core::client::stated::DONE_HEADER),
+            Some("title")
+        );
+        assert_eq!(
+            reply.header(dux_core::client::stated::FIELD_HEADER),
+            Some("provider")
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&reply.body),
+            "Only part of this request was applied. dux changed the name and that stays changed; \
+             it did not change the provider. What stopped it: This agent is being driven from \
+             Firefox on Linux right now, and only the device driving it can change it, so dux \
+             did not make the change. Take it over on this device first, then try again."
+        );
+    }
+
     /// A followed rename (a guarded dispatch) the engine never answered is 503
     /// no-answer with a full sentence.
     #[tokio::test]
