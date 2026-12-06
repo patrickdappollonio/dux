@@ -737,6 +737,32 @@ describe("the footer", () => {
     expect(cell("Delete…").hasAttribute("tabindex")).toBe(false)
   })
 
+  it("hands the focus to Cancel when a focused leading action becomes unavailable", () => {
+    const form = (busy: boolean, disabled: boolean) => (
+      <Modal
+        kind="form"
+        open
+        busy={busy}
+        onClose={() => {}}
+        title="Sample"
+        historyEntry={false}
+        submit={save}
+        footerLeading={[{ label: "Delete…", tone: "destructive", disabled, onSelect: () => {} }]}
+      />
+    )
+    const { rerender } = render(form(false, false))
+    for (const [busy, disabled] of [
+      [true, false],
+      [false, true],
+    ]) {
+      act(() => button("Delete…").focus())
+      expect(document.activeElement).toBe(button("Delete…"))
+      rerender(form(busy, disabled))
+      expect(document.activeElement).toBe(button("Cancel"))
+      rerender(form(false, false))
+    }
+  })
+
   it("is absent from a phone report with no action, whose title row closes it", () => {
     at(PHONE)
     render(<Sample kind="report" />)

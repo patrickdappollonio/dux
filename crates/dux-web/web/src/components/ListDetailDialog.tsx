@@ -30,7 +30,7 @@ import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ErrorLine } from "@/components/ErrorLine"
 import { listDetailDragId, useSessionState } from "@/components/listDetailState"
 import { MatchHighlight } from "@/components/MatchHighlight"
-import { Modal, type ModalAction, type ModalCloseReason } from "@/components/modal"
+import { Modal, type ModalCloseReason, type ModalLeadingAction } from "@/components/modal"
 import { isTextEntry } from "@/components/modal/focus"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
@@ -787,7 +787,7 @@ export function ListDetailDialog<
     deleteAction.canDelete(selected)
       ? selected
       : null
-  const deleteFooterActions: readonly ModalAction[] | undefined =
+  const deleteFooterActions: readonly ModalLeadingAction[] | undefined =
     deleteAction !== undefined && deleteItem !== null
       ? [
           {

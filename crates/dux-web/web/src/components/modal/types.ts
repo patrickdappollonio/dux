@@ -36,8 +36,6 @@ interface ActionBase {
   /** Non-null disables the action and is what its hint says; prose draws a
    * name in it as the chip. */
   disabledReason?: string | Prose | null
-  /** Takes no press without giving a reason, for a state the dialog already explains. */
-  disabled?: boolean
 }
 
 /** One footer button, as data: the modal draws it, sizes it and places it. */
@@ -58,6 +56,16 @@ export interface ModalLinkAction extends ActionBase {
 }
 
 export type ModalAction = ModalButtonAction | ModalLinkAction
+
+/** A form's action at the start of the footer, drawn by the button family: a
+ * button only, with no busy state. */
+export interface ModalLeadingAction extends ActionBase {
+  onSelect: () => void
+  /** Takes no press without giving a reason, for a state the dialog already explains. */
+  disabled?: boolean
+  busy?: undefined
+  href?: undefined
+}
 
 /** A picker's way out to somewhere else, drawn quieter than a row. */
 export interface ModalDoor {
@@ -175,9 +183,9 @@ export interface FormModalProps extends ModalBase, ModalFrame {
   submit: ModalAction
   cancelLabel?: string
   /** Actions that start the footer's row, apart from Cancel and Save. */
-  footerLeading?: readonly ModalAction[]
+  footerLeading?: readonly ModalLeadingAction[]
   /** The first leading action's element, for a caller that puts focus back on it. */
-  footerLeadingRef?: Ref<HTMLButtonElement>
+  footerLeadingRef?: RefObject<HTMLButtonElement | null>
   footerNote?: ReactNode
   unsavedEdits?: ModalUnsavedEdits | null
   safeRef?: Ref<HTMLButtonElement>

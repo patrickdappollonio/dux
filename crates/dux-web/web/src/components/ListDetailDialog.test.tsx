@@ -1333,6 +1333,17 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(deleteButton.parentElement?.hasAttribute("tabindex")).toBe(false)
   })
 
+  it("moves the focus from Delete… to Cancel when a save starts while Delete… has it", async () => {
+    const { rerender } = render(<ToolHarness changes={1} initialSelectedKey="aider" />)
+    await settle()
+    const footer = document.querySelector<HTMLElement>('[data-slot="modal-footer"]')!
+    act(() => within(footer).getByRole("button", { name: "Delete…" }).focus())
+
+    rerender(<ToolHarness changes={1} saving initialSelectedKey="aider" />)
+    await settle()
+    expect(document.activeElement).toBe(within(footer).getByRole("button", { name: "Cancel" }))
+  })
+
   it("renders extraNotice and preserves focus on an autofocused action inside it", async () => {
     const onKeep = vi.fn()
     render(

@@ -1,4 +1,5 @@
-import type { CSSProperties, MouseEvent, ReactNode, Ref } from "react"
+import { useLayoutEffect, useRef } from "react"
+import type { CSSProperties, MouseEvent, ReactNode, Ref, RefObject } from "react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Spinner } from "@/components/Spinner"
@@ -8,7 +9,7 @@ import { FOCUS_RING } from "@/lib/focusRing"
 import { cn } from "@/lib/utils"
 
 import { COVER_BOTTOM_INSET, INERT_BUTTON } from "./layout"
-import type { ModalAction, ModalDoor, ModalTone } from "./types"
+import type { ModalAction, ModalDoor, ModalLeadingAction, ModalTone } from "./types"
 
 const VARIANT = {
   primary: "default",
@@ -40,7 +41,6 @@ function ActionButton({
   cellClassName?: string
 }) {
   const reason = action.disabledReason ?? null
-  const disabled = reason !== null || action.disabled === true
   const busy = action.busy === true
   const Icon = action.icon
   const content = (
@@ -62,7 +62,7 @@ function ActionButton({
       hint={reason}
       className={cn("rounded-lg", cellClassName)}
     >
-      {action.href !== undefined && !disabled && !modalBusy ? (
+      {action.href !== undefined && reason === null && !modalBusy ? (
         <a
           data-slot="button"
           href={action.href}
@@ -78,8 +78,8 @@ function ActionButton({
           variant={VARIANT[action.tone]}
           // Only a reason takes the button out of the tab order: its wrapper
           // takes the focus then. A busy one keeps the focus it has.
-          disabled={disabled || busy || modalBusy}
-          focusableWhenDisabled={reason === null && action.disabled !== true}
+          disabled={reason !== null || busy || modalBusy}
+          focusableWhenDisabled={reason === null}
           aria-busy={busy ? true : undefined}
           className={className}
           onClick={(event: MouseEvent) => {
@@ -110,12 +110,25 @@ function FamilyActionButton({
   modalBusy,
   cellClassName,
 }: {
-  action: ModalAction
-  buttonRef?: Ref<HTMLButtonElement>
+  action: ModalLeadingAction
+  buttonRef?: RefObject<HTMLButtonElement | null>
   modalBusy: boolean
   cellClassName?: string
 }) {
   const reason = action.disabledReason ?? null
+  const unavailable = reason !== null || action.disabled === true || modalBusy
+  const fallback = useRef<HTMLButtonElement | null>(null)
+  const own = buttonRef ?? fallback
+  // A disabled button drops its focus to the page; Cancel stays focusable while
+  // the modal is busy, so the keyboard stays in the footer.
+  useLayoutEffect(() => {
+    const button = own.current
+    if (!unavailable || button === null || document.activeElement !== button) return
+    button
+      .closest('[data-slot="modal-footer"]')
+      ?.querySelector<HTMLElement>("[data-modal-safe]")
+      ?.focus()
+  }, [unavailable, own])
   return (
     <ExplainedWhenDisabled
       disabled={reason !== null}
@@ -123,10 +136,10 @@ function FamilyActionButton({
       className={cn("rounded-lg", cellClassName)}
     >
       <FamilyButton
-        ref={buttonRef}
+        ref={own}
         purpose={PURPOSE[action.tone]}
         icon={action.icon}
-        disabled={reason !== null || action.disabled === true || modalBusy}
+        disabled={unavailable}
         onClick={(event: MouseEvent) => {
           if (action.tone === "destructive" && event.detail > 1) return
           action.onSelect?.()
@@ -177,8 +190,8 @@ export function ModalFooter({
   safeRef,
   safeEnds,
   leading,
-  leadingOwnRow = false,
-  leadingRef,
+  formLeading = [],
+  formLeadingRef,
   actions,
   note,
   busy,
@@ -192,14 +205,16 @@ export function ModalFooter({
   /** Actions that start the row, apart from the rest: a report's destructive ones. */
   leading: readonly ModalAction[]
   /** A form's starting actions: drawn by the button family, and on a row of their own when stacked. */
-  leadingOwnRow?: boolean
-  leadingRef?: Ref<HTMLButtonElement>
+  formLeading?: readonly ModalLeadingAction[]
+  formLeadingRef?: RefObject<HTMLButtonElement | null>
   /** In reading order; the last is the main one unless the safe button is. */
   actions: readonly ModalAction[]
   note?: ReactNode
   busy: boolean
 }) {
-  const count = leading.length + actions.length + (safe === null ? 0 : 1)
+  // A form's starting actions on a row of their own leave the rest laid out as without them.
+  const rest = leading.length + actions.length + (safe === null ? 0 : 1)
+  const count = rest + formLeading.length
   if (count === 0) return null
   const hasNote = note !== undefined && note !== null && note !== false
   const cell = (wide: boolean, first: boolean) =>
@@ -210,8 +225,6 @@ export function ModalFooter({
       : first
         ? cn("order-first", !hasNote && "mr-auto")
         : undefined
-  // Leading actions on a row of their own leave the rest laid out as without them.
-  const rest = leadingOwnRow ? count - leading.length : count
   const safeFirst = stacked ? rest === 2 : !safeEnds
   const safeButton =
     safe === null ? null : (
@@ -240,25 +253,24 @@ export function ModalFooter({
       ) : null}
       {/* In a row the buttons are the footer's own flex items. */}
       <div className={stacked ? "grid grid-cols-2 gap-3" : "contents"}>
-        {leading.map((action, index) =>
-          leadingOwnRow ? (
-            <FamilyActionButton
-              key={`leading-${index}`}
-              action={action}
-              buttonRef={index === 0 ? leadingRef : undefined}
-              modalBusy={busy}
-              cellClassName={cell(true, index === 0)}
-            />
-          ) : (
-            <ActionButton
-              key={`leading-${index}`}
-              action={action}
-              stacked={stacked}
-              modalBusy={busy}
-              cellClassName={cell(count === 1, index === 0)}
-            />
-          ),
-        )}
+        {formLeading.map((action, index) => (
+          <FamilyActionButton
+            key={`form-leading-${index}`}
+            action={action}
+            buttonRef={index === 0 ? formLeadingRef : undefined}
+            modalBusy={busy}
+            cellClassName={cell(true, index === 0)}
+          />
+        ))}
+        {leading.map((action, index) => (
+          <ActionButton
+            key={`leading-${index}`}
+            action={action}
+            stacked={stacked}
+            modalBusy={busy}
+            cellClassName={cell(rest === 1, index === 0)}
+          />
+        ))}
         {safeFirst ? safeButton : null}
         {actions.map((action, index) => (
           <ActionButton

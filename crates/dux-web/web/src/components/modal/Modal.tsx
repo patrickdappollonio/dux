@@ -389,12 +389,7 @@ function ModalParts(
     safeLabel === null ? null : { label: safeLabel, onSelect: () => leave("cancel"), inert: busy }
 
   const actions = footerActions(props)
-  const leading =
-    kind === "report"
-      ? actions.filter((a) => a.tone === "destructive")
-      : kind === "form"
-        ? (props.footerLeading ?? [])
-        : []
+  const leading = kind === "report" ? actions.filter((a) => a.tone === "destructive") : []
   const hasFooter = kind === "picker" ? props.doors !== undefined : safe !== null || actions.length > 0
   const hasBody = props.children !== undefined && props.children !== null && props.children !== false
   const hasSearch = kind === "picker" && props.search !== undefined
@@ -546,8 +541,8 @@ function ModalParts(
           safeRef={callerSafeRef}
           safeEnds={kind === "report"}
           leading={leading}
-          leadingOwnRow={kind === "form" && leading.length > 0}
-          leadingRef={kind === "form" ? props.footerLeadingRef : undefined}
+          formLeading={kind === "form" ? props.footerLeading : undefined}
+          formLeadingRef={kind === "form" ? props.footerLeadingRef : undefined}
           actions={actions.filter((a) => !leading.includes(a))}
           busy={busy}
           note={kind === "confirm" ? undefined : props.footerNote}
