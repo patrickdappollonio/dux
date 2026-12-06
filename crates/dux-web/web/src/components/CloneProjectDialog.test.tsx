@@ -91,6 +91,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 const errors: string[] = []
 // dux's own statuses that reached the page's notices.
 const statuses: string[] = []
+const infos: string[] = []
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
@@ -98,6 +99,10 @@ vi.mock("@/lib/notify", async (importOriginal) => {
     notifyError: (...args: Parameters<typeof actual.notifyError>) => {
       errors.push(actual.noticeText(args[0]))
       actual.notifyError(...args)
+    },
+    notifyInfo: (...args: Parameters<typeof actual.notifyInfo>) => {
+      infos.push(actual.noticeText(args[0]))
+      actual.notifyInfo(...args)
     },
     notifyStatus: (...args: Parameters<typeof actual.notifyStatus>) => {
       statuses.push(actual.noticeText(args[1]))
@@ -131,6 +136,7 @@ beforeEach(() => {
   checked = []
   errors.length = 0
   statuses.length = 0
+  infos.length = 0
 })
 
 afterEach(() => {
@@ -322,6 +328,39 @@ describe("CloneProjectDialog", () => {
     // Answering the refusal retires it.
     type(destination(), "/home/u/elsewhere")
     expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("closes and shows dux's sentence once, as information, when dux took the clone without a record", async () => {
+    projectReplies = [
+      new Response(JSON.stringify({ message: "dux took the clone, but cannot say how it ends." }), {
+        status: 202,
+        headers: { "content-type": "application/json", "x-dux-accepted": "without-record" },
+      }),
+    ]
+    await open()
+    type(address(), "https://github.com/owner/repo.git")
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }))
+    await waitFor(() => expect(store.getSnapshot().cloneProject).toBeNull())
+    expect(infos).toEqual(["dux took the clone, but cannot say how it ends."])
+    expect(errors).toEqual([])
+  })
+
+  it("shows dux's sentence once, as information, when dux took the clone without a record after the person left", async () => {
+    const answer = held()
+    projectReplies = [answer.promise]
+    await open()
+    type(address(), "https://github.com/owner/repo.git")
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }))
+    await waitFor(() => expect(posted).toHaveLength(1))
+    store.closeCloneProject()
+    answer.release(
+      new Response(JSON.stringify({ message: "dux took the clone, but cannot say how it ends." }), {
+        status: 202,
+        headers: { "content-type": "application/json", "x-dux-accepted": "without-record" },
+      }),
+    )
+    await waitFor(() => expect(infos).toEqual(["dux took the clone, but cannot say how it ends."]))
+    expect(errors).toEqual([])
   })
 
   it("shows once, in the dialog, a clone whose record had already failed when dux answered", async () => {

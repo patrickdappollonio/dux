@@ -5326,9 +5326,12 @@ export function attachPullRequest(sessionId: string, pr: string): Promise<Confir
   const agent = agentNamed(sessionId)
   const attaching = prose`the pull request ${chip(pr)} to ${lowerFirst(agent)}`
   return outwaited(
-    () =>
+    (waited) =>
       sessionsApi.attachPullRequest(sessionId, pr).then(
-        (): ConfirmAnswer => ({ kind: "went" }),
+        (taken): ConfirmAnswer => {
+          if (taken.kind === "unrecorded") waited.unrecorded(taken.said)
+          return { kind: "went" }
+        },
         (e: unknown): ConfirmAnswer => refusedChange(e, "attach the pull request", { session: agent }),
       ),
     (seconds) =>
@@ -6253,6 +6256,8 @@ function postCloneProject(
   projectsApi
     .create(body)
     .then((accepted) => {
+      // dux's sentence for a clone it keeps no record of is all that tells it.
+      if (accepted.kind === "unrecorded") notifyInfo(accepted.said)
       const opId = accepted.kind === "unrecorded" ? null : accepted.operation
       const pending = state.pendingCreateFocus
       const scope = cloneFocusFor(request)
@@ -6388,7 +6393,9 @@ function toastAddProjectError(e: unknown): void {
 /** Sends an add whose dialog closed at once; how an add dux took ends is dux's
  * status to tell. */
 function addProjectWith(body: CreateProjectBody): void {
-  projectsApi.create(body).catch(toastAddProjectError)
+  projectsApi.create(body).then((taken) => {
+    if (taken.kind === "unrecorded") notifyInfo(taken.said)
+  }, toastAddProjectError)
 }
 
 /** Checks out the repository's default branch server-side and registers the project. */
@@ -6860,7 +6867,7 @@ export function createAgent(
 ): Promise<ConfirmAnswer> {
   const project = projectNamed(projectId)
   const making = agentMaking(name)
-  const answer = (late: () => boolean) =>
+  const answer = (waited: Waited) =>
     sessionsApi
       .create({
         kind: "new",
@@ -6870,11 +6877,11 @@ export function createAgent(
         use_existing_branch: useExistingBranch,
       })
       .then(
-        (taken): ConfirmAnswer => tookIt(taken, making),
+        (taken): ConfirmAnswer => tookIt(taken, making, waited),
         (e: unknown): ConfirmAnswer => {
           const conflict = existingBranchConflict(e)
           // A late answer opens no prompt over what the person has since done.
-          if (conflict && late()) {
+          if (conflict && waited.late()) {
             return { kind: "refused", message: existingBranchRefusal(conflict), notice: "error" }
           }
           if (conflict) {
@@ -6977,9 +6984,9 @@ function createdChange(
   targets: GoneTargets,
 ): Promise<ConfirmAnswer> {
   return outwaited(
-    () =>
+    (waited) =>
       send().then(
-        (taken): ConfirmAnswer => tookIt(taken, making),
+        (taken): ConfirmAnswer => tookIt(taken, making, waited),
         (e: unknown) => createAnswer(e, making.thing, making.done, what, targets),
       ),
     makingUnanswered(making),
@@ -6987,11 +6994,13 @@ function createdChange(
 }
 
 /** A create dux took, saying what dux did: made it, or is making it while its
- * record runs or dux has no record of it; how a record ends that is not over,
- * or is over without wholly making it, is dux's status to tell. */
-function tookIt(taken: Accepted, { thing, done, doing }: Making): ConfirmAnswer {
+ * record runs; how a record ends that is not over, or is over without wholly
+ * making it, is dux's status to tell. One dux took without a record is told
+ * at once in dux's sentence, which nothing else tells. */
+function tookIt(taken: Accepted, { thing, done, doing }: Making, waited: Waited): ConfirmAnswer {
   if (taken.kind === "made") return { kind: "went", made: prose`dux ${done} ${thing}.` }
-  if (taken.kind === "ended") return { kind: "went" }
+  if (taken.kind === "unrecorded") waited.unrecorded(taken.said)
+  if (taken.kind !== "running") return { kind: "went" }
   return { kind: "went", made: prose`dux is ${doing} ${thing}.` }
 }
 
@@ -7003,23 +7012,39 @@ function makingUnanswered(making: Making): (seconds: string) => Prose {
 
 let createWaits = 0
 
+/** What working out an answer under `outwaited` may ask of the wait. */
+interface Waited {
+  /** True once the app's wait has passed. */
+  late: () => boolean
+  /** Shows dux's sentence for a request it took without a record, in place
+   * of the notice that said dux had not answered once that was raised. */
+  unrecorded: (said: string) => void
+}
+
 /** The answer `answer` resolves, unless the app's wait for a new agent passes
  * first: then the dialog is freed (`unanswered`), the notice `unanswered`
  * words is raised, and the request runs on. Its late answer takes that
  * notice's place: what it came to, `went` when dux took a request whose answer
- * names nothing it made, or no notice when dux's status tells it. `late`, asked
- * while the answer is worked out, says whether the wait has passed. A wait of 0
+ * names nothing it made, or no notice when dux's status tells it. A wait of 0
  * waits for ever. */
 function outwaited(
-  answer: (late: () => boolean) => Promise<ConfirmAnswer>,
+  answer: (waited: Waited) => Promise<ConfirmAnswer>,
   unanswered: (seconds: string) => Prose,
   went?: Prose,
 ): Promise<ConfirmAnswer> {
   const wait = newAgentRequestTimeoutMs()
-  let late = false
-  const answering = answer(() => late)
-  if (wait <= 0) return answering
   const id = `create-wait:#${String(++createWaits)}`
+  let late = false
+  let told = false
+  const answering = answer({
+    late: () => late,
+    unrecorded: (said) => {
+      told = true
+      if (late) notifyInfo(said, { id })
+      else notifyInfo(said)
+    },
+  })
+  if (wait <= 0) return answering
   return new Promise((resolve, reject) => {
     const deadline = setTimeout(() => {
       late = true
@@ -7032,6 +7057,7 @@ function outwaited(
       (answered) => {
         clearTimeout(deadline)
         if (!late) resolve(answered)
+        else if (told) return
         else if (answered.kind === "went" && answered.made === undefined && went !== undefined) {
           notifySuccess(went, { id })
         } else if (!raiseCreateAnswer(answered, id)) dismissNotification(id)
@@ -7083,6 +7109,13 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
   const create = {}
   newAgentCreate = create
   let late = false
+  const waited: Waited = {
+    late: () => late,
+    unrecorded: (said) => {
+      if (late) notifyInfo(said, { id: toastId })
+      else notifyInfo(said)
+    },
+  }
   const answered = () => {
     clearTimeout(deadline)
     if (newAgentCreate !== create) return false
@@ -7118,8 +7151,10 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
     })
     .then(
       (taken) => {
-        if (answered() && stillOpen()) closeCreateAgent()
-        else if (late && !raiseCreateAnswer(tookIt(taken, agentMaking(name)), toastId)) {
+        const current = answered()
+        const answer = tookIt(taken, agentMaking(name), waited)
+        if (current && stillOpen()) closeCreateAgent()
+        else if (late && taken.kind !== "unrecorded" && !raiseCreateAnswer(answer, toastId)) {
           dismissNotification(toastId)
         }
       },

@@ -212,6 +212,12 @@ function acceptedWith(body: ReturnType<typeof record>, headers: Record<string, s
   })
 }
 
+// dux's 202 for a change it took and keeps no record of, with its sentence.
+const UNRECORDED = "dux took the change, but cannot say how it ends."
+function withoutRecord(): Response {
+  return json({ message: UNRECORDED }, 202, { "x-dux-accepted": "without-record" })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   workspaceTerminals = []
@@ -818,6 +824,45 @@ describe("a create dux took names what it made, for a person who left the dialog
     expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
+  it.each(creates)("%s shows dux's sentence once, as information, when dux took it without a record", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    expect(await act(mod)).toEqual({ kind: "went" })
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+
+  it("forkAgent shows dux's sentence once, in place of its notice, when dux took it without a record after the app's wait", async () => {
+    await lateCreate((m) => m.forkAgent("s1", "otter"), "the agent otter", () => {
+      actionAnswer = withoutRecord
+    })
+    await vi.waitFor(() => expect(raised).toHaveLength(1))
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: alerts[0].id }])
+    expect(alerts).toHaveLength(1)
+  })
+
+  it("shows dux's sentence once, as information, when dux took a New agent create without a record", async () => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    mod.openCreateAgent("p1")
+    mod.submitNameDialog("feat")
+    await vi.waitFor(() => expect(mod.getSnapshot().createAgentTarget).toBeNull())
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+
+  it.each([
+    ["addProjectCheckoutDefault", (m: Store) => m.addProjectCheckoutDefault("/home/u/site", "site")],
+    ["addProjectCreateInitialCommit", (m: Store) => m.addProjectCreateInitialCommit("/home/u/site", "site")],
+    ["initProject", (m: Store) => m.initProject("/home/u/site", "site")],
+  ] as const)("%s shows dux's sentence once, as information, when dux took it without a record", async (_, act) => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    act(mod)
+    await vi.waitFor(() => expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }]))
+    expect(alerts).toEqual([])
+  })
+
   // A record that ended partly done made only part of it: dux's status says which.
   it.each(creates)("%s never says dux made it when the record it answers with ended partly done", async (_, act) => {
     const mod = await loadStore()
@@ -912,6 +957,22 @@ describe("attaching a pull request that dux has not answered", () => {
         { tone: "success", text: "dux is attaching the pull request #7 to the agent.", id: alerts[0].id },
       ]),
     )
+    expect(alerts).toHaveLength(1)
+  })
+
+  it("shows dux's sentence once, as information, when dux took the attach without a record", async () => {
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    expect(await mod.attachPullRequest("s1", "#7")).toEqual({ kind: "went" })
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+
+  it("shows dux's sentence once, in place of its notice, when dux's late answer took the attach without a record", async () => {
+    await lateAttach(() => {
+      actionAnswer = withoutRecord
+    })
+    await vi.waitFor(() => expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: alerts[0].id }]))
     expect(alerts).toHaveLength(1)
   })
 
