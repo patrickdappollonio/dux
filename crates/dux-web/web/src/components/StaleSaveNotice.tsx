@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react"
-import type { ReactNode, Ref } from "react"
+import type { ReactNode } from "react"
 
 import { Notice } from "@/components/Notice"
 
@@ -10,13 +10,11 @@ export function StaleSaveNotice({
   reloadLabel,
   onKeepEditing,
   onReload,
-  keepEditingRef,
 }: {
   message: ReactNode
   reloadLabel: string
   onKeepEditing: () => void
   onReload: () => void
-  keepEditingRef?: Ref<HTMLButtonElement>
 }) {
   return (
     <Notice
@@ -30,7 +28,6 @@ export function StaleSaveNotice({
           label: "Keep editing",
           onSelect: onKeepEditing,
           autoFocus: true,
-          buttonRef: keepEditingRef,
         },
         { label: reloadLabel, onSelect: onReload, look: "danger" },
       ]}

@@ -7710,7 +7710,7 @@ export function openMacrosDialog(
     returnFocus ?? (() => (opener?.isConnected ? opener : null))
   const setAside = macrosSetAside
   if (setAside !== null) {
-    reopenMacrosDialog(setAside, null)
+    reopenMacrosDialog(setAside)
     return
   }
   const bootstrap = state.bootstrap
@@ -7727,7 +7727,7 @@ export function openMacrosDialog(
   })
 }
 
-function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
+function reopenMacrosDialog(edit: MacrosEdit): void {
   macrosSetAside = null
   dismissNotification(MACROS_SET_ASIDE_ID)
   const current = state.bootstrap?.macros_version ?? null
@@ -7735,7 +7735,7 @@ function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
   setState({
     macrosDialogOpen: true,
     macrosDraft: edit,
-    macrosConflict: conflict ?? (behind ? MACROS_EDIT_BEHIND : null),
+    macrosConflict: behind ? MACROS_EDIT_BEHIND : null,
     macrosDraftEpoch: state.macrosDraftEpoch + 1,
     macrosEditSession: state.macrosEditSession + 1,
     macrosSaving: false,
@@ -7787,7 +7787,7 @@ export function restoreSetAsideMacros(): void {
     dismissNotification(MACROS_SET_ASIDE_ID)
     return
   }
-  reopenMacrosDialog(macrosSetAside, null)
+  reopenMacrosDialog(macrosSetAside)
 }
 
 /** Discards refused macro edits and reseeds the dialog from the server's current bootstrap. */
@@ -7902,7 +7902,7 @@ function fetchProvidersIntoDialog(): void {
     })
 }
 
-function reopenProvidersDialog(edit: ProvidersEdit, conflict: string | null): void {
+function reopenProvidersDialog(edit: ProvidersEdit): void {
   providersSetAside = null
   dismissNotification(PROVIDERS_SET_ASIDE_ID)
   providersReadEpoch += 1
@@ -7915,7 +7915,7 @@ function reopenProvidersDialog(edit: ProvidersEdit, conflict: string | null): vo
     providersLoadError: null,
     providersSaving: false,
     providersDraft: edit,
-    providersConflict: conflict ?? (behind ? PROVIDERS_EDIT_BEHIND : null),
+    providersConflict: behind ? PROVIDERS_EDIT_BEHIND : null,
     providersDrivenRefusal: null,
     providersDraftEpoch: state.providersDraftEpoch + 1,
   })
@@ -7928,7 +7928,7 @@ export function openProvidersDialog(
   providersReturnFocus = returnFocus ?? (() => (opener?.isConnected ? opener : null))
   const setAside = providersSetAside
   if (setAside !== null) {
-    reopenProvidersDialog(setAside, null)
+    reopenProvidersDialog(setAside)
     return
   }
   fetchProvidersIntoDialog()
@@ -7986,7 +7986,7 @@ export function restoreSetAsideProviders(): void {
     dismissNotification(PROVIDERS_SET_ASIDE_ID)
     return
   }
-  reopenProvidersDialog(providersSetAside, null)
+  reopenProvidersDialog(providersSetAside)
 }
 
 export function reloadProvidersDraft(): Promise<void> {
