@@ -113,13 +113,6 @@ struct LogRead {
 
 /// The last `lines` lines of a running dux's server log, and the sentence it
 /// adds when the answer was cut short.
-pub(crate) fn log_tail(
-    client: &Client,
-    lines: usize,
-) -> Result<(Vec<String>, Option<String>), CliError> {
-    read_tail(client, lines).map_err(LogRefused::into_error)
-}
-
 fn read_tail(client: &Client, lines: usize) -> Result<(Vec<String>, Option<String>), LogRefused> {
     let reply = client.send(Request::get(format!("{LOG_ROUTE}?lines={lines}")))?;
     if reply.status != 200 {
@@ -173,14 +166,6 @@ const LINE_LIMIT: usize = 1024 * 1024;
 
 /// Streams `lines` tail lines then live lines to `on_line` until it breaks;
 /// returns [`Exit::NotRunning`] if the server ends the stream first.
-pub(crate) fn log_follow(
-    client: &Client,
-    lines: usize,
-    on_line: &mut dyn FnMut(&str) -> ControlFlow<()>,
-) -> Result<(), CliError> {
-    follow(client, lines, on_line).map_err(LogRefused::into_error)
-}
-
 fn follow(
     client: &Client,
     lines: usize,
@@ -361,6 +346,18 @@ mod tests {
     use super::*;
     use crate::client::connect::{Target, connect};
     use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
+
+    fn log_tail(client: &Client, lines: usize) -> Result<(Vec<String>, Option<String>), CliError> {
+        read_tail(client, lines).map_err(LogRefused::into_error)
+    }
+
+    fn log_follow(
+        client: &Client,
+        lines: usize,
+        on_line: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> Result<(), CliError> {
+        follow(client, lines, on_line).map_err(LogRefused::into_error)
+    }
 
     const CONNECTIONS: &str = r#"[
         {"id":"e1","surface":"browser","browser":"3f9a61c2",
