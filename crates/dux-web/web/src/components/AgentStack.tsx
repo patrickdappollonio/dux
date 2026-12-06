@@ -139,7 +139,7 @@ export function AgentStack({
     <StackLayoutControl
       session={session}
       layout={layout}
-      placement={pillPlacement(layout, splitPercent, agentHeaderPx)}
+      placement={layoutControlPlacement(layout, splitPercent, agentHeaderPx)}
       onLayoutAction={onLayoutAction}
     />
   )
@@ -227,7 +227,7 @@ export function AgentStack({
   )
 }
 
-function pillPlacement(
+function layoutControlPlacement(
   layout: ComputerLayout,
   splitPercent: number,
   agentHeaderPx: number,

@@ -303,7 +303,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         name: "cycle-terminal-layout",
         description: "Cycle the center pane between the agent, the split with its terminals, and the terminals",
         // Per-agent: the web's layout controls are the dock strip's buttons and
-        // the floating layout pill, so it gets no app-menu entry for this.
+        // the floating layout control, so it gets no app-menu entry for this.
     },
     PaletteCommand {
         action: Action::DeleteSession,

@@ -346,7 +346,7 @@ describe("WorkingGlyph's held look", () => {
 })
 
 // A glyph that reports a part rather than names it (the phone's agent/terminals
-// switch, the computer's layout pill dot) pulses and lands like any working
+// switch, the computer's layout control dot) pulses and lands like any working
 // glyph but never bounces, and carries its cue's clock by key so a copy of it
 // remounted elsewhere carries on in step.
 describe("a working glyph without the bounce", () => {
@@ -460,7 +460,7 @@ describe("a working glyph without the bounce", () => {
     }
   })
 
-  // The layout pill's dot is gone while the agent is idle, so each working or
+  // The layout control's dot is gone while the agent is idle, so each working or
   // needs-you spell mounts a new glyph: it must start that spell afresh, as the
   // list's glyph does, never on the clock of a spell that already ended.
   it.each([
