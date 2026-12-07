@@ -170,7 +170,6 @@ describe("fileApi structured answers", () => {
       deleted: false,
     })
 
-    // The older flat 409 body is no longer read as a conflict.
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ modified: "2026-02-02T00:00:00+00:00", size: 9, deleted: false }),
@@ -181,7 +180,6 @@ describe("fileApi structured answers", () => {
     expect(legacyFlat).toBeInstanceOf(FileApiError)
     expect(legacyFlat).not.toBeInstanceOf(FileConflictError)
 
-    // A 409 with another reason (in-the-way) is never a save conflict.
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({

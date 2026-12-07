@@ -237,7 +237,6 @@ describe("FileInfoDialog", () => {
     expect(notifyWarningMock).toHaveBeenCalledWith(gone)
     view.unmount()
 
-    // A 404 for another subject (session) or a bare 404 must not silently dismiss as a deleted file.
     notifyWarningMock.mockClear()
     const missingSession = ["Agent ", chip("s1"), " is not there."]
     stubFetch(() =>
