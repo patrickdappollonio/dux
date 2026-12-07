@@ -1344,6 +1344,7 @@ impl App {
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         let worker_tx = self.engine.worker_tx.clone();
         let policy = self.engine.github_host_policy();
+        let program = self.engine.gh_probe.program.clone();
         thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
             // No custom name travels through this lookup: the name prompt comes
@@ -1360,13 +1361,13 @@ impl App {
                     &worker_tx,
                     Some(op_id),
                     &policy,
+                    program.as_os_str(),
                 );
             })) {
                 let reason = dux_core::engine::format_panic_payload(&*payload);
                 dux_core::logger::error(&format!("pull-request-lookup worker panicked: {reason}"));
                 let _ = tx_panic.send(WorkerEvent::PullRequestResolved {
                     result: Err(format!("Worker panicked: {reason}").into()),
-                    purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                     status_op_id: Some(op_id_panic),
                 });
             }

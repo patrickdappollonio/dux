@@ -615,4 +615,34 @@ describe("PullRequestsDialog open and close", () => {
     render(<PullRequestsDialog />)
     await waitFor(() => expect(store.closePullRequests).toHaveBeenCalled())
   })
+
+  it("for a standalone agent omits Branches, skips the branches fetch, and shows attached pull requests", () => {
+    pullRequestBranches.mockClear()
+    const standalone = session({
+      id: "s1",
+      title: "notes",
+      workspace: {
+        kind: "folder",
+        folder_path: "/home/me/notes",
+        folder_label: "~/notes",
+        repo_status: "no_repo",
+        quiet_reason: "This folder has no git repository.",
+      },
+      pr: undefined,
+      prs: [],
+      prs_hidden: [],
+    })
+    seed(standalone)
+    const { rerender } = render(<PullRequestsDialog />)
+    expect(screen.queryByRole("tab", { name: /Branches/ })).toBeNull()
+    expect(pullRequestBranches).not.toHaveBeenCalled()
+    expect(screen.getByText(/Pull requests you attached to/)).toBeTruthy()
+    expect(screen.getByText(/No pull requests attached to/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Attach pull request/ })).toBeTruthy()
+
+    seed({ ...standalone, pr: attached, prs: [attached] })
+    rerender(<PullRequestsDialog />)
+    expect(screen.getByText("acme/infra#77")).toBeTruthy()
+    expect(pullRequestBranches).not.toHaveBeenCalled()
+  })
 })

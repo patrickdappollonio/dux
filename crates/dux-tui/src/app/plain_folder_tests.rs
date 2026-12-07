@@ -359,13 +359,16 @@ fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
     std::fs::remove_dir_all(&fx.made).unwrap();
     std::fs::write(&fx.made, "no longer a folder\n").unwrap();
 
-    // The short cadence is the one a running agent gets, and it reaches the
-    // warning threshold inside the test's patience.
+    // A short test cadence reaches and passes the warning threshold without
+    // waiting on real seconds.
     fx.app
         .engine
         .has_active_processes
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    fx.app.engine.spawn_changed_files_poller();
+    fx.app.engine.spawn_changed_files_poller_with_interval(
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    );
 
     drain_until(&mut fx.app, |app| {
         app.status
@@ -377,16 +380,41 @@ fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
         dux_core::changes_status::CHANGED_FILES_STUCK,
         "the poller's failure paints the shared sentence"
     );
-    let warning_key = dux_core::changes_status::warn_key("made");
+    let first_shown = fx
+        .app
+        .status
+        .showing()
+        .expect("the warning must be showing on the status line");
+    let reads_at_warn = fx.app.engine.changed_files_read_count();
+    let extra_ticks = u64::from(dux_core::changes_status::ERROR_WARN_THRESHOLD) + 2;
+
+    // Keep polling and draining well past the first warning: a second warning
+    // under the same key bumps the status's generation, and one under another
+    // key adds a second entry.
+    drain_until(&mut fx.app, |app| {
+        app.engine.changed_files_read_count() >= reads_at_warn + extra_ticks
+    });
     assert_eq!(
-        fx.app
-            .status
-            .snapshot()
-            .iter()
-            .filter(|entry| entry.key.as_deref() == Some(warning_key.as_str()))
-            .count(),
+        fx.app.status.showing(),
+        Some(first_shown.clone()),
+        "continuing failed ticks must not emit a second warning"
+    );
+    assert_eq!(
+        fx.app.status.snapshot().len(),
         1,
-        "a streak of failed polls warns once, not once per tick"
+        "no additional warning may be queued while failures continue"
+    );
+
+    // Dismissing the warning and continuing to fail must stay silent too.
+    assert!(fx.app.status.clear_shown(&first_shown, Instant::now()));
+    let reads_after_clear = fx.app.engine.changed_files_read_count();
+    drain_until(&mut fx.app, |app| {
+        app.engine.changed_files_read_count() >= reads_after_clear + extra_ticks
+    });
+    assert_eq!(
+        fx.app.status.showing(),
+        None,
+        "further failed ticks after dismissal must not warn again"
     );
 }
 
@@ -909,8 +937,6 @@ fn plain_folder_hides_and_refuses_git_only_actions_across_hints_help_and_palette
         Action::PullFromRemote,
         Action::ForkAgent,
         Action::RerunStartupCommandOnAgent,
-        Action::PullRequests,
-        Action::OpenCurrentPullRequest,
         Action::RecreateWorkingCopy,
     ] {
         assert!(

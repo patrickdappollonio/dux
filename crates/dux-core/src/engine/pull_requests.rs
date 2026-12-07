@@ -87,9 +87,26 @@ pub(crate) fn pull_request_count(n: usize) -> String {
     }
 }
 
-/// What a standalone agent is refused for every pull-request change and read,
-/// in the words [`super::standalone_agent_refusal`] slots it into.
-pub(crate) const PR_FEATURE: &str = "attach, detach or track a pull request for";
+/// What a standalone agent is refused for branch-history pull-request reads,
+/// in the words [`super::standalone_agent_refusal_in_folder`] slots it into.
+pub(crate) const PR_BRANCHES_FEATURE: &str = "list branches for";
+
+/// The refusal for a bare pull-request number on a standalone agent, built once
+/// as prose so every surface prints the same sentence with names as chips.
+pub(crate) fn standalone_bare_pr_number_refusal(
+    agent_name: &str,
+    number: u64,
+) -> crate::prose::Prose {
+    crate::prose::Prose::new()
+        .text("Agent ")
+        .quoted(agent_name)
+        .text(
+            " is a standalone agent and has no repository of its own, so the pull request must be \
+             named by its link or as ",
+        )
+        .name(format!("owner/repo#{number}"))
+        .text(".")
+}
 
 /// The refusal for moving `label`, one of `agent`'s hidden pull requests.
 pub(crate) fn hidden_move_refusal(label: &str, agent: &str) -> String {
@@ -273,14 +290,12 @@ impl Engine {
     }
 
     /// The agent a pull-request change is for, its rows and preferences, or the
-    /// refusal: an unknown agent, a standalone one, or an attach still resolving.
+    /// refusal: an unknown agent, or an attach still resolving.
     fn begin_pr_change(&self, session_id: &str) -> anyhow::Result<PrChange> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             return Err(unknown_session(session_id));
         };
         let agent = session.display_label();
-        let _ =
-            self.branch_git_workspace(session_id, PR_FEATURE, STANDALONE_ADD_AS_PROJECT_REMEDY)?;
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
             return Err(pr_attach_in_flight(&agent));
         }
@@ -753,8 +768,11 @@ impl Engine {
     ///
     /// Refuses an unknown agent and a standalone one.
     pub fn pull_request_branches(&self, session_id: &str) -> anyhow::Result<PrBranchesView> {
-        let managed =
-            self.branch_git_workspace(session_id, PR_FEATURE, STANDALONE_ADD_AS_PROJECT_REMEDY)?;
+        let managed = self.branch_git_workspace(
+            session_id,
+            PR_BRANCHES_FEATURE,
+            STANDALONE_ADD_AS_PROJECT_REMEDY,
+        )?;
         let current = managed.branch_name.as_str();
         // The sync never tracks the project's leading branch, so the view leaves
         // it out too, unless the worktree is on it right now; unknown, nothing

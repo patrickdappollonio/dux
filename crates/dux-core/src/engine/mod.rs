@@ -257,6 +257,9 @@ pub struct ChangedFilesRefreshQueue {
     plain_cache: Arc<crate::plain_folder::LineCountCache>,
     /// Configured per-file byte limit for plain-folder line counting.
     plain_max_bytes: Option<u64>,
+    /// Folder whose plain-folder listing is currently failing, so dux.log gets
+    /// one line when the failure starts and one when it ends.
+    plain_list_failing: Option<PathBuf>,
 }
 
 impl ChangedFilesRefreshQueue {
@@ -265,6 +268,12 @@ impl ChangedFilesRefreshQueue {
         let read = self.next_read;
         self.next_read += 1;
         read
+    }
+
+    /// How many changed-files reads have been started so far.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn read_count(&self) -> u64 {
+        self.next_read
     }
 
     /// Whether the read numbered `read` may replace the lists: no read that
@@ -324,29 +333,112 @@ impl ChangedFilesRefreshQueue {
             self.effective_plain_max_bytes(),
         ))
     }
+
+    /// Record that listing `path` failed; answers `true` only when the failure starts.
+    fn note_plain_list_failed(&mut self, path: &Path) -> bool {
+        if self.plain_list_failing.as_deref() == Some(path) {
+            return false;
+        }
+        self.plain_list_failing = Some(path.to_path_buf());
+        true
+    }
+
+    /// Record that listing `path` is no longer failing; answers `true` only when a failure ends.
+    fn note_plain_list_recovered(&mut self, path: &Path) -> bool {
+        if self.plain_list_failing.as_deref() == Some(path) {
+            self.plain_list_failing = None;
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlainFolderLogKind {
+    Error,
+    Info,
+}
+
+fn log_plain_folder_event(kind: PlainFolderLogKind, line: &str) {
+    match kind {
+        PlainFolderLogKind::Error => crate::logger::error(line),
+        PlainFolderLogKind::Info => crate::logger::info(line),
+    }
+}
+
+struct PlainFolderReadTarget {
+    path: PathBuf,
+    session_id: String,
+    cache: Arc<crate::plain_folder::LineCountCache>,
+    max_bytes: u64,
+    read: u64,
 }
 
 /// Read one plain-folder refresh step off the engine thread: if the folder is
 /// now a git repository (or missing), emit `FolderRepoStatusReady`; otherwise
 /// list the top level using `cache`.
 fn read_plain_folder_event(
-    path: PathBuf,
-    session_id: String,
-    cache: &crate::plain_folder::LineCountCache,
-    max_bytes: u64,
-    read: u64,
+    target: PlainFolderReadTarget,
+    reads: &Mutex<ChangedFilesRefreshQueue>,
 ) -> WorkerEvent {
-    let status = crate::git::folder_repo_status(&path);
+    read_plain_folder_event_with(
+        target,
+        reads,
+        &mut crate::git::folder_repo_status,
+        &mut log_plain_folder_event,
+    )
+}
+
+fn read_plain_folder_event_with(
+    target: PlainFolderReadTarget,
+    reads: &Mutex<ChangedFilesRefreshQueue>,
+    repo_status: &mut dyn FnMut(&Path) -> crate::git::FolderRepoStatus,
+    log: &mut dyn FnMut(PlainFolderLogKind, &str),
+) -> WorkerEvent {
+    let PlainFolderReadTarget {
+        path,
+        session_id,
+        cache,
+        max_bytes,
+        read,
+    } = target;
+    let status = repo_status(&path);
     if status != crate::git::FolderRepoStatus::NoRepo {
+        if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
+            if status == crate::git::FolderRepoStatus::Missing {
+                log(
+                    PlainFolderLogKind::Info,
+                    &format!("the plain folder {} is gone", path.display()),
+                );
+            } else {
+                log(
+                    PlainFolderLogKind::Info,
+                    &format!(
+                        "plain-folder listing recovered for {}: folder status is now {status:?}",
+                        path.display()
+                    ),
+                );
+            }
+        }
         return WorkerEvent::FolderRepoStatusReady { session_id, status };
     }
-    let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(cache))
-        .map(|files| (Vec::new(), files))
+    let outcome = crate::plain_folder::list_level_cached(&path, "", max_bytes, Some(&cache))
+        .map(|files| {
+            if lock_changed_files_queue(reads).note_plain_list_recovered(&path) {
+                log(
+                    PlainFolderLogKind::Info,
+                    &format!("plain-folder listing recovered for {}", path.display()),
+                );
+            }
+            (Vec::new(), files)
+        })
         .map_err(|e| {
-            crate::logger::error(&format!(
-                "plain-folder listing failed for {}: {e:#}",
-                path.display()
-            ));
+            if lock_changed_files_queue(reads).note_plain_list_failed(&path) {
+                log(
+                    PlainFolderLogKind::Error,
+                    &format!("plain-folder listing failed for {}: {e:#}", path.display()),
+                );
+            }
             let canonical = std::fs::canonicalize(&path).ok();
             crate::git::redact_resolved_worktree_path(&e.to_string(), &path, canonical.as_deref())
         });
@@ -355,6 +447,66 @@ fn read_plain_folder_event(
         worktree: path,
         read,
     }
+}
+
+fn poll_changed_files_tick_with(
+    watched: &Mutex<Option<PathBuf>>,
+    reads: &Mutex<ChangedFilesRefreshQueue>,
+    repo_status: &mut dyn FnMut(&Path) -> crate::git::FolderRepoStatus,
+    log: &mut dyn FnMut(PlainFolderLogKind, &str),
+) -> (Option<WorkerEvent>, Duration) {
+    let path = watched_worktree_of(watched);
+    let started = Instant::now();
+    let (read, plain_target) = {
+        let mut queue = lock_changed_files_queue(reads);
+        let read = queue.start_read();
+        let plain_target = path
+            .as_deref()
+            .and_then(|worktree_path| queue.plain_target_for(worktree_path));
+        (read, plain_target)
+    };
+    if let Some(worktree_path) = path.as_ref()
+        && let Some((session_id, cache, max_bytes)) = plain_target
+    {
+        let event = read_plain_folder_event_with(
+            PlainFolderReadTarget {
+                path: worktree_path.clone(),
+                session_id,
+                cache,
+                max_bytes,
+                read,
+            },
+            reads,
+            repo_status,
+            log,
+        );
+        return (Some(event), started.elapsed());
+    }
+    // A poll reads only when nothing else holds the worktree's lane; a busy
+    // lane is skipped like a failed read, and the next tick asks again.
+    let swept = path
+        .as_ref()
+        .and_then(|worktree_path| crate::changes_lane::poll_changed_files(worktree_path));
+    let elapsed = if swept.is_some() {
+        started.elapsed()
+    } else {
+        Duration::ZERO
+    };
+    let event = match (path, swept) {
+        (Some(worktree_path), Some(Ok((staged, unstaged)))) => {
+            Some(WorkerEvent::ChangedFilesReady {
+                // The poller sends only what it managed to read: a transient
+                // failure is skipped entirely, never reported.
+                outcome: Ok((staged, unstaged)),
+                // Tag the event with its worktree so a poll finishing after the
+                // watch moved is dropped rather than clobbering the current session's files.
+                worktree: worktree_path,
+                read,
+            })
+        }
+        _ => None,
+    };
+    (event, elapsed)
 }
 
 /// The longest the changed-files poller waits between sweeps, so one pathological
@@ -1989,13 +2141,8 @@ pub(crate) enum FolderMadeBy {
 }
 
 /// The refusal every branch-identity git feature gives for a standalone agent: a
-/// sentence in the user's terms, with `feature` and `remedy` filled in.
-pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: &str) -> String {
-    standalone_agent_refusal_in_folder(agent_name, FolderMadeBy::User, feature, remedy)
-}
-
-/// The same refusal, saying who made the standalone folder: "a folder you chose"
-/// only for one the person chose, "a folder dux created" for one dux made.
+/// sentence in the user's terms, saying who made the standalone folder ("a folder
+/// you chose" or "a folder dux created") with `feature` and `remedy` filled in.
 pub(crate) fn standalone_agent_refusal_in_folder(
     agent_name: &str,
     made_by: FolderMadeBy,
@@ -3500,11 +3647,13 @@ fn report_missing_pr_sync_worktrees(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let gone: Vec<(String, std::path::PathBuf)> = guard
         .iter()
-        .map(|entry| {
-            (
-                entry.session_id.clone(),
-                std::path::PathBuf::from(&entry.worktree_path),
-            )
+        .filter_map(|entry| {
+            entry.discovery.as_ref().map(|discovery| {
+                (
+                    entry.session_id.clone(),
+                    std::path::PathBuf::from(&discovery.worktree_path),
+                )
+            })
         })
         .filter(|(_, path)| {
             crate::git::directory_presence(path) == crate::git::DirectoryPresence::Missing
@@ -4091,7 +4240,16 @@ impl Engine {
                     (path, read, plain_target)
                 };
                 if let Some((session_id, cache, max_bytes)) = plain_target {
-                    let event = read_plain_folder_event(path, session_id, &cache, max_bytes, read);
+                    let event = read_plain_folder_event(
+                        PlainFolderReadTarget {
+                            path,
+                            session_id,
+                            cache,
+                            max_bytes,
+                            read,
+                        },
+                        &queue_for_worker,
+                    );
                     if tx.send(event).is_err() {
                         lock_changed_files_queue(&queue_for_worker).abandon();
                         return LoopControl::Break;
@@ -4143,9 +4301,29 @@ impl Engine {
         }
     }
 
+    /// How many changed-files reads (polls and on-demand refreshes) have been started.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn changed_files_read_count(&self) -> u64 {
+        lock_changed_files_queue(&self.changed_files_refresh).read_count()
+    }
+
     /// The changed-files poller waits at least as long as the sweep before it, so a slow
     /// repository is never polled continuously; the wait is capped so one pathological sweep cannot park the panel.
     pub fn spawn_changed_files_poller(&self) {
+        self.start_changed_files_poller(Duration::from_secs(2), Duration::from_secs(10));
+    }
+
+    /// Like [`Self::spawn_changed_files_poller`], with explicit active and idle wait intervals.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn spawn_changed_files_poller_with_interval(
+        &self,
+        active_interval: Duration,
+        idle_interval: Duration,
+    ) {
+        self.start_changed_files_poller(active_interval, idle_interval);
+    }
+
+    fn start_changed_files_poller(&self, active_interval: Duration, idle_interval: Duration) {
         // Idempotent: a long-lived poller must never be duplicated; a flip re-calls
         // this, and `swap` makes a second call a no-op.
         if self
@@ -4169,71 +4347,20 @@ impl Engine {
             },
             move |tx| {
                 let interval = if has_agent.load(Ordering::Relaxed) {
-                    Duration::from_secs(2)
+                    active_interval
                 } else {
-                    Duration::from_secs(10)
+                    idle_interval
                 };
                 thread::sleep(changed_files_poll_delay(interval, last_sweep));
-                let path = watched_worktree_of(&watched);
-                let started = Instant::now();
-                let (read, plain_target) = {
-                    let mut queue = lock_changed_files_queue(&reads);
-                    let read = queue.start_read();
-                    let plain_target = path
-                        .as_deref()
-                        .and_then(|worktree_path| queue.plain_target_for(worktree_path));
-                    (read, plain_target)
-                };
-                if let Some(worktree_path) = path.as_ref()
-                    && let Some((session_id, cache, max_bytes)) = plain_target
-                {
-                    let status = crate::git::folder_repo_status(worktree_path);
-                    if status != crate::git::FolderRepoStatus::NoRepo {
-                        last_sweep = started.elapsed();
-                        if tx
-                            .send(WorkerEvent::FolderRepoStatusReady { session_id, status })
-                            .is_err()
-                        {
-                            return LoopControl::Break;
-                        }
-                        return LoopControl::Continue;
-                    }
-                    let event = read_plain_folder_event(
-                        worktree_path.clone(),
-                        session_id,
-                        &cache,
-                        max_bytes,
-                        read,
-                    );
-                    last_sweep = started.elapsed();
-                    if tx.send(event).is_err() {
-                        return LoopControl::Break;
-                    }
-                    return LoopControl::Continue;
-                }
-                // A poll reads only when nothing else holds the worktree's lane; a busy
-                // lane is skipped like a failed read, and the next tick asks again.
-                let swept = path.as_ref().and_then(|worktree_path| {
-                    crate::changes_lane::poll_changed_files(worktree_path)
-                });
-                last_sweep = if swept.is_some() {
-                    started.elapsed()
-                } else {
-                    Duration::ZERO
-                };
-                if let Some(worktree_path) = path
-                    && let Some(Ok((staged, unstaged))) = swept
-                    && tx
-                        .send(WorkerEvent::ChangedFilesReady {
-                            // The poller sends only what it managed to read: a transient
-                            // failure is skipped entirely, never reported.
-                            outcome: Ok((staged, unstaged)),
-                            // Tag the event with its worktree so a poll finishing after the
-                            // watch moved is dropped rather than clobbering the current session's files.
-                            worktree: worktree_path.clone(),
-                            read,
-                        })
-                        .is_err()
+                let (event, elapsed) = poll_changed_files_tick_with(
+                    &watched,
+                    &reads,
+                    &mut crate::git::folder_repo_status,
+                    &mut log_plain_folder_event,
+                );
+                last_sweep = elapsed;
+                if let Some(event) = event
+                    && tx.send(event).is_err()
                 {
                     return LoopControl::Break; // receiver dropped, app is shutting down
                 }
@@ -4458,6 +4585,7 @@ impl Engine {
         // The shared policy, not a snapshot: this loop outlives any number of probes
         // and must see a re-probe's answer.
         let policy = Arc::clone(&self.gh_probe.policy);
+        let program = self.gh_probe.program.clone();
         // Shared with the engine so a poller respawn does not restart the twelve-hour
         // clock; an unset clock starts here rather than sweeping at once.
         let last_inactive_sweep = Arc::clone(&self.pr_inactive_sweep_at);
@@ -4519,6 +4647,7 @@ impl Engine {
                     &policy,
                     crate::gh::SyncTrigger::BlindPoll,
                     scope,
+                    program.as_os_str(),
                 );
                 Self::apply_pr_backoff(&backoff, &signals, tx);
                 if !results.is_empty() && tx.send(WorkerEvent::PrStatusReady(results)).is_err() {
@@ -4652,6 +4781,7 @@ impl Engine {
         let sessions = Arc::clone(&self.pr_sync_sessions);
         let backoff = Arc::clone(&self.pr_backoff);
         let policy = self.github_host_policy();
+        let program = self.gh_probe.program.clone();
         self.spawn_background_worker(
             BackgroundWorkerSpec {
                 label: "initial-pr-refresh".into(),
@@ -4672,6 +4802,7 @@ impl Engine {
                     &snapshot,
                     &policy,
                     crate::gh::SyncTrigger::OneShot,
+                    program.as_os_str(),
                 );
                 Self::apply_pr_backoff(&backoff, &signals, &tx);
                 if !results.is_empty() {
@@ -5147,18 +5278,12 @@ impl Engine {
         if self.is_in_flight(&InFlightKey::PrCheck(session_id.to_string())) {
             return false;
         }
-        // A standalone agent has no branch, so there is no pull request to check;
-        // refused here, before the debounce stamp, because several triggers route straight here.
-        if !self
-            .sessions
-            .iter()
-            .any(|s| s.id == session_id && s.supports_branch_git())
-        {
+        // Only agents eligible for PR sync (managed with a present working copy,
+        // or standalone with at least one attached PR) pass here, before the debounce stamp.
+        let Some(session) = self.session_by_id(session_id) else {
             return false;
-        }
-        // A working copy that is gone is skipped in the same place and for the
-        // same reason: the check runs git in that directory.
-        if self.working_copy_missing(session_id) {
+        };
+        if !self.session_enrols_in_pr_sync(session) {
             return false;
         }
         // Rate-limit: skip if checked more recently than `min_interval` ago.
@@ -5172,8 +5297,6 @@ impl Engine {
         let Some(session) = self.session_by_id(session_id) else {
             return false;
         };
-        // The workspace gate above already refused a standalone id, so a
-        // managed workspace is guaranteed here.
         let Some(entry) =
             self.pr_sync_entry(session, self.minted_branch_rename(session_id).as_deref())
         else {
@@ -5182,6 +5305,7 @@ impl Engine {
         let label = format!("pr-check:{}", entry.session_id);
         let backoff = Arc::clone(&self.pr_backoff);
         let policy = self.github_host_policy();
+        let program = self.gh_probe.program.clone();
         let abort_sid = entry.session_id.clone();
         self.spawn_background_worker(
             BackgroundWorkerSpec {
@@ -5198,8 +5322,13 @@ impl Engine {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                let (result, signals) =
-                    crate::gh::check_pr_for_entry(&entry, &snapshot, &policy, trigger);
+                let (result, signals) = crate::gh::check_pr_for_entry(
+                    &entry,
+                    &snapshot,
+                    &policy,
+                    trigger,
+                    program.as_os_str(),
+                );
                 // Event-driven checks feed the shared backoff too, so a sustained failure
                 // arms the pause even while the blind poll is disabled.
                 Self::apply_pr_backoff(&backoff, &signals, &tx);
@@ -5593,63 +5722,93 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
     }
 
-    /// What the pull-request sync asks about `session`: the branch it is on now, every other
-    /// branch it has been on except the leading branch, and every pull request it has.
+    /// Whether `session` should be enrolled in background pull-request sync:
+    /// a managed agent whose working copy is on disk, or a standalone agent
+    /// with at least one attached pull request.
+    fn session_enrols_in_pr_sync(&self, session: &crate::model::AgentSession) -> bool {
+        if session.supports_branch_git() {
+            !self.working_copy_missing(&session.id)
+        } else {
+            self.agent_prs
+                .get(&session.id)
+                .is_some_and(|rows| !rows.is_empty())
+        }
+    }
+
+    /// What the pull-request sync asks about `session`: for a managed agent, the
+    /// branch it is on now, every other branch it has been on except the leading
+    /// branch, and every pull request it has; for a standalone agent, only the
+    /// pull requests attached to it (and `None` when none are attached).
     fn pr_sync_entry(
         &self,
         session: &crate::model::AgentSession,
         minted_rename: Option<&str>,
     ) -> Option<PrSyncEntry> {
-        let managed = session.workspace.as_managed()?;
-        let history = self
-            .branch_histories
-            .get(&session.id)
-            .map_or(&[][..], Vec::as_slice);
-        let asks = self.pr_branch_asks.get(&session.id);
-        let last_ask = |name: &str| asks.and_then(|asks| asks.get(name)).cloned();
-        // The leading branch is where everybody's work lands, so its pull
-        // requests are not this agent's. Unknown, nothing is excluded by name.
-        let leading = self
-            .projects
-            .iter()
-            .find(|p| p.id == managed.project_id)
-            .and_then(|p| p.leading_branch.as_deref());
-        let current_entry = history
-            .iter()
-            .find(|entry| entry.name == managed.branch_name);
-        let current = crate::worker::PrSyncBranch {
-            name: managed.branch_name.clone(),
-            former_names: current_entry.map_or_else(Vec::new, |e| e.former_names.clone()),
-            identity_at: session.branch_minted_at(minted_rename),
-            tip: None,
-            last_ask: last_ask(&managed.branch_name),
+        let known = self.agent_prs.get(&session.id).cloned().unwrap_or_default();
+        if !session.supports_branch_git() && known.is_empty() {
+            return None;
+        }
+        let discovery = match &session.workspace {
+            crate::model::AgentWorkspace::Managed(managed) => {
+                if self.working_copy_missing(&session.id) {
+                    return None;
+                }
+                let history = self
+                    .branch_histories
+                    .get(&session.id)
+                    .map_or(&[][..], Vec::as_slice);
+                let asks = self.pr_branch_asks.get(&session.id);
+                let last_ask = |name: &str| asks.and_then(|asks| asks.get(name)).cloned();
+                // The leading branch is where everybody's work lands, so its pull
+                // requests are not this agent's. Unknown, nothing is excluded by name.
+                let leading = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == managed.project_id)
+                    .and_then(|p| p.leading_branch.as_deref());
+                let current_entry = history
+                    .iter()
+                    .find(|entry| entry.name == managed.branch_name);
+                let current = crate::worker::PrSyncBranch {
+                    name: managed.branch_name.clone(),
+                    former_names: current_entry.map_or_else(Vec::new, |e| e.former_names.clone()),
+                    identity_at: session.branch_minted_at(minted_rename),
+                    tip: None,
+                    last_ask: last_ask(&managed.branch_name),
+                };
+                let history = history
+                    .iter()
+                    .filter(|entry| entry.name != managed.branch_name)
+                    .filter(|entry| leading != Some(entry.name.as_str()))
+                    .map(|entry| crate::worker::PrSyncBranch {
+                        name: entry.name.clone(),
+                        former_names: entry.former_names.clone(),
+                        identity_at: entry.identity.as_ref().and_then(|identity| {
+                            chrono::DateTime::from_timestamp(identity.unix, 0)
+                        }),
+                        tip: entry.tip.clone(),
+                        last_ask: last_ask(&entry.name),
+                    })
+                    .collect();
+                Some(crate::worker::PrSyncDiscovery {
+                    worktree_path: managed.worktree_path.clone(),
+                    current,
+                    history,
+                    history_per_cycle: usize::from(
+                        crate::config::effective_pr_history_branches_per_cycle(
+                            self.config.ui.pr_history_branches_per_cycle,
+                        ),
+                    ),
+                })
+            }
+            crate::model::AgentWorkspace::Folder(_) => None,
         };
-        let history = history
-            .iter()
-            .filter(|entry| entry.name != managed.branch_name)
-            .filter(|entry| leading != Some(entry.name.as_str()))
-            .map(|entry| crate::worker::PrSyncBranch {
-                name: entry.name.clone(),
-                former_names: entry.former_names.clone(),
-                identity_at: entry
-                    .identity
-                    .as_ref()
-                    .and_then(|identity| chrono::DateTime::from_timestamp(identity.unix, 0)),
-                tip: entry.tip.clone(),
-                last_ask: last_ask(&entry.name),
-            })
-            .collect();
         Some(PrSyncEntry {
             session_id: session.id.clone(),
-            worktree_path: managed.worktree_path.clone(),
-            current,
-            history,
-            known: self.agent_prs.get(&session.id).cloned().unwrap_or_default(),
+            discovery,
+            known,
             agent_exited: !self.providers.contains_key(session.slot_tab_id()),
             inactive: crate::flat_list::is_inactive(session),
-            history_per_cycle: usize::from(crate::config::effective_pr_history_branches_per_cycle(
-                self.config.ui.pr_history_branches_per_cycle,
-            )),
             settled_recheck: chrono::TimeDelta::seconds(i64::from(
                 crate::config::effective_pr_settled_recheck_seconds(
                     self.config.ui.pr_settled_recheck_seconds,
@@ -5747,14 +5906,56 @@ impl Engine {
 }
 
 impl Engine {
+    fn resolve_attach_lookup_target(
+        &self,
+        session: &crate::model::AgentSession,
+        agent_name: &str,
+        raw_input: &str,
+    ) -> anyhow::Result<crate::gh::AttachLookupTarget> {
+        if session.supports_branch_git() {
+            let Some(project) = session
+                .project_id()
+                .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
+            else {
+                anyhow::bail!(
+                    "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
+                     dux no longer knows."
+                );
+            };
+            if raw_input.trim().is_empty() {
+                anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
+            }
+            return Ok(crate::gh::AttachLookupTarget::Project {
+                path: project.path.clone(),
+                name: project.name.clone(),
+            });
+        }
+        if raw_input.trim().is_empty() {
+            anyhow::bail!("Enter a GitHub PR URL or owner/repo#123.");
+        }
+        if let Ok(reference) = crate::pr_reference::parse_typed_reference(raw_input)
+            && reference.owner_repo.is_none()
+            && let Some(number) = reference.number
+        {
+            return Err(crate::answer::Refused::prose(
+                pull_requests::standalone_bare_pr_number_refusal(agent_name, number),
+            )
+            .into());
+        }
+        Ok(crate::gh::AttachLookupTarget::Standalone {
+            agent_name: agent_name.to_string(),
+        })
+    }
+
     /// Dispatch the shared resolve→attach flow: validate synchronously, mint the one
     /// keyed op that spans both, and spawn the lookup worker. Returns the op id and its pending busy.
     ///
     /// # Errors
     ///
     /// Returns the refusal when the GitHub integration or `gh` is unavailable,
-    /// the session is unknown or standalone, an attach is already running for
-    /// it, its project is gone, or the input is empty.
+    /// the session is unknown, an attach is already running for it, a project
+    /// agent's project is gone, the input is empty, or a bare number is given
+    /// for a standalone agent.
     pub fn dispatch_attach_pull_request(
         &mut self,
         session_id: &str,
@@ -5772,31 +5973,12 @@ impl Engine {
             return Err(unknown_session(session_id));
         };
         let agent_name = session.display_label();
-        // A standalone agent has no branch and never has a pull request; refused here,
-        // before the one-attach-at-a-time guard, so the answer is about the feature, not a wait.
-        let _ = self.branch_git_workspace(
-            session_id,
-            pull_requests::PR_FEATURE,
-            STANDALONE_ADD_AS_PROJECT_REMEDY,
-        )?;
         // One attach at a time per agent, so arrival order cannot decide which pin wins.
         // Only `PrAttach` blocks: a running check must never stop a manual attach.
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
             return Err(pr_attach_in_flight(&agent_name));
         }
-        let Some(project) = session
-            .project_id()
-            .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
-            .cloned()
-        else {
-            anyhow::bail!(
-                "Cannot attach a pull request: agent \"{agent_name}\" belongs to a project \
-                 dux no longer knows."
-            );
-        };
-        if raw_input.trim().is_empty() {
-            anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
-        }
+        let target = self.resolve_attach_lookup_target(session, &agent_name, raw_input)?;
 
         // Validation is done and the worker is about to spawn, so mark the agent's other
         // pull-request operations blocked from here, never on a refusal path.
@@ -5815,6 +5997,7 @@ impl Engine {
 
         let worker_tx = self.worker_tx.clone();
         let policy = self.github_host_policy();
+        let gh_program = self.gh_probe.program.clone();
         let raw = raw_input.to_string();
         let sid = session_id.to_string();
         let op_id_for_worker = op_id.clone();
@@ -5828,7 +6011,8 @@ impl Engine {
             let op_id_panic = op_id_for_worker.clone();
             if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 crate::gh::run_attach_pull_request_lookup_job(
-                    project,
+                    gh_program.as_os_str(),
+                    &target,
                     sid,
                     &raw,
                     &worker_tx,
@@ -5838,11 +6022,9 @@ impl Engine {
             })) {
                 let reason = crate::engine::format_panic_payload(&*payload);
                 crate::logger::error(&format!("pr-attach lookup worker panicked: {reason}"));
-                let _ = tx_panic.send(crate::worker::WorkerEvent::PullRequestResolved {
+                let _ = tx_panic.send(crate::worker::WorkerEvent::PullRequestAttachResolved {
+                    session_id: sid_panic,
                     result: Err(format!("Worker panicked: {reason}").into()),
-                    purpose: crate::worker::PrLookupPurpose::Attach {
-                        session_id: sid_panic,
-                    },
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -5856,9 +6038,9 @@ impl Engine {
             let (session_id, op_id) = unstarted;
             let _ = self
                 .worker_tx
-                .send(crate::worker::WorkerEvent::PullRequestResolved {
+                .send(crate::worker::WorkerEvent::PullRequestAttachResolved {
+                    session_id,
                     result: Err(format!("Could not start background worker: {err}").into()),
-                    purpose: crate::worker::PrLookupPurpose::Attach { session_id },
                     status_op_id: Some(op_id),
                 });
         }
@@ -8058,8 +8240,8 @@ mod tests {
     }
 
     /// A plain folder that cannot be listed is a failed poll, not a quiet retry:
-    /// the poller hands the failure on, so the shared streak warns once in the
-    /// same sentence the browser gets.
+    /// the poller loop hands the failure on, so the shared streak warns once in
+    /// the same sentence the browser gets.
     #[test]
     fn a_plain_folder_poll_that_cannot_list_hands_on_the_failure() {
         let (mut engine, _tmp) = test_engine();
@@ -8074,59 +8256,62 @@ mod tests {
         });
         engine.sessions.push(session);
         engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
-
-        let cache = crate::plain_folder::LineCountCache::new();
-        let max_bytes = 1024 * 1024;
-        let event = read_plain_folder_event(
-            created.path.clone(),
-            "made".to_string(),
-            &cache,
-            max_bytes,
-            0,
+        assert_eq!(
+            engine.set_watched_session(Some("made")).as_deref(),
+            Some(created.path.as_path())
         );
-        assert!(
-            matches!(
+
+        engine.spawn_changed_files_poller_with_interval(
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_readable = false;
+        while Instant::now() < deadline && !saw_readable {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("poller loop must deliver a readable listing");
+            if matches!(
                 &event,
                 WorkerEvent::ChangedFilesReady {
                     outcome: Ok((_, files)),
                     ..
                 } if files.len() == 1
-            ),
-            "a readable folder polls its files: {event:?}"
-        );
+            ) {
+                saw_readable = true;
+            }
+            let _ = engine.process_worker_event(event);
+        }
+        assert!(saw_readable, "a readable folder polls its files");
 
         // A regular file where the folder was keeps the repo verdict at NoRepo
-        // (git cannot enter it), so the poll reads it and fails.
+        // (git cannot enter it), so the poller loop reads it and fails.
         std::fs::remove_dir_all(&created.path).unwrap();
         std::fs::write(&created.path, "no longer a folder\n").unwrap();
-        let event = read_plain_folder_event(
-            created.path.clone(),
-            "made".to_string(),
-            &cache,
-            max_bytes,
-            0,
-        );
-        let WorkerEvent::ChangedFilesReady {
-            outcome: Err(message),
-            ..
-        } = &event
-        else {
-            panic!("a listing that fails must reach the panel as a failure, got {event:?}");
-        };
-        assert!(!message.is_empty(), "the failure carries why it failed");
 
-        *engine.watched_worktree.lock().unwrap() = Some(created.path.clone());
-        engine.watched_session_id = Some("made".to_string());
+        let target_failures = crate::changes_status::ERROR_WARN_THRESHOLD + 2;
+        let mut failures = 0u32;
         let mut warnings = Vec::new();
-        for _ in 0..crate::changes_status::ERROR_WARN_THRESHOLD {
-            let polled = read_plain_folder_event(
-                created.path.clone(),
-                "made".to_string(),
-                &cache,
-                max_bytes,
-                0,
-            );
-            if let EventReaction::Status(status) = engine.process_worker_event(polled) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while failures < target_failures {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("poller loop must deliver failed listings instead of dropping them");
+            let event = engine
+                .worker_rx
+                .recv_timeout(remaining)
+                .expect("poller loop stopped delivering failed listings");
+            if let WorkerEvent::ChangedFilesReady {
+                outcome: Err(message),
+                ..
+            } = &event
+            {
+                assert!(!message.is_empty(), "the failure carries why it failed");
+                failures += 1;
+            }
+            if let EventReaction::Status(status) = engine.process_worker_event(event) {
                 warnings.push(status);
             }
         }
@@ -8135,6 +8320,148 @@ mod tests {
             warnings[0].message,
             crate::changes_status::CHANGED_FILES_STUCK,
             "the poller's failure uses the shared sentence"
+        );
+    }
+
+    #[test]
+    fn plain_folder_poll_tick_asks_git_once_and_logs_only_on_failure_start_and_recovery() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        assert_eq!(
+            engine.set_watched_session(Some("made")).as_deref(),
+            Some(created.path.as_path())
+        );
+
+        let mut logs: Vec<(PlainFolderLogKind, String)> = Vec::new();
+        let run_tick = |logs: &mut Vec<(PlainFolderLogKind, String)>| {
+            let mut probes = 0usize;
+            let (event, _) = poll_changed_files_tick_with(
+                &engine.watched_worktree,
+                &engine.changed_files_refresh,
+                &mut |p| {
+                    probes += 1;
+                    crate::git::folder_repo_status(p)
+                },
+                &mut |kind, line| logs.push((kind, line.to_string())),
+            );
+            (probes, event.expect("plain-folder tick must emit an event"))
+        };
+
+        let (probes, event) = run_tick(&mut logs);
+        assert_eq!(probes, 1, "a readable plain-folder tick must ask git once");
+        assert!(matches!(
+            event,
+            WorkerEvent::ChangedFilesReady { outcome: Ok(_), .. }
+        ));
+        assert!(logs.is_empty(), "a readable tick logs nothing: {logs:?}");
+
+        std::fs::remove_dir_all(&created.path).unwrap();
+        std::fs::write(&created.path, "no longer a folder\n").unwrap();
+
+        for tick in 1..=3 {
+            let (probes, event) = run_tick(&mut logs);
+            assert_eq!(
+                probes, 1,
+                "failing tick {tick} must ask git once, not twice"
+            );
+            assert!(matches!(
+                event,
+                WorkerEvent::ChangedFilesReady {
+                    outcome: Err(_),
+                    ..
+                }
+            ));
+        }
+        assert_eq!(
+            logs.len(),
+            1,
+            "an unreadable folder must log once when the failure starts, not every tick: {logs:?}"
+        );
+        assert_eq!(logs[0].0, PlainFolderLogKind::Error);
+
+        std::fs::remove_file(&created.path).unwrap();
+        std::fs::create_dir(&created.path).unwrap();
+        std::fs::write(created.path.join("notes.md"), "back\n").unwrap();
+
+        for tick in 1..=2 {
+            let (probes, event) = run_tick(&mut logs);
+            assert_eq!(probes, 1, "recovery tick {tick} must ask git once");
+            assert!(matches!(
+                event,
+                WorkerEvent::ChangedFilesReady { outcome: Ok(_), .. }
+            ));
+        }
+        assert_eq!(
+            logs.len(),
+            2,
+            "recovery must log once when the failure ends, not every tick: {logs:?}"
+        );
+        assert_eq!(logs[1].0, PlainFolderLogKind::Info);
+    }
+
+    #[test]
+    fn a_failing_plain_folder_that_disappears_logs_the_folder_is_gone_not_a_recovery() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+        assert_eq!(
+            engine.set_watched_session(Some("made")).as_deref(),
+            Some(created.path.as_path())
+        );
+
+        let mut logs: Vec<(PlainFolderLogKind, String)> = Vec::new();
+        let run_tick = |logs: &mut Vec<(PlainFolderLogKind, String)>| {
+            let (event, _) = poll_changed_files_tick_with(
+                &engine.watched_worktree,
+                &engine.changed_files_refresh,
+                &mut |p| crate::git::folder_repo_status(p),
+                &mut |kind, line| logs.push((kind, line.to_string())),
+            );
+            event.expect("plain-folder tick must emit an event")
+        };
+
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let _ = run_tick(&mut logs);
+        assert!(logs.is_empty(), "a readable tick logs nothing: {logs:?}");
+
+        // A regular file where the folder was makes the listing fail.
+        std::fs::remove_dir_all(&created.path).unwrap();
+        std::fs::write(&created.path, "no longer a folder\n").unwrap();
+        let _ = run_tick(&mut logs);
+        assert_eq!(logs.len(), 1, "the failure logs once: {logs:?}");
+        assert_eq!(logs[0].0, PlainFolderLogKind::Error);
+
+        // The folder itself goes away: that ends the failure, but it is not a recovery.
+        std::fs::remove_file(&created.path).unwrap();
+        let _ = run_tick(&mut logs);
+        assert_eq!(logs.len(), 2, "the end of the failure logs once: {logs:?}");
+        assert_eq!(logs[1].0, PlainFolderLogKind::Info);
+        assert!(
+            logs[1].1.contains("the plain folder") && logs[1].1.contains("is gone"),
+            "the log must say the plain folder is gone, got: {logs:?}"
+        );
+        assert!(
+            !logs[1].1.contains("recovered"),
+            "a vanished folder is not a recovery, got: {logs:?}"
         );
     }
 
@@ -8493,59 +8820,62 @@ mod tests {
         ));
     }
 
-    /// Every pull-request route refuses a standalone id with a purposeful
-    /// message rather than an accidental error, and refuses it BEFORE the
-    /// one-attach-at-a-time mutual block: the ordering is existence, then
-    /// workspace, then in-flight, so a standalone agent is never told to "wait
-    /// for the attach to finish" about a feature it does not have.
+    /// Branch-history reads refuse a standalone agent before the in-flight check,
+    /// while manual pull-request changes enforce the one-attach-at-a-time guard
+    /// on a standalone agent just as on a project agent.
     #[test]
-    fn every_pull_request_route_refuses_a_standalone_agent_before_the_in_flight_check() {
+    fn standalone_agent_pr_branches_refuses_while_manual_pr_changes_respect_in_flight() {
         let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
         engine.github_integration_enabled = true;
         engine.gh_status = crate::model::GhStatus::Available;
-        // Arm the mutual block that the workspace gate must beat.
+        // Arm the mutual block.
         engine.mark_in_flight(InFlightKey::PrAttach("sa1".to_string()));
 
-        let key = crate::model::PrKey::new("github.com", "o/r", 1);
-        let detach = engine.detach_pull_request("sa1", &key).unwrap_err();
-        let hide = engine.hide_pull_request("sa1", &key).unwrap_err();
-        let show = engine.show_pull_request("sa1", &key).unwrap_err();
-        let sort = engine
-            .set_pull_request_sort("sa1", crate::pr_list::PrSortMode::Manual)
-            .unwrap_err();
-        let moved = engine
-            .move_pull_request("sa1", &key, crate::pr_list::MoveTo::Top)
-            .unwrap_err();
-        let reorder = engine
-            .reorder_pull_requests("sa1", std::slice::from_ref(&key))
-            .unwrap_err();
-        let branches = engine.pull_request_branches("sa1").unwrap_err();
-        let attach = engine
-            .dispatch_attach_pull_request("sa1", "https://github.com/o/r/pull/1")
-            .unwrap_err();
+        let branches = engine.pull_request_branches("sa1").unwrap_err().to_string();
+        assert!(
+            branches.contains("standalone agent")
+                && branches.contains("no branch")
+                && !branches.contains("still resolving"),
+            "branches must refuse on the workspace before the in-flight block, got {branches:?}"
+        );
 
+        let key = crate::model::PrKey::new("github.com", "o/r", 1);
         for (what, err) in [
-            ("detach", detach),
-            ("hide", hide),
-            ("show", show),
-            ("sort", sort),
-            ("move", moved),
-            ("reorder", reorder),
-            ("branches", branches),
-            ("attach", attach),
+            (
+                "detach",
+                engine.detach_pull_request("sa1", &key).unwrap_err(),
+            ),
+            ("hide", engine.hide_pull_request("sa1", &key).unwrap_err()),
+            ("show", engine.show_pull_request("sa1", &key).unwrap_err()),
+            (
+                "sort",
+                engine
+                    .set_pull_request_sort("sa1", crate::pr_list::PrSortMode::Manual)
+                    .unwrap_err(),
+            ),
+            (
+                "move",
+                engine
+                    .move_pull_request("sa1", &key, crate::pr_list::MoveTo::Top)
+                    .unwrap_err(),
+            ),
+            (
+                "reorder",
+                engine
+                    .reorder_pull_requests("sa1", std::slice::from_ref(&key))
+                    .unwrap_err(),
+            ),
+            (
+                "attach",
+                engine
+                    .dispatch_attach_pull_request("sa1", "https://github.com/o/r/pull/1")
+                    .unwrap_err(),
+            ),
         ] {
             let message = err.to_string();
             assert!(
-                message.contains("standalone agent"),
-                "{what} must say what this agent is, got {message:?}"
-            );
-            assert!(
-                message.contains("no branch"),
-                "{what} must say why there is no pull request, got {message:?}"
-            );
-            assert!(
-                !message.contains("still resolving"),
-                "{what} must refuse on the workspace before the in-flight block, got {message:?}"
+                message.contains("already being attached"),
+                "{what} on standalone must enforce the one-attach-at-a-time guard, got {message:?}"
             );
         }
     }
@@ -8596,6 +8926,204 @@ mod tests {
             enrolled,
             vec!["s1".to_string()],
             "a folder has no branch to open a pull request from"
+        );
+    }
+
+    #[test]
+    fn standalone_agent_refuses_bare_pr_number_with_one_chipped_sentence_and_no_lookup() {
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+
+        for input in ["123", "#123"] {
+            let err = engine
+                .dispatch_attach_pull_request("sa1", input)
+                .expect_err("bare number must be refused for a standalone agent");
+            assert!(
+                !engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())),
+                "{input}: nothing may be looked up"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains("standalone agent") && msg.contains("no repository of its own"),
+                "{input}: got {msg:?}"
+            );
+            assert!(
+                msg.contains("owner/repo#123"),
+                "{input}: must show owner/repo#123, got {msg:?}"
+            );
+            assert_eq!(
+                msg.matches('.').count(),
+                1,
+                "{input}: must be one sentence, got {msg:?}"
+            );
+            let reasoned = crate::answer::reason_of(&err);
+            assert_eq!(reasoned.reason, crate::answer::Reason::Refused);
+            assert!(
+                reasoned.segments.as_deref().is_some_and(|parts| {
+                    parts.contains(&crate::prose::ProseSegment::Name {
+                        name: "sa1-title".to_string(),
+                        quoted: true,
+                    }) && parts.contains(&crate::prose::ProseSegment::Name {
+                        name: "owner/repo#123".to_string(),
+                        quoted: false,
+                    })
+                }),
+                "{input}: names must be chips, got {:?}",
+                reasoned.segments
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_agent_accepts_manual_pr_lifecycle_sync_enrolment_and_persists_across_restart() {
+        let (mut engine, _tmp, folder) = engine_with_a_standalone_agent();
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+        engine.gh_probe.program = stand_in_gh_with_pull_request(
+            folder.path(),
+            &[("github.com", "ssh")],
+            Ok(
+                r#"{"number":77,"title":"First attached","state":"OPEN","headRefName":"feature","headRefOid":"0123456789abcdef0123456789abcdef01234567"}"#,
+            ),
+        )
+        .into();
+        engine.set_github_host_policy(hosts(&["github.com"]));
+        let enrolled = |e: &Engine| {
+            e.pr_sync_sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.session_id == "sa1")
+        };
+
+        // With nothing attached, the standalone agent is not enrolled in background PR work.
+        engine.update_pr_sync_sessions();
+        assert!(!enrolled(&engine), "unattached standalone must not enrol");
+        assert!(!engine.spawn_pr_check_for_session("sa1", Duration::ZERO));
+
+        // With integration off, standalone attach is refused by the same gate.
+        engine.github_integration_enabled = false;
+        let off_err = engine
+            .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
+            .unwrap_err()
+            .to_string();
+        assert!(off_err.contains("gh CLI"), "got {off_err:?}");
+        engine.github_integration_enabled = true;
+
+        // Dispatching a valid link starts the attach op, resolves through the
+        // stand-in gh, and enrolls sync.
+        let (op_id, _) = engine
+            .dispatch_attach_pull_request("sa1", "https://github.com/acme/repo/pull/77")
+            .expect("dispatch standalone attach");
+        assert!(engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
+        let event = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the attach lookup must answer");
+            if matches!(
+                &event,
+                crate::worker::WorkerEvent::PullRequestAttachResolved { session_id, .. }
+                    if session_id == "sa1"
+            ) {
+                break event;
+            }
+            let _ = engine.process_worker_event(event);
+        };
+        assert!(matches!(
+            &event,
+            crate::worker::WorkerEvent::PullRequestAttachResolved {
+                result: Ok(_),
+                status_op_id: Some(id),
+                ..
+            } if id == &op_id
+        ));
+        let reaction = engine.process_worker_event(event);
+        assert!(!engine.is_in_flight(&InFlightKey::PrAttach("sa1".to_string())));
+        assert!(matches!(reaction, EventReaction::Multi(_)));
+        assert!(matches!(
+            engine.apply_pr_attach("sa1", "github.com", "acme/other", 88, "Second", "OPEN", ""),
+            Ok(PrAttachMade::Saved(_))
+        ));
+
+        let view = engine.session_view("sa1").expect("standalone view");
+        assert_eq!(view.prs.len(), 2);
+        assert!(view.pr.is_some());
+        assert!(
+            view.prs
+                .iter()
+                .any(|pr| pr.number == 77 && pr.title == "First attached"),
+            "the attach must carry the stand-in gh's answer, got {:?}",
+            view.prs
+        );
+        assert!(enrolled(&engine), "attached standalone must enrol in sync");
+
+        // Sort, move, reorder, hide/show info, restart persistence, and detach all work.
+        let key77 = crate::model::PrKey::new("github.com", "acme/repo", 77);
+        let key88 = crate::model::PrKey::new("github.com", "acme/other", 88);
+        engine
+            .set_pull_request_sort("sa1", crate::pr_list::PrSortMode::Manual)
+            .expect("sort manual");
+        engine
+            .move_pull_request("sa1", &key88, crate::pr_list::MoveTo::Top)
+            .expect("move to top");
+        engine
+            .reorder_pull_requests("sa1", &[key77.clone(), key88.clone()])
+            .expect("reorder");
+        let hide_msg = engine.hide_pull_request("sa1", &key77).unwrap().message;
+        assert!(hide_msg.contains("attached by you"), "got {hide_msg}");
+        let show_msg = engine.show_pull_request("sa1", &key77).unwrap().message;
+        assert!(show_msg.contains("not hidden"), "got {show_msg}");
+
+        engine.agent_prs.clear();
+        engine.seed_pull_requests_from_store();
+        assert_eq!(engine.agent_prs.get("sa1").map(Vec::len), Some(2));
+
+        engine
+            .detach_pull_request("sa1", &key77)
+            .expect("detach 77");
+        engine
+            .detach_pull_request("sa1", &key88)
+            .expect("detach 88");
+        assert!(!enrolled(&engine), "detaching all PRs must leave PR sync");
+    }
+
+    #[test]
+    fn an_initial_pull_request_refresh_asks_the_configured_gh_program() {
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+        let host = "dux-stand-in.invalid";
+        engine.set_github_host_policy(hosts(&[host]));
+        engine
+            .apply_pr_attach("sa1", host, "acme/repo", 77, "Attached", "OPEN", "")
+            .expect("attach");
+        engine.update_pr_sync_sessions();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json = format!(
+            r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":5000,"resetAt":"2026-12-07T00:00:00Z"}},"r0":{{"q0_num":{{"number":77,"state":"OPEN","isDraft":false,"title":"The stand-in answered","url":"https://{host}/acme/repo/pull/77","headRefName":"feature","repository":{{"nameWithOwner":"acme/repo"}}}}}}}}}}"#
+        );
+        let body =
+            format!("case \"$1\" in\n  api) printf '%s' '{json}' ;;\n  *) exit 1 ;;\nesac\n");
+        engine.gh_probe.program = stand_in_gh(dir.path(), &body).into();
+        engine.spawn_initial_pr_refresh();
+
+        let event = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the refresh must answer");
+            if matches!(event, crate::worker::WorkerEvent::PrStatusReady(_)) {
+                break event;
+            }
+            let _ = engine.process_worker_event(event);
+        };
+        let _ = engine.process_worker_event(event);
+        assert_eq!(
+            engine.shown_pr("sa1").map(|pr| pr.title.as_str()),
+            Some("The stand-in answered")
         );
     }
 
@@ -10085,7 +10613,9 @@ mod tests {
     // ── gh host probe ──────────────────────────────────────────────────────
 
     use super::test_support::settle_gh_probe;
-    use crate::gh::probe_test_support::{stand_in_gh, stand_in_gh_serving};
+    use crate::gh::probe_test_support::{
+        stand_in_gh, stand_in_gh_serving, stand_in_gh_with_pull_request,
+    };
     use crate::gh::{GhProbe, GitProtocol, GithubHostPolicy};
 
     fn eligible(engine: &Engine) -> GithubHostPolicy {

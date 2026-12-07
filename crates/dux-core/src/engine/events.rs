@@ -3716,11 +3716,18 @@ impl Engine {
             Err(message) => {
                 // A read git could not answer must not be flattened into "no
                 // changes": the user gets the shared streak's sentence, the one the
-                // browser gets, on the same key.
-                crate::logger::error(&format!(
-                    "changed-files poll failed for {}: {message}",
-                    worktree.display()
-                ));
+                // browser gets, on the same key. Plain-folder listing logs its own
+                // failure start and recovery once in the worker, never per tick.
+                let is_plain_folder = session_id
+                    .as_deref()
+                    .and_then(|id| self.session_git_access(id))
+                    .is_some_and(|access| access.lists_plain_folder());
+                if !is_plain_folder {
+                    crate::logger::error(&format!(
+                        "changed-files poll failed for {}: {message}",
+                        worktree.display()
+                    ));
+                }
                 return session_id
                     .and_then(|id| {
                         self.note_changed_files_outcome(
@@ -4918,69 +4925,72 @@ impl Engine {
     fn process_pull_request_resolved(
         &mut self,
         result: Result<ResolvedPullRequest, StatusText>,
-        purpose: crate::worker::PrLookupPurpose,
         status_op_id: Option<String>,
     ) -> EventReaction {
-        match purpose {
-            crate::worker::PrLookupPurpose::CreateAgent => match result {
-                Ok(pr) => EventReaction::OpenNewAgentPromptForPr {
-                    pr: Box::new(pr),
-                    status_op_id,
-                },
-                Err(message) => {
-                    if let Some(id) = status_op_id
-                        && let Some(op) = self.pending_web_pr_lookup_ops.remove(&id)
-                    {
-                        op.resolve(&crate::engine::WebPrLookupOutcome::Failed { message })
-                            .into_reaction()
-                    } else {
-                        EventReaction::Status(StatusUpdate::error(message))
-                    }
-                }
+        match result {
+            Ok(pr) => EventReaction::OpenNewAgentPromptForPr {
+                pr: Box::new(pr),
+                status_op_id,
             },
-            crate::worker::PrLookupPurpose::Attach { session_id } => {
-                self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
-                let outcome = self.apply_resolved_pr_attach(&session_id, result);
-                let attached = matches!(
-                    outcome,
-                    crate::engine::PrAttachOutcome::Attached { .. }
-                        | crate::engine::PrAttachOutcome::Held { .. }
-                );
-                if let (Some(id), crate::engine::PrAttachOutcome::Held { message }) =
-                    (&status_op_id, &outcome)
+            Err(message) => {
+                if let Some(id) = status_op_id
+                    && let Some(op) = self.pending_web_pr_lookup_ops.remove(&id)
                 {
-                    self.operations.finish_awaiting_as(
-                        id,
-                        crate::operations::OperationState::Partial,
-                        message.message(),
-                        message.segments(),
-                        std::time::Instant::now(),
-                    );
-                }
-                let final_reaction = if let Some(id) = status_op_id
-                    && let Some(op) = self.pending_pr_attach_ops.remove(&id)
-                {
-                    op.resolve(&outcome).into_reaction()
+                    op.resolve(&crate::engine::WebPrLookupOutcome::Failed { message })
+                        .into_reaction()
                 } else {
-                    match outcome {
-                        crate::engine::PrAttachOutcome::Attached { message } => {
-                            EventReaction::Status(StatusUpdate::info(message))
-                        }
-                        crate::engine::PrAttachOutcome::Held { message }
-                        | crate::engine::PrAttachOutcome::Failed { message } => {
-                            EventReaction::Status(StatusUpdate::error(message))
-                        }
-                        // No op to resolve and nothing to say: the answer is
-                        // dropped whole.
-                        crate::engine::PrAttachOutcome::AgentGone => EventReaction::Nothing,
-                    }
-                };
-                if attached {
-                    EventReaction::Multi(vec![final_reaction, EventReaction::RebuildLeftItems])
-                } else {
-                    final_reaction
+                    EventReaction::Status(StatusUpdate::error(message))
                 }
             }
+        }
+    }
+
+    fn process_pull_request_attach_resolved(
+        &mut self,
+        session_id: &str,
+        result: Result<crate::worker::ResolvedAttachPullRequest, StatusText>,
+        status_op_id: Option<String>,
+    ) -> EventReaction {
+        self.clear_in_flight(&InFlightKey::PrAttach(session_id.to_string()));
+        let outcome = self.apply_resolved_pr_attach(session_id, result);
+        let attached = matches!(
+            outcome,
+            crate::engine::PrAttachOutcome::Attached { .. }
+                | crate::engine::PrAttachOutcome::Held { .. }
+        );
+        if let (Some(id), crate::engine::PrAttachOutcome::Held { message }) =
+            (&status_op_id, &outcome)
+        {
+            self.operations.finish_awaiting_as(
+                id,
+                crate::operations::OperationState::Partial,
+                message.message(),
+                message.segments(),
+                std::time::Instant::now(),
+            );
+        }
+        let final_reaction = if let Some(id) = status_op_id
+            && let Some(op) = self.pending_pr_attach_ops.remove(&id)
+        {
+            op.resolve(&outcome).into_reaction()
+        } else {
+            match outcome {
+                crate::engine::PrAttachOutcome::Attached { message } => {
+                    EventReaction::Status(StatusUpdate::info(message))
+                }
+                crate::engine::PrAttachOutcome::Held { message }
+                | crate::engine::PrAttachOutcome::Failed { message } => {
+                    EventReaction::Status(StatusUpdate::error(message))
+                }
+                // No op to resolve and nothing to say: the answer is
+                // dropped whole.
+                crate::engine::PrAttachOutcome::AgentGone => EventReaction::Nothing,
+            }
+        };
+        if attached {
+            EventReaction::Multi(vec![final_reaction, EventReaction::RebuildLeftItems])
+        } else {
+            final_reaction
         }
     }
 
@@ -4989,7 +4999,7 @@ impl Engine {
     fn apply_resolved_pr_attach(
         &mut self,
         session_id: &str,
-        result: Result<ResolvedPullRequest, StatusText>,
+        result: Result<crate::worker::ResolvedAttachPullRequest, StatusText>,
     ) -> crate::engine::PrAttachOutcome {
         if !self.sessions.iter().any(|session| session.id == session_id) {
             crate::logger::debug(&format!(
@@ -5333,8 +5343,12 @@ impl Engine {
             WorkerEvent::PullRequestResolved {
                 result,
                 status_op_id,
-                purpose,
-            } => self.process_pull_request_resolved(result, purpose, status_op_id),
+            } => self.process_pull_request_resolved(result, status_op_id),
+            WorkerEvent::PullRequestAttachResolved {
+                session_id,
+                result,
+                status_op_id,
+            } => self.process_pull_request_attach_resolved(&session_id, result, status_op_id),
             WorkerEvent::BrowserEntriesReady { dir, entries } => {
                 EventReaction::BrowserEntriesArrived { dir, entries }
             }
@@ -6957,7 +6971,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| entry.current.name.clone())
+            .filter_map(|entry| entry.discovery.as_ref().map(|d| d.current.name.clone()))
             .collect();
         assert_eq!(planned, vec!["new".to_string()]);
         assert!(
@@ -7383,7 +7397,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| entry.current.name.clone())
+            .filter_map(|entry| entry.discovery.as_ref().map(|d| d.current.name.clone()))
             .collect();
         assert_eq!(planned, vec!["new-branch".to_string()]);
         assert!(
@@ -7395,6 +7409,9 @@ mod tests {
         // that survives a restart.
         let created_at = engine.sessions[0].created_at;
         let minted = engine.pr_sync_sessions.lock().unwrap()[0]
+            .discovery
+            .as_ref()
+            .unwrap()
             .current
             .identity_at;
         assert_eq!(minted, Some(created_at));
@@ -7408,6 +7425,9 @@ mod tests {
             "develop".to_string(),
         )]));
         let minted = engine.pr_sync_sessions.lock().unwrap()[0]
+            .discovery
+            .as_ref()
+            .unwrap()
             .current
             .identity_at;
         assert_eq!(minted, None);
@@ -7424,6 +7444,9 @@ mod tests {
             ),
         });
         let minted = engine.pr_sync_sessions.lock().unwrap()[0]
+            .discovery
+            .as_ref()
+            .unwrap()
             .current
             .identity_at;
         assert_eq!(minted, None);
@@ -8490,23 +8513,16 @@ mod tests {
         engine.pending_pr_attach_ops.insert(op_id.clone(), op);
         engine.open_operation(&op_id, crate::operations::OperationKind::PrAttach);
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
-            result: Ok(ResolvedPullRequest {
-                project: sample_project("p1", "/tmp/p1"),
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".into(),
+            result: Ok(crate::worker::ResolvedAttachPullRequest {
                 host: "github.com".into(),
                 owner_repo: "o/r".into(),
                 number: 12,
                 title: "Pinned".into(),
                 state: "OPEN".into(),
-                head_ref_name: "feat".into(),
-                custom_name: None,
-                review_copy: crate::worker::ReviewCopyConsent::default(),
-                ask_id: None,
                 project_remote: None,
             }),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".into(),
-            },
             status_op_id: Some(op_id.clone()),
         });
 
@@ -8624,23 +8640,16 @@ mod tests {
     fn pull_request_attach_resolution_for_deleted_session_clears_guard() {
         let (mut engine, _tmp) = test_engine();
         engine.mark_in_flight(InFlightKey::PrAttach("deleted".into()));
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
-            result: Ok(ResolvedPullRequest {
-                project: sample_project("p1", "/tmp/p1"),
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "deleted".into(),
+            result: Ok(crate::worker::ResolvedAttachPullRequest {
                 host: "github.com".into(),
                 owner_repo: "o/r".into(),
                 number: 12,
                 title: "Gone".into(),
                 state: "OPEN".into(),
-                head_ref_name: "feat".into(),
-                custom_name: None,
-                review_copy: crate::worker::ReviewCopyConsent::default(),
-                ask_id: None,
                 project_remote: None,
             }),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "deleted".into(),
-            },
             status_op_id: None,
         });
 
@@ -8659,11 +8668,9 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         engine.mark_in_flight(InFlightKey::PrAttach("deleted".into()));
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "deleted".into(),
             result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "deleted".into(),
-            },
             status_op_id: None,
         });
 
@@ -8684,11 +8691,9 @@ mod tests {
         engine.sessions.push(sample_session("s1", "p1", "feat/x"));
         engine.mark_in_flight(InFlightKey::PrAttach("s1".into()));
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "s1".into(),
             result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "s1".into(),
-            },
             status_op_id: None,
         });
 
@@ -8713,11 +8718,9 @@ mod tests {
         let op_id = op.id().to_string();
         engine.pending_pr_attach_ops.insert(op_id.clone(), op);
 
-        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestAttachResolved {
+            session_id: "deleted".into(),
             result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-            purpose: crate::worker::PrLookupPurpose::Attach {
-                session_id: "deleted".into(),
-            },
             status_op_id: Some(op_id.clone()),
         });
 
@@ -9039,19 +9042,11 @@ mod tests {
         let minted = |id: &str| {
             plan.iter()
                 .find(|e| e.session_id == id)
-                .map(|e| e.current.identity_at)
+                .map(|e| e.discovery.as_ref().unwrap().current.identity_at)
         };
         assert_eq!(minted("live"), Some(Some(live_created_at)));
-        assert_eq!(
-            minted("detached"),
-            Some(None),
-            "a branch that predates the agent"
-        );
-        assert_eq!(
-            minted("exited"),
-            Some(None),
-            "the agent has moved off its own branch"
-        );
+        assert_eq!(minted("detached"), Some(None), "branch predates the agent");
+        assert_eq!(minted("exited"), Some(None), "moved off its own branch");
 
         // Every branch the worktree has been on is in the plan, under every
         // name it had, except the project's leading branch; what the last
@@ -9088,20 +9083,21 @@ mod tests {
         engine.update_pr_sync_sessions();
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
         let live = plan.iter().find(|e| e.session_id == "live").unwrap();
-        assert_eq!(live.current.former_names, vec!["feat/a0".to_string()]);
-        let history: Vec<(&str, &[String])> = live
+        let live_disc = live.discovery.as_ref().unwrap();
+        assert_eq!(live_disc.current.former_names, vec!["feat/a0".to_string()]);
+        let history: Vec<(&str, &[String])> = live_disc
             .history
             .iter()
             .map(|b| (b.name.as_str(), b.former_names.as_slice()))
             .collect();
         assert_eq!(history, vec![("spike", &["spike-0".to_string()][..])]);
         assert_eq!(
-            live.history[0].identity_at,
+            live_disc.history[0].identity_at,
             chrono::DateTime::from_timestamp(1_790_000_000, 0)
         );
-        assert_eq!(live.history[0].tip, Some("b".repeat(40)));
-        assert_eq!(live.history[0].last_ask, None);
-        assert_eq!(live.history_per_cycle, 50, "clamped");
+        assert_eq!(live_disc.history[0].tip, Some("b".repeat(40)));
+        assert_eq!(live_disc.history[0].last_ask, None);
+        assert_eq!(live_disc.history_per_cycle, 50, "clamped");
         assert_eq!(live.settled_recheck, chrono::TimeDelta::seconds(600));
 
         let record = crate::worker::BranchAskRecord {
@@ -9118,7 +9114,10 @@ mod tests {
         ]));
         let plan = engine.pr_sync_sessions.lock().unwrap().clone();
         let live = plan.iter().find(|e| e.session_id == "live").unwrap();
-        assert_eq!(live.history[0].last_ask, Some(record));
+        assert_eq!(
+            live.discovery.as_ref().unwrap().history[0].last_ask,
+            Some(record)
+        );
     }
 
     #[test]

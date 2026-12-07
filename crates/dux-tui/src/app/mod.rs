@@ -6434,9 +6434,6 @@ impl App {
                 | Action::PullFromRemote
                 | Action::ForkAgent
                 | Action::RerunStartupCommandOnAgent
-                | Action::PullRequests
-                | Action::OpenCurrentPullRequest
-                | Action::NextPullRequest
                 | Action::RecreateWorkingCopy
         )
     }
@@ -6454,14 +6451,12 @@ impl App {
             }
             // The PR flows require GitHub integration plus an authenticated gh.
             Action::NewAgentFromPr => self.github_pr_agent_command_available(),
-            // Offered for an agent with a branch while the integration is on and no attach is
+            // Offered for any agent while the integration is on and no attach is
             // resolving; not gated on `gh`, since hide, detach and ordering touch no network.
             Action::PullRequests => {
                 self.engine.github_integration_enabled
                     && !self.pr_attach_pending_on_selection()
-                    && self
-                        .selected_session()
-                        .is_some_and(|s| s.workspace.as_managed().is_some())
+                    && self.selected_session().is_some()
             }
             // Offered only in the one state it exists for, and hidden rather than disabled: the
             // repair would otherwise sit in the palette promising nothing needs it.

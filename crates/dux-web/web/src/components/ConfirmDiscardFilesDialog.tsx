@@ -17,6 +17,7 @@ import {
   firstChangedKind,
   plainDiscardBody,
   plainDiscardTitle,
+  singleDiscardCopy,
 } from "@/lib/discardOutcome"
 import type { DiscardConfirmation } from "@/lib/git"
 import { notifyWarning } from "@/lib/notify"
@@ -187,6 +188,10 @@ export function ConfirmDiscardFilesDialog({
   const plainFiles = plainFolder ? targets.filter((f) => !isFolderRow(f)).length : 0
   const plainFolders = plainFolder ? targets.filter((f) => isFolderRow(f)).length : 0
   const plainTarget = { kind: "many", files: plainFiles, folders: plainFolders } as const
+  const single =
+    targets.length === 1 && leftOut.length === 0
+      ? singleDiscardCopy(targets[0]!, { plainFolder })
+      : null
   const body = sentences.join(" ")
 
   return (
@@ -197,16 +202,18 @@ export function ConfirmDiscardFilesDialog({
       onClose={onCancel}
       row={{ sessionId }}
       title={
-        plainFolder
-          ? renderProse(plainDiscardTitle(plainTarget))
-          : `Discard changes to ${formatRegularCount(
-              targets.reduce((sum, f) => sum + changedFileCount(f), 0),
-              "file",
-            )}?`
+        single
+          ? renderProse(single.title)
+          : plainFolder
+            ? renderProse(plainDiscardTitle(plainTarget))
+            : `Discard changes to ${formatRegularCount(
+                targets.reduce((sum, f) => sum + changedFileCount(f), 0),
+                "file",
+              )}?`
       }
       cancelLabel="Cancel"
       confirm={{
-        label: "Discard",
+        label: single?.confirmLabel ?? "Discard",
         tone: "destructive",
         disabledReason:
           targets.length === 0
@@ -222,7 +229,9 @@ export function ConfirmDiscardFilesDialog({
       }}
     >
       <p className="text-sm text-destructive">
-        {plainFolder ? (
+        {single ? (
+          renderProse(single.body)
+        ) : plainFolder ? (
           renderProse(plainDiscardBody(plainTarget))
         ) : (
           <>

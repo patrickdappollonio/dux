@@ -1,20 +1,12 @@
 import { ConfirmRefusal } from "@/components/ConfirmRefusal"
 import { Modal } from "@/components/modal"
-import { InlineCode } from "@/components/ui/inline-code"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
 import { useEffect } from "react"
 
 import { isPlainFolderChanges } from "@/lib/agentWorkspace"
-import { countWords, deletableFileCount, isFolderRow } from "@/lib/changedFiles"
 import { useExpansions } from "@/lib/changesExpansion"
 import { loadedChildren } from "@/lib/changesTree"
-import {
-  bareRepositoriesKept,
-  changedSinceOpened,
-  changedWhileOpen,
-  plainDiscardBody,
-  plainDiscardTitle,
-} from "@/lib/discardOutcome"
+import { changedSinceOpened, changedWhileOpen, singleDiscardCopy } from "@/lib/discardOutcome"
 import { renderProse } from "@/lib/prose"
 import { notifyWarning } from "@/lib/notify"
 import { closeDiscard, discardFile, useDux } from "@/lib/store"
@@ -47,16 +39,13 @@ export function ConfirmDiscardFileDialog() {
     notifyWarning(changedWhileOpen(discardTarget.row, live))
     closeDiscard()
   }, [changedKind, discardTarget, live])
-  const path = discardTarget?.path ?? ""
-  const untracked = discardTarget?.untracked ?? false
-  const row = discardTarget?.row
-  const kind = row?.kind
-  const plainName = row && isFolderRow(row) ? `${path}/` : path
-  const bareKept = bareRepositoriesKept(
-    row?.bare_repositories ?? [],
-    row?.files_in_bare_repositories ?? 0,
-    "it",
-  )
+  const copy =
+    discardTarget !== null
+      ? singleDiscardCopy(discardTarget.row, {
+          plainFolder,
+          untracked: discardTarget.untracked,
+        })
+      : null
 
   const { pending, refusal, confirm } = useConfirmWait(
     discardTarget !== null && live !== undefined,
@@ -76,84 +65,16 @@ export function ConfirmDiscardFileDialog() {
       vanished={live === undefined}
       onClose={closeDiscard}
       row={discardTarget && { sessionId: discardTarget.sessionId }}
-      title={
-        plainFolder ? (
-          renderProse(plainDiscardTitle({ kind: "one", name: plainName }))
-        ) : kind === "directory" ? (
-          <>
-            Delete the untracked folder <InlineCode>{`${path}/`}</InlineCode>?
-          </>
-        ) : kind === "nested_repository" ? (
-          <>
-            Delete <InlineCode>{`${path}/`}</InlineCode>?
-          </>
-        ) : (
-          <>
-            Discard changes to <InlineCode>{path}</InlineCode>?
-          </>
-        )
-      }
+      title={copy ? renderProse(copy.title) : ""}
       cancelLabel="Cancel"
       confirm={{
-        label: plainFolder ? "Discard" : kind ? "Delete" : "Discard",
+        label: copy?.confirmLabel ?? "Discard",
         tone: "destructive",
         busy: pending,
         onSelect: () => void handleConfirm(),
       }}
     >
-      <p className="text-sm text-destructive">
-        {plainFolder ? (
-          renderProse(plainDiscardBody({ kind: "one", name: plainName }))
-        ) : kind === "directory" ? (
-          <>
-            The {countWords(row ? deletableFileCount(row) : 0, "file", "files")} inside{" "}
-            <InlineCode>{`${path}/`}</InlineCode> will be permanently DELETED from disk.
-            Files the repository ignores inside it are kept.
-            {bareKept && <> {renderProse(bareKept)}</>}
-            {(row?.nested_repositories ?? 0) > 0 && (
-              <>
-                {" "}
-                The{" "}
-                {countWords(
-                  row?.nested_repositories ?? 0,
-                  "nested repository",
-                  "nested repositories",
-                )}{" "}
-                inside it {row?.nested_repositories === 1 ? "is" : "are"} kept.
-              </>
-            )}
-            {(row?.linked_worktrees ?? 0) > 0 && (
-              <>
-                {" "}
-                The{" "}
-                {countWords(
-                  row?.linked_worktrees ?? 0,
-                  "worktree of this repository",
-                  "worktrees of this repository",
-                )}{" "}
-                inside it {row?.linked_worktrees === 1 ? "is" : "are"} kept.
-              </>
-            )}{" "}
-            This action cannot be undone.
-          </>
-        ) : kind === "nested_repository" ? (
-          <>
-            <InlineCode>{`${path}/`}</InlineCode> is a repository of its own. Deleting
-            it removes the whole repository, including its history and any commits not
-            pushed anywhere else. This action cannot be undone.
-          </>
-        ) : untracked ? (
-          <>
-            <InlineCode>{path}</InlineCode> is untracked and will be{" "}
-            permanently DELETED from disk. This action cannot be undone.
-          </>
-        ) : (
-          <>
-            All changes to <InlineCode>{path}</InlineCode> will be{" "}
-            restored to its last committed state. This action cannot be undone.
-          </>
-        )}
-      </p>
+      <p className="text-sm text-destructive">{copy ? renderProse(copy.body) : null}</p>
       <ConfirmRefusal refusal={refusal} />
     </Modal>
   )

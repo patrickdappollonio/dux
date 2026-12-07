@@ -6,7 +6,7 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup, HelpLine } from "@/components/ui/form-group"
 import { Input } from "@/components/ui/input"
 import { useConfirmWait } from "@/hooks/use-confirm-wait"
-import { sessionLabel } from "@/lib/agentWorkspace"
+import { sessionLabel, supportsBranchGit } from "@/lib/agentWorkspace"
 import { formatRegularCount } from "@/lib/formatRegularCount"
 import { sessionPrs } from "@/lib/pr"
 import {
@@ -25,6 +25,7 @@ export function AttachPullRequestDialog() {
   const session = spine?.sessions.find((s) => s.id === attachPullRequestTarget)
 
   const name = session ? sessionLabel(session) : ""
+  const hasOwnRepo = session ? supportsBranchGit(session.workspace) : true
   const countId = useId()
   const count = session ? sessionPrs(session).length : 0
   const empty = attachPullRequestDraft.trim() === ""
@@ -49,10 +50,17 @@ export function AttachPullRequestDialog() {
       onClose={closeAttachPullRequest}
       title="Attach pull request"
       description={
-        <>
-          Adds a GitHub pull request to <InlineCode>{name}</InlineCode>, beside the ones found
-          on its branches. Autodetection keeps running.
-        </>
+        hasOwnRepo ? (
+          <>
+            Adds a GitHub pull request to <InlineCode>{name}</InlineCode>, beside the ones found
+            on its branches. Autodetection keeps running.
+          </>
+        ) : (
+          <>
+            Adds a GitHub pull request to <InlineCode>{name}</InlineCode>. Name it by its link
+            or as <InlineCode>owner/repo#123</InlineCode>.
+          </>
+        )
       }
       submit={{
         label: "Attach",
@@ -66,10 +74,17 @@ export function AttachPullRequestDialog() {
         <InlineCode>{name}</InlineCode>{" "}
         {count === 0
           ? "has no pull requests yet."
-          : `has ${formatRegularCount(count, "pull request")} now.`}{" "}
-        One from another repository works too.
+          : `has ${formatRegularCount(count, "pull request")} now.`}
+        {hasOwnRepo ? " One from another repository works too." : null}
       </HelpLine>
-      <FormGroup layout="stacked" control="single" spokenName="Pull request URL or number" describedBy={countId}>
+      <FormGroup
+        layout="stacked"
+        control="single"
+        spokenName={
+          hasOwnRepo ? "Pull request URL or number" : "Pull request URL or repository and number"
+        }
+        describedBy={countId}
+      >
         {(field) => (
           <Input
             {...field}
@@ -81,7 +96,7 @@ export function AttachPullRequestDialog() {
                 void handleSubmit()
               }
             }}
-            placeholder="PR URL, #123, or 123"
+            placeholder={hasOwnRepo ? "PR URL, #123, or 123" : "PR URL or owner/repo#123"}
             disabled={pending}
           />
         )}

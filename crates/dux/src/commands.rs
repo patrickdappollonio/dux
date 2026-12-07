@@ -1121,9 +1121,10 @@ pub(crate) enum PrsSub {
     Attach {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,
-        /// The pull request: its link, `owner/repo#123`, or just `123` (or
-        /// `'#123'`, quoted, since a shell reads a word starting with `#` as a
-        /// comment) in the agent's own repository.
+        /// The pull request: its link, `owner/repo#123`, or (for a project
+        /// agent) just `123` or `'#123'`, quoted since a shell reads a word
+        /// starting with `#` as a comment. A standalone agent has no
+        /// repository of its own, so a bare number is refused.
         #[arg(value_name = "REF")]
         reference: String,
         #[command(flatten)]
@@ -1201,10 +1202,11 @@ pub(crate) enum PrsSub {
         #[command(flatten)]
         change: ChangeFlags,
     },
-    /// List every branch an agent's worktree has been on, the one checked out
-    /// now first and the rest newest first, with the names each had before a
-    /// rename and its pull requests, then the pull requests that are on none of
-    /// them: the ones you attached, and any dux found on a branch not listed.
+    /// List every branch a project agent's worktree has been on, the one
+    /// checked out now first and the rest newest first, with the names each
+    /// had before a rename and its pull requests, then the pull requests that
+    /// are on none of them: the ones you attached, and any dux found on a
+    /// branch not listed. Refused for a standalone agent.
     Branches {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,

@@ -263,6 +263,8 @@ pub struct Refused {
     pub field: Option<String>,
     /// What happened and what the person can do next.
     pub message: String,
+    /// Structured prose segments for `message`, when it carries names as chips.
+    pub segments: Option<Vec<crate::prose::ProseSegment>>,
 }
 
 impl Refused {
@@ -273,6 +275,7 @@ impl Refused {
             subject: None,
             field: field.map(str::to_string),
             message: message.into(),
+            segments: None,
         }
     }
 
@@ -283,6 +286,7 @@ impl Refused {
             subject: Some(subject),
             field: None,
             message: message.into(),
+            segments: None,
         }
     }
 
@@ -293,6 +297,7 @@ impl Refused {
             subject: Some(subject),
             field: None,
             message: message.into(),
+            segments: None,
         }
     }
 
@@ -303,6 +308,19 @@ impl Refused {
             subject: None,
             field: None,
             message: message.into(),
+            segments: None,
+        }
+    }
+
+    /// A refusal built from structured prose, so every surface draws its names as chips.
+    pub fn prose(prose: crate::prose::Prose) -> Self {
+        let message = prose.plain();
+        Self {
+            reason: Reason::Refused,
+            subject: None,
+            field: None,
+            message,
+            segments: Some(prose.into_segments()),
         }
     }
 }
@@ -347,6 +365,8 @@ pub struct Reasoned {
     pub operation: Option<String>,
     /// Who is attached to what the change would end.
     pub blockers: Vec<Blocker>,
+    /// Structured prose segments for the refusal sentence, when names are chips.
+    pub segments: Option<Vec<crate::prose::ProseSegment>>,
 }
 
 /// The reason an engine error is answered with, read from its type. An error
@@ -358,11 +378,13 @@ pub fn reason_of(error: &anyhow::Error) -> Reasoned {
         field: None,
         operation: None,
         blockers: Vec::new(),
+        segments: None,
     };
     if let Some(refused) = error.downcast_ref::<Refused>() {
         reasoned.reason = refused.reason;
         reasoned.subject = refused.subject;
         reasoned.field.clone_from(&refused.field);
+        reasoned.segments.clone_from(&refused.segments);
     } else if let Some(attached) = error.downcast_ref::<crate::engine::Attached>() {
         reasoned.reason = Reason::Attached;
         reasoned.blockers.clone_from(&attached.blockers);

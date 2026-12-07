@@ -122,7 +122,7 @@ impl WireError {
         let reasoned = dux_core::answer::reason_of(error);
         Self {
             message: error.to_string(),
-            segments: None,
+            segments: reasoned.segments.map(Vec::into_boxed_slice),
             reason: reasoned.reason,
             subject: reasoned.subject,
             field: reasoned.field,

@@ -10390,7 +10390,16 @@ impl App {
             _ => return,
         };
         if raw_input.is_empty() {
-            self.set_error("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
+            let has_own_repo = self
+                .engine
+                .session_by_id(&session_id)
+                .is_none_or(crate::model::AgentSession::supports_branch_git);
+            let msg = if has_own_repo {
+                "Enter a GitHub PR URL, owner/repo#123, or a PR number."
+            } else {
+                "Enter a GitHub PR URL or owner/repo#123."
+            };
+            self.set_error(msg);
             return;
         }
         self.prompt = PromptState::None;
@@ -10401,7 +10410,19 @@ impl App {
             Ok((_op_id, pending)) => {
                 self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
             }
-            Err(err) => self.set_error(format!("{err:#}")),
+            Err(err) => {
+                if let Some(segments) = dux_core::answer::reason_of(&err).segments {
+                    self.set_status_text(
+                        StatusTone::Error,
+                        dux_core::status_text::StatusText::from_parts(
+                            err.to_string(),
+                            Some(segments),
+                        ),
+                    );
+                } else {
+                    self.set_error(format!("{err:#}"));
+                }
+            }
         }
     }
 
@@ -25125,8 +25146,8 @@ not_a_real_action = ["x"]
             dux_core::model::FolderWorkspace::chosen("/tmp/notes".to_string()),
         );
         assert!(
-            !palette_names(&app, "pull-requests").contains(&"pull-requests"),
-            "a standalone agent has no branch for pull requests"
+            palette_names(&app, "pull-requests").contains(&"pull-requests"),
+            "a standalone agent also takes manually attached pull requests"
         );
     }
 
@@ -25564,7 +25585,6 @@ not_a_real_action = ["x"]
                     ask_id: None,
                     project_remote: None,
                 }),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: None,
             })
             .expect("send PR resolution");
@@ -25617,7 +25637,6 @@ not_a_real_action = ["x"]
                     ask_id: None,
                     project_remote: None,
                 }),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: None,
             })
             .expect("send PR resolution");
@@ -25685,7 +25704,6 @@ not_a_real_action = ["x"]
                     ask_id: None,
                     project_remote: None,
                 }),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(op_id.clone()),
             })
             .expect("send PR resolution");
@@ -25717,7 +25735,6 @@ not_a_real_action = ["x"]
             .worker_tx
             .send(WorkerEvent::PullRequestResolved {
                 result: Err("gh pr view failed".into()),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(op_id.clone()),
             })
             .expect("send PR failure");

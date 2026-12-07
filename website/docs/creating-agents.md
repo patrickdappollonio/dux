@@ -1029,14 +1029,16 @@ What a standalone agent does NOT have:
   a hidden upload directory dux creates there (see below).
 - **No project.** It sits among your other agents, told apart by the `✷` star over its
   folder on the row's second line. A standalone terminal wears the same star.
-- **No branch features.** Pushing, pulling, forking, pull requests and branch renaming
-  are about a branch dux manages, so those actions are absent rather than offered and
-  refused.
+- **No branch features.** Pushing, pulling, forking, pull-request detection, creating an
+  agent from a pull request, and branch renaming are about a branch dux manages, so those
+  actions are absent rather than offered and refused.
 - **No startup command and no project environment.** Both are project-scoped. A
   standalone agent gets your global environment and nothing layered on top.
 
 Everything else is there: the embedded terminal, agent tabs, companion terminals, the
-in-browser editor, file drops, renaming, the resource monitor and auto-reopen.
+in-browser editor, file drops, renaming, the resource monitor, auto-reopen, and pull
+requests you attach by hand (named by link or `owner/repo#123`, since the agent has no
+repository of its own).
 
 ### What happens to the folder
 

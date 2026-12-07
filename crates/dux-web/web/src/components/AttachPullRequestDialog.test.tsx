@@ -223,4 +223,41 @@ describe("AttachPullRequestDialog", () => {
     expect(screen.queryByText("Attach pull request")).toBeNull()
     expect(closeAttachPullRequest).toHaveBeenCalled()
   })
+
+  it("for a standalone agent asks for a link or owner/repo#123 and renders chipped refusal", async () => {
+    const standalone = {
+      id: "sa1",
+      title: "notes",
+      workspace: {
+        kind: "folder",
+        folder_path: "/home/me/notes",
+        folder_label: "~/notes",
+        repo_status: "no_repo",
+        quiet_reason: "This folder has no git repository.",
+      },
+    }
+    attachPullRequest.mockResolvedValueOnce({
+      kind: "refused",
+      notice: "error",
+      message: [
+        "Agent ",
+        { name: "notes", quoted: true },
+        " is a standalone agent and has no repository of its own, so the pull request must be named by its link or as ",
+        { name: "owner/repo#123", quoted: false },
+        ".",
+      ],
+    })
+    seed("sa1", "123", [standalone])
+    render(<AttachPullRequestDialog />)
+    expect(screen.getByPlaceholderText("PR URL or owner/repo#123")).toBeTruthy()
+    expect(
+      screen.getByRole("textbox", { name: "Pull request URL or repository and number" }),
+    ).toBeTruthy()
+    expect(screen.queryByText(/Autodetection keeps running/)).toBeNull()
+    fireEvent.click(screen.getByText("Attach"))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toContain("no repository of its own")
+    const chips = Array.from(alert.querySelectorAll("code")).map((el) => el.textContent)
+    expect(chips).toEqual(["notes", "owner/repo#123"])
+  })
 })

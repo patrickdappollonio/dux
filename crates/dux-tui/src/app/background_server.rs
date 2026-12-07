@@ -1694,11 +1694,9 @@ pub(crate) mod tests {
         });
         app.engine
             .worker_tx
-            .send(dux_core::worker::WorkerEvent::PullRequestResolved {
+            .send(dux_core::worker::WorkerEvent::PullRequestAttachResolved {
+                session_id: "s1".to_string(),
                 result: Err("Failed to resolve PR #48 from o/r: no such pull request.".into()),
-                purpose: dux_core::worker::PrLookupPurpose::Attach {
-                    session_id: "s1".to_string(),
-                },
                 status_op_id: None,
             })
             .expect("the engine's worker channel is open");
@@ -2926,7 +2924,6 @@ pub(crate) mod tests {
             .worker_tx
             .send(dux_core::worker::WorkerEvent::PullRequestResolved {
                 result: Ok(resolved_pr()),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(id.clone()),
             })
             .expect("the engine's worker channel is open");

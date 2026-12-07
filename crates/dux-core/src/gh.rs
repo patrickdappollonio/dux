@@ -15,8 +15,8 @@ use crate::model::{PrInfo, PrState, Project};
 use crate::status_text::StatusText;
 use crate::storage::StoredPr;
 use crate::worker::{
-    BranchAskRecord, PrLookupPurpose, PrStatusResult, PrSyncAnswer, PrSyncBranch, PrSyncEntry,
-    PullRequestLookup, ResolvedPullRequest, WorkerEvent,
+    BranchAskRecord, PrStatusResult, PrSyncAnswer, PrSyncBranch, PrSyncDiscovery, PrSyncEntry,
+    PullRequestLookup, ResolvedAttachPullRequest, ResolvedPullRequest, WorkerEvent,
 };
 
 /// Live GraphQL rate-limit snapshot parsed from a batched query's top-level
@@ -98,8 +98,16 @@ pub(crate) fn run_pr_sync(
     backoff: &BackoffSnapshot,
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
+    program: &OsStr,
 ) -> PrSyncReport {
-    run_pr_sync_scoped(sessions, backoff, policy, trigger, SyncScope::Everything)
+    run_pr_sync_scoped(
+        sessions,
+        backoff,
+        policy,
+        trigger,
+        SyncScope::Everything,
+        program,
+    )
 }
 
 /// Which half of the plan a cycle covers. Only the blind poll narrows, leaving
@@ -119,6 +127,7 @@ pub(crate) fn run_pr_sync_scoped(
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
     scope: SyncScope,
+    program: &OsStr,
 ) -> PrSyncReport {
     // The plan is replaced whole, so a panicking writer leaves a whole plan behind.
     let snapshot = sessions
@@ -126,7 +135,14 @@ pub(crate) fn run_pr_sync_scoped(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     let entries = entries_for_scope(snapshot, scope);
-    run_entries(&entries, backoff, policy, trigger, chrono::Utc::now())
+    run_entries(
+        &entries,
+        backoff,
+        policy,
+        trigger,
+        chrono::Utc::now(),
+        program,
+    )
 }
 
 /// The entries a cycle of the given [`SyncScope`] asks GitHub about.
@@ -163,6 +179,7 @@ pub(crate) fn check_pr_for_entry(
     backoff: &BackoffSnapshot,
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
+    program: &OsStr,
 ) -> (PrStatusResult, Vec<HostSignal>) {
     let (mut results, signals) = run_entries(
         std::slice::from_ref(entry),
@@ -170,6 +187,7 @@ pub(crate) fn check_pr_for_entry(
         policy,
         trigger,
         chrono::Utc::now(),
+        program,
     );
     let result = results.pop().unwrap_or_else(|| PrStatusResult {
         session_id: entry.session_id.clone(),
@@ -271,13 +289,14 @@ fn merged_only(known: &[crate::model::AgentPr], branch: &PrSyncBranch) -> bool {
 /// The earlier branches this cycle asks about: least recently asked first, at
 /// most `history_per_cycle`, merged-only ones after the settled recheck, and a
 /// dormant agent's only on a deliberate trigger.
-fn due_history_branches(
-    entry: &PrSyncEntry,
+fn due_history_branches<'a>(
+    entry: &'a PrSyncEntry,
+    discovery: &'a PrSyncDiscovery,
     trigger: SyncTrigger,
     now: chrono::DateTime<chrono::Utc>,
-) -> Vec<&PrSyncBranch> {
+) -> Vec<&'a PrSyncBranch> {
     let dormant = entry.agent_exited && trigger != SyncTrigger::OneShot;
-    let mut due: Vec<&PrSyncBranch> = entry
+    let mut due: Vec<&PrSyncBranch> = discovery
         .history
         .iter()
         .filter(|branch| {
@@ -289,7 +308,7 @@ fn due_history_branches(
         })
         .collect();
     due.sort_by_key(|branch| branch.last_ask.as_ref().map(|ask| ask.at));
-    due.truncate(entry.history_per_cycle);
+    due.truncate(discovery.history_per_cycle);
     due
 }
 
@@ -324,6 +343,7 @@ fn run_entries(
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
     now: chrono::DateTime<chrono::Utc>,
+    program: &OsStr,
 ) -> PrSyncReport {
     run_entries_with(
         entries,
@@ -332,7 +352,7 @@ fn run_entries(
         trigger,
         now,
         &|path| live_remote_resolver(path, policy),
-        &|args| run_gh_with_timeout(args, GH_CALL_TIMEOUT),
+        &|args| run_program_with_timeout(program, args, GH_CALL_TIMEOUT),
     )
 }
 
@@ -433,7 +453,10 @@ fn run_entries_with(
 
     let mut results = assemble_results(entries, &questions, answers, now);
     for (result, entry) in results.iter_mut().zip(entries) {
-        result.own_repo = remotes.get(Path::new(&entry.worktree_path)).cloned();
+        result.own_repo = entry
+            .discovery
+            .as_ref()
+            .and_then(|d| remotes.get(Path::new(&d.worktree_path)).cloned());
     }
     (results, signals)
 }
@@ -527,7 +550,10 @@ fn plan_entries(
 ) -> Vec<Question> {
     let mut questions = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        let remote = resolve_remote(Path::new(&entry.worktree_path));
+        let remote = entry
+            .discovery
+            .as_ref()
+            .map(|d| resolve_remote(Path::new(&d.worktree_path)));
         plan_entry(index, entry, remote, policy, trigger, now, &mut questions);
     }
     logger::debug(&format!(
@@ -539,21 +565,22 @@ fn plan_entries(
 }
 
 /// One entry's questions: discovery for its branches in the repository its
-/// remote names, plus a refresh for each due pull request, wherever it lives.
+/// remote names (when it has a branch to discover), plus a refresh for each
+/// due pull request, wherever it lives.
 fn plan_entry(
     index: usize,
     entry: &PrSyncEntry,
-    remote: git::RemoteResolution,
+    remote: Option<git::RemoteResolution>,
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
     now: chrono::DateTime<chrono::Utc>,
     questions: &mut Vec<Question>,
 ) {
-    // Discovery needs the repository the agent pushes to: a remote dux cannot
-    // read, or a host it may not ask, gets none, but its existing pull requests
-    // still refresh where they live.
+    // Discovery needs a managed branch and the repository it pushes to: a
+    // standalone agent or an unreadable/disallowed remote gets none, while its
+    // attached pull requests still refresh where they live.
     let target = match remote {
-        git::RemoteResolution::Allowed(remote) => {
+        Some(git::RemoteResolution::Allowed(remote)) => {
             // Hostnames are case-insensitive and this value becomes a `gh`
             // `--hostname` argument, so it is lowercased at the boundary.
             let host = normalize_github_host(&remote.host).to_ascii_lowercase();
@@ -563,10 +590,10 @@ fn plan_entry(
                 .filter(|_| policy.allows(&host))
                 .map(|(owner, repo)| (host, owner.to_string(), repo.to_string()))
         }
-        git::RemoteResolution::Denied | git::RemoteResolution::Unresolved => None,
+        Some(git::RemoteResolution::Denied | git::RemoteResolution::Unresolved) | None => None,
     };
     let mut discovered: Vec<&PrSyncBranch> = Vec::new();
-    if let Some((host, owner, repo)) = &target {
+    if let (Some(discovery), Some((host, owner, repo))) = (&entry.discovery, &target) {
         let mut ask = |branch: &PrSyncBranch,
                        identity_at: Option<chrono::DateTime<chrono::Utc>>,
                        head: &dyn Fn() -> Option<HeadEvidence>| {
@@ -585,7 +612,7 @@ fn plan_entry(
                 });
             }
         };
-        let current = &entry.current;
+        let current = &discovery.current;
         let mut on_current = rows_on(&entry.known, current).peekable();
         let has_rows = on_current.peek().is_some();
         let all_terminal = on_current.all(|row| is_terminal(&row.state));
@@ -598,18 +625,18 @@ fn plan_entry(
             // deleted before dux saw it, which matters while nothing open is known.
             ask(current, current.identity_at, &|| {
                 all_terminal.then(|| HeadEvidence {
-                    worktree_path: entry.worktree_path.clone(),
+                    worktree_path: discovery.worktree_path.clone(),
                     local_branch: current.name.clone(),
                     tip: None,
                 })
             });
             discovered.push(current);
         }
-        for branch in due_history_branches(entry, trigger, now) {
+        for branch in due_history_branches(entry, discovery, trigger, now) {
             let gone = branch.last_ask.as_ref().is_some_and(|ask| ask.ref_gone);
             ask(branch, branch.identity_at, &|| {
                 gone.then(|| HeadEvidence {
-                    worktree_path: entry.worktree_path.clone(),
+                    worktree_path: discovery.worktree_path.clone(),
                     local_branch: branch.name.clone(),
                     tip: branch.tip.clone(),
                 })
@@ -1160,15 +1187,10 @@ pub(crate) enum GhCallOutcome {
     NotFound(String),
 }
 
-/// Run `gh <args>` with piped output drained on threads and a hard wall-clock cap;
-/// a non-`Completed` exit kills and reaps the child, then the readers are drained
-/// for [`GH_READER_DRAIN`] and abandoned so the caller can never block.
-pub(crate) fn run_gh_with_timeout(args: &[&str], timeout: Duration) -> GhCallOutcome {
-    run_program_with_timeout(OsStr::new("gh"), args, timeout)
-}
-
-/// [`run_gh_with_timeout`] with the program named, so the probe can be tested
-/// end to end against a stand-in `gh` without mutating the test process's `PATH`.
+/// Run `program <args>` with piped output drained on threads and a hard wall-clock
+/// cap; a non-`Completed` exit kills and reaps the child, then the readers are
+/// drained for [`GH_READER_DRAIN`] and abandoned so the caller can never block.
+/// The program is named so callers can use a stand-in `gh` in tests.
 fn run_program_with_timeout(program: &OsStr, args: &[&str], timeout: Duration) -> GhCallOutcome {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
@@ -1814,6 +1836,7 @@ pub fn run_pull_request_lookup_job(
     worker_tx: &Sender<WorkerEvent>,
     status_op_id: Option<String>,
     policy: &GithubHostPolicy,
+    program: &OsStr,
 ) {
     let lookup = match git::remote_github_repo(Path::new(&project.path), policy) {
         Some(remote) => {
@@ -1830,32 +1853,46 @@ pub fn run_pull_request_lookup_job(
         Err(message) => {
             let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
                 result: Err(message),
-                purpose: PrLookupPurpose::CreateAgent,
                 status_op_id,
             });
             return;
         }
     };
 
-    let result = look_up_pull_request(OsStr::new("gh"), &lookup)
+    let result = look_up_pull_request(program, &lookup)
         .map_err(StatusText::from)
         .map(|metadata| {
             resolved_pull_request(metadata, project, &lookup, custom_name, review_copy, ask_id)
         });
     let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
         result,
-        purpose: PrLookupPurpose::CreateAgent,
         status_op_id,
     });
 }
 
+/// Context for parsing a user-typed PR reference on manual attach.
+pub(crate) enum AttachLookupContext<'a> {
+    /// A project agent whose remote can supply a host and resolve bare numbers.
+    Project {
+        project_name: &'a str,
+        resolution: &'a git::RemoteResolution,
+    },
+    /// A standalone agent with no repository of its own.
+    Standalone { agent_name: &'a str },
+}
+
+/// Target for [`run_attach_pull_request_lookup_job`].
+pub(crate) enum AttachLookupTarget {
+    Project { path: String, name: String },
+    Standalone { agent_name: String },
+}
+
 /// Parse a user-typed PR reference for a manual attach: a reference naming a
 /// repository is taken at its word with its host gated by `policy`, while a bare
-/// number resolves against the session project's remote.
+/// number resolves against the project's remote or is refused for a standalone agent.
 pub(crate) fn parse_attach_pull_request_lookup(
     raw_input: &str,
-    resolution: &git::RemoteResolution,
-    project_name: &str,
+    context: &AttachLookupContext<'_>,
     policy: &GithubHostPolicy,
 ) -> Result<PullRequestLookup, StatusText> {
     let reference = crate::pr_reference::parse_typed_reference(raw_input)?;
@@ -1864,11 +1901,24 @@ pub(crate) fn parse_attach_pull_request_lookup(
         let host = match reference.host.as_deref() {
             Some(host) => host.to_string(),
             // `owner/repo#123` names no host; it inherits the project's
-            // already-qualified remote host, else github.com.
-            None => match resolution {
-                git::RemoteResolution::Allowed(remote) => remote.host.clone(),
-                git::RemoteResolution::Denied | git::RemoteResolution::Unresolved => {
-                    "github.com".to_string()
+            // already-qualified remote host, else github.com (or the only signed-in host).
+            None => match context {
+                AttachLookupContext::Project {
+                    resolution: git::RemoteResolution::Allowed(remote),
+                    ..
+                } => remote.host.clone(),
+                AttachLookupContext::Project { .. } => "github.com".to_string(),
+                AttachLookupContext::Standalone { .. } => {
+                    if policy.allows("github.com") {
+                        "github.com".to_string()
+                    } else if let GithubHostPolicy::Hosts(hosts) = policy
+                        && hosts.len() == 1
+                        && let Some(only) = hosts.iter().next()
+                    {
+                        only.clone()
+                    } else {
+                        "github.com".to_string()
+                    }
                 }
             },
         };
@@ -1898,26 +1948,35 @@ pub(crate) fn parse_attach_pull_request_lookup(
                 .into(),
         );
     };
-    match resolution {
-        git::RemoteResolution::Allowed(remote) => Ok(PullRequestLookup {
-            host: remote.host.clone(),
-            owner_repo: remote.owner_repo.clone(),
-            number,
-        }),
-        git::RemoteResolution::Denied => Err(crate::status_text![
-            "Project ",
-            q(project_name),
-            "'s remote is on a host dux is not signed in to, so a bare PR number cannot be \
-             resolved. Sign in with ",
-            q("gh auth login --hostname <host>"),
-            ", or paste the full PR URL instead."
-        ]),
-        git::RemoteResolution::Unresolved => Err(format!(
-            "Project \"{project_name}\" does not have a GitHub origin remote, so a bare PR \
-             number cannot be resolved. Paste the full PR URL (or owner/repo#{number}) \
-             instead."
-        )
-        .into()),
+    match context {
+        AttachLookupContext::Standalone { agent_name } => Err(
+            crate::engine::pull_requests::standalone_bare_pr_number_refusal(agent_name, number)
+                .into(),
+        ),
+        AttachLookupContext::Project {
+            project_name,
+            resolution,
+        } => match resolution {
+            git::RemoteResolution::Allowed(remote) => Ok(PullRequestLookup {
+                host: remote.host.clone(),
+                owner_repo: remote.owner_repo.clone(),
+                number,
+            }),
+            git::RemoteResolution::Denied => Err(crate::status_text![
+                "Project ",
+                q(*project_name),
+                "'s remote is on a host dux is not signed in to, so a bare PR number cannot be \
+                 resolved. Sign in with ",
+                q("gh auth login --hostname <host>"),
+                ", or paste the full PR URL instead."
+            ]),
+            git::RemoteResolution::Unresolved => Err(format!(
+                "Project \"{project_name}\" does not have a GitHub origin remote, so a bare PR \
+                 number cannot be resolved. Paste the full PR URL (or owner/repo#{number}) \
+                 instead."
+            )
+            .into()),
+        },
     }
 }
 
@@ -1932,54 +1991,66 @@ pub fn host_not_signed_in(host: &str) -> StatusText {
 }
 
 /// Resolve a PR reference for a manual attach and post
-/// [`WorkerEvent::PullRequestResolved`] with `purpose: Attach` on a background
-/// thread. `project` is the session's project, whose remote a bare number uses.
+/// [`WorkerEvent::PullRequestAttachResolved`] on a background thread.
 pub(crate) fn run_attach_pull_request_lookup_job(
-    project: Project,
+    program: &OsStr,
+    target: &AttachLookupTarget,
     session_id: String,
     raw_input: &str,
     worker_tx: &Sender<WorkerEvent>,
     status_op_id: Option<String>,
     policy: &GithubHostPolicy,
 ) {
-    let resolution = git::resolve_remote_github_repo(Path::new(&project.path), policy);
-    let purpose = PrLookupPurpose::Attach { session_id };
-    let lookup =
-        match parse_attach_pull_request_lookup(raw_input, &resolution, &project.name, policy) {
-            Ok(lookup) => lookup,
-            Err(message) => {
-                let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
-                    result: Err(message),
-                    purpose,
-                    status_op_id,
-                });
-                return;
-            }
-        };
-
-    let project_remote = match resolution {
-        git::RemoteResolution::Allowed(remote) => Some(git::GitHubRemote {
-            host: normalized_github_host(&remote.host),
-            owner_repo: remote.owner_repo,
-        }),
-        git::RemoteResolution::Denied | git::RemoteResolution::Unresolved => None,
-    };
-    let result = look_up_pull_request(OsStr::new("gh"), &lookup)
-        .map_err(StatusText::from)
-        .map(|metadata| crate::worker::ResolvedPullRequest {
-            project_remote,
-            ..resolved_pull_request(
-                metadata,
-                project,
-                &lookup,
-                None,
-                crate::worker::ReviewCopyConsent::default(),
+    let (lookup_result, project_remote) = match target {
+        AttachLookupTarget::Project { path, name } => {
+            let resolution = git::resolve_remote_github_repo(Path::new(path), policy);
+            let ctx = AttachLookupContext::Project {
+                project_name: name,
+                resolution: &resolution,
+            };
+            let lookup = parse_attach_pull_request_lookup(raw_input, &ctx, policy);
+            let remote = match resolution {
+                git::RemoteResolution::Allowed(remote) => Some(git::GitHubRemote {
+                    host: normalized_github_host(&remote.host),
+                    owner_repo: remote.owner_repo,
+                }),
+                git::RemoteResolution::Denied | git::RemoteResolution::Unresolved => None,
+            };
+            (lookup, remote)
+        }
+        AttachLookupTarget::Standalone { agent_name } => {
+            let ctx = AttachLookupContext::Standalone { agent_name };
+            (
+                parse_attach_pull_request_lookup(raw_input, &ctx, policy),
                 None,
             )
+        }
+    };
+    let lookup = match lookup_result {
+        Ok(lookup) => lookup,
+        Err(message) => {
+            let _ = worker_tx.send(WorkerEvent::PullRequestAttachResolved {
+                session_id,
+                result: Err(message),
+                status_op_id,
+            });
+            return;
+        }
+    };
+
+    let result = look_up_pull_request(program, &lookup)
+        .map_err(StatusText::from)
+        .map(|metadata| ResolvedAttachPullRequest {
+            host: lookup.host,
+            owner_repo: lookup.owner_repo,
+            number: metadata.number,
+            title: metadata.title,
+            state: metadata.state,
+            project_remote,
         });
-    let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
+    let _ = worker_tx.send(WorkerEvent::PullRequestAttachResolved {
+        session_id,
         result,
-        purpose,
         status_op_id,
     });
 }
@@ -4017,10 +4088,13 @@ mod tests {
             host: "github.com".to_string(),
             owner_repo: "octocat/Hello-World".to_string(),
         });
+        let ctx = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &resolution,
+        };
         let lookup = parse_attach_pull_request_lookup(
             "https://github.com/forker/Hello-World/pull/12",
-            &resolution,
-            "proj",
+            &ctx,
             &legacy_policy(),
         )
         .expect("cross-repo URLs are accepted");
@@ -4033,13 +4107,13 @@ mod tests {
             host: "github.example.com".to_string(),
             owner_repo: "octocat/Hello-World".to_string(),
         });
-        let lookup = parse_attach_pull_request_lookup(
-            "forker/Hello-World#7",
-            &resolution,
-            "proj",
-            &legacy_policy(),
-        )
-        .expect("host-less repo references are accepted");
+        let ctx = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &resolution,
+        };
+        let lookup =
+            parse_attach_pull_request_lookup("forker/Hello-World#7", &ctx, &legacy_policy())
+                .expect("host-less repo references are accepted");
         assert_eq!(lookup.host, "github.example.com");
         assert_eq!(lookup.owner_repo, "forker/Hello-World");
         assert_eq!(lookup.number, 7);
@@ -4051,11 +4125,14 @@ mod tests {
             host: "github.com".to_string(),
             owner_repo: "octocat/Hello-World".to_string(),
         });
+        let ctx = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &resolution,
+        };
         let policy = GithubHostPolicy::Hosts(std::iter::once("github.com".to_string()).collect());
         let err = parse_attach_pull_request_lookup(
             "https://git.company.example/acme/widget/pull/3",
-            &resolution,
-            "proj",
+            &ctx,
             &policy,
         )
         .expect_err("a typed host the policy denies is refused");
@@ -4072,9 +4149,12 @@ mod tests {
             "got {err:?}"
         );
 
-        let err =
-            parse_attach_pull_request_lookup("42", &git::RemoteResolution::Denied, "proj", &policy)
-                .expect_err("a denied remote host cannot resolve a bare number");
+        let denied = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &git::RemoteResolution::Denied,
+        };
+        let err = parse_attach_pull_request_lookup("42", &denied, &policy)
+            .expect_err("a denied remote host cannot resolve a bare number");
         assert!(!err.contains('`'), "got {err}");
         assert!(
             err.contains("\"gh auth login --hostname <host>\""),
@@ -4083,8 +4163,7 @@ mod tests {
 
         let err = parse_attach_pull_request_lookup(
             "https://github.com/forker/Hello-World",
-            &resolution,
-            "proj",
+            &ctx,
             &policy,
         )
         .expect_err("a repository address without a number names no PR");
@@ -4099,29 +4178,69 @@ mod tests {
             host: "github.com".to_string(),
             owner_repo: "octocat/Hello-World".to_string(),
         });
-        let lookup = parse_attach_pull_request_lookup("#42", &allowed, "proj", &legacy_policy())
+        let ctx = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &allowed,
+        };
+        let lookup = parse_attach_pull_request_lookup("#42", &ctx, &legacy_policy())
             .expect("bare numbers resolve against the remote");
         assert_eq!(lookup.owner_repo, "octocat/Hello-World");
         assert_eq!(lookup.number, 42);
 
-        let err = parse_attach_pull_request_lookup(
-            "42",
-            &git::RemoteResolution::Unresolved,
-            "proj",
-            &legacy_policy(),
-        )
-        .expect_err("no GitHub origin means no bare-number resolution");
+        let unresolved = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &git::RemoteResolution::Unresolved,
+        };
+        let err = parse_attach_pull_request_lookup("42", &unresolved, &legacy_policy())
+            .expect_err("no GitHub origin means no bare-number resolution");
         assert!(err.contains("GitHub origin remote"), "got {err}");
         assert!(err.contains("proj"), "got {err}");
 
-        let err = parse_attach_pull_request_lookup(
-            "42",
-            &git::RemoteResolution::Denied,
-            "proj",
+        let denied = AttachLookupContext::Project {
+            project_name: "proj",
+            resolution: &git::RemoteResolution::Denied,
+        };
+        let err = parse_attach_pull_request_lookup("42", &denied, &legacy_policy())
+            .expect_err("a policy-denied remote host is named, not collapsed");
+        assert!(err.contains("not signed in"), "got {err}");
+    }
+
+    #[test]
+    fn parse_attach_lookup_for_standalone_accepts_link_and_owner_repo_and_refuses_bare_number() {
+        let ctx = AttachLookupContext::Standalone {
+            agent_name: "notes",
+        };
+        let lookup = parse_attach_pull_request_lookup(
+            "https://github.com/acme/repo/pull/77",
+            &ctx,
             &legacy_policy(),
         )
-        .expect_err("a policy-denied remote host is named, not collapsed");
-        assert!(err.contains("not signed in"), "got {err}");
+        .expect("URL works for standalone");
+        assert_eq!(lookup.host, "github.com");
+        assert_eq!(lookup.owner_repo, "acme/repo");
+        assert_eq!(lookup.number, 77);
+
+        let lookup = parse_attach_pull_request_lookup("acme/repo#77", &ctx, &legacy_policy())
+            .expect("owner/repo#number works for standalone");
+        assert_eq!(lookup.host, "github.com");
+        assert_eq!(lookup.owner_repo, "acme/repo");
+        assert_eq!(lookup.number, 77);
+
+        let err = parse_attach_pull_request_lookup("123", &ctx, &legacy_policy())
+            .expect_err("bare number refused for standalone");
+        assert!(err.contains("standalone agent"), "got {err}");
+        assert!(err.contains("no repository of its own"), "got {err}");
+        assert!(
+            err.segments()
+                .is_some_and(|parts| parts.contains(&crate::prose::ProseSegment::Name {
+                    name: "notes".to_string(),
+                    quoted: true,
+                }) && parts.contains(&crate::prose::ProseSegment::Name {
+                    name: "owner/repo#123".to_string(),
+                    quoted: false,
+                })),
+            "names must be chips: {err:?}"
+        );
     }
 
     fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
@@ -4174,15 +4293,21 @@ mod tests {
     fn sync_entry() -> PrSyncEntry {
         PrSyncEntry {
             session_id: "s0".to_string(),
-            worktree_path: "/nonexistent/worktree".to_string(),
-            current: sync_branch("feat/x"),
-            history: Vec::new(),
+            discovery: Some(PrSyncDiscovery {
+                worktree_path: "/nonexistent/worktree".to_string(),
+                current: sync_branch("feat/x"),
+                history: Vec::new(),
+                history_per_cycle: 8,
+            }),
             known: Vec::new(),
             agent_exited: false,
             inactive: false,
-            history_per_cycle: 8,
             settled_recheck: chrono::TimeDelta::hours(12),
         }
+    }
+
+    fn discovery_mut(entry: &mut PrSyncEntry) -> &mut PrSyncDiscovery {
+        entry.discovery.as_mut().expect("managed discovery")
     }
 
     fn ours(_: &Path) -> git::RemoteResolution {
@@ -4233,8 +4358,8 @@ mod tests {
     fn a_cycle_asks_about_the_current_branch_by_every_name_a_turn_of_earlier_branches_and_each_due_pull_request()
      {
         let mut entry = sync_entry();
-        entry.current.former_names = vec!["feat/old".to_string()];
-        entry.history = vec![
+        discovery_mut(&mut entry).current.former_names = vec!["feat/old".to_string()];
+        discovery_mut(&mut entry).history = vec![
             PrSyncBranch {
                 last_ask: Some(asked_at("2026-11-06T09:00:00Z")),
                 ..sync_branch("spike-a")
@@ -4245,7 +4370,7 @@ mod tests {
                 ..sync_branch("spike-c")
             },
         ];
-        entry.history_per_cycle = 2;
+        discovery_mut(&mut entry).history_per_cycle = 2;
         let mut attachment = known_row(7, PrState::Closed, "other/Elsewhere", None);
         attachment.host = "git.example.com".to_string();
         attachment.found = false;
@@ -4305,17 +4430,23 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
     #[test]
     fn every_earlier_branch_is_asked_within_a_bounded_number_of_cycles() {
         let mut entry = sync_entry();
-        entry.history = (1..=9).map(|n| sync_branch(&format!("b{n}"))).collect();
-        entry.history_per_cycle = 2;
+        discovery_mut(&mut entry).history =
+            (1..=9).map(|n| sync_branch(&format!("b{n}"))).collect();
+        discovery_mut(&mut entry).history_per_cycle = 2;
         let mut now = at(NOON);
         let mut asked: Vec<String> = Vec::new();
         for cycle in 1..=5 {
-            let due: Vec<String> = due_history_branches(&entry, SyncTrigger::BlindPoll, now)
-                .into_iter()
-                .map(|b| b.name.clone())
-                .collect();
+            let due: Vec<String> = due_history_branches(
+                &entry,
+                entry.discovery.as_ref().unwrap(),
+                SyncTrigger::BlindPoll,
+                now,
+            )
+            .into_iter()
+            .map(|b| b.name.clone())
+            .collect();
             assert_eq!(due.len(), 2, "cycle {cycle} asks its share");
-            for branch in &mut entry.history {
+            for branch in &mut discovery_mut(&mut entry).history {
                 if due.contains(&branch.name) {
                     branch.last_ask = Some(BranchAskRecord {
                         at: now,
@@ -4344,7 +4475,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
     #[test]
     fn a_branch_with_only_merged_pull_requests_waits_for_the_settled_recheck() {
         let mut entry = sync_entry();
-        entry.history = vec![
+        discovery_mut(&mut entry).history = vec![
             PrSyncBranch {
                 last_ask: Some(asked_at("2026-11-06T11:00:00Z")),
                 ..sync_branch("done")
@@ -4360,10 +4491,15 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             known_row(5, PrState::Closed, "octocat/Hello-World", Some("busy")),
         ];
         let due = |now: &str| -> Vec<String> {
-            due_history_branches(&entry, SyncTrigger::BlindPoll, at(now))
-                .into_iter()
-                .map(|b| b.name.clone())
-                .collect()
+            due_history_branches(
+                &entry,
+                entry.discovery.as_ref().unwrap(),
+                SyncTrigger::BlindPoll,
+                at(now),
+            )
+            .into_iter()
+            .map(|b| b.name.clone())
+            .collect()
         };
 
         assert_eq!(due(NOON), vec!["busy"], "asked an hour ago and settled");
@@ -4389,7 +4525,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
                 5,
             )],
         };
-        entry.current.last_ask = Some(returned_it.clone());
+        discovery_mut(&mut entry).current.last_ask = Some(returned_it.clone());
         assert_eq!(
             plan_one(
                 &entry,
@@ -4402,7 +4538,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             "the branch's discovery carries it"
         );
 
-        entry.current.last_ask = Some(BranchAskRecord {
+        discovery_mut(&mut entry).current.last_ask = Some(BranchAskRecord {
             returned: Vec::new(),
             ..returned_it
         });
@@ -4554,7 +4690,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
         // branches wait for the settled recheck like its finished one does.
         let mut spike = sync_branch("spike");
         spike.last_ask = Some(asked_at("2026-11-06T11:00:00Z"));
-        entry.history = vec![spike];
+        discovery_mut(&mut entry).history = vec![spike];
         for trigger in [SyncTrigger::BlindPoll, SyncTrigger::Focus] {
             assert_eq!(
                 plan_one(&entry, &ours, &legacy_policy(), trigger, NOON),
@@ -4655,7 +4791,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
         )];
         let found = |identity_at: Option<&str>, entry: &PrSyncEntry| -> Vec<u64> {
             let mut entry = entry.clone();
-            entry.current.identity_at = identity_at.map(at);
+            discovery_mut(&mut entry).current.identity_at = identity_at.map(at);
             let questions = plan_entries(
                 std::slice::from_ref(&entry),
                 &ours,
@@ -4901,7 +5037,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
         nodes: &[serde_json::Value],
     ) -> Vec<u64> {
         let mut entry = entry.clone();
-        entry.history = vec![branch];
+        discovery_mut(&mut entry).history = vec![branch];
         let questions = plan_entries(
             std::slice::from_ref(&entry),
             &ours,
@@ -4909,12 +5045,10 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             SyncTrigger::BlindPoll,
             at(NOON),
         );
+        let history_name = entry.discovery.as_ref().unwrap().history[0].name.clone();
         assert_eq!(
             described(&questions)[1],
-            format!(
-                "github.com octocat/Hello-World {} as {} +head",
-                entry.history[0].name, entry.history[0].name
-            )
+            format!("github.com octocat/Hello-World {history_name} as {history_name} +head")
         );
         let data = serde_json::json!({
             "r0": {
@@ -4936,7 +5070,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             results[0]
                 .asked
                 .iter()
-                .any(|(name, ask)| name == &entry.history[0].name && ask.ref_gone)
+                .any(|(name, ask)| name == &history_name && ask.ref_gone)
         );
         results[0]
             .answers
@@ -4956,8 +5090,8 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
     fn a_gone_branchs_pull_request_is_found_by_head_name_only_on_the_branchs_own_commits() {
         let (dir, tip, first, stray) = repo_with_feature_branch();
         let mut entry = sync_entry();
-        entry.worktree_path = dir.path().to_string_lossy().into_owned();
-        entry.current = sync_branch("trunk");
+        discovery_mut(&mut entry).worktree_path = dir.path().to_string_lossy().into_owned();
+        discovery_mut(&mut entry).current = sync_branch("trunk");
         entry.known = vec![known_row(
             9,
             PrState::Open,
@@ -5066,6 +5200,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             &std::collections::HashMap::new(),
             &legacy_policy(),
             SyncTrigger::BlindPoll,
+            OsStr::new("unused-stand-in"),
         );
 
         assert_eq!(results.len(), 1);
@@ -5095,6 +5230,34 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             whole,
             vec!["working".to_string(), "dormant".to_string()],
             "every other cycle still asks about both"
+        );
+    }
+
+    #[test]
+    fn a_standalone_sync_entry_never_reads_a_remote_or_discovers_branches_but_refreshes_attached_prs()
+     {
+        let mut attached = known_row(77, PrState::Open, "acme/infra", None);
+        attached.found = false;
+        attached.attached = true;
+        let entry = PrSyncEntry {
+            session_id: "sa1".to_string(),
+            discovery: None,
+            known: vec![attached],
+            agent_exited: false,
+            inactive: false,
+            settled_recheck: chrono::TimeDelta::hours(12),
+        };
+        let questions = plan_entries(
+            std::slice::from_ref(&entry),
+            &|_| panic!("standalone agent sync must never resolve a git remote"),
+            &legacy_policy(),
+            SyncTrigger::BlindPoll,
+            at(NOON),
+        );
+        assert_eq!(
+            described(&questions),
+            vec!["github.com acme/infra #77"],
+            "refreshes the attached PR by number with zero branch discovery"
         );
     }
 }

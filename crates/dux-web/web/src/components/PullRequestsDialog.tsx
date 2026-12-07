@@ -55,7 +55,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePendingPress } from "@/hooks/use-pending-press"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
-import { sessionLabel } from "@/lib/agentWorkspace"
+import { sessionLabel, supportsBranchGit } from "@/lib/agentWorkspace"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
 import { rowDragTransform, SORT_MODIFIERS } from "@/lib/dragBounds"
 import {
@@ -111,7 +111,8 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
   const live = spine?.sessions.find((s) => s.id === targetId)
   const session = useHeldWhileClosed(live !== undefined, live)
   const [view, setView] = useState<View>("prs")
-  const branches = useBranches(targetId, session?.pr_revision ?? 0)
+  const hasBranches = session !== undefined && supportsBranchGit(session.workspace)
+  const branches = useBranches(hasBranches ? targetId : null, session?.pr_revision ?? 0)
   // Focused on open, so the arrow keys switch the views from the first moment.
   const prsTab = useRef<HTMLButtonElement | null>(null)
   if (session === undefined) {
@@ -145,63 +146,78 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
       // Hung from its top, so a view whose list is shorter or longer grows the
       // card downward instead of moving its header.
       anchor="top"
-      initialFocus={prsTab}
+      initialFocus={hasBranches ? prsTab : undefined}
       title="Pull requests"
       description={
-        // Both views' sentences share one cell, the other one unseen, so
-        // switching views never changes the header's height.
-        <span className="grid">
-          <span
-            className={cn("col-start-1 row-start-1", view !== "prs" && "invisible")}
-            aria-hidden={view !== "prs" || undefined}
-          >
-            Found on the branches <InlineCode>{name}</InlineCode> has been on,
-            plus the ones you attached.{" "}
+        hasBranches ? (
+          // Both views' sentences share one cell, the other one unseen, so
+          // switching views never changes the header's height.
+          <span className="grid">
+            <span
+              className={cn("col-start-1 row-start-1", view !== "prs" && "invisible")}
+              aria-hidden={view !== "prs" || undefined}
+            >
+              Found on the branches <InlineCode>{name}</InlineCode> has been on,
+              plus the ones you attached.{" "}
+              {manual
+                ? "In your order; the first one is what the banner shows. New ones found later go after yours."
+                : "Open ones come first, newest first, and the first one is what the banner shows."}
+            </span>
+            <span
+              className={cn("col-start-1 row-start-1", view !== "branches" && "invisible")}
+              aria-hidden={view !== "branches" || undefined}
+            >
+              Every branch <InlineCode>{name}</InlineCode> has had checked out
+              in its worktree, the current one first and then the newest, with
+              the pull requests found for each.
+            </span>
+          </span>
+        ) : (
+          <>
+            Pull requests you attached to <InlineCode>{name}</InlineCode>.{" "}
             {manual
-              ? "In your order; the first one is what the banner shows. New ones found later go after yours."
+              ? "In your order; the first one is what the banner shows."
               : "Open ones come first, newest first, and the first one is what the banner shows."}
-          </span>
-          <span
-            className={cn("col-start-1 row-start-1", view !== "branches" && "invisible")}
-            aria-hidden={view !== "branches" || undefined}
-          >
-            Every branch <InlineCode>{name}</InlineCode> has had checked out
-            in its worktree, the current one first and then the newest, with
-            the pull requests found for each.
-          </span>
-        </span>
+          </>
+        )
       }
       toolbar={
-        <div className="flex items-center gap-2">
-          <Tabs
-            value={view}
-            onValueChange={(v) => setView(v as View)}
-            className="min-w-0 flex-1"
-          >
-            {/* At phone width and under a finger the list drops its inset so
-                each trigger reaches the 40px floor while the list stays at
-                Sort's height. */}
-            <TabsList className="w-full group-data-horizontal/tabs:h-9 max-md:p-0 max-md:group-data-horizontal/tabs:h-10 pointer-coarse:p-0 pointer-coarse:group-data-horizontal/tabs:h-10">
-              <TabsTrigger value="prs" ref={prsTab} className={VIEW_TRIGGER}>
-                <GitPullRequest />
-                Pull requests
-                <span className="tabular-nums opacity-70">{visible.length}</span>
-              </TabsTrigger>
-              <TabsTrigger value="branches" className={VIEW_TRIGGER}>
-                <GitBranch />
-                Branches
-                {branches.data ? (
-                  <span className="tabular-nums opacity-70">
-                    {branches.data.branches.length}
-                  </span>
-                ) : null}
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-          {view === "prs" ? (
+        hasBranches ? (
+          <div className="flex items-center gap-2">
+            <Tabs
+              value={view}
+              onValueChange={(v) => setView(v as View)}
+              className="min-w-0 flex-1"
+            >
+              {/* At phone width and under a finger the list drops its inset so
+                  each trigger reaches the 40px floor while the list stays at
+                  Sort's height. */}
+              <TabsList className="w-full group-data-horizontal/tabs:h-9 max-md:p-0 max-md:group-data-horizontal/tabs:h-10 pointer-coarse:p-0 pointer-coarse:group-data-horizontal/tabs:h-10">
+                <TabsTrigger value="prs" ref={prsTab} className={VIEW_TRIGGER}>
+                  <GitPullRequest />
+                  Pull requests
+                  <span className="tabular-nums opacity-70">{visible.length}</span>
+                </TabsTrigger>
+                <TabsTrigger value="branches" className={VIEW_TRIGGER}>
+                  <GitBranch />
+                  Branches
+                  {branches.data ? (
+                    <span className="tabular-nums opacity-70">
+                      {branches.data.branches.length}
+                    </span>
+                  ) : null}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {view === "prs" ? (
+              <SortControl sessionId={session.id} manual={manual} phone={phone} />
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex items-center justify-end gap-2">
             <SortControl sessionId={session.id} manual={manual} phone={phone} />
-          ) : null}
-        </div>
+          </div>
+        )
       }
       actions={[
         {
@@ -214,10 +230,11 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
       ]}
     >
       <ScrollList scroll="enclosing">
-        {view === "prs" ? (
+        {!hasBranches || view === "prs" ? (
           <PullRequestsView
             session={session}
             name={name}
+            hasBranches={hasBranches}
             visible={visible}
             hidden={hidden}
           />
@@ -285,11 +302,13 @@ function keyId(key: PrKeyView): string {
 function PullRequestsView({
   session,
   name,
+  hasBranches,
   visible,
   hidden,
 }: {
   session: SessionView
   name: string
+  hasBranches: boolean
   visible: PrView[]
   hidden: PrView[]
 }) {
@@ -337,10 +356,16 @@ function PullRequestsView({
       <EmptyState
         size="compact"
         title={
-          <>
-            No pull requests yet. dux looks on every branch{" "}
-            <InlineCode>{name}</InlineCode> has been on, every few minutes.
-          </>
+          hasBranches ? (
+            <>
+              No pull requests yet. dux looks on every branch{" "}
+              <InlineCode>{name}</InlineCode> has been on, every few minutes.
+            </>
+          ) : (
+            <>
+              No pull requests attached to <InlineCode>{name}</InlineCode> yet.
+            </>
+          )
         }
       />
     )
