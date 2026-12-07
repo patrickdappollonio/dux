@@ -8010,9 +8010,17 @@ mod settings_tests {
     /// The reply of a project PATCH still writing `field`: accepted with its
     /// running record `op-9`, naming the field it stopped at and the others.
     fn still_writing_reply(field: &str, done: &[&str], not_tried: &[&str]) -> Reply {
-        let mut headers = stated("still-writing", field, done, not_tried);
-        headers.push((OPERATION_HEADER, "op-9".to_string()));
-        headers.push(("location", "/api/v1/operations/op-9".to_string()));
+        let mut headers = vec![
+            (crate::client::stated::FIELD_HEADER, field.to_string()),
+            (OPERATION_HEADER, "op-9".to_string()),
+            ("location", "/api/v1/operations/op-9".to_string()),
+        ];
+        if !done.is_empty() {
+            headers.push((crate::client::stated::DONE_HEADER, done.join(",")));
+        }
+        if !not_tried.is_empty() {
+            headers.push((crate::client::stated::NOT_TRIED_HEADER, not_tried.join(",")));
+        }
         Reply::with_headers(
             202,
             &headers,
