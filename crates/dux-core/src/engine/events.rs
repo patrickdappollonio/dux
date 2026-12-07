@@ -2180,7 +2180,23 @@ impl Engine {
             &pin.state,
             "",
         ) {
-            Ok(_) => Ok(crate::status_text!["It is linked to PR ", n(pr), "."]),
+            Ok(crate::engine::PrAttachMade::Saved(_) | crate::engine::PrAttachMade::Held(_)) =>
+                Ok(crate::status_text!["It is linked to PR ", n(pr), "."]),
+            Ok(crate::engine::PrAttachMade::NotSaved(err)) => {
+                let reason = format!("{err:#}");
+                logger::error(&format!(
+                    "could not pin agent {} to PR #{} of {}: {reason}",
+                    session_id, pin.number, pin.owner_repo
+                ));
+                Err(crate::status_text![
+                    "dux could not link it to PR ",
+                    n(pr),
+                    format!(
+                        ": {}. Attach the pull request to the agent by hand.",
+                        reason.trim_end_matches('.')
+                    )
+                ])
+            }
             Err(err) => {
                 logger::error(&format!(
                     "could not pin agent {} to PR #{} of {}: {err:#}",
@@ -4962,7 +4978,15 @@ impl Engine {
                                 &pr.state,
                                 "",
                             ) {
-                                Ok(message) => crate::engine::PrAttachOutcome::Attached { message },
+                                Ok(crate::engine::PrAttachMade::Saved(message)) => {
+                                    crate::engine::PrAttachOutcome::Attached { message }
+                                }
+                                Ok(crate::engine::PrAttachMade::Held(message)) => {
+                                    crate::engine::PrAttachOutcome::Held { message }
+                                }
+                                Ok(crate::engine::PrAttachMade::NotSaved(message)) => {
+                                    crate::engine::PrAttachOutcome::Failed { message }
+                                }
                                 Err(error) => crate::engine::PrAttachOutcome::Failed {
                                     message: crate::status_text![
                                         "Failed to attach PR ",
@@ -4975,7 +4999,11 @@ impl Engine {
                         Err(message) => crate::engine::PrAttachOutcome::Failed { message },
                     }
                 };
-                let attached = matches!(outcome, crate::engine::PrAttachOutcome::Attached { .. });
+                let attached = matches!(
+                    outcome,
+                    crate::engine::PrAttachOutcome::Attached { .. }
+                        | crate::engine::PrAttachOutcome::Held { .. }
+                );
                 let final_reaction = if let Some(id) = status_op_id
                     && let Some(op) = self.pending_pr_attach_ops.remove(&id)
                 {
@@ -4984,6 +5012,9 @@ impl Engine {
                     match outcome {
                         crate::engine::PrAttachOutcome::Attached { message } => {
                             EventReaction::Status(StatusUpdate::info(message))
+                        }
+                        crate::engine::PrAttachOutcome::Held { message } => {
+                            EventReaction::Status(StatusUpdate::error(message))
                         }
                         crate::engine::PrAttachOutcome::Failed { message } => {
                             EventReaction::Status(StatusUpdate::error(message))
@@ -8450,6 +8481,91 @@ mod tests {
         assert_eq!(
             status_message(&reaction),
             "Project \"p1-name\" is already on the leading branch \"main\". New worktrees branch from \"main\" now."
+        );
+    }
+
+    /// An attach whose save fails with the integration on ends with the save
+    /// failure, not "Failed to attach", and still asks for the list that shows it.
+    #[test]
+    fn an_attach_the_store_cannot_take_says_its_save_failed_and_still_shows_it() {
+        let (mut engine, _tmp) = test_engine();
+        engine.github_integration_enabled = true;
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let session = sample_session("s1", "p1", "feat/x");
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.session_store.run_sql_for_tests(
+            "create trigger refuse_pr_writes before insert on session_pull_requests \
+             begin select raise(fail, 'disk full'); end; \
+             create trigger refuse_pr_deletes before delete on session_pull_requests \
+             begin select raise(fail, 'disk full'); end;",
+        );
+        engine.mark_in_flight(InFlightKey::PrAttach("s1".into()));
+        let op = crate::engine::status_op("Resolving PR to attach...".to_string())
+            .resolve_in_handler(crate::engine::pr_attach_final);
+        let op_id = op.id().to_string();
+        engine.pending_pr_attach_ops.insert(op_id.clone(), op);
+        engine.open_operation(&op_id, crate::operations::OperationKind::PrAttach);
+
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+            result: Ok(ResolvedPullRequest {
+                project: sample_project("p1", "/tmp/p1"),
+                host: "github.com".into(),
+                owner_repo: "o/r".into(),
+                number: 12,
+                title: "Pinned".into(),
+                state: "OPEN".into(),
+                head_ref_name: "feat".into(),
+                custom_name: None,
+                review_copy: crate::worker::ReviewCopyConsent::default(),
+                ask_id: None,
+                project_remote: None,
+            }),
+            purpose: crate::worker::PrLookupPurpose::Attach {
+                session_id: "s1".into(),
+            },
+            status_op_id: Some(op_id.clone()),
+        });
+
+        let update = match &reaction {
+            EventReaction::Multi(parts) => parts
+                .iter()
+                .find_map(|part| match part {
+                    EventReaction::Status(update) => Some(update),
+                    _ => None,
+                })
+                .expect("the attach's final status"),
+            EventReaction::Status(update) => update,
+            other => panic!("expected a status reaction, got {}", reaction_kind(other)),
+        };
+        assert!(
+            update.message.contains("Could not save the change")
+                && update.message.contains("It holds until dux restarts."),
+            "{}",
+            update.message
+        );
+        assert!(
+            !update.message.starts_with("Failed to attach"),
+            "{}",
+            update.message
+        );
+        assert_eq!(update.tone, crate::statusline::StatusTone::Error);
+        assert!(
+            engine.agent_prs["s1"]
+                .iter()
+                .any(|row| row.number == 12 && row.attached),
+            "the attach holds in memory"
+        );
+        assert!(
+            matches!(
+                &reaction,
+                EventReaction::Multi(parts)
+                    if parts
+                        .iter()
+                        .any(|part| matches!(part, EventReaction::RebuildLeftItems))
+            ),
+            "the agent's list is rebuilt, got {}",
+            reaction_kind(&reaction)
         );
     }
 
