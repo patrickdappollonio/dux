@@ -8246,13 +8246,27 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
   })
   const left = () => providersSavesLeft.has(saveEpoch)
   try {
-    await providersApi.save(buildSaveRequest(edit))
+    const taken = await providersApi.save(buildSaveRequest(edit))
+    if (taken.kind === "unrecorded") tellUnrecordedSaid(taken.said)
     if (saveEpoch !== providersSaveEpoch && !left()) return
     // dux's own status for the save, sent to this page, confirms it or, while
     // dux is still writing it, tells how it ends.
     if (!left()) closeProvidersDialog()
     void refetchBootstrap().catch(() => {})
   } catch (e) {
+    tellingFailedRecord(e)
+    // A save written to one place and not the other is told once, whether the
+    // dialog is open or closed; the dialog then shows the list as dux holds
+    // it, since the edits were only half kept.
+    if (e instanceof ReplyError && e.reason === "half-saved") {
+      if (e.operation !== null) tellingOperation(e.operation)
+      notifyWarning(errorNotice(e, "Could not save the providers."))
+      if (left()) return
+      if (saveEpoch !== providersSaveEpoch) return
+      setState({ providersSaving: false })
+      await reloadProvidersDraft()
+      return
+    }
     if (left()) {
       if (e instanceof SetChangedError) notifyWarning(PROVIDERS_LEFT_REFUSED)
       else notifyError(errorNotice(e, "Could not save the providers."))
@@ -8273,15 +8287,6 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
         providersDrivenRefusal: e.message,
         providersConflict: null,
       })
-      return
-    }
-    // A save written to one place and not the other is told once; the dialog
-    // then shows the list as dux holds it, since the edits were only half kept.
-    if (e instanceof ReplyError && e.reason === "half-saved") {
-      if (e.operation !== null) tellingOperation(e.operation)
-      setState({ providersSaving: false })
-      notifyWarning(errorNotice(e, "Could not save the providers."))
-      await reloadProvidersDraft()
       return
     }
     setState({ providersSaving: false })
