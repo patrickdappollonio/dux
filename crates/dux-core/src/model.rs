@@ -1229,6 +1229,8 @@ pub enum ChangedFileKind {
     /// One file (or one symlink, or one submodule entry git tracks).
     #[default]
     File,
+    /// A symbolic link inside a plain folder, listed without following its target.
+    Symlink,
     /// A folder standing for every file inside it: on the unstaged side, a directory
     /// with nothing tracked inside it, exactly what `git status` reports; on the
     /// staged side, one HEAD lacks whose every staged entry is newly added.
@@ -1320,7 +1322,7 @@ impl ChangedFile {
     /// True for a row that stands for a folder rather than one file.
     pub fn is_folder(&self) -> bool {
         match self.kind {
-            ChangedFileKind::File => false,
+            ChangedFileKind::File | ChangedFileKind::Symlink => false,
             ChangedFileKind::Directory { .. }
             | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
@@ -1333,6 +1335,7 @@ impl ChangedFile {
         match self.kind {
             ChangedFileKind::Directory { .. } | ChangedFileKind::LazyDirectory { .. } => true,
             ChangedFileKind::File
+            | ChangedFileKind::Symlink
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => false,
         }
@@ -1345,6 +1348,7 @@ impl ChangedFile {
     pub fn file_count(&self) -> usize {
         match self.kind {
             ChangedFileKind::File
+            | ChangedFileKind::Symlink
             | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => 1,
@@ -1357,6 +1361,7 @@ impl ChangedFile {
         match &self.kind {
             ChangedFileKind::Directory(contents) => Some(contents),
             ChangedFileKind::File
+            | ChangedFileKind::Symlink
             | ChangedFileKind::LazyDirectory { .. }
             | ChangedFileKind::NestedRepository
             | ChangedFileKind::LinkedWorktree => None,
@@ -1431,7 +1436,9 @@ pub fn count_words(count: usize, one: &str, many: &str) -> String {
 /// row, which carries line counts instead.
 pub fn folder_count_label(file: &ChangedFile) -> Option<String> {
     match &file.kind {
-        ChangedFileKind::File | ChangedFileKind::LazyDirectory { .. } => None,
+        ChangedFileKind::File
+        | ChangedFileKind::Symlink
+        | ChangedFileKind::LazyDirectory { .. } => None,
         ChangedFileKind::Directory(contents) => Some(folder_contents_words(contents)),
         ChangedFileKind::NestedRepository => Some("nested repository".to_string()),
         ChangedFileKind::LinkedWorktree => Some("worktree of this repository".to_string()),

@@ -674,6 +674,14 @@ fn plain_file_diff_error_response(
         )
         .subject(Subject::File)
         .into_response(),
+        PlainFileDiffError::NonUtf8Name => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" cannot be opened because its name is not valid UTF-8."),
+        )
+        .field("path")
+        .into_response(),
         PlainFileDiffError::IsADirectory => Answer::prose(
             Reason::Refused,
             Prose::new()

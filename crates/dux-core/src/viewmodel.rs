@@ -1120,6 +1120,8 @@ pub enum FolderView {
     /// A linked worktree of this same repository placed inside the worktree,
     /// which dux does not delete (the worktree manager removes it).
     LinkedWorktree,
+    /// A symbolic link in a plain folder, listed without following its target.
+    Symlink,
 }
 
 impl FolderView {
@@ -1127,6 +1129,7 @@ impl FolderView {
     pub fn from_kind(kind: &crate::model::ChangedFileKind) -> Option<Self> {
         match kind {
             crate::model::ChangedFileKind::File => None,
+            crate::model::ChangedFileKind::Symlink => Some(Self::Symlink),
             crate::model::ChangedFileKind::Directory(contents) => Some(Self::Directory {
                 file_count: Some(contents.file_count),
                 nested_repositories: contents.nested_repositories,

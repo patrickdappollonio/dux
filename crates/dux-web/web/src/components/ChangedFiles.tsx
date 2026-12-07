@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react"
 import { notifyError, notifyInfo } from "@/lib/notify"
+import { chip, prose } from "@/lib/prose"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
 import { leftOutNotice } from "@/lib/discardOutcome"
 import { git } from "@/lib/git"
@@ -87,6 +88,7 @@ import {
   folderCountLabel,
   formatRecapCount,
   isFolderRow,
+  isSymlinkRow,
   actingPaths,
   groupDigits,
   type ChangedFileSelection,
@@ -427,13 +429,14 @@ const FileRow = memo(function FileRow({
   }
 
   const isFolder = isFolderRow(file)
+  const isSymlink = isSymlinkRow(file)
   const folderCount = folderCountLabel(file) ?? openedCountLabel
   const additions =
     plainFolder && file.kind === "directory" && file.file_count === undefined
       ? openedAdditions
       : file.additions
   const expandable = isExpandable(file)
-  const showEdit = kind !== "deleted" && !isFolder
+  const showEdit = kind !== "deleted" && !isFolder && !isSymlink
   const showStageAction = !plainFolder && (action === "unstage" || stageActsOn(file))
   const showDiscard = action === "stage" && discardActsOn(file)
   const hasMenuItems = showEdit || showStageAction || showDiscard
@@ -441,6 +444,15 @@ const FileRow = memo(function FileRow({
     showStageAction || showDiscard ? writeBlocked : null,
   )
   const displayPath = isFolder ? `${file.path}/` : file.path
+  const openRow = () => {
+    if (isSymlink) {
+      notifyInfo(
+        prose`${chip(file.path)} is a symbolic link; dux does not follow links in this list.`,
+      )
+      return
+    }
+    onOpenDiff(file.path)
+  }
 
   return (
     <div
@@ -457,7 +469,7 @@ const FileRow = memo(function FileRow({
         !isFolder && "cursor-pointer",
       )}
       style={depthIndent(depth)}
-      onClick={!isFolder ? () => onOpenDiff(file.path) : undefined}
+      onClick={!isFolder ? openRow : undefined}
     >
       <StatusSlot
         status={file.status}
@@ -1467,7 +1479,11 @@ function ChangesList({
         else if (item.kind === "failed") retryFolderChildren(sessionId, item.section, item.dir)
         else if (item.kind === "row") {
           if (isExpandable(item.file)) onToggleFolder(item.section, item.file)
-          else if (!isFolderRow(item.file)) openDiff(item.file.path)
+          else if (isSymlinkRow(item.file)) {
+            notifyInfo(
+              prose`${chip(item.file.path)} is a symbolic link; dux does not follow links in this list.`,
+            )
+          } else if (!isFolderRow(item.file)) openDiff(item.file.path)
         }
         break
       case " ":

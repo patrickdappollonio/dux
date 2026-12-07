@@ -293,12 +293,8 @@ async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plai
     );
     assert!(fx.made.join(MARKER_FILE_NAME).exists());
 
-    // Traversal and escaping symlinks are refused with x-dux-reason and name chips.
-    for bad in [
-        "../outside/victim.txt",
-        "escape-dir/victim.txt",
-        "escape-file",
-    ] {
+    // Traversal and escaping symlink ancestors are refused with x-dux-reason and name chips.
+    for bad in ["../outside/victim.txt", "escape-dir/victim.txt"] {
         let (status, reason, _, body) = post_answer(
             fx.addr,
             "/api/v1/sessions/made/changes/discard",
@@ -314,6 +310,15 @@ async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plai
             "expected name chip for {bad} in {body}"
         );
     }
+    // Discarding a symlink itself removes only the link, leaving the outside target intact.
+    let (status, _, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "escape-file" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(std::fs::symlink_metadata(fx.made.join("escape-file")).is_err());
     assert!(fx.outside.join("victim.txt").exists());
 
     // Missing file returns 404 unknown/file.
@@ -1038,4 +1043,158 @@ async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_
     );
     let body: serde_json::Value = resp.json().await.expect("json error body");
     assert_answer_sentence(&body, "invalid", None);
+}
+
+#[tokio::test]
+async fn non_utf8_entries_are_listed_and_unexecutable_actions_are_refused() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let fx = boot_with_timings(None).await;
+    let bad_file = OsString::from_vec(b"bad\xffname.txt".to_vec());
+    let bad_dir = OsString::from_vec(b"bad\xfedir".to_vec());
+    std::fs::write(fx.made.join(&bad_file), "one\ntwo\n").unwrap();
+    std::fs::create_dir(fx.made.join(&bad_dir)).unwrap();
+    let lossy_file = bad_file.to_string_lossy().into_owned();
+    let lossy_dir = bad_dir.to_string_lossy().into_owned();
+    assert!(lossy_file.contains('\u{FFFD}'));
+    assert!(lossy_dir.contains('\u{FFFD}'));
+
+    let (refresh_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/git/refresh-changes",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refresh_status, 200);
+
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status, 200, "{body}");
+    let unstaged = body["unstaged"].as_array().expect("unstaged");
+    assert_eq!(
+        unstaged.len(),
+        2,
+        "folder with non-UTF-8 entries must never list empty: {body}"
+    );
+    let paths: Vec<&str> = unstaged
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&lossy_file.as_str()), "{paths:?}");
+    assert!(paths.contains(&lossy_dir.as_str()), "{paths:?}");
+
+    // Expanding the non-UTF-8 folder is refused with a sentence naming it.
+    let encoded_dir: String = lossy_dir
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(b).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect();
+    let (status, reason, _, body) = get_answer(
+        fx.addr,
+        &format!("/api/v1/sessions/made/changes/children?dir={encoded_dir}&side=unstaged"),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some(&lossy_dir));
+
+    // Reading the non-UTF-8 file for display is refused with a sentence naming it.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/diff",
+        json!({ "path": lossy_file }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some(&lossy_file));
+
+    // Discarding the non-UTF-8 file by its lossy name is refused with a sentence naming it.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": lossy_file }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some(&lossy_file));
+    assert!(fx.made.join(&bad_file).exists());
+}
+
+#[tokio::test]
+async fn symlinks_are_listed_without_line_counts_refused_on_open_and_unlinked_on_discard() {
+    let fx = boot_with_timings(None).await;
+    std::fs::create_dir(fx.made.join("data")).unwrap();
+    std::fs::write(fx.made.join("data/inside.txt"), "inside\n").unwrap();
+    std::os::unix::fs::symlink(fx.outside.join("victim.txt"), fx.made.join("link-file")).unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.made.join("link-dir")).unwrap();
+    std::os::unix::fs::symlink(fx.made.join("data"), fx.made.join("link-data")).unwrap();
+
+    let (refresh_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/git/refresh-changes",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refresh_status, 200);
+
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status, 200, "{body}");
+    let unstaged = body["unstaged"].as_array().expect("unstaged");
+    for name in ["link-data", "link-dir", "link-file"] {
+        let row = unstaged
+            .iter()
+            .find(|r| r["path"] == name)
+            .unwrap_or_else(|| panic!("expected {name} in {body}"));
+        assert_eq!(row["kind"], "symlink", "{name}: {row}");
+        assert_eq!(row["additions"], 0, "link must show no line count: {row}");
+        assert_eq!(row["deletions"], 0, "{row}");
+        assert_eq!(row["binary"], false, "{row}");
+
+        let (diff_status, reason, _, diff_body) = post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/files/diff",
+            json!({ "path": name }),
+        )
+        .await;
+        assert_eq!(diff_status, 422, "{name}: {diff_body}");
+        assert_eq!(reason.as_deref(), Some("refused"), "{name}: {diff_body}");
+        assert_answer_sentence(&diff_body, "refused", Some(name));
+        assert!(
+            diff_body["message"]
+                .as_str()
+                .unwrap()
+                .contains("does not follow links in this list"),
+            "{name}: {diff_body}"
+        );
+    }
+
+    // Discarding each link removes ONLY the link itself, never what it points at.
+    for name in ["link-file", "link-dir", "link-data"] {
+        let (status, _, _, body) = post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": name }),
+        )
+        .await;
+        assert_eq!(status, 200, "discard {name}: {body}");
+        assert!(
+            std::fs::symlink_metadata(fx.made.join(name)).is_err(),
+            "{name} should be removed"
+        );
+    }
+    assert!(
+        fx.outside.join("victim.txt").exists(),
+        "outside target must survive link discard"
+    );
+    assert!(fx.outside.exists(), "outside dir must survive link discard");
+    assert!(
+        fx.made.join("data/inside.txt").exists(),
+        "in-folder target must survive link discard"
+    );
 }

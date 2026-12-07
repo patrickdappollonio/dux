@@ -3058,6 +3058,7 @@ impl App {
                 return;
             }
             dux_core::model::ChangedFileKind::File
+            | dux_core::model::ChangedFileKind::Symlink
             | dux_core::model::ChangedFileKind::Directory(_)
             | dux_core::model::ChangedFileKind::LazyDirectory { .. }
             | dux_core::model::ChangedFileKind::NestedRepository => {}

@@ -10108,11 +10108,13 @@ impl App {
         // A folded folder is deleted whole, so the question names it as the
         // folder it is and says how much goes with it.
         let question = match kind {
-            dux_core::model::ChangedFileKind::File => vec![
-                Span::raw(" Discard all changes to "),
-                name_chip(file_path, &self.theme),
-                Span::raw("?"),
-            ],
+            dux_core::model::ChangedFileKind::File | dux_core::model::ChangedFileKind::Symlink => {
+                vec![
+                    Span::raw(" Discard all changes to "),
+                    name_chip(file_path, &self.theme),
+                    Span::raw("?"),
+                ]
+            }
             dux_core::model::ChangedFileKind::Directory(contents) => vec![
                 Span::raw(" Delete the untracked folder "),
                 name_chip(&format!("{file_path}/"), &self.theme),
@@ -10146,6 +10148,7 @@ impl App {
         let mut warning = " This action cannot be undone.".to_string();
         match kind {
             dux_core::model::ChangedFileKind::File
+            | dux_core::model::ChangedFileKind::Symlink
             | dux_core::model::ChangedFileKind::LazyDirectory { .. } => {}
             dux_core::model::ChangedFileKind::Directory(contents) => {
                 if contents.nested_repositories > 0 {

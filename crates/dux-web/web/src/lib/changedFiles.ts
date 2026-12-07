@@ -73,6 +73,10 @@ export function isFolderRow(file: ChangedFileView): boolean {
   )
 }
 
+export function isSymlinkRow(file: ChangedFileView): boolean {
+  return file.kind === "symlink"
+}
+
 // File count represented by one row (a folded folder counts its contained files; a lazy folder or nested repo counts as 1).
 export function changedFileCount(file: ChangedFileView): number {
   return file.kind === "directory" ? (file.file_count ?? 1) : 1

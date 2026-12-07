@@ -1124,6 +1124,7 @@ fn model_from_view(view: &ChangedFileView) -> ChangedFile {
     use dux_core::viewmodel::FolderView;
     let kind = match &view.folder {
         None => ChangedFileKind::File,
+        Some(FolderView::Symlink) => ChangedFileKind::Symlink,
         Some(FolderView::NestedRepository) => ChangedFileKind::NestedRepository,
         Some(FolderView::LinkedWorktree) => ChangedFileKind::LinkedWorktree,
         Some(FolderView::Directory {

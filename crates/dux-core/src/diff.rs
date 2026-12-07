@@ -647,6 +647,8 @@ pub enum PlainFileDiffError {
     EscapesFolder,
     /// No entry exists at the path.
     NotFound,
+    /// The entry's on-disk name is not valid UTF-8, so it cannot be addressed by a lossy path.
+    NonUtf8Name,
     /// The entry at the path is a directory.
     IsADirectory,
     /// The entry at the path is not a regular file (e.g. FIFO or socket).
@@ -671,6 +673,7 @@ impl std::fmt::Display for PlainFileDiffError {
             Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
             Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
             Self::NotFound => f.write_str("file does not exist"),
+            Self::NonUtf8Name => f.write_str("entry name is not valid UTF-8"),
             Self::IsADirectory => f.write_str("entry is a folder, not a file"),
             Self::NotARegularFile => f.write_str("entry is not a regular file"),
             Self::TooLarge { bytes, limit } => {
@@ -714,11 +717,17 @@ pub fn plain_file_diff_contents_as(
     let segments: Vec<&str> = rel_path.split('/').collect();
     let mut cursor = folder.to_path_buf();
     for segment in &segments[..segments.len() - 1] {
+        let parent = cursor.clone();
         cursor.push(segment);
         let meta = std::fs::symlink_metadata(&cursor).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-                PlainFileDiffError::NotFound
+            std::io::ErrorKind::NotFound => {
+                if crate::plain_folder::has_non_utf8_lossy_match(&parent, segment) {
+                    PlainFileDiffError::NonUtf8Name
+                } else {
+                    PlainFileDiffError::NotFound
+                }
             }
+            std::io::ErrorKind::NotADirectory => PlainFileDiffError::NotFound,
             _ => PlainFileDiffError::Io(e),
         })?;
         if meta.file_type().is_symlink() {
@@ -730,10 +739,17 @@ pub fn plain_file_diff_contents_as(
     }
 
     let working_path = folder.join(rel_path);
+    let parent = working_path.parent().unwrap_or(folder);
+    let leaf = segments[segments.len() - 1];
     let meta = std::fs::symlink_metadata(&working_path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
-            PlainFileDiffError::NotFound
+        std::io::ErrorKind::NotFound => {
+            if crate::plain_folder::has_non_utf8_lossy_match(parent, leaf) {
+                PlainFileDiffError::NonUtf8Name
+            } else {
+                PlainFileDiffError::NotFound
+            }
         }
+        std::io::ErrorKind::NotADirectory => PlainFileDiffError::NotFound,
         _ => PlainFileDiffError::Io(e),
     })?;
     if meta.file_type().is_symlink() {

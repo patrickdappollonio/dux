@@ -270,8 +270,21 @@ async fn discard_plain_folder_entry(
         )
         .into_response();
     }
+    let folder_for_check = folder.clone();
+    let path_for_check = path.clone();
+    let is_symlink = match tokio::task::spawn_blocking(move || {
+        dux_core::plain_folder::validate_delete_target(&folder_for_check, &path_for_check)
+    })
+    .await
+    {
+        Ok(Ok(is_symlink)) => is_symlink,
+        Ok(Err(err)) => return plain_discard_error_response(&path, err),
+        Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
+    };
     let target = folder.join(&path);
-    if let Err(refusal) = refuse_landing(folders, vec![target.clone()], Landing::Taking).await {
+    if !is_symlink
+        && let Err(refusal) = refuse_landing(folders, vec![target.clone()], Landing::Taking).await
+    {
         return refusal.into_response();
     }
 
@@ -429,6 +442,14 @@ fn plain_list_error_response(dir: &str, err: PlainFolderListError) -> Response {
         )
         .field("dir")
         .into_response(),
+        PlainFolderListError::NonUtf8Name => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(dir)
+                .text(" cannot be opened because its name is not valid UTF-8."),
+        )
+        .field("dir")
+        .into_response(),
         PlainFolderListError::Io(err) => {
             crate::answer::from_io(&err, Subject::Folder, "list the folder").into_response()
         }
@@ -462,6 +483,14 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
                 .text(" is not in this folder anymore; it may already have been deleted."),
         )
         .subject(Subject::File)
+        .into_response(),
+        PlainFolderDeleteError::NonUtf8Name => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" cannot be deleted from this pane because its name is not valid UTF-8."),
+        )
+        .field("path")
         .into_response(),
         PlainFolderDeleteError::Occupied(prose) => {
             Answer::prose(Reason::Refused, prose).into_response()

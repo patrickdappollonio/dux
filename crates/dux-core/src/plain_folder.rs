@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::agent_folders::MARKER_FILE_NAME;
 use crate::destructive::Cleared;
@@ -29,6 +29,8 @@ pub enum PlainFolderListError {
     NotFound,
     /// The entry at the requested path is not a directory.
     NotADirectory,
+    /// The entry's on-disk name is not valid UTF-8, so it cannot be addressed by a lossy path.
+    NonUtf8Name,
     /// Reading the directory failed.
     Io(std::io::Error),
 }
@@ -43,6 +45,7 @@ impl std::fmt::Display for PlainFolderListError {
             Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
             Self::NotFound => f.write_str("folder does not exist"),
             Self::NotADirectory => f.write_str("entry is not a folder"),
+            Self::NonUtf8Name => f.write_str("entry name is not valid UTF-8"),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -58,7 +61,8 @@ impl std::error::Error for PlainFolderListError {
             | Self::SymlinkTraversal
             | Self::EscapesFolder
             | Self::NotFound
-            | Self::NotADirectory => None,
+            | Self::NotADirectory
+            | Self::NonUtf8Name => None,
         }
     }
 }
@@ -76,6 +80,8 @@ pub enum PlainFolderDeleteError {
     EscapesFolder,
     /// No entry exists at that path.
     NotFound,
+    /// The entry's on-disk name is not valid UTF-8, so it cannot be deleted by its lossy spelling.
+    NonUtf8Name,
     /// Another agent, worktree, or project occupies the target path.
     Occupied(Prose),
     /// Removing the entry failed on disk.
@@ -90,6 +96,7 @@ impl std::fmt::Display for PlainFolderDeleteError {
             Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
             Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
             Self::NotFound => f.write_str("entry does not exist"),
+            Self::NonUtf8Name => f.write_str("entry name is not valid UTF-8"),
             Self::Occupied(prose) => f.write_str(&prose.plain()),
             Self::Io(err) => err.fmt(f),
         }
@@ -105,6 +112,7 @@ impl std::error::Error for PlainFolderDeleteError {
             | Self::SymlinkTraversal
             | Self::EscapesFolder
             | Self::NotFound
+            | Self::NonUtf8Name
             | Self::Occupied(_) => None,
         }
     }
@@ -135,11 +143,11 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
                 continue;
             }
         };
-        let Ok(name) = entry.file_name().into_string() else {
-            logger::debug("plain_folder::list_level: skipping non-UTF-8 entry");
-            continue;
+        let (name, non_utf8) = match entry.file_name().into_string() {
+            Ok(valid) => (valid, false),
+            Err(os) => (os.to_string_lossy().into_owned(), true),
         };
-        if rel_dir.is_empty() && name == MARKER_FILE_NAME {
+        if rel_dir.is_empty() && !non_utf8 && name == MARKER_FILE_NAME {
             continue;
         }
         let ft = match entry.file_type() {
@@ -157,7 +165,13 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
             format!("{rel_dir}/{name}")
         };
         let entry_path = entry.path();
-        if ft.is_dir() {
+        if ft.is_symlink() {
+            rows.push(ChangedFile::new(
+                "?".to_string(),
+                path,
+                ChangedFileKind::Symlink,
+            ));
+        } else if ft.is_dir() {
             let fingerprint = dir_stat_fingerprint(&entry_path);
             rows.push(ChangedFile::new(
                 "?".to_string(),
@@ -166,7 +180,7 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
             ));
         } else {
             let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
-            if stat_budget > 0 {
+            if ft.is_file() && stat_budget > 0 {
                 stat_budget -= 1;
                 match untracked_file_stat(&entry_path) {
                     DiffStat::Text(additions, deletions) => {
@@ -186,6 +200,20 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
     Ok(rows)
 }
 
+/// True when `parent` holds a non-UTF-8 entry whose lossy spelling matches `segment`.
+pub(crate) fn has_non_utf8_lossy_match(parent: &Path, segment: &str) -> bool {
+    if !segment.contains('\u{FFFD}') {
+        return false;
+    }
+    let Ok(read_dir) = fs::read_dir(parent) else {
+        return false;
+    };
+    read_dir.flatten().any(|entry| {
+        let raw = entry.file_name();
+        raw.to_str().is_none() && raw.to_string_lossy() == segment
+    })
+}
+
 /// Resolve `rel_dir` inside `folder` without traversing any symlink, verifying
 /// canonical containment and that the leaf is a real directory.
 fn resolve_list_dir(folder: &Path, rel_dir: &str) -> Result<PathBuf, PlainFolderListError> {
@@ -203,9 +231,16 @@ fn resolve_list_dir(folder: &Path, rel_dir: &str) -> Result<PathBuf, PlainFolder
     let segments: Vec<&str> = rel_dir.split('/').collect();
     for (index, segment) in segments.iter().enumerate() {
         let is_last = index + 1 == segments.len();
+        let parent = current.clone();
         current.push(segment);
         let meta = fs::symlink_metadata(&current).map_err(|err| match err.kind() {
-            std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
+            std::io::ErrorKind::NotFound => {
+                if has_non_utf8_lossy_match(&parent, segment) {
+                    PlainFolderListError::NonUtf8Name
+                } else {
+                    PlainFolderListError::NotFound
+                }
+            }
             std::io::ErrorKind::NotADirectory => PlainFolderListError::NotADirectory,
             _ => PlainFolderListError::Io(err),
         })?;
@@ -247,18 +282,22 @@ fn dir_stat_fingerprint(path: &Path) -> Option<u64> {
     Some(hash)
 }
 
-/// Permanently delete a file, symlink, or directory inside a plain folder,
-/// refusing `.dux-agent-folder` and any path outside or escaping the folder.
+/// Validate that `rel_path` names a deletable entry inside `folder` without
+/// traversing symlinks or touching `.dux-agent-folder`. Returns `Ok(true)` when
+/// the target itself is a symbolic link (which is unlinked without following).
 ///
 /// # Errors
 ///
 /// Fails with [`PlainFolderDeleteError`] when the path is invalid, protected,
-/// escapes the folder, is missing, is occupied, or cannot be removed.
-pub fn delete_entry<'c>(
+/// traverses a symlink, escapes the folder, is non-UTF-8, or is missing.
+pub fn validate_delete_target(folder: &Path, rel_path: &str) -> Result<bool, PlainFolderDeleteError> {
+    inspect_delete_target(folder, rel_path).map(|(_, meta)| meta.file_type().is_symlink())
+}
+
+fn inspect_delete_target(
     folder: &Path,
     rel_path: &str,
-    clear: impl FnOnce() -> Result<Cleared<'c>, Prose>,
-) -> Result<(), PlainFolderDeleteError> {
+) -> Result<(PathBuf, fs::Metadata), PlainFolderDeleteError> {
     if !is_lexically_normal_path(rel_path) {
         return Err(PlainFolderDeleteError::InvalidPath);
     }
@@ -274,6 +313,7 @@ pub fn delete_entry<'c>(
     let mut cursor = folder.to_path_buf();
     let segments: Vec<&str> = rel_path.split('/').collect();
     for segment in &segments[..segments.len() - 1] {
+        let parent = cursor.clone();
         cursor.push(segment);
         match fs::symlink_metadata(&cursor) {
             Ok(meta) => {
@@ -294,6 +334,9 @@ pub fn delete_entry<'c>(
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if has_non_utf8_lossy_match(&parent, segment) {
+                    return Err(PlainFolderDeleteError::NonUtf8Name);
+                }
                 return Err(PlainFolderDeleteError::NotFound);
             }
             Err(err) => return Err(PlainFolderDeleteError::Io(err)),
@@ -308,20 +351,27 @@ pub fn delete_entry<'c>(
     if !canon_parent.starts_with(&canon_root) {
         return Err(PlainFolderDeleteError::EscapesFolder);
     }
-    if canon_parent == canon_root && segments[segments.len() - 1] == MARKER_FILE_NAME {
+    let leaf = segments[segments.len() - 1];
+    if canon_parent == canon_root && leaf == MARKER_FILE_NAME {
         return Err(PlainFolderDeleteError::ProtectedMarker);
     }
 
     let meta = fs::symlink_metadata(&target).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => PlainFolderDeleteError::NotFound,
+        std::io::ErrorKind::NotFound => {
+            if has_non_utf8_lossy_match(parent, leaf) {
+                PlainFolderDeleteError::NonUtf8Name
+            } else {
+                PlainFolderDeleteError::NotFound
+            }
+        }
         _ => PlainFolderDeleteError::Io(err),
     })?;
 
-    if meta.file_type().is_symlink() {
-        if symlink_escapes_root(&target, &canon_parent, &canon_root) {
-            return Err(PlainFolderDeleteError::EscapesFolder);
-        }
-    } else if let Ok(canon) = target.canonicalize() {
+    // A symlink leaf is unlinked itself without following its target; real files
+    // and directories must resolve strictly inside the folder and off the marker.
+    if !meta.file_type().is_symlink()
+        && let Ok(canon) = target.canonicalize()
+    {
         if canon == canon_marker || canon_marker.starts_with(&canon) {
             return Err(PlainFolderDeleteError::ProtectedMarker);
         }
@@ -329,6 +379,22 @@ pub fn delete_entry<'c>(
             return Err(PlainFolderDeleteError::InvalidPath);
         }
     }
+    Ok((target, meta))
+}
+
+/// Permanently delete a file, symlink, or directory inside a plain folder,
+/// refusing `.dux-agent-folder` and any path outside or escaping the folder.
+///
+/// # Errors
+///
+/// Fails with [`PlainFolderDeleteError`] when the path is invalid, protected,
+/// escapes the folder, is missing, is occupied, or cannot be removed.
+pub fn delete_entry<'c>(
+    folder: &Path,
+    rel_path: &str,
+    clear: impl FnOnce() -> Result<Cleared<'c>, Prose>,
+) -> Result<(), PlainFolderDeleteError> {
+    let (target, meta) = inspect_delete_target(folder, rel_path)?;
 
     let cleared = clear().map_err(PlainFolderDeleteError::Occupied)?;
     cleared.require(&target).map_err(|_| {
@@ -346,39 +412,6 @@ pub fn delete_entry<'c>(
         fs::remove_dir_all(&target).map_err(PlainFolderDeleteError::Io)?;
     }
     Ok(())
-}
-
-/// True when `link` resolves (or, if dangling, points lexically) outside `canon_root`.
-fn symlink_escapes_root(link: &Path, canon_parent: &Path, canon_root: &Path) -> bool {
-    if let Ok(canon) = link.canonicalize() {
-        return !canon.starts_with(canon_root);
-    }
-    let Ok(raw_target) = fs::read_link(link) else {
-        return true;
-    };
-    let joined = if raw_target.is_absolute() {
-        raw_target
-    } else {
-        canon_parent.join(raw_target)
-    };
-    let normalized = lexical_normalize(&joined);
-    !normalized.starts_with(canon_root)
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -489,9 +522,10 @@ mod tests {
             .expect("symlink listed");
         assert_eq!(
             escape_row.kind,
-            ChangedFileKind::File,
-            "a symlink to a dir must not be expandable"
+            ChangedFileKind::Symlink,
+            "a symlink to a dir must be listed as a symlink without following it"
         );
+        assert_eq!(escape_row.additions, 0);
 
         let children = list_level(&root, "data").expect("list data");
         let paths: Vec<&str> = children.iter().map(|e| e.path.as_str()).collect();
@@ -559,10 +593,10 @@ mod tests {
             )),
             Err(PlainFolderDeleteError::EscapesFolder)
         ));
-        assert!(matches!(
-            delete_entry(root, "escape-file", || Ok(Cleared::any_for_tests())),
-            Err(PlainFolderDeleteError::EscapesFolder)
-        ));
+        // Discarding a symlink itself removes only the link, never its outside target.
+        delete_entry(root, "escape-file", || Ok(Cleared::any_for_tests()))
+            .expect("unlink escape-file");
+        assert!(fs::symlink_metadata(root.join("escape-file")).is_err());
         assert!(victim.exists(), "outside file must never be deleted");
 
         // Deleting a missing file reports NotFound.

@@ -375,7 +375,7 @@ impl App {
             Some(ChangedFileKind::NestedRepository | ChangedFileKind::LinkedWorktree) => {
                 hints.remove(position);
             }
-            Some(ChangedFileKind::File) | None => {}
+            Some(ChangedFileKind::File | ChangedFileKind::Symlink) | None => {}
         }
     }
 
@@ -418,7 +418,7 @@ impl App {
                 return true;
             }
             ChangedFileKind::LazyDirectory { .. } => return true,
-            ChangedFileKind::File => return false,
+            ChangedFileKind::File | ChangedFileKind::Symlink => return false,
         };
         if expanded {
             self.collapse_folder(&session_id, side, &path);
@@ -947,6 +947,7 @@ fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
             files: contents.deletable_files(),
         },
         ChangedFileKind::File
+        | ChangedFileKind::Symlink
         | ChangedFileKind::LinkedWorktree
         | ChangedFileKind::LazyDirectory { .. } => git::ConfirmedEntry::Folder {
             files: folder.file_count(),

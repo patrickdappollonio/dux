@@ -79,12 +79,14 @@ vi.mock("@/lib/changesApi", async (importOriginal) => {
 
 const notifySuccess = vi.fn()
 const notifyError = vi.fn()
+const notifyInfo = vi.fn()
 vi.mock("@/lib/notify", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/notify")>()
   return {
     ...actual,
     notifySuccess: (...args: unknown[]) => notifySuccess(...args),
     notifyError: (...args: unknown[]) => notifyError(...args),
+    notifyInfo: (...args: unknown[]) => notifyInfo(...args),
   }
 })
 
@@ -413,5 +415,35 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
       "1 file and 1 folder will be permanently DELETED from disk. This action cannot be undone.",
     )
     expect(text).not.toMatch(/untracked|changes/i)
+  })
+
+  it("renders a symlink row without line counts or Edit, refuses opening with a sentence, and lists non-UTF-8 entries", async () => {
+    const linkRow = makeFile("link-dir", 0, { kind: "symlink" })
+    const badUtf8Row = makeFile("bad\uFFFDname.txt", 2)
+    mockState = plainFolderState([badUtf8Row, linkRow])
+    render(<ChangedFiles />)
+
+    expect(screen.queryByText("No files yet")).toBeNull()
+    expect(screen.getByText("bad\uFFFDname.txt")).toBeTruthy()
+    expect(screen.getByText("link-dir")).toBeTruthy()
+    expect(screen.queryByText("link-dir/")).toBeNull()
+
+    // Symlink row has no line count and no Edit menu item — only Discard….
+    const linkRowEl = screen.getByText("link-dir").closest('[role="row"]') as HTMLElement
+    expect(linkRowEl.textContent).not.toMatch(/\+\d/)
+    fireEvent.click(screen.getByLabelText("Actions for link-dir"))
+    const menuEl = await screen.findByRole("menu")
+    const layout = menuLayout(menuEl)
+    expect(separatorProblems(layout)).toEqual([])
+    expect(layout).toEqual(["Discard…"])
+    fireEvent.keyDown(document, { key: "Escape" })
+
+    // Clicking the link row does not open the editor and explains that dux does not follow links.
+    fireEvent.click(screen.getByText("link-dir"))
+    expect(openEditor).not.toHaveBeenCalled()
+    expect(notifyInfo).toHaveBeenCalledTimes(1)
+    const notice = notifyInfo.mock.calls[0]![0]
+    expect(proseText(notice)).toContain("link-dir")
+    expect(proseText(notice)).toContain("does not follow links in this list")
   })
 })

@@ -507,6 +507,7 @@ fn folders_not_whole<'a>(
                 }
                 ChangedFileKind::Directory(_)
                 | ChangedFileKind::LazyDirectory { .. }
+                | ChangedFileKind::Symlink
                 | ChangedFileKind::File => None,
             };
             if let Some((repositories, worktrees)) = repositories {
