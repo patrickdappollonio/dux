@@ -3879,9 +3879,9 @@ mod tests {
     }
 
     /// A project PATCH that sets an UNCONFIGURED provider is rejected up front with
-    /// 400, before any sub-command dispatches, so a bad provider cannot partially
-    /// apply after the other fields. A CONFIGURED provider is accepted (200),
-    /// proving the guard rejects only the invalid case.
+    /// 422 refused, before any sub-command dispatches, so a bad provider cannot
+    /// partially apply after the other fields. A CONFIGURED provider is accepted
+    /// (200), proving the guard rejects only the invalid case.
     #[tokio::test]
     async fn project_patch_rejects_unconfigured_provider_up_front() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3891,7 +3891,7 @@ mod tests {
         let bad = patch_project_provider(&app, "frobnicate").await;
         assert_eq!(
             bad.status(),
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "an unconfigured provider must be rejected up front"
         );
         let body = axum::body::to_bytes(bad.into_body(), 64 * 1024)
@@ -3900,7 +3900,7 @@ mod tests {
         let msg = String::from_utf8_lossy(&body);
         assert!(
             msg.contains("frobnicate") && msg.contains("not configured"),
-            "the 400 body should name the bad provider: {msg}"
+            "the 422 body should name the bad provider: {msg}"
         );
 
         let ok = patch_project_provider(&app, "claude").await;
@@ -4829,7 +4829,8 @@ mod tests {
         assert_eq!(body["error"], "not-sent");
     }
 
-    /// A tab change the engine never answered is 503 no-answer, blaming no field.
+    /// A tab change the engine never answered is 503 no-answer, naming the
+    /// provider it stopped at.
     #[tokio::test]
     async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4854,7 +4855,7 @@ mod tests {
         let (answered, body) = answered(&reply);
         let answered = answered.expect("a reason");
         assert_eq!(answered.reason, dux_core::answer::Reason::NoAnswer);
-        assert_eq!(answered.field.as_deref(), None);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
         assert_eq!(body["error"], "no-answer");
     }
 
