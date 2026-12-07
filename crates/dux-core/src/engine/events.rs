@@ -5343,7 +5343,6 @@ impl Engine {
             WorkerEvent::PullRequestResolved {
                 result,
                 status_op_id,
-                ..
             } => self.process_pull_request_resolved(result, status_op_id),
             WorkerEvent::PullRequestAttachResolved {
                 session_id,

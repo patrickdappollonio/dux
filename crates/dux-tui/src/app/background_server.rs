@@ -2924,7 +2924,6 @@ pub(crate) mod tests {
             .worker_tx
             .send(dux_core::worker::WorkerEvent::PullRequestResolved {
                 result: Ok(resolved_pr()),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(id.clone()),
             })
             .expect("the engine's worker channel is open");

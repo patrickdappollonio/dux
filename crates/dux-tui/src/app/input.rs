@@ -25585,7 +25585,6 @@ not_a_real_action = ["x"]
                     ask_id: None,
                     project_remote: None,
                 }),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: None,
             })
             .expect("send PR resolution");
@@ -25638,7 +25637,6 @@ not_a_real_action = ["x"]
                     ask_id: None,
                     project_remote: None,
                 }),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: None,
             })
             .expect("send PR resolution");
@@ -25706,7 +25704,6 @@ not_a_real_action = ["x"]
                     ask_id: None,
                     project_remote: None,
                 }),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(op_id.clone()),
             })
             .expect("send PR resolution");
@@ -25738,7 +25735,6 @@ not_a_real_action = ["x"]
             .worker_tx
             .send(WorkerEvent::PullRequestResolved {
                 result: Err("gh pr view failed".into()),
-                purpose: dux_core::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(op_id.clone()),
             })
             .expect("send PR failure");

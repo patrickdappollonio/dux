@@ -15,8 +15,8 @@ use crate::model::{PrInfo, PrState, Project};
 use crate::status_text::StatusText;
 use crate::storage::StoredPr;
 use crate::worker::{
-    BranchAskRecord, PrLookupPurpose, PrStatusResult, PrSyncAnswer, PrSyncBranch, PrSyncDiscovery,
-    PrSyncEntry, PullRequestLookup, ResolvedAttachPullRequest, ResolvedPullRequest, WorkerEvent,
+    BranchAskRecord, PrStatusResult, PrSyncAnswer, PrSyncBranch, PrSyncDiscovery, PrSyncEntry,
+    PullRequestLookup, ResolvedAttachPullRequest, ResolvedPullRequest, WorkerEvent,
 };
 
 /// Live GraphQL rate-limit snapshot parsed from a batched query's top-level
@@ -98,8 +98,16 @@ pub(crate) fn run_pr_sync(
     backoff: &BackoffSnapshot,
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
+    program: &OsStr,
 ) -> PrSyncReport {
-    run_pr_sync_scoped(sessions, backoff, policy, trigger, SyncScope::Everything)
+    run_pr_sync_scoped(
+        sessions,
+        backoff,
+        policy,
+        trigger,
+        SyncScope::Everything,
+        program,
+    )
 }
 
 /// Which half of the plan a cycle covers. Only the blind poll narrows, leaving
@@ -119,6 +127,7 @@ pub(crate) fn run_pr_sync_scoped(
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
     scope: SyncScope,
+    program: &OsStr,
 ) -> PrSyncReport {
     // The plan is replaced whole, so a panicking writer leaves a whole plan behind.
     let snapshot = sessions
@@ -126,7 +135,14 @@ pub(crate) fn run_pr_sync_scoped(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     let entries = entries_for_scope(snapshot, scope);
-    run_entries(&entries, backoff, policy, trigger, chrono::Utc::now())
+    run_entries(
+        &entries,
+        backoff,
+        policy,
+        trigger,
+        chrono::Utc::now(),
+        program,
+    )
 }
 
 /// The entries a cycle of the given [`SyncScope`] asks GitHub about.
@@ -163,6 +179,7 @@ pub(crate) fn check_pr_for_entry(
     backoff: &BackoffSnapshot,
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
+    program: &OsStr,
 ) -> (PrStatusResult, Vec<HostSignal>) {
     let (mut results, signals) = run_entries(
         std::slice::from_ref(entry),
@@ -170,6 +187,7 @@ pub(crate) fn check_pr_for_entry(
         policy,
         trigger,
         chrono::Utc::now(),
+        program,
     );
     let result = results.pop().unwrap_or_else(|| PrStatusResult {
         session_id: entry.session_id.clone(),
@@ -325,6 +343,7 @@ fn run_entries(
     policy: &GithubHostPolicy,
     trigger: SyncTrigger,
     now: chrono::DateTime<chrono::Utc>,
+    program: &OsStr,
 ) -> PrSyncReport {
     run_entries_with(
         entries,
@@ -333,7 +352,7 @@ fn run_entries(
         trigger,
         now,
         &|path| live_remote_resolver(path, policy),
-        &|args| run_gh_with_timeout(args, GH_CALL_TIMEOUT),
+        &|args| run_program_with_timeout(program, args, GH_CALL_TIMEOUT),
     )
 }
 
@@ -1168,15 +1187,10 @@ pub(crate) enum GhCallOutcome {
     NotFound(String),
 }
 
-/// Run `gh <args>` with piped output drained on threads and a hard wall-clock cap;
-/// a non-`Completed` exit kills and reaps the child, then the readers are drained
-/// for [`GH_READER_DRAIN`] and abandoned so the caller can never block.
-pub(crate) fn run_gh_with_timeout(args: &[&str], timeout: Duration) -> GhCallOutcome {
-    run_program_with_timeout(OsStr::new("gh"), args, timeout)
-}
-
-/// [`run_gh_with_timeout`] with the program named, so the probe can be tested
-/// end to end against a stand-in `gh` without mutating the test process's `PATH`.
+/// Run `program <args>` with piped output drained on threads and a hard wall-clock
+/// cap; a non-`Completed` exit kills and reaps the child, then the readers are
+/// drained for [`GH_READER_DRAIN`] and abandoned so the caller can never block.
+/// The program is named so callers can use a stand-in `gh` in tests.
 fn run_program_with_timeout(program: &OsStr, args: &[&str], timeout: Duration) -> GhCallOutcome {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
@@ -1822,6 +1836,7 @@ pub fn run_pull_request_lookup_job(
     worker_tx: &Sender<WorkerEvent>,
     status_op_id: Option<String>,
     policy: &GithubHostPolicy,
+    program: &OsStr,
 ) {
     let lookup = match git::remote_github_repo(Path::new(&project.path), policy) {
         Some(remote) => {
@@ -1838,21 +1853,19 @@ pub fn run_pull_request_lookup_job(
         Err(message) => {
             let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
                 result: Err(message),
-                purpose: PrLookupPurpose::CreateAgent,
                 status_op_id,
             });
             return;
         }
     };
 
-    let result = look_up_pull_request(OsStr::new("gh"), &lookup)
+    let result = look_up_pull_request(program, &lookup)
         .map_err(StatusText::from)
         .map(|metadata| {
             resolved_pull_request(metadata, project, &lookup, custom_name, review_copy, ask_id)
         });
     let _ = worker_tx.send(WorkerEvent::PullRequestResolved {
         result,
-        purpose: PrLookupPurpose::CreateAgent,
         status_op_id,
     });
 }
@@ -5187,6 +5200,7 @@ headRefOid repository { nameWithOwner } headRepository { nameWithOwner } } }"
             &std::collections::HashMap::new(),
             &legacy_policy(),
             SyncTrigger::BlindPoll,
+            OsStr::new("unused-stand-in"),
         );
 
         assert_eq!(results.len(), 1);

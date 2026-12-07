@@ -4253,6 +4253,7 @@ impl Engine {
         let raw_input = pr.to_string();
         let worker_tx = self.worker_tx.clone();
         let policy = self.github_host_policy();
+        let program = self.gh_probe.program.clone();
         std::thread::spawn(move || {
             use std::panic::AssertUnwindSafe;
             // Guarantee the op resolves even if the job panics; see the sibling
@@ -4269,13 +4270,13 @@ impl Engine {
                     &worker_tx,
                     Some(op_id),
                     &policy,
+                    program.as_os_str(),
                 );
             }))
             .is_err()
             {
                 let _ = tx_panic.send(crate::worker::WorkerEvent::PullRequestResolved {
                     result: Err("the pull-request lookup worker panicked".into()),
-                    purpose: crate::worker::PrLookupPurpose::CreateAgent,
                     status_op_id: Some(op_id_panic),
                 });
             }
@@ -10625,7 +10626,6 @@ mod tests {
         let reaction =
             engine.process_worker_event(crate::worker::WorkerEvent::PullRequestResolved {
                 result: Err("gh pr view failed".into()),
-                purpose: crate::worker::PrLookupPurpose::CreateAgent,
                 status_op_id: Some(busy_key.clone()),
             });
         let statuses = wire_statuses_from_reaction(&reaction);

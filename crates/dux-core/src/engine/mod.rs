@@ -271,6 +271,7 @@ impl ChangedFilesRefreshQueue {
     }
 
     /// How many changed-files reads have been started so far.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn read_count(&self) -> u64 {
         self.next_read
     }
@@ -407,7 +408,7 @@ fn read_plain_folder_event_with(
             if status == crate::git::FolderRepoStatus::Missing {
                 log(
                     PlainFolderLogKind::Info,
-                    &format!("plain-folder folder is gone for {}", path.display()),
+                    &format!("the plain folder {} is gone", path.display()),
                 );
             } else {
                 log(
@@ -4584,6 +4585,7 @@ impl Engine {
         // The shared policy, not a snapshot: this loop outlives any number of probes
         // and must see a re-probe's answer.
         let policy = Arc::clone(&self.gh_probe.policy);
+        let program = self.gh_probe.program.clone();
         // Shared with the engine so a poller respawn does not restart the twelve-hour
         // clock; an unset clock starts here rather than sweeping at once.
         let last_inactive_sweep = Arc::clone(&self.pr_inactive_sweep_at);
@@ -4645,6 +4647,7 @@ impl Engine {
                     &policy,
                     crate::gh::SyncTrigger::BlindPoll,
                     scope,
+                    program.as_os_str(),
                 );
                 Self::apply_pr_backoff(&backoff, &signals, tx);
                 if !results.is_empty() && tx.send(WorkerEvent::PrStatusReady(results)).is_err() {
@@ -4778,6 +4781,7 @@ impl Engine {
         let sessions = Arc::clone(&self.pr_sync_sessions);
         let backoff = Arc::clone(&self.pr_backoff);
         let policy = self.github_host_policy();
+        let program = self.gh_probe.program.clone();
         self.spawn_background_worker(
             BackgroundWorkerSpec {
                 label: "initial-pr-refresh".into(),
@@ -4798,6 +4802,7 @@ impl Engine {
                     &snapshot,
                     &policy,
                     crate::gh::SyncTrigger::OneShot,
+                    program.as_os_str(),
                 );
                 Self::apply_pr_backoff(&backoff, &signals, &tx);
                 if !results.is_empty() {
@@ -5300,6 +5305,7 @@ impl Engine {
         let label = format!("pr-check:{}", entry.session_id);
         let backoff = Arc::clone(&self.pr_backoff);
         let policy = self.github_host_policy();
+        let program = self.gh_probe.program.clone();
         let abort_sid = entry.session_id.clone();
         self.spawn_background_worker(
             BackgroundWorkerSpec {
@@ -5316,8 +5322,13 @@ impl Engine {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                let (result, signals) =
-                    crate::gh::check_pr_for_entry(&entry, &snapshot, &policy, trigger);
+                let (result, signals) = crate::gh::check_pr_for_entry(
+                    &entry,
+                    &snapshot,
+                    &policy,
+                    trigger,
+                    program.as_os_str(),
+                );
                 // Event-driven checks feed the shared backoff too, so a sustained failure
                 // arms the pause even while the blind poll is disabled.
                 Self::apply_pr_backoff(&backoff, &signals, &tx);
@@ -8445,8 +8456,8 @@ mod tests {
         assert_eq!(logs.len(), 2, "the end of the failure logs once: {logs:?}");
         assert_eq!(logs[1].0, PlainFolderLogKind::Info);
         assert!(
-            logs[1].1.contains("folder is gone"),
-            "the log must say the folder is gone, got: {logs:?}"
+            logs[1].1.contains("the plain folder") && logs[1].1.contains("is gone"),
+            "the log must say the plain folder is gone, got: {logs:?}"
         );
         assert!(
             !logs[1].1.contains("recovered"),
@@ -9076,6 +9087,44 @@ mod tests {
             .detach_pull_request("sa1", &key88)
             .expect("detach 88");
         assert!(!enrolled(&engine), "detaching all PRs must leave PR sync");
+    }
+
+    #[test]
+    fn an_initial_pull_request_refresh_asks_the_configured_gh_program() {
+        let (mut engine, _tmp, _folder) = engine_with_a_standalone_agent();
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+        let host = "dux-stand-in.invalid";
+        engine.set_github_host_policy(hosts(&[host]));
+        engine
+            .apply_pr_attach("sa1", host, "acme/repo", 77, "Attached", "OPEN", "")
+            .expect("attach");
+        engine.update_pr_sync_sessions();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json = format!(
+            r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":5000,"resetAt":"2026-12-07T00:00:00Z"}},"r0":{{"q0_num":{{"number":77,"state":"OPEN","isDraft":false,"title":"The stand-in answered","url":"https://{host}/acme/repo/pull/77","headRefName":"feature","repository":{{"nameWithOwner":"acme/repo"}}}}}}}}}}"#
+        );
+        let body =
+            format!("case \"$1\" in\n  api) printf '%s' '{json}' ;;\n  *) exit 1 ;;\nesac\n");
+        engine.gh_probe.program = stand_in_gh(dir.path(), &body).into();
+        engine.spawn_initial_pr_refresh();
+
+        let event = loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the refresh must answer");
+            if matches!(event, crate::worker::WorkerEvent::PrStatusReady(_)) {
+                break event;
+            }
+            let _ = engine.process_worker_event(event);
+        };
+        let _ = engine.process_worker_event(event);
+        assert_eq!(
+            engine.shown_pr("sa1").map(|pr| pr.title.as_str()),
+            Some("The stand-in answered")
+        );
     }
 
     /// A created agent joins the pull-request plan the moment its row is
