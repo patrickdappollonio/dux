@@ -1704,6 +1704,33 @@ mod tests {
         ops.view(id, now).expect("record present").state
     }
 
+    /// A record's end and its closing clause are separated by exactly one full
+    /// stop, whether or not the end already has one.
+    #[test]
+    fn closing_a_record_end_puts_one_full_stop_between_the_sentences() {
+        let closing = " Already saved before that: the provider.";
+        for (end, expected) in [
+            (
+                "Saved the startup command.",
+                "Saved the startup command. Already saved before that: the provider.",
+            ),
+            (
+                "Saved the startup command",
+                "Saved the startup command. Already saved before that: the provider.",
+            ),
+        ] {
+            let mut closed = End {
+                state: OperationState::Succeeded,
+                message: end.to_string(),
+                segments: None,
+                reason: None,
+                at: Instant::now(),
+            };
+            close_end(&mut closed, None, closing);
+            assert_eq!(closed.message, expected, "{end:?}");
+        }
+    }
+
     /// A reload that set a listener change going is not over until the change
     /// is: a failure of it makes the outcome partial and names it, whether it
     /// lands after the owner said the reload applied or before.
