@@ -5213,7 +5213,7 @@ impl App {
         self.render_agent_terminal_hint(frame, hint_area, &context, cover, scrollback_offset);
     }
 
-    fn render_files(&mut self, frame: &mut Frame<'_>, area: Rect) {
+    pub(super) fn render_files(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if self.panes.right_hidden {
             return;
         }
@@ -5274,7 +5274,8 @@ impl App {
             return;
         }
 
-        let has_staged = !self.engine.staged_files.is_empty();
+        let plain_folder = self.selected_session_is_plain_folder();
+        let has_staged = !plain_folder && !self.engine.staged_files.is_empty();
         let focused = FocusState::of(self.focus, FocusPane::Files);
 
         if has_staged {
@@ -5301,7 +5302,7 @@ impl App {
             let list_rect = self.render_file_list(
                 frame,
                 area,
-                "Changes",
+                if plain_folder { "Files" } else { "Changes" },
                 RightSection::Unstaged,
                 HintRow::Shown,
             );
@@ -5345,7 +5346,7 @@ impl App {
     fn quiet_changes_reason(&self) -> Option<String> {
         let session = self.selected_session()?;
         let access = self.engine.session_git_access(&session.id)?;
-        if access.changes_panel_works() {
+        if access.changes_panel_works() || access.lists_plain_folder() {
             return None;
         }
         let folder = dux_core::home_path::shorten_home(access.directory());
@@ -5400,13 +5401,14 @@ impl App {
     }
 
     fn render_file_list(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
         title_prefix: &str,
         section: RightSection,
         hint: HintRow,
     ) -> Rect {
+        let plain_folder = self.selected_session_is_plain_folder();
         let files = match section {
             RightSection::Staged => &self.engine.staged_files,
             _ => &self.engine.unstaged_files,
@@ -5440,73 +5442,104 @@ impl App {
             self.render_files_search_row(frame, search_area);
         }
 
-        let inner_width = usize::from(list_area.width);
-        // Reserve a one-column right margin so the stats do not butt against the border,
-        // mirroring the one-column left inset from the status prefix.
-        let content_width = inner_width.saturating_sub(1);
-        let sel_style = self.theme.selection_style();
-        // Build rows for the visible window only: a worktree with thousands of changed
-        // files would otherwise allocate and measure every row on every frame.
-        let selected = is_active_section.then_some(self.files_index);
-        let viewport = usize::from(list_area.height);
-        let window_start = list_window_start(row_count, selected, viewport);
-        let window_end = window_start.saturating_add(viewport).min(row_count);
-        let items = self
-            .changes_rows_window(section, window_start, window_end)
-            .iter()
-            .enumerate()
-            .map(|(offset, row)| {
-                let index = window_start + offset;
-                let is_selected = is_active_section && index == self.files_index;
-                let base_style = if is_selected {
-                    sel_style
-                } else {
-                    Style::default()
-                };
-                let (file, depth, expanded) = match *row {
-                    ChangesRow::Entry {
+        if plain_folder && section == RightSection::Unstaged && row_count == 0 {
+            let folder = self
+                .selected_session()
+                .map(|session| dux_core::home_path::shorten_home(Path::new(session.directory())));
+            let mut blocks = vec![
+                PaneCardBlock::new(0, CardContent::Prose("No files yet".to_string())),
+                PaneCardBlock::new(
+                    1,
+                    CardContent::Prose(
+                        "Files the agent creates in this folder show up here.".to_string(),
+                    ),
+                ),
+            ];
+            if let Some(folder) = folder {
+                blocks.push(PaneCardBlock::new(
+                    2,
+                    CardContent::Detail {
+                        lines: vec![folder],
+                        align: ratatui::layout::Alignment::Center,
+                    },
+                ));
+            }
+            self.render_pane_card(
+                frame,
+                list_area,
+                "",
+                Self::QUIET_CHANGES_CARD_MEASURE,
+                &blocks,
+            );
+        } else {
+            let inner_width = usize::from(list_area.width);
+            // Reserve a one-column right margin so the stats do not butt against the border,
+            // mirroring the one-column left inset from the status prefix.
+            let content_width = inner_width.saturating_sub(1);
+            let sel_style = self.theme.selection_style();
+            // Build rows for the visible window only: a worktree with thousands of changed
+            // files would otherwise allocate and measure every row on every frame.
+            let selected = is_active_section.then_some(self.files_index);
+            let viewport = usize::from(list_area.height);
+            let window_start = list_window_start(row_count, selected, viewport);
+            let window_end = window_start.saturating_add(viewport).min(row_count);
+            let items = self
+                .changes_rows_window(section, window_start, window_end)
+                .iter()
+                .enumerate()
+                .map(|(offset, row)| {
+                    let index = window_start + offset;
+                    let is_selected = is_active_section && index == self.files_index;
+                    let base_style = if is_selected {
+                        sel_style
+                    } else {
+                        Style::default()
+                    };
+                    let (file, depth, expanded) = match *row {
+                        ChangesRow::Entry {
+                            file,
+                            depth,
+                            expanded,
+                        } => (file, depth, expanded),
+                        ChangesRow::Loading { depth } => {
+                            return changes_placeholder_row(
+                                depth,
+                                "Loading\u{2026}",
+                                base_style.fg(self.theme.hint_desc_fg),
+                                base_style,
+                                content_width,
+                            );
+                        }
+                        ChangesRow::Failed { depth, message } => {
+                            return changes_placeholder_row(
+                                depth,
+                                &format!("Could not list this folder: {message}"),
+                                base_style.fg(self.theme.warning_fg),
+                                base_style,
+                                content_width,
+                            );
+                        }
+                    };
+
+                    self.changes_entry_row(ChangesEntryLook {
                         file,
                         depth,
                         expanded,
-                    } => (file, depth, expanded),
-                    ChangesRow::Loading { depth } => {
-                        return changes_placeholder_row(
-                            depth,
-                            "Loading\u{2026}",
-                            base_style.fg(self.theme.hint_desc_fg),
-                            base_style,
-                            content_width,
-                        );
-                    }
-                    ChangesRow::Failed { depth, message } => {
-                        return changes_placeholder_row(
-                            depth,
-                            &format!("Could not list this folder: {message}"),
-                            base_style.fg(self.theme.warning_fg),
-                            base_style,
-                            content_width,
-                        );
-                    }
-                };
-
-                self.changes_entry_row(ChangesEntryLook {
-                    file,
-                    depth,
-                    expanded,
-                    selected: is_selected,
-                    base_style,
-                    content_width,
+                        selected: is_selected,
+                        base_style,
+                        content_width,
+                    })
                 })
-            })
-            .collect::<Vec<_>>();
-        // The window already starts where the list would have scrolled to, so
-        // the selection is addressed within it and ratatui scrolls no further.
-        let mut state = ListState::default().with_selected(
-            selected
-                .filter(|_| row_count > 0)
-                .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
-        );
-        StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+                .collect::<Vec<_>>();
+            // The window already starts where the list would have scrolled to, so
+            // the selection is addressed within it and ratatui scrolls no further.
+            let mut state = ListState::default().with_selected(
+                selected
+                    .filter(|_| row_count > 0)
+                    .map(|index| index.min(row_count.saturating_sub(1)) - window_start),
+            );
+            StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
+        }
 
         if let Some(ha) = hint_area {
             Paragraph::new(self.files_hint_line(ha.width))

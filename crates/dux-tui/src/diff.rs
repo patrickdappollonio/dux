@@ -158,6 +158,14 @@ fn render_change_line<'a>(
     Line::from(spans)
 }
 
+/// Whether a diff reads a git working copy (against `HEAD`) or a file inside a
+/// dux-created plain folder (all-added, with no git subprocess).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffSource {
+    Git,
+    PlainFolder,
+}
+
 /// Everything that identifies one diff request, so an answer that arrives after
 /// the user has moved on is recognised and dropped. `seq` separates two requests
 /// that agree on file and render settings, as a plain refresh does.
@@ -165,6 +173,7 @@ fn render_change_line<'a>(
 pub(crate) struct DiffRequestKey {
     pub(crate) worktree_path: String,
     pub(crate) rel_path: String,
+    pub(crate) source: DiffSource,
     pub(crate) show_line_numbers: bool,
     pub(crate) tab_width: u16,
     pub(crate) seq: u64,
@@ -188,7 +197,8 @@ pub(crate) fn spawn_diff_job(
 ) {
     let theme = *theme;
     std::thread::spawn(move || {
-        let result = diff_file(
+        let result = diff_file_from(
+            key.source,
             Path::new(&key.worktree_path),
             &key.rel_path,
             &theme,
@@ -333,6 +343,7 @@ fn is_absent(error: &std::io::Error) -> bool {
 /// Compute a syntax-highlighted, unified diff for a single file, `rel_path`
 /// being relative to the worktree root; private because the git reads and the
 /// highlighting would freeze the run loop, so [`spawn_diff_job`] is the way in.
+#[cfg_attr(not(test), expect(dead_code, reason = "tests call the git-only entry point directly"))]
 fn diff_file(
     worktree_path: &Path,
     rel_path: &str,
@@ -341,8 +352,48 @@ fn diff_file(
     numbers: LineNumbers,
     diff_tab_width: u16,
 ) -> Result<DiffOutput> {
-    let old_bytes = crate::git::file_bytes_at_head(worktree_path, rel_path)?.unwrap_or_default();
-    let new_bytes = working_tree_bytes(worktree_path, rel_path)?;
+    diff_file_from(
+        DiffSource::Git,
+        worktree_path,
+        rel_path,
+        theme,
+        cache,
+        numbers,
+        diff_tab_width,
+    )
+}
+
+fn diff_file_from(
+    source: DiffSource,
+    worktree_path: &Path,
+    rel_path: &str,
+    theme: &AppTheme,
+    cache: &SyntaxCache,
+    numbers: LineNumbers,
+    diff_tab_width: u16,
+) -> Result<DiffOutput> {
+    let (old_bytes, new_bytes) = match source {
+        DiffSource::Git => (
+            crate::git::file_bytes_at_head(worktree_path, rel_path)?.unwrap_or_default(),
+            working_tree_bytes(worktree_path, rel_path)?,
+        ),
+        DiffSource::PlainFolder => {
+            let max_bytes = u64::try_from(DIFF_REFUSE_ABOVE_BYTES).unwrap_or(u64::MAX);
+            match dux_core::diff::plain_file_bytes(worktree_path, rel_path, max_bytes) {
+                Ok(bytes) => (Vec::new(), bytes),
+                Err(dux_core::diff::PlainFileDiffError::TooLarge { bytes, .. }) => {
+                    return Ok(too_large_diff_output(
+                        source,
+                        rel_path,
+                        0,
+                        usize::try_from(bytes).unwrap_or(usize::MAX),
+                        theme,
+                    ));
+                }
+                Err(err) => return Err(anyhow::anyhow!("{err}")),
+            }
+        }
+    };
 
     if old_bytes == new_bytes {
         return Ok(DiffOutput {
@@ -364,13 +415,18 @@ fn diff_file(
 
     let verdict = diff_size_verdict(&old_bytes, &new_bytes);
     if verdict == DiffSizeVerdict::TooLarge {
-        return Ok(head_diff_output(
-            worktree_path,
-            rel_path,
-            old_bytes.len(),
-            new_bytes.len(),
-            theme,
-        ));
+        return Ok(match source {
+            DiffSource::Git => head_diff_output(
+                worktree_path,
+                rel_path,
+                old_bytes.len(),
+                new_bytes.len(),
+                theme,
+            ),
+            DiffSource::PlainFolder => {
+                too_large_diff_output(source, rel_path, 0, new_bytes.len(), theme)
+            }
+        });
     }
 
     let old_text = String::from_utf8(old_bytes).unwrap_or_default();
@@ -460,7 +516,8 @@ fn head_diff_output(
         // The fallback is the only diff left for a file this size, so its
         // failure is reported with the refusal it replaced, git's words and all.
         Err(error) => {
-            let mut output = too_large_diff_output(rel_path, old_size, new_size, theme);
+            let mut output =
+                too_large_diff_output(DiffSource::Git, rel_path, old_size, new_size, theme);
             output.lines.push(Line::from(format!(
                 "git could not diff it either: {error:#}"
             )));
@@ -526,11 +583,22 @@ fn patch_line(line: &str, theme: &AppTheme, in_header: &mut bool) -> Line<'stati
 /// What the pane shows when even the git fallback could not answer: the sizes
 /// it judged, and what the user can still do.
 fn too_large_diff_output(
+    source: DiffSource,
     rel_path: &str,
     old_size: usize,
     new_size: usize,
     theme: &AppTheme,
 ) -> DiffOutput {
+    let guidance = match source {
+        DiffSource::Git => {
+            "Comparing versions this large would hold dux up for minutes, so it does not \
+             start. Open the file in your editor, or diff it with git directly."
+        }
+        DiffSource::PlainFolder => {
+            "Reading a file this large would hold dux up for minutes, so it does not \
+             start. Open the file in your editor instead."
+        }
+    };
     DiffOutput {
         lines: vec![
             Line::from(Span::styled(
@@ -548,10 +616,7 @@ fn too_large_diff_output(
             Line::from("File too large to diff."),
             Line::from(format!("Old size: {}", count_of(old_size, "byte"))),
             Line::from(format!("New size: {}", count_of(new_size, "byte"))),
-            Line::from(
-                "Comparing versions this large would hold dux up for minutes, so it does not \
-                 start. Open the file in your editor, or diff it with git directly.",
-            ),
+            Line::from(guidance),
         ],
         gutter_width: 0,
     }
@@ -1766,6 +1831,7 @@ mod tests {
         let key = DiffRequestKey {
             worktree_path: dir.path().to_string_lossy().to_string(),
             rel_path: "worker.txt".to_string(),
+            source: DiffSource::Git,
             show_line_numbers: true,
             tab_width: 4,
             seq: 7,
@@ -1804,7 +1870,8 @@ mod tests {
         assert!(rendered.iter().any(|line| line == "Old size: 1 byte"));
         assert!(rendered.iter().any(|line| line == "New size: 2 bytes"));
 
-        let rendered: Vec<String> = too_large_diff_output("image.bin", 1, 2, &theme)
+        let rendered: Vec<String> =
+            too_large_diff_output(DiffSource::Git, "image.bin", 1, 2, &theme)
             .lines
             .iter()
             .map(std::string::ToString::to_string)

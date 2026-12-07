@@ -5015,21 +5015,55 @@ impl App {
     }
 
     pub(crate) fn open_diff_for_selected_file(&mut self) {
-        if self.selected_session().is_none() {
+        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             self.set_error("Select a session first.");
             return;
-        }
+        };
         // A folder row expands or collapses instead: it has no diff.
         if self.toggle_selected_folder() {
             return;
         }
-        let Some(rel_path) = self.selected_changed_file().map(|file| file.path.clone()) else {
+        let Some((rel_path, kind, non_utf8_name)) = self
+            .selected_changed_file()
+            .map(|file| (file.path.clone(), file.kind.clone(), file.non_utf8_name))
+        else {
             return;
         };
-        // Through the same gate every other changes-panel action uses, so a folder
-        // with no repository cannot render every file as fully added.
-        let Some(worktree_path) = self.diff_worktree_for_selection() else {
-            return;
+        let (worktree_path, source) = if let Some(access) = self.engine.session_git_access(&session_id)
+            && access.lists_plain_folder()
+        {
+            if matches!(kind, dux_core::model::ChangedFileKind::Symlink) {
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        q(rel_path),
+                        " is a symbolic link; dux does not follow links in this list."
+                    ],
+                );
+                return;
+            }
+            if non_utf8_name {
+                self.set_status_text(
+                    StatusTone::Error,
+                    dux_core::status_text![
+                        "Cannot open ",
+                        q(rel_path),
+                        ": its name on disk is not valid UTF-8, so dux cannot address it safely."
+                    ],
+                );
+                return;
+            }
+            (
+                access.directory().to_path_buf(),
+                crate::diff::DiffSource::PlainFolder,
+            )
+        } else {
+            // Through the same gate every other changes-panel action uses, so a folder
+            // with no repository cannot render every file as fully added.
+            let Some(worktree_path) = self.diff_worktree_for_selection() else {
+                return;
+            };
+            (worktree_path, crate::diff::DiffSource::Git)
         };
         let worktree_path = worktree_path.to_string_lossy().to_string();
         // The pane switches to Diff straight away and everything that fills it
@@ -5042,7 +5076,7 @@ impl App {
             rel_path: rel_path.clone(),
         };
         self.focus = FocusPane::Center;
-        self.begin_diff_computation(worktree_path, rel_path, 0);
+        self.begin_diff_computation(worktree_path, rel_path, source, 0);
     }
 
     /// Re-generate the displayed diff, e.g. after toggling line numbers or a
@@ -5057,16 +5091,33 @@ impl App {
             } => (worktree_path.clone(), rel_path.clone(), *scroll),
             CenterMode::Agent => return,
         };
-        self.begin_diff_computation(worktree_path, rel_path, scroll);
+        let source = self
+            .selected_session()
+            .and_then(|session| self.engine.session_git_access(&session.id))
+            .filter(|access| {
+                access.lists_plain_folder()
+                    && access.directory().to_string_lossy() == worktree_path
+            })
+            .map_or(crate::diff::DiffSource::Git, |_| {
+                crate::diff::DiffSource::PlainFolder
+            });
+        self.begin_diff_computation(worktree_path, rel_path, source, scroll);
     }
 
     /// Dispatch one diff computation to a worker, superseding any in flight; the
     /// busy is deferred by `SLOW_DIFF_READ`.
-    fn begin_diff_computation(&mut self, worktree_path: String, rel_path: String, scroll: usize) {
+    fn begin_diff_computation(
+        &mut self,
+        worktree_path: String,
+        rel_path: String,
+        source: crate::diff::DiffSource,
+        scroll: usize,
+    ) {
         self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
         let key = crate::diff::DiffRequestKey {
             worktree_path,
             rel_path: rel_path.clone(),
+            source,
             show_line_numbers: self.view_prefs.show_diff_line_numbers,
             tab_width: self.engine.config.ui.diff_tab_width,
             seq: self.diff_request_seq,
@@ -9150,6 +9201,7 @@ mod tests {
             key: crate::diff::DiffRequestKey {
                 worktree_path: "/tmp/wt".to_string(),
                 rel_path: "a.rs".to_string(),
+                source: crate::diff::DiffSource::Git,
                 show_line_numbers: false,
                 tab_width: 4,
                 seq: 1,

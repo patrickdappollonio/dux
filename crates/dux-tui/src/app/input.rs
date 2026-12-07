@@ -12325,6 +12325,7 @@ impl App {
         if self.panes.right_hidden && self.focus == FocusPane::Files {
             self.focus = FocusPane::Center;
         }
+        self.sync_changes_pane_visibility();
         self.engine.config.ui.show_changes_pane = !self.panes.right_hidden;
         self.engine
             .config_writer

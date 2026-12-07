@@ -1031,6 +1031,17 @@ pub(crate) struct AgentChangesTree {
     pub(crate) expanded: HashMap<git::ChangesSide, HashMap<String, FolderListing>>,
 }
 
+/// What an expanded folder's row showed when its last listing was requested,
+/// so a subsequent refresh knows whether to re-list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExpandedFolderSeen {
+    /// A git-folded directory: re-listed whenever git's recursive count moves.
+    Git(dux_core::model::FolderContents),
+    /// A plain-folder lazy directory: re-listed on every changed-files refresh
+    /// revision so edits inside open folders show up without recursive upfront scans.
+    Plain { revision: u64 },
+}
+
 /// What the pane knows about one expanded folder's contents.
 pub(crate) struct FolderListing {
     /// The last listing that arrived, kept on screen while a newer one loads.
@@ -1041,7 +1052,7 @@ pub(crate) struct FolderListing {
     pub(crate) error: Option<String>,
     /// What the folder's row said it held when listing was asked for, so a later
     /// read can tell it changed and list it again.
-    pub(crate) seen: dux_core::model::FolderContents,
+    pub(crate) seen: ExpandedFolderSeen,
 }
 
 /// A folder listing a worker is producing.
@@ -4684,6 +4695,8 @@ mod row_card;
 mod row_changes;
 mod sessions;
 #[cfg(test)]
+mod plain_folder_tests;
+#[cfg(test)]
 mod standalone_chooser;
 mod tab_reorder;
 mod terminal_row_tabs;
@@ -7057,6 +7070,7 @@ impl App {
         if self.panes.right_hidden && self.focus == FocusPane::Files {
             self.focus = FocusPane::Center;
         }
+        self.sync_changes_pane_visibility();
     }
 
     /// Take the view state only a reload changes (bindings, theme, pane sizes, diff line numbers)
@@ -7739,9 +7753,36 @@ impl App {
         }
     }
 
+    /// True when the selected agent runs in a dux-created standalone folder with
+    /// no git repository, so the Changes pane lists plain files instead of git status.
+    pub(crate) fn selected_session_is_plain_folder(&self) -> bool {
+        let Some(session) = self.selected_session() else {
+            return false;
+        };
+        self.engine
+            .session_git_access(&session.id)
+            .is_some_and(|access| access.lists_plain_folder())
+    }
+
+    /// True when the Changes pane is currently shown on screen (not hidden and not
+    /// covered by a fullscreen view). Plain folders are read only while this holds.
+    pub(crate) fn changes_pane_is_visible(&self) -> bool {
+        !self.panes.right_hidden
+            && matches!(self.fullscreen_overlay, FullscreenOverlay::None)
+            && self.server_log_viewer.is_none()
+    }
+
+    /// Keep the engine's plain-folder watch in step with whether the Changes pane
+    /// is shown on screen.
+    pub(crate) fn sync_changes_pane_visibility(&mut self) {
+        self.engine
+            .set_changes_pane_shown(self.changes_pane_is_visible());
+    }
+
     /// Point the changed-files panel at the selected agent and ask for a read. The git read goes
     /// to a worker, because an inline `git status` sweep would freeze the interface.
     pub(crate) fn reload_changed_files(&mut self) {
+        self.sync_changes_pane_visibility();
         let session_id = self.selected_session().map(|s| s.id.clone());
         // Capture the previously-watched session BEFORE `set_watched_session` overwrites it, to
         // tell a genuine focus change from an incidental reload of the already-selected session.
@@ -7801,6 +7842,7 @@ impl App {
     /// Recompute the selected agent's changed files immediately, the user's "look again" since
     /// dux has no file watcher. The git read goes to a worker, never to this thread.
     pub(crate) fn refresh_changed_files_now(&mut self) {
+        self.sync_changes_pane_visibility();
         let Some(session) = self.selected_session() else {
             self.set_warning(
                 "Select an agent first: refreshing changed files needs a worktree to read.",
@@ -7810,10 +7852,23 @@ impl App {
         let session_id = session.id.clone();
         let key = format!("refresh-changes:{session_id}");
         let name = session.display_label();
+        let plain_hidden =
+            self.selected_session_is_plain_folder() && !self.changes_pane_is_visible();
         // The cheap half: point the watch at the session and empty the lists. No
         // git runs here.
         self.changes_tree.lists_for = None;
         let Some(worktree) = self.engine.set_watched_session(Some(&session_id)) else {
+            if plain_hidden {
+                self.set_status_text(
+                    StatusTone::Warning,
+                    dux_core::status_text![
+                        "The Changes pane is hidden, so dux is not reading files in ",
+                        q(name),
+                        ". Show the Changes pane first."
+                    ],
+                );
+                return;
+            }
             // Reachable only for a standalone agent whose folder is not a working repository;
             // the reason comes from the one engine verdict every other refusal reads.
             let reason = self.engine.folder_repo_status(&session_id).quiet_reason();
@@ -7937,14 +7992,24 @@ impl App {
                 // Folded folders count by the files inside them.
                 let staged = dux_core::model::total_file_count(&self.engine.staged_files);
                 let unstaged = dux_core::model::total_file_count(&self.engine.unstaged_files);
-                self.status.set(
-                    Instant::now(),
-                    Some(pending.key),
-                    StatusTone::Info,
-                    format!(
-                        "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
-                    ),
-                );
+                let message: dux_core::status_text::StatusText =
+                    if self.selected_session_is_plain_folder() {
+                        dux_core::status_text![
+                            "Files for ",
+                            q(name),
+                            format!(
+                                " refreshed: {} in this folder.",
+                                dux_core::model::count_words(unstaged, "entry", "entries"),
+                            )
+                        ]
+                    } else {
+                        format!(
+                            "Changed files for \"{name}\" refreshed: {staged} staged, {unstaged} unstaged."
+                        )
+                        .into()
+                    };
+                self.status
+                    .set(Instant::now(), Some(pending.key), StatusTone::Info, message);
             }
         }
     }
