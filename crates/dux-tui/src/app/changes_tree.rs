@@ -54,29 +54,33 @@ pub(crate) fn changes_side(section: RightSection) -> Option<ChangesSide> {
     }
 }
 
-/// How a folder is named on screen: its path with a trailing slash, which is
-/// what tells it apart from a file of the same name.
-pub(crate) fn folder_label(file: &ChangedFile) -> String {
-    if file.is_folder() {
-        format!("{}/", file.path)
-    } else {
-        file.path.clone()
-    }
-}
-
-pub(crate) fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
-    let is_folder = matches!(
-        kind,
-        ChangedFileKind::Directory(_)
-            | ChangedFileKind::LazyDirectory { .. }
-            | ChangedFileKind::NestedRepository
-            | ChangedFileKind::LinkedWorktree
-    );
+/// How an entry is named on screen: a folder's path with a trailing slash,
+/// which is what tells it apart from a file of the same name.
+pub(crate) fn entry_label(file_path: &str, is_folder: bool) -> String {
     if is_folder {
         format!("{file_path}/")
     } else {
         file_path.to_string()
     }
+}
+
+/// Whether a changed-file kind is drawn as a folder, with a trailing slash.
+pub(crate) fn kind_is_folder(kind: &ChangedFileKind) -> bool {
+    matches!(
+        kind,
+        ChangedFileKind::Directory(_)
+            | ChangedFileKind::LazyDirectory { .. }
+            | ChangedFileKind::NestedRepository
+            | ChangedFileKind::LinkedWorktree
+    )
+}
+
+pub(crate) fn folder_label(file: &ChangedFile) -> String {
+    entry_label(&file.path, file.is_folder())
+}
+
+fn plain_discard_entry_label(file_path: &str, kind: &ChangedFileKind) -> String {
+    entry_label(file_path, kind_is_folder(kind))
 }
 
 fn run_plain_folder_discard(

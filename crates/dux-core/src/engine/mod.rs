@@ -3912,12 +3912,9 @@ impl Engine {
         session_id: &str,
         status: crate::git::FolderRepoStatus,
     ) -> bool {
-        let Some(directory) = self
-            .session_by_id(session_id)
-            .map(|session| PathBuf::from(session.directory()))
-        else {
+        if self.session_by_id(session_id).is_none() {
             return false;
-        };
+        }
         // Compared against the effective previous verdict, not the raw map entry:
         // a managed agent answers WorkingRepo before its first probe.
         let changed = self.folder_repo_status(session_id) != status;
@@ -3929,7 +3926,6 @@ impl Engine {
         self.update_branch_sync_sessions();
         self.update_pr_sync_sessions();
         if self.watched_session_id.as_deref() == Some(session_id) {
-            let _ = directory;
             let visibility =
                 lock_changed_files_queue(&self.changed_files_refresh).changes_pane_visibility;
             let (watched, plain_watch) = self.resolve_watch_target(session_id, visibility);

@@ -368,7 +368,9 @@ fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
     fx.app.engine.spawn_changed_files_poller();
 
     drain_until(&mut fx.app, |app| {
-        app.status.message().contains("cannot list the changed files")
+        app.status
+            .message()
+            .contains("cannot list the changed files")
     });
     assert_eq!(
         fx.app.status.message(),
