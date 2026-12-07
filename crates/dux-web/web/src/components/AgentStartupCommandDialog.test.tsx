@@ -46,6 +46,7 @@ function seed(target: string | null) {
 beforeEach(() => {
   installBootStubs()
   close.mockClear()
+  vi.mocked(store.updateProjectSettings).mockReset()
 })
 
 afterEach(() => {
@@ -55,9 +56,9 @@ afterEach(() => {
 
 describe("AgentStartupCommandDialog", () => {
   it("offers Close while saving after five seconds, and the save's late answer leaves the dialog opened since alone", async () => {
-    let answer: (saved: boolean) => void = () => {}
+    let answer: (saved: { kind: "saved" }) => void = () => {}
     vi.mocked(store.updateProjectSettings).mockImplementation(
-      () => new Promise<boolean>((resolve) => (answer = resolve)),
+      () => new Promise<{ kind: "saved" }>((resolve) => (answer = resolve)),
     )
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     try {
@@ -80,7 +81,29 @@ describe("AgentStartupCommandDialog", () => {
       vi.useRealTimers()
     }
     close.mockClear()
-    await act(async () => answer(true))
+    await act(async () => answer({ kind: "saved" }))
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it("shows dux's sentence in the form and keeps it open when dux stops the save", async () => {
+    vi.mocked(store.updateProjectSettings).mockResolvedValue({
+      kind: "stopped",
+      tone: "error",
+      said: "The startup command for project acme could not be written.",
+      field: "startup_command",
+      done: [],
+      notTried: [],
+    })
+    seed("s1")
+    render(<AgentStartupCommandDialog />)
+    fireEvent.change(screen.getByRole("textbox", { name: "Startup command" }), {
+      target: { value: "npm run dev" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The startup command for project acme could not be written.",
+    )
     expect(close).not.toHaveBeenCalled()
   })
 })

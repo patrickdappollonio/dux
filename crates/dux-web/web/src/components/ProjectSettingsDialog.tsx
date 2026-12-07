@@ -1,5 +1,7 @@
+import { CircleAlert, TriangleAlert } from "lucide-react"
 import { useRef, useState } from "react"
 
+import { Notice } from "@/components/Notice"
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
@@ -12,10 +14,33 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { envEdit, envLeftOutNote, envToText, type EnvEdit } from "@/lib/env"
-import { chip, prose } from "@/lib/prose"
+import { chip, type Prose, prose, renderProse } from "@/lib/prose"
 import { closeProjectSettings, updateProjectSettings, useDux } from "@/lib/store"
 import type { PatchProjectBody } from "@/lib/projectsApi"
 import type { ProjectView } from "@/lib/types"
+
+/** dux's sentence for a settings save it stopped, shown in the form that sent
+ * it, with its names as chips; a warning when part of the save was applied. */
+export function ProjectSaveNotice({
+  tone,
+  said,
+}: {
+  tone: "error" | "warning"
+  said: string | Prose
+}) {
+  const danger = tone === "error"
+  return (
+    <Notice
+      shape="box"
+      tone={danger ? "danger" : "warning"}
+      icon={danger ? CircleAlert : TriangleAlert}
+    >
+      <div className="wrap-break-word">
+        {typeof said === "string" ? said : renderProse(said)}
+      </div>
+    </Notice>
+  )
+}
 
 export function ProjectSettingsDialog() {
   const { projectSettingsTarget } = useDux()
@@ -34,24 +59,43 @@ interface Draft {
   env: EnvEdit
 }
 
+// What the form compares its draft against: the project's settings plus the
+// fields a stopped save did write, so they do not read as changed and are not
+// sent again.
+interface Base {
+  provider: string | null
+  autoReopen: boolean | null
+  startup: string | null
+  env: Record<string, string>
+}
+
+function baseOf(project: ProjectView | undefined): Base {
+  return {
+    provider: project?.explicit_default_provider ?? null,
+    autoReopen: project?.auto_reopen_agents ?? null,
+    startup: project?.startup_command ?? null,
+    env: project?.env ?? {},
+  }
+}
+
 // Tri-state PATCH body: omit unchanged fields; send `null` to clear a scalar
 // back to the inherited default.
-function settingsPatch(project: ProjectView, draft: Draft): PatchProjectBody {
+function settingsPatch(base: Base, draft: Draft): PatchProjectBody {
   const patch: PatchProjectBody = {}
 
   const newProvider = draft.provider === "" ? null : draft.provider
-  if (newProvider !== (project.explicit_default_provider ?? null)) {
+  if (newProvider !== base.provider) {
     patch.provider = newProvider
   }
 
   const newAutoReopen =
     draft.autoReopen === "inherit" ? null : draft.autoReopen === "on" ? true : false
-  if (newAutoReopen !== (project.auto_reopen_agents ?? null)) {
+  if (newAutoReopen !== base.autoReopen) {
     patch.auto_reopen_agents = newAutoReopen
   }
 
   const newStartup = draft.startup.trim() === "" ? null : draft.startup
-  if (newStartup !== (project.startup_command ?? null)) {
+  if (newStartup !== base.startup) {
     patch.startup_command = newStartup
   }
 
@@ -73,40 +117,70 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
   )
   const providers = bootstrap?.available_providers ?? []
   // "" means "inherit the global default provider".
-  const [provider, setProvider] = useState<string>(
-    () => project?.explicit_default_provider ?? "",
-  )
+  const [base, setBase] = useState<Base>(() => baseOf(project))
+  const [provider, setProvider] = useState<string>(() => base.provider ?? "")
   const [autoReopen, setAutoReopen] = useState<string>(() =>
-    project?.auto_reopen_agents == null
-      ? "inherit"
-      : project.auto_reopen_agents
-        ? "on"
-        : "off",
+    base.autoReopen == null ? "inherit" : base.autoReopen ? "on" : "off",
   )
-  const [startup, setStartup] = useState(() => project?.startup_command ?? "")
-  // The variables as the form opened on them: Save sends only what the text
-  // changes against these, so one set elsewhere meanwhile is left alone.
-  const [openedTable] = useState(() => project?.env ?? {})
-  const [openedEnv] = useState(() => envToText(openedTable))
-  const [envText, setEnvText] = useState(openedEnv)
+  const [startup, setStartup] = useState(() => base.startup ?? "")
+  // The variables as the form compares them, so a set elsewhere meanwhile is
+  // left alone: Save sends only what the text changes against these.
+  const [baseEnvText, setBaseEnvText] = useState(() => envToText(base.env))
+  const [envText, setEnvText] = useState(baseEnvText)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
   // Set by Close while saving: the save's answer is then the store's notice
   // alone, and closes nothing.
   const left = useRef(false)
-  const env = envEdit(openedTable, openedEnv, envText)
+  // dux's sentence for a save it stopped, shown in the form; cleared by the
+  // next save.
+  const [stop, setStop] = useState<{
+    tone: "error" | "warning"
+    said: string | Prose
+    field: string | null
+  } | null>(null)
+  const env = envEdit(base.env, baseEnvText, envText)
   const patch =
-    project === undefined ? {} : settingsPatch(project, { provider, autoReopen, startup, env })
+    project === undefined ? {} : settingsPatch(base, { provider, autoReopen, startup, env })
   const changes = Object.keys(patch).filter((field) => field !== "env").length + env.edits
   const leftOutNote = envLeftOutNote(env.leftOut)
 
   async function handleSave() {
     if (project === undefined || Object.keys(patch).length === 0 || saving) return
     setSaving(true)
+    setStop(null)
     try {
-      // The PATCH is not atomic across its fields, so a rejection (toasted)
-      // keeps the dialog open over what may be a partly applied change.
-      if ((await updateProjectSettings(project.id, patch)) && !left.current) closeProjectSettings()
+      const result = await updateProjectSettings(project.id, patch)
+      if (result.kind === "saved" || result.kind === "still-writing") {
+        if (!left.current) closeProjectSettings()
+        return
+      }
+      if (result.kind === "unchanged") return
+      // The fields dux wrote become the new baseline; the ones it never tried
+      // stay as typed, so the next Save sends only those.
+      const wrote = new Set(result.done)
+      setBase((old) => ({
+        provider: wrote.has("provider")
+          ? provider === ""
+            ? null
+            : provider
+          : old.provider,
+        autoReopen: wrote.has("auto_reopen_agents")
+          ? autoReopen === "inherit"
+            ? null
+            : autoReopen === "on"
+              ? true
+              : false
+          : old.autoReopen,
+        startup: wrote.has("startup_command")
+          ? startup.trim() === ""
+            ? null
+            : startup
+          : old.startup,
+        env: wrote.has("env") ? env.env : old.env,
+      }))
+      if (wrote.has("env")) setBaseEnvText(envText)
+      setStop({ tone: result.tone, said: result.said, field: result.field })
     } finally {
       setSaving(false)
     }
@@ -118,6 +192,11 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
   }
 
   const projectName = project?.name ?? ""
+  const stopNotice =
+    stop === null ? null : <ProjectSaveNotice tone={stop.tone} said={stop.said} />
+  // Beside the control the field belongs to when the form has one; otherwise
+  // under the form.
+  const providerStopped = stop !== null && stop.field === "provider"
   return (
     <Modal
       kind="form"
@@ -168,6 +247,7 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
             </Select>
           )}
         </FormGroup>
+        {providerStopped ? stopNotice : null}
 
         <FormGroup layout="stacked" control="single" label="Auto-reopen agents">
           {(field) => (
@@ -210,6 +290,7 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
             />
           )}
         </FormGroup>
+        {stop !== null && !providerStopped ? stopNotice : null}
       </div>
     </Modal>
   )

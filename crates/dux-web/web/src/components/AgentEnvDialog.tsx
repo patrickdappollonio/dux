@@ -1,12 +1,13 @@
 import { useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { ProjectSaveNotice } from "@/components/ProjectSettingsDialog"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup } from "@/components/ui/form-group"
 import { Textarea } from "@/components/ui/textarea"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { envEdit, envLeftOutNote, envToText } from "@/lib/env"
-import { chip, prose } from "@/lib/prose"
+import { chip, type Prose, prose } from "@/lib/prose"
 import { closeAgentEnv, updateProjectSettings, useDux } from "@/lib/store"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 
@@ -43,6 +44,12 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   const [text, setText] = useState(opened)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
+  // dux's sentence for a save it stopped, shown in the form; cleared by the
+  // next save.
+  const [stop, setStop] = useState<{
+    tone: "error" | "warning"
+    said: string | Prose
+  } | null>(null)
   // Set by Close while saving: the save's answer is then the store's notice
   // alone, and closes nothing.
   const left = useRef(false)
@@ -53,9 +60,18 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   async function handleSave() {
     if (project === undefined || edit.changed === 0 || saving) return
     setSaving(true)
+    setStop(null)
     try {
-      const saved = await updateProjectSettings(project.id, { env: edit.changes }, "environment")
-      if (saved && !left.current) closeAgentEnv()
+      const result = await updateProjectSettings(
+        project.id,
+        { env: edit.changes },
+        "environment",
+      )
+      if (result.kind === "saved" || result.kind === "still-writing") {
+        if (!left.current) closeAgentEnv()
+        return
+      }
+      if (result.kind === "stopped") setStop({ tone: result.tone, said: result.said })
     } finally {
       setSaving(false)
     }
@@ -118,6 +134,7 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
           />
         )}
       </FormGroup>
+      {stop === null ? null : <ProjectSaveNotice tone={stop.tone} said={stop.said} />}
     </Modal>
   )
 }

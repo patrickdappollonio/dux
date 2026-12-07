@@ -1,10 +1,11 @@
 import { useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { ProjectSaveNotice } from "@/components/ProjectSettingsDialog"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup } from "@/components/ui/form-group"
 import { Textarea } from "@/components/ui/textarea"
-import { chip, prose } from "@/lib/prose"
+import { chip, type Prose, prose } from "@/lib/prose"
 import {
   closeAgentStartupCommand,
   updateProjectSettings,
@@ -43,6 +44,12 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
   const changed = project !== undefined && next !== (project.startup_command ?? null)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
+  // dux's sentence for a save it stopped, shown in the form; cleared by the
+  // next save.
+  const [stop, setStop] = useState<{
+    tone: "error" | "warning"
+    said: string | Prose
+  } | null>(null)
   // Set by Close while saving: the save's answer is then the store's notice
   // alone, and closes nothing.
   const left = useRef(false)
@@ -50,13 +57,18 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
   async function handleSave() {
     if (project === undefined || !changed || saving) return
     setSaving(true)
+    setStop(null)
     try {
-      const saved = await updateProjectSettings(
+      const result = await updateProjectSettings(
         project.id,
         { startup_command: next },
         "startup command",
       )
-      if (saved && !left.current) closeAgentStartupCommand()
+      if (result.kind === "saved" || result.kind === "still-writing") {
+        if (!left.current) closeAgentStartupCommand()
+        return
+      }
+      if (result.kind === "stopped") setStop({ tone: result.tone, said: result.said })
     } finally {
       setSaving(false)
     }
@@ -119,6 +131,7 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
           />
         )}
       </FormGroup>
+      {stop === null ? null : <ProjectSaveNotice tone={stop.tone} said={stop.said} />}
     </Modal>
   )
 }

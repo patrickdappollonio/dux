@@ -352,13 +352,13 @@ describe("store write actions route to REST", () => {
 
   it("updateProjectSettings says what it saved, and that an empty patch saved nothing", async () => {
     const mod = await loadStore()
-    expect(await mod.updateProjectSettings("p1", {}, "environment")).toBe(true)
+    expect(await mod.updateProjectSettings("p1", {}, "environment")).toEqual({ kind: "unchanged" })
     expect(raised).toEqual([
       { tone: "info", text: "Nothing to save: the environment for project web is unchanged." },
     ])
     raised.length = 0
 
-    expect(await mod.updateProjectSettings("p1", {})).toBe(true)
+    expect(await mod.updateProjectSettings("p1", {})).toEqual({ kind: "unchanged" })
     expect(raised).toEqual([
       { tone: "info", text: "Nothing to save: the settings for project web are unchanged." },
     ])
@@ -366,7 +366,7 @@ describe("store write actions route to REST", () => {
 
     expect(
       await mod.updateProjectSettings("p1", { provider: null, startup_command: "make", env: {} }),
-    ).toBe(true)
+    ).toEqual({ kind: "saved" })
     expect(raised).toEqual([
       {
         tone: "success",
@@ -388,76 +388,87 @@ describe("store write actions route to REST", () => {
   it("updateProjectSettings never calls saved a change dux is still writing, and lets its dialog close", async () => {
     const mod = await loadStore()
     actionAnswer = stillWriting("")
-    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(true)
+    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toEqual({
+      kind: "still-writing",
+    })
     expect(actionCalls[0].method).toBe("PATCH")
     expect(raised).toEqual([])
     expect(alerts).toEqual([])
   })
 
-  // The dialog stays open with the edits dux did not try.
-  it("updateProjectSettings tells dux's sentence once and keeps its dialog when dux stopped at a field it is still writing", async () => {
+  it("updateProjectSettings hands the dialog dux's sentence and the fields left when dux stopped at a field it is still writing", async () => {
     const mod = await loadStore()
     actionAnswer = stillWriting(
       "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
       { "x-dux-not-tried": "env" },
     )
-    expect(
-      await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
-    ).toBe(false)
+    const result = await mod.updateProjectSettings("p1", {
+      startup_command: "make",
+      env: { A: "1" },
+    })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.tone).toBe("warning")
+    expect(typeof result.said === "string" ? result.said : proseText(result.said)).toBe(
+      "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
+    )
+    expect(result.field).toBe("startup_command")
+    expect(result.done).toEqual([])
+    expect(result.notTried).toEqual(["env"])
+    // The form is the one place it is said.
     expect(raised).toEqual([])
-    expect(alerts).toEqual([
-      {
-        tone: "warning",
-        text: "dux is still writing the startup command for project web to config.toml; the environment was not attempted.",
-        id: undefined,
-      },
-    ])
+    expect(alerts).toEqual([])
   })
 
   it("updateProjectSettings says in its own words what dux did not try when dux's record gives no sentence", async () => {
     const mod = await loadStore()
     actionAnswer = stillWriting("", { "x-dux-not-tried": "env" })
-    expect(
-      await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } }),
-    ).toBe(false)
-    expect(alerts).toEqual([
-      {
-        tone: "warning",
-        text: "dux is still writing part of the settings for project web to config.toml, and did not try to save the rest. Look at them, then save again.",
-        id: undefined,
-      },
-    ])
+    const result = await mod.updateProjectSettings("p1", {
+      startup_command: "make",
+      env: { A: "1" },
+    })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(typeof result.said === "string" ? result.said : proseText(result.said)).toBe(
+      "dux is still writing part of the settings for project web to config.toml, and did not try to save the rest. Look at them, then save again.",
+    )
+    expect(result.notTried).toEqual(["env"])
   })
 
-  it("updateProjectSettings reports a refusal and never claims it saved", async () => {
+  it("updateProjectSettings hands a refusal to its dialog and never claims it saved", async () => {
     const mod = await loadStore()
     actionFails = true
-    expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
-    expect(toast.error).toHaveBeenCalledWith("the server said no", expect.anything())
+    const result = await mod.updateProjectSettings("p1", { startup_command: "make" })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.tone).toBe("error")
+    expect(String(result.said)).toBe("the server said no")
+    expect(toast.error).not.toHaveBeenCalled()
     expect(raised).toEqual([])
   })
 
-  // A save dux could not write, or wrote only in part, needs the person to
-  // look at config.toml; any other refusal passes.
-  it.each([
-    ["half-saved", 500, Infinity],
-    ["failed", 500, Infinity],
-    ["refused", 422, ERROR_DURATION],
-    [null, 500, ERROR_DURATION],
-  ] as const)(
-    "updateProjectSettings keeps a refusal whose reason is %s (status %d) on screen for %d ms",
-    async (reason, status, duration) => {
+  it.each(["half-saved", "failed", "refused"] as const)(
+    "updateProjectSettings keeps the dialog open with dux's sentence for a %s refusal",
+    async (reason) => {
       const mod = await loadStore()
       actionFails = true
       actionReason = reason
-      actionStatus = status
-      expect(await mod.updateProjectSettings("p1", { startup_command: "make" })).toBe(false)
-      expect(toast.error).toHaveBeenCalledWith(
-        "the server said no",
-        expect.objectContaining({ duration }),
-      )
+      actionStatus = reason === "refused" ? 422 : 500
+      const result = await mod.updateProjectSettings("p1", { startup_command: "make" })
+      if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+      expect(result.tone).toBe("error")
+      expect(String(result.said)).toBe("the server said no")
+      expect(toast.error).not.toHaveBeenCalled()
     },
   )
+
+  it("updateProjectSettings hands the dialog the field and the parts dux wrote before it stopped", async () => {
+    const mod = await loadStore()
+    actionFails = true
+    actionReason = "failed"
+    actionStatus = 500
+    actionDone = "startup_command"
+    const result = await mod.updateProjectSettings("p1", { startup_command: "make", env: { A: "1" } })
+    if (result.kind !== "stopped") throw new Error(`expected a stop, got ${result.kind}`)
+    expect(result.done).toEqual(["startup_command"])
+  })
 
   it("attachPullRequest POSTs the reference, and leaves the dialog to close itself", async () => {
     const mod = await loadStore()
