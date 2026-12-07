@@ -580,7 +580,7 @@ describe("AddProjectDialog waits for dux", () => {
     const icon = said.querySelector("svg")
     expect(icon?.getAttribute("class")).toContain("lucide-circle-alert")
     expect(icon?.getAttribute("aria-hidden")).toBe("true")
-    expect(input.getAttribute("aria-invalid")).toBe("true")
+    expect(input.getAttribute("aria-invalid")).toBeNull()
     const describedBy = (input.getAttribute("aria-describedby") ?? "").split(/\s+/)
     expect(describedBy.map((id) => document.getElementById(id)?.textContent)).toContain(
       "A folder named drafts is already there.",
@@ -618,7 +618,7 @@ describe("AddProjectDialog waits for dux", () => {
         expectedText:
           "A file or folder named drafts already exists there. Choose another name and try again.",
         expectedChip: "drafts",
-        nameInvalid: true,
+        nameInvalid: false,
       },
       {
         label: "parent folder gone (404 unknown/folder)",

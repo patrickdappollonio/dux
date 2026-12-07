@@ -162,9 +162,7 @@ interface MkdirRefusal {
 }
 
 function mkdirNameIsInvalid(e: ReplyError): boolean {
-  if (e.kind !== "wrong") return false
-  if (e.field !== null) return e.field === "name"
-  return e.reason === "refused"
+  return e.field === "name"
 }
 
 /** Why the folder was not made, in dux's words when it gave them. */
