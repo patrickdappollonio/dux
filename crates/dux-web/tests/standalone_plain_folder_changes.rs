@@ -1160,6 +1160,11 @@ async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_
     );
     let body: serde_json::Value = resp.json().await.expect("json error body");
     assert_answer_sentence(&body, "invalid", None);
+}
+
+#[tokio::test]
+async fn plain_folder_routes_answer_400_invalid_for_malformed_queries_and_bodies() {
+    let fx = boot_with_timings(None).await;
 
     // Folder-children listing with malformed/missing query answers 400 `x-dux-reason: invalid`.
     for bad_query in [
@@ -1172,25 +1177,30 @@ async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_
         assert_answer_sentence(&body, "invalid", None);
     }
 
-    // File display (diff) route with malformed JSON body answers 400 `x-dux-reason: invalid`.
-    for bad_body in ["{not json", "{}"] {
-        let resp = reqwest::Client::new()
-            .post(format!("http://{}/api/v1/sessions/made/files/diff", fx.addr))
-            .header("content-type", "application/json")
-            .body(bad_body)
-            .send()
-            .await
-            .expect("POST bad diff body");
-        assert_eq!(resp.status().as_u16(), 400, "{bad_body}");
-        assert_eq!(
-            resp.headers()
-                .get("x-dux-reason")
-                .and_then(|v| v.to_str().ok()),
-            Some("invalid"),
-            "{bad_body}"
-        );
-        let body: serde_json::Value = resp.json().await.expect("json error body");
-        assert_answer_sentence(&body, "invalid", None);
+    // File display (diff) and discard routes with malformed JSON bodies answer 400 `x-dux-reason: invalid`.
+    for route in [
+        "/api/v1/sessions/made/files/diff",
+        "/api/v1/sessions/made/changes/discard",
+    ] {
+        for bad_body in ["{not json", "{}"] {
+            let resp = reqwest::Client::new()
+                .post(format!("http://{}{route}", fx.addr))
+                .header("content-type", "application/json")
+                .body(bad_body)
+                .send()
+                .await
+                .expect("POST bad body");
+            assert_eq!(resp.status().as_u16(), 400, "{route} {bad_body}");
+            assert_eq!(
+                resp.headers()
+                    .get("x-dux-reason")
+                    .and_then(|v| v.to_str().ok()),
+                Some("invalid"),
+                "{route} {bad_body}"
+            );
+            let body: serde_json::Value = resp.json().await.expect("json error body");
+            assert_answer_sentence(&body, "invalid", None);
+        }
     }
 }
 
@@ -1284,8 +1294,14 @@ async fn non_utf8_entries_are_listed_and_unexecutable_actions_are_refused() {
     assert_eq!(status, 422, "{body}");
     assert_eq!(reason.as_deref(), Some("refused"));
     assert_answer_sentence(&body, "refused", Some(&lossy_file));
+}
 
-    // Two non-UTF-8 names with the same lossy spelling are both listed and can be told apart.
+#[tokio::test]
+async fn colliding_non_utf8_names_are_listed_distinctly_and_refused_on_actions() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let fx = boot_with_timings(None).await;
     let dup_a = OsString::from_vec(b"dup\x80.txt".to_vec());
     let dup_b = OsString::from_vec(b"dup\x81.txt".to_vec());
     std::fs::write(fx.made.join(&dup_a), "alpha\n").unwrap();
@@ -1305,12 +1321,19 @@ async fn non_utf8_entries_are_listed_and_unexecutable_actions_are_refused() {
         .expect("unstaged")
         .iter()
         .filter(|row| {
-            row["path"]
-                .as_str()
-                .is_some_and(|p| p.starts_with("dup") && p.ends_with(".txt"))
+            row["path"].as_str().is_some_and(|p| {
+                p.starts_with("dup")
+                    && std::path::Path::new(p)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+            })
         })
         .collect();
-    assert_eq!(dup_rows.len(), 2, "both colliding names must be listed: {body}");
+    assert_eq!(
+        dup_rows.len(),
+        2,
+        "both colliding names must be listed: {body}"
+    );
     let path_a = dup_rows[0]["path"].as_str().unwrap();
     let path_b = dup_rows[1]["path"].as_str().unwrap();
     assert_ne!(

@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat, unlinkat,
+};
 use rustix::io::Errno;
 
 use crate::agent_folders::MARKER_FILE_NAME;
@@ -50,11 +52,13 @@ impl FileStamp {
     }
 }
 
+type DirLineCounts = HashMap<OsString, (FileStamp, DiffStat)>;
+
 /// Per-directory line-count cache keyed by each file's stat stamp so refresh
 /// ticks skip reading unchanged files.
 #[derive(Debug, Default)]
 pub struct LineCountCache {
-    dirs: Mutex<HashMap<PathBuf, HashMap<OsString, (FileStamp, DiffStat)>>>,
+    dirs: Mutex<HashMap<PathBuf, DirLineCounts>>,
     content_reads: AtomicUsize,
 }
 
@@ -69,7 +73,7 @@ impl LineCountCache {
         self.content_reads.load(Ordering::Relaxed)
     }
 
-    fn snapshot_dir(&self, abs_dir: &Path) -> HashMap<OsString, (FileStamp, DiffStat)> {
+    fn snapshot_dir(&self, abs_dir: &Path) -> DirLineCounts {
         self.dirs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -78,7 +82,7 @@ impl LineCountCache {
             .unwrap_or_default()
     }
 
-    fn store_dir(&self, abs_dir: PathBuf, entries: HashMap<OsString, (FileStamp, DiffStat)>) {
+    fn store_dir(&self, abs_dir: PathBuf, entries: DirLineCounts) {
         let mut dirs = self
             .dirs
             .lock()
@@ -237,8 +241,70 @@ pub fn list_level_cached(
         _ => PlainFolderListError::Io(err),
     })?;
 
-    let prev_cached = cache.map(|c| c.snapshot_dir(&abs_dir)).unwrap_or_default();
-    let mut next_cached: HashMap<OsString, (FileStamp, DiffStat)> = HashMap::new();
+    let mut stat_pass = LineStatPass {
+        max_bytes: max_line_count_bytes,
+        budget: UNTRACKED_STATS_MAX_FILES,
+        prev: cache.map_or_default(|c| c.snapshot_dir(&abs_dir)),
+        next: HashMap::new(),
+        cache,
+    };
+    let (pending, name_counts) = collect_pending_entries(read_dir, rel_dir);
+
+    let mut used_names: std::collections::HashSet<String> = pending
+        .iter()
+        .filter(|entry| !entry.non_utf8)
+        .map(|entry| entry.lossy_name.clone())
+        .collect();
+    let mut rows: Vec<ChangedFile> = Vec::with_capacity(pending.len());
+    for entry in pending {
+        let name = entry.display_name(&name_counts, &mut used_names);
+        let path = if rel_dir.is_empty() {
+            name
+        } else {
+            format!("{rel_dir}/{name}")
+        };
+        let mut row = if entry.file_type.is_symlink() {
+            ChangedFile::new("?".to_string(), path, ChangedFileKind::Symlink)
+        } else if entry.file_type.is_dir() {
+            let fingerprint = dir_stat_fingerprint(&entry.path);
+            ChangedFile::new(
+                "?".to_string(),
+                path,
+                ChangedFileKind::LazyDirectory { fingerprint },
+            )
+        } else {
+            let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
+            if entry.file_type.is_file() {
+                stat_pass.apply(&mut file, entry.raw_name, &entry.path);
+            }
+            file
+        };
+        row.non_utf8_name = entry.non_utf8;
+        rows.push(row);
+    }
+
+    if let Some(c) = cache {
+        c.store_dir(abs_dir, stat_pass.next);
+    }
+
+    rows.sort_by(|a, b| {
+        (a.path.as_str(), a.status.as_str()).cmp(&(b.path.as_str(), b.status.as_str()))
+    });
+    Ok(rows)
+}
+
+struct PendingEntry {
+    raw_name: OsString,
+    lossy_name: String,
+    non_utf8: bool,
+    file_type: fs::FileType,
+    path: PathBuf,
+}
+
+fn collect_pending_entries(
+    read_dir: fs::ReadDir,
+    rel_dir: &str,
+) -> (Vec<PendingEntry>, HashMap<String, usize>) {
     let mut pending = Vec::new();
     let mut name_counts: HashMap<String, usize> = HashMap::new();
     for entry in read_dir {
@@ -250,36 +316,42 @@ pub fn list_level_cached(
             }
         };
         let raw_name = entry.file_name();
-        let (name, non_utf8) = match raw_name.clone().into_string() {
+        let (lossy_name, non_utf8) = match raw_name.clone().into_string() {
             Ok(valid) => (valid, false),
             Err(os) => (os.to_string_lossy().into_owned(), true),
         };
-        if rel_dir.is_empty() && !non_utf8 && name == MARKER_FILE_NAME {
+        if rel_dir.is_empty() && !non_utf8 && lossy_name == MARKER_FILE_NAME {
             continue;
         }
-        let ft = match entry.file_type() {
+        let file_type = match entry.file_type() {
             Ok(ft) => ft,
             Err(e) => {
                 logger::warn(&format!(
-                    "plain_folder::list_level: skipping entry {name}: {e}"
+                    "plain_folder::list_level: skipping entry {lossy_name}: {e}"
                 ));
                 continue;
             }
         };
-        *name_counts.entry(name.clone()).or_insert(0) += 1;
-        pending.push((raw_name, name, non_utf8, ft, entry.path()));
+        *name_counts.entry(lossy_name.clone()).or_insert(0) += 1;
+        pending.push(PendingEntry {
+            raw_name,
+            lossy_name,
+            non_utf8,
+            file_type,
+            path: entry.path(),
+        });
     }
+    (pending, name_counts)
+}
 
-    let mut used_names: std::collections::HashSet<String> = pending
-        .iter()
-        .filter(|(_, _, non_utf8, _, _)| !*non_utf8)
-        .map(|(_, name, _, _, _)| name.clone())
-        .collect();
-    let mut rows: Vec<ChangedFile> = Vec::with_capacity(pending.len());
-    let mut stat_budget = UNTRACKED_STATS_MAX_FILES;
-    for (raw_name, lossy_name, non_utf8, ft, entry_path) in pending {
-        let name = if non_utf8 && name_counts.get(&lossy_name).copied().unwrap_or(0) > 1 {
-            let base = format_non_utf8_disambiguated(raw_name.as_bytes());
+impl PendingEntry {
+    fn display_name(
+        &self,
+        name_counts: &HashMap<String, usize>,
+        used_names: &mut std::collections::HashSet<String>,
+    ) -> String {
+        if self.non_utf8 && name_counts.get(&self.lossy_name).copied().unwrap_or(0) > 1 {
+            let base = format_non_utf8_disambiguated(self.raw_name.as_bytes());
             let mut candidate = base.clone();
             let mut n = 2_usize;
             while !used_names.insert(candidate.clone()) {
@@ -288,68 +360,53 @@ pub fn list_level_cached(
             }
             candidate
         } else {
-            used_names.insert(lossy_name.clone());
-            lossy_name
+            used_names.insert(self.lossy_name.clone());
+            self.lossy_name.clone()
+        }
+    }
+}
+
+struct LineStatPass<'a> {
+    max_bytes: u64,
+    budget: usize,
+    prev: DirLineCounts,
+    next: DirLineCounts,
+    cache: Option<&'a LineCountCache>,
+}
+
+impl LineStatPass<'_> {
+    fn apply(&mut self, file: &mut ChangedFile, raw_name: OsString, entry_path: &Path) {
+        if self.budget == 0 || self.max_bytes == 0 {
+            return;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry_path) else {
+            return;
         };
-        let path = if rel_dir.is_empty() {
-            name
-        } else {
-            format!("{rel_dir}/{name}")
-        };
-        let mut row = if ft.is_symlink() {
-            ChangedFile::new("?".to_string(), path, ChangedFileKind::Symlink)
-        } else if ft.is_dir() {
-            let fingerprint = dir_stat_fingerprint(&entry_path);
-            ChangedFile::new(
-                "?".to_string(),
-                path,
-                ChangedFileKind::LazyDirectory { fingerprint },
-            )
-        } else {
-            let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
-            if ft.is_file()
-                && stat_budget > 0
-                && max_line_count_bytes > 0
-                && let Ok(meta) = fs::symlink_metadata(&entry_path)
-                && meta.is_file()
-                && meta.len() <= max_line_count_bytes
-            {
-                stat_budget -= 1;
-                let stamp = FileStamp::from_meta(&meta);
-                let stat = match prev_cached.get(&raw_name) {
-                    Some((prev_stamp, prev_stat)) if *prev_stamp == stamp => Some(*prev_stat),
-                    _ => {
-                        if let Some(c) = cache {
-                            c.note_content_read();
-                        }
-                        untracked_regular_file_stat_within(&entry_path, max_line_count_bytes)
-                    }
-                };
-                if let Some(stat) = stat {
-                    next_cached.insert(raw_name, (stamp, stat));
-                    match stat {
-                        DiffStat::Text(additions, deletions) => {
-                            file.additions = additions;
-                            file.deletions = deletions;
-                        }
-                        DiffStat::Binary => file.binary = true,
-                    }
+        if !meta.is_file() || meta.len() > self.max_bytes {
+            return;
+        }
+        self.budget -= 1;
+        let stamp = FileStamp::from_meta(&meta);
+        let stat = match self.prev.get(&raw_name) {
+            Some((prev_stamp, prev_stat)) if *prev_stamp == stamp => Some(*prev_stat),
+            _ => {
+                if let Some(c) = self.cache {
+                    c.note_content_read();
                 }
+                untracked_regular_file_stat_within(entry_path, self.max_bytes)
             }
-            file
         };
-        row.non_utf8_name = non_utf8;
-        rows.push(row);
+        if let Some(stat) = stat {
+            self.next.insert(raw_name, (stamp, stat));
+            match stat {
+                DiffStat::Text(additions, deletions) => {
+                    file.additions = additions;
+                    file.deletions = deletions;
+                }
+                DiffStat::Binary => file.binary = true,
+            }
+        }
     }
-
-    if let Some(c) = cache {
-        c.store_dir(abs_dir, next_cached);
-    }
-
-    rows.sort_by(|a, b| {
-        (a.path.as_str(), a.status.as_str()).cmp(&(b.path.as_str(), b.status.as_str()))
-    });
-    Ok(rows)
 }
 
 fn format_non_utf8_disambiguated(bytes: &[u8]) -> String {
@@ -743,16 +800,18 @@ pub fn delete_entry<'c>(
     })?;
 
     let verify_unchanged = || -> Result<(), PlainFolderDeleteError> {
-        let cur =
-            statat(&inspected.parent_fd, &inspected.leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
-                |err| {
-                    if err == Errno::NOENT {
-                        PlainFolderDeleteError::NotFound
-                    } else {
-                        PlainFolderDeleteError::Io(err.into())
-                    }
-                },
-            )?;
+        let cur = statat(
+            &inspected.parent_fd,
+            &inspected.leaf,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(|err| {
+            if err == Errno::NOENT {
+                PlainFolderDeleteError::NotFound
+            } else {
+                PlainFolderDeleteError::Io(err.into())
+            }
+        })?;
         if !same_inode(&cur, &inspected.leaf_stat) {
             return Err(PlainFolderDeleteError::Io(std::io::Error::other(
                 "entry changed before it could be deleted",
@@ -1052,7 +1111,11 @@ mod tests {
         // Swap `sub` for a link to `.` inside the clear closure: the root marker must survive
         // and the original checked entry inside `sub` (now `sub-moved`) is what gets removed.
         std::fs::create_dir(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub").join(MARKER_FILE_NAME), "not the root mark\n").unwrap();
+        std::fs::write(
+            root.join("sub").join(MARKER_FILE_NAME),
+            "not the root mark\n",
+        )
+        .unwrap();
         let sub_swap_root = root.clone();
         delete_entry(root, &format!("sub/{MARKER_FILE_NAME}"), move || {
             std::fs::rename(sub_swap_root.join("sub"), sub_swap_root.join("sub-moved")).unwrap();
@@ -1074,14 +1137,14 @@ mod tests {
         std::fs::create_dir_all(root.join("sub2/tree")).unwrap();
         std::fs::write(root.join("sub2/tree/inner.txt"), "inner\n").unwrap();
         let outside_for_swap = outside.clone();
-        let sub2_swap_root = root.clone();
+        let outside_swap_root = root.clone();
         delete_entry(root, "sub2/tree", move || {
             std::fs::rename(
-                sub2_swap_root.join("sub2"),
-                sub2_swap_root.join("sub2-moved"),
+                outside_swap_root.join("sub2"),
+                outside_swap_root.join("sub2-moved"),
             )
             .unwrap();
-            std::os::unix::fs::symlink(&outside_for_swap, sub2_swap_root.join("sub2")).unwrap();
+            std::os::unix::fs::symlink(&outside_for_swap, outside_swap_root.join("sub2")).unwrap();
             Ok(Cleared::any_for_tests())
         })
         .expect("delete original checked tree inside moved sub2");

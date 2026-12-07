@@ -474,9 +474,9 @@ async fn tree_list_permit(
 fn non_utf8_refusal(path: &str, field: &'static str, verb: &str) -> Response {
     crate::answer::Answer::prose(
         dux_core::answer::Reason::Refused,
-        dux_core::prose::Prose::new()
-            .name(path)
-            .text(format!(" cannot be {verb} because its name is not valid UTF-8.")),
+        dux_core::prose::Prose::new().name(path).text(format!(
+            " cannot be {verb} because its name is not valid UTF-8."
+        )),
     )
     .field(field)
     .into_response()
@@ -498,8 +498,8 @@ async fn list_tree<R: EditorRoot>(
     let dir_echo = dir.clone();
     match tokio::task::spawn_blocking(move || {
         dux_core::git::list_dir(&worktree, &dir).map_err(|e| {
-            let non_utf8 = !dir.is_empty()
-                && dux_core::plain_folder::path_has_non_utf8_match(&worktree, &dir);
+            let non_utf8 =
+                !dir.is_empty() && dux_core::plain_folder::path_has_non_utf8_match(&worktree, &dir);
             (e, non_utf8)
         })
     })
@@ -747,59 +747,61 @@ async fn read_raw<R: EditorRoot>(
         Ok(permit) => permit,
         Err(resp) => return resp.into_response(),
     };
-    let result = tokio::task::spawn_blocking(move || -> Result<(&'static str, Vec<u8>), (anyhow::Error, bool)> {
-        let work = || -> anyhow::Result<(&'static str, Vec<u8>)> {
-        // Use the read-permissive resolver so symlinked images reach this proxy, but
-        // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
-        let (abs, is_git, is_outside) =
-            dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)?;
+    let result = tokio::task::spawn_blocking(
+        move || -> Result<(&'static str, Vec<u8>), (anyhow::Error, bool)> {
+            let work = || -> anyhow::Result<(&'static str, Vec<u8>)> {
+                // Use the read-permissive resolver so symlinked images reach this proxy, but
+                // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
+                let (abs, is_git, is_outside) =
+                    dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)?;
 
-        // Stage 1: reject straight away a path the resolver found escaping the worktree
-        // through a symlink; the image proxy serves nothing outside the worktree.
-        if is_outside {
-            anyhow::bail!("refusing to serve path outside the worktree");
-        }
+                // Stage 1: reject straight away a path the resolver found escaping the worktree
+                // through a symlink; the image proxy serves nothing outside the worktree.
+                if is_outside {
+                    anyhow::bail!("refusing to serve path outside the worktree");
+                }
 
-        // Also refuse .git/ internals: they are not renderable image assets.
-        if is_git {
-            anyhow::bail!("refusing to serve git internal path via image proxy");
-        }
+                // Also refuse .git/ internals: they are not renderable image assets.
+                if is_git {
+                    anyhow::bail!("refusing to serve git internal path via image proxy");
+                }
 
-        let meta = std::fs::symlink_metadata(&abs)?;
-        // Resolve symlinks to get the real target for the size check and read.
-        let real = if meta.file_type().is_symlink() {
-            std::fs::canonicalize(&abs)? // follows the link; dangling → error
-        } else {
-            abs.clone()
-        };
+                let meta = std::fs::symlink_metadata(&abs)?;
+                // Resolve symlinks to get the real target for the size check and read.
+                let real = if meta.file_type().is_symlink() {
+                    std::fs::canonicalize(&abs)? // follows the link; dangling → error
+                } else {
+                    abs.clone()
+                };
 
-        // Stage 2: re-check containment after following a leaf symlink, in case the
-        // link was swapped between the resolver call and the canonicalize above.
-        if meta.file_type().is_symlink() {
-            let wt_real = std::fs::canonicalize(&worktree)
-                .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
-            if !real.starts_with(&wt_real) {
-                anyhow::bail!("refusing to serve symlink target outside worktree");
-            }
-        }
+                // Stage 2: re-check containment after following a leaf symlink, in case the
+                // link was swapped between the resolver call and the canonicalize above.
+                if meta.file_type().is_symlink() {
+                    let wt_real = std::fs::canonicalize(&worktree)
+                        .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
+                    if !real.starts_with(&wt_real) {
+                        anyhow::bail!("refusing to serve symlink target outside worktree");
+                    }
+                }
 
-        let real_meta = std::fs::metadata(&real)?;
-        if real_meta.len() > MAX_RAW_BYTES {
-            anyhow::bail!(
-                "file too large to serve: {} bytes (limit {MAX_RAW_BYTES})",
-                real_meta.len()
-            );
-        }
-        // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
-        // above and the read: a swap to a symlink fails the open instead of following it.
-        let bytes = dux_core::worktree_file::read_nofollow(&real)?;
-        Ok((mime_for_path(&path), bytes))
-        };
-        work().map_err(|e| {
-            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
-            (e, non_utf8)
-        })
-    })
+                let real_meta = std::fs::metadata(&real)?;
+                if real_meta.len() > MAX_RAW_BYTES {
+                    anyhow::bail!(
+                        "file too large to serve: {} bytes (limit {MAX_RAW_BYTES})",
+                        real_meta.len()
+                    );
+                }
+                // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
+                // above and the read: a swap to a symlink fails the open instead of following it.
+                let bytes = dux_core::worktree_file::read_nofollow(&real)?;
+                Ok((mime_for_path(&path), bytes))
+            };
+            work().map_err(|e| {
+                let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+                (e, non_utf8)
+            })
+        },
+    )
     .await;
     match result {
         Ok(Ok((mime, bytes))) => (
