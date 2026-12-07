@@ -243,134 +243,7 @@ pub(crate) async fn resolve_mutation_worktree(
         .into())
 }
 
-/// Hold a write into `root` until the guard drops, so removing that worktree waits;
-/// `409` once the removal has begun. Off the runtime, since resolving the folder can stall.
-pub(crate) async fn hold_root_for_write(
-    state: &AppState,
-    row: &RowChange,
-    root: &Path,
-    kind: dux_core::worktree_ops::WorktreeOpKind,
-    what: &str,
-) -> Result<dux_core::worktree_ops::WorktreeOpGuard, RouteRejection> {
-    let mut holds = hold_targets_for_write(state, row, root, &[], kind, what).await?;
-    Ok(holds.swap_remove(0))
-}
-
 pub(crate) use crate::rest_common::Landing;
-
-fn plain_landing_error(err: crate::rest_common::LandingError) -> RouteRejection {
-    match err {
-        crate::rest_common::LandingError::Driven(sentence) => {
-            crate::row_asker::driven_refusal(&sentence)
-        }
-        crate::rest_common::LandingError::TaskFailed(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the check of where the write lands failed: {e}"),
-        )
-            .into_response()
-            .into(),
-    }
-}
-
-fn plain_hold_error(err: crate::rest_common::HoldPathsError, what: &str) -> RouteRejection {
-    match err {
-        crate::rest_common::HoldPathsError::Refused(refused) => {
-            (StatusCode::CONFLICT, refused.sentence(what).to_string())
-                .into_response()
-                .into()
-        }
-        crate::rest_common::HoldPathsError::TaskFailed(e) => blocking_failed("hold", &e).into(),
-    }
-}
-
-/// Hold every path an editor operation touches, not its root, after refusing the
-/// write where another device drives the row or an agent whose folder a target lands in.
-pub(crate) async fn hold_targets_for_write(
-    state: &AppState,
-    row: &RowChange,
-    root: &Path,
-    targets: &[&str],
-    kind: dux_core::worktree_ops::WorktreeOpKind,
-    what: &str,
-) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
-    crate::rest_common::acquire_target_holds(state, row, root, targets, kind)
-        .await
-        .map_err(|err| match err {
-            crate::rest_common::HoldTargetsError::Admit(r) => r,
-            crate::rest_common::HoldTargetsError::Landing(e) => plain_landing_error(e),
-            crate::rest_common::HoldTargetsError::Hold(e) => plain_hold_error(e, what),
-        })
-}
-
-/// Refuse a write to `paths` when one lands in the folder of an agent another device
-/// drives, with a `423` naming that agent and its driver. Resolves paths off the runtime.
-pub(crate) async fn refuse_landing(
-    folders: dux_core::engine::DrivenFolders,
-    paths: Vec<PathBuf>,
-    landing: Landing,
-) -> Result<(), RouteRejection> {
-    crate::rest_common::check_landing(folders, paths, landing)
-        .await
-        .map_err(plain_landing_error)
-}
-
-/// What an editor delete or move holds while it runs (see
-/// [`guard_destructive_targets`]). Dropping it lets everything go.
-pub(crate) struct DestructiveGuard {
-    _root: dux_core::worktree_ops::WorktreeOpGuard,
-    pub(crate) claims: Vec<dux_core::worktree_ops::DestructiveClaim>,
-}
-
-/// The first step of an editor delete or move: a hold on the editor's root and a claim
-/// on every target, so nothing lands there before it. Blocking; call this off the runtime.
-pub(crate) fn guard_destructive_targets(
-    state: &AppState,
-    root: &Path,
-    targets: &[&str],
-    what: &str,
-) -> Result<DestructiveGuard, RouteRejection> {
-    let ops = state.engine.worktree_ops();
-    let mut guard = DestructiveGuard {
-        _root: ops
-            .hold(root, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
-            .map_err(|refused| {
-                RouteRejection::from(
-                    crate::rest_common::hold_refusal_answer(&refused, what).into_response(),
-                )
-            })?,
-        claims: Vec::new(),
-    };
-    let root_key = dux_core::worktree_ops::lexical_key(root);
-    for target in targets {
-        let path = root.join(target);
-        // The operation refuses the root itself, and it is already held above.
-        if dux_core::worktree_ops::spelled_same(
-            &dux_core::worktree_ops::lexical_key(&path),
-            &root_key,
-        ) {
-            continue;
-        }
-        match ops.claim_for_destructive_as(
-            &path,
-            dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
-            "an editor delete or move",
-        ) {
-            Ok(claim) => guard.claims.push(claim),
-            Err(reason) => {
-                return Err(crate::answer::Answer::prose(
-                    dux_core::answer::Reason::InTheWay,
-                    dux_core::prose::Prose::new()
-                        .text(format!("dux did not {what} "))
-                        .name(dux_core::home_path::shorten_home(&path))
-                        .text(format!(": {reason}.")),
-                )
-                .into_response()
-                .into());
-            }
-        }
-    }
-    Ok(guard)
-}
 
 /// Reject a path that is not a changed file git tracks in this worktree, so a route
 /// never acts on an arbitrary filesystem path. The `git status` read runs off-thread.
@@ -418,14 +291,16 @@ async fn begin_git_change(
         PathBuf,
         dux_core::changes_lane::Turn,
         dux_core::worktree_ops::WorktreeOpGuard,
+        dux_core::engine::DrivenFolders,
     ),
     RouteRejection,
 > {
     let row = RowChange::Agent(session_id.clone());
     let worktree = resolve_mutation_worktree(state, session_id).await?;
     let turn = lane_turn(&worktree).await?;
-    let hold = hold_root_for_write(state, &row, &worktree, kind, what).await?;
-    Ok((worktree, turn, hold))
+    let (hold, folders) =
+        crate::rest_common::hold_root_answered(state, &row, &worktree, kind, what).await?;
+    Ok((worktree, turn, hold, folders))
 }
 
 /// [`begin_git_change`] for a change to a session's files.
@@ -437,6 +312,7 @@ async fn begin_files_change(
         PathBuf,
         dux_core::changes_lane::Turn,
         dux_core::worktree_ops::WorktreeOpGuard,
+        dux_core::engine::DrivenFolders,
     ),
     RouteRejection,
 > {
@@ -527,7 +403,7 @@ async fn stage(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_files_change(&state, id).await {
+    let (worktree, turn, hold, _folders) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -622,7 +498,7 @@ async fn discard(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_files_change(&state, id).await {
+    let (worktree, turn, hold, folders) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -638,6 +514,11 @@ async fn discard(
     // A folder or nested repository is deleted whole, so the discard claims it, asks
     // the occupancy question under the claim, and clears it right before the delete.
     let target = worktree.join(&path);
+    if let Err(refusal) =
+        crate::rest_common::refuse_destructive_landing_answered(folders, target.clone(), None).await
+    {
+        return refusal.into_response();
+    }
     // A link at the path is removed whether it is untracked or stands where a tracked
     // file was, since the restore replaces it.
     let link = target.clone();
@@ -653,7 +534,14 @@ async fn discard(
         _ => deletes_a_link,
     };
     let claim = if claim {
-        match claim_for_a_whole_delete(&state, &target).await {
+        match crate::rest_common::claim_destructive_target_answered(
+            &state,
+            target.clone(),
+            "a changes-pane delete",
+            "delete",
+        )
+        .await
+        {
             Ok(claim) => Some(claim),
             Err(refusal) => return refusal.into_response(),
         }
@@ -719,37 +607,6 @@ async fn off_runtime<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| blocking_failed("git", &e).into())
-}
-
-/// Claim `target` for a delete that takes it whole, off the runtime since a removal
-/// running inside it is waited for. A refusal is a 409 naming the target.
-async fn claim_for_a_whole_delete(
-    state: &AppState,
-    target: &std::path::Path,
-) -> Result<dux_core::worktree_ops::DestructiveClaim, RouteRejection> {
-    let ops = state.engine.worktree_ops().clone();
-    let claimed = target.to_path_buf();
-    match tokio::task::spawn_blocking(move || {
-        ops.claim_for_destructive_as(
-            &claimed,
-            dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
-            "a changes-pane delete",
-        )
-    })
-    .await
-    {
-        Ok(Ok(claim)) => Ok(claim),
-        Ok(Err(reason)) => Err((
-            StatusCode::CONFLICT,
-            format!(
-                "dux did not delete {}: {reason}.",
-                dux_core::home_path::shorten_home(target)
-            ),
-        )
-            .into_response()
-            .into()),
-        Err(e) => Err(blocking_failed("claim", &e).into()),
-    }
 }
 
 async fn stage_files(
@@ -929,7 +786,7 @@ async fn files_op(
         )
             .into_response();
     }
-    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone()).await {
+    let (worktree, turn, hold, _folders) = match begin_files_change(&state, session_id.clone()).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -986,7 +843,7 @@ async fn file_op<F>(
 where
     F: FnOnce(PathBuf, String) -> anyhow::Result<()> + Send + 'static,
 {
-    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone()).await {
+    let (worktree, turn, hold, _folders) = match begin_files_change(&state, session_id.clone()).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -1021,7 +878,7 @@ async fn commit(
             .into_response();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_git_change(
+    let (worktree, turn, hold, _folders) = match begin_git_change(
         &state,
         id,
         dux_core::worktree_ops::WorktreeOpKind::Commit,

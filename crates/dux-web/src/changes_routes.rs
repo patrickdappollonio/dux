@@ -22,8 +22,11 @@ use dux_core::viewmodel::ChangedFileView;
 
 use crate::answer::Answer;
 use crate::changes::GitError;
-use crate::git_routes::{Landing, refresh_changed_files_now, refuse_landing, resolve_worktree};
-use crate::rest_common::{DuxJson, DuxQuery, blocking_failed, id_within_bound, unknown_session};
+use crate::git_routes::{refresh_changed_files_now, resolve_worktree};
+use crate::rest_common::{
+    DuxJson, DuxQuery, Landing, blocking_failed, guard_destructive_targets_answered,
+    id_within_bound, refuse_landing_answered, unknown_session,
+};
 use crate::server::AppState;
 
 /// `Retry-After` seconds returned with a 409 so a client backs off before
@@ -235,54 +238,6 @@ async fn get_children(
     }
 }
 
-async fn claim_plain_folder_delete(
-    state: &AppState,
-    folder: std::path::PathBuf,
-    target: std::path::PathBuf,
-) -> Result<
-    (
-        dux_core::worktree_ops::WorktreeOpGuard,
-        dux_core::worktree_ops::DestructiveClaim,
-    ),
-    Box<Response>,
-> {
-    let ops = state.engine.worktree_ops().clone();
-    let claimed = tokio::task::spawn_blocking(move || {
-        let root_hold = ops
-            .hold(&folder, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
-            .map_err(|refused| {
-                let (message, segments) = refused.sentence("delete the entry").into_parts();
-                match segments {
-                    Some(segments) => Prose::from_segments(segments),
-                    None => Prose::new().text(message),
-                }
-            })?;
-        let claim = ops
-            .claim_for_destructive_as(
-                &target,
-                dux_core::worktree_ops::DESTRUCTIVE_CLAIM_WAIT,
-                "a changes-pane delete",
-            )
-            .map_err(|reason| {
-                Prose::new()
-                    .text("dux did not delete ")
-                    .name(dux_core::home_path::shorten_home(&target))
-                    .text(format!(": {reason}."))
-            })?;
-        Ok::<_, Prose>((root_hold, claim))
-    })
-    .await;
-    match claimed {
-        Ok(Ok(guards)) => Ok(guards),
-        Ok(Err(prose)) => Err(Box::new(
-            Answer::prose(Reason::InTheWay, prose).into_response(),
-        )),
-        Err(e) => Err(Box::new(
-            crate::answer::task_failed("delete the file", &e).into_response(),
-        )),
-    }
-}
-
 /// `POST /api/v1/sessions/:id/changes/discard`: permanently delete a file or
 /// folder inside a dux-created standalone folder that has no git repository.
 async fn discard_plain_folder_entry(
@@ -337,24 +292,31 @@ async fn discard_plain_folder_entry(
     } else {
         Landing::Taking
     };
-    if let Err(refusal) = refuse_landing(folders, vec![target.clone()], landing).await {
+    if let Err(refusal) = refuse_landing_answered(folders, vec![target.clone()], landing).await {
         return refusal.into_response();
     }
 
     // Hold the folder root and claim the target path before checking occupancy and deleting.
-    let (root_hold, claim) =
-        match claim_plain_folder_delete(&state, folder.clone(), target.clone()).await {
-            Ok(guards) => guards,
-            Err(resp) => return *resp,
-        };
+    let guard = match guard_destructive_targets_answered(
+        &state,
+        folder.clone(),
+        vec![target.clone()],
+        dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
+        "a changes-pane delete",
+        "delete the entry",
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(resp) => return resp.into_response(),
+    };
 
     let check = match state.engine.destructive_check(target).await {
         Ok(check) => check,
         Err(unanswered) => return unanswered.into_response(),
     };
     let outcome = tokio::task::spawn_blocking(move || {
-        let _root_hold = root_hold;
-        let claims = [&claim];
+        let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = guard.claims.iter().collect();
         prepared.delete(|| check.clear_prose(&claims, "delete"))
     })
     .await;

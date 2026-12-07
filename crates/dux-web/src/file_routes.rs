@@ -1877,31 +1877,28 @@ async fn destructive_editor_op(
     let folders = state.engine.admit_write(row.clone()).await?;
     let source_path = root.join(source);
     let dest_path = destination.map(|target| root.join(target));
-    refuse_destructive_landing(folders, source_path, dest_path).await?;
+    crate::rest_common::refuse_destructive_landing_answered(
+        folders,
+        source_path.clone(),
+        dest_path.clone(),
+    )
+    .await?;
     let mut targets: Vec<&str> = vec![source];
-    if let Some(dest) = destination {
+    let mut target_paths = vec![source_path];
+    if let (Some(dest), Some(dest_path)) = (destination, dest_path) {
         targets.push(dest);
+        target_paths.push(dest_path);
     }
     let doing = format!("{what} the entry");
-    // Off the async runtime: a claim may wait (bounded) for a removal
-    // running inside the folder.
-    let guard = {
-        let state = state.clone();
-        let root = root.to_path_buf();
-        let relative: Vec<String> = targets
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect();
-        let doing_for_guard = doing.clone();
-        tokio::task::spawn_blocking(move || {
-            let relative: Vec<&str> = relative.iter().map(String::as_str).collect();
-            crate::git_routes::guard_destructive_targets(&state, &root, &relative, &doing_for_guard)
-        })
-        .await
-        .map_err(|e| {
-            RouteRejection::from(crate::answer::task_failed(&doing, &e).into_response())
-        })??
-    };
+    let guard = crate::rest_common::guard_destructive_targets_answered(
+        state,
+        root.to_path_buf(),
+        target_paths,
+        dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
+        "an editor delete or move",
+        &doing,
+    )
+    .await?;
     let mut check: Option<dux_core::engine::DestructiveCheck> = None;
     for target in &targets {
         let one = state
@@ -1973,48 +1970,6 @@ async fn destructive_editor_op(
         Err(e) => Err(crate::answer::task_failed(&doing, &e)
             .into_response()
             .into()),
-    }
-}
-
-/// Judge a delete or move against folders another device drives: removing or moving
-/// a link is checked at the link's own path and its parent, never its target.
-async fn refuse_destructive_landing(
-    folders: dux_core::engine::DrivenFolders,
-    source: PathBuf,
-    destination: Option<PathBuf>,
-) -> Result<(), RouteRejection> {
-    if folders.is_empty() {
-        return Ok(());
-    }
-    let refusal = tokio::task::spawn_blocking(move || {
-        let source_is_link =
-            std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.file_type().is_symlink());
-        let source_refusal = if source_is_link {
-            folders.refusal_unlinking_link(&source).or_else(|| {
-                source
-                    .parent()
-                    .and_then(|parent| folders.refusal_inside(parent))
-            })
-        } else {
-            folders.refusal_touching(&source)
-        };
-        source_refusal
-            .or_else(|| {
-                destination
-                    .as_deref()
-                    .and_then(|dest| folders.refusal_touching(dest))
-            })
-            .map(ToString::to_string)
-    })
-    .await;
-    match refusal {
-        Ok(None) => Ok(()),
-        Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
-        Err(e) => Err(
-            crate::answer::task_failed("check where the write lands", &e)
-                .into_response()
-                .into(),
-        ),
     }
 }
 
