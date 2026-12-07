@@ -293,6 +293,8 @@ pub(crate) enum Landing {
     At,
     /// It removes or moves the path, with everything under it.
     Taking,
+    /// It unlinks a symbolic link at its own path, never following it.
+    UnlinkingLink,
 }
 
 /// Refuse a write to `paths` when one lands in the folder of an agent another device
@@ -310,6 +312,7 @@ pub(crate) async fn refuse_landing(
             match landing {
                 Landing::At => folders.refusal_inside(path),
                 Landing::Taking => folders.refusal_touching(path),
+                Landing::UnlinkingLink => folders.refusal_unlinking_link(path),
             }
             .map(ToString::to_string)
         })

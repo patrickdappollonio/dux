@@ -409,6 +409,15 @@ pub fn folder_contains(outer: &Path, inner: &Path) -> bool {
         .any(|inner| outers.iter().any(|outer| spelled_under(inner, outer)))
 }
 
+/// Whether `inner`'s own lexical path (not following a leaf link) is `outer`
+/// or inside it, under every spelling of `outer`.
+pub fn folder_contains_lexical(outer: &Path, inner: &Path) -> bool {
+    let inner = lexical_key(inner);
+    spellings(outer)
+        .iter()
+        .any(|outer| spelled_under(&inner, outer))
+}
+
 /// Whether `inner` is `outer` or under it, component by component; on macOS
 /// the comparison ignores case, on Linux it is exact.
 pub(crate) fn spelled_under(inner: &Path, outer: &Path) -> bool {

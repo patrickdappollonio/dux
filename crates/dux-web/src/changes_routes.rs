@@ -330,19 +330,15 @@ async fn discard_plain_folder_entry(
         Err(e) => return crate::answer::task_failed("delete the file", &e).into_response(),
     }
     let target = folder.join(&path);
-    // Removing a link touches only the link, so a link is judged by where it sits,
-    // never by where it points.
+    // Removing a link touches only the link at its own path, never its target.
     let is_link =
         std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink());
-    let (landing, landing_paths) = if is_link {
-        (
-            Landing::At,
-            vec![target.parent().unwrap_or(&folder).to_path_buf()],
-        )
+    let landing = if is_link {
+        Landing::UnlinkingLink
     } else {
-        (Landing::Taking, vec![target.clone()])
+        Landing::Taking
     };
-    if let Err(refusal) = refuse_landing(folders, landing_paths, landing).await {
+    if let Err(refusal) = refuse_landing(folders, vec![target.clone()], landing).await {
         return refusal.into_response();
     }
 

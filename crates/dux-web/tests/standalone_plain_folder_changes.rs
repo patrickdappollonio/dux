@@ -965,6 +965,118 @@ async fn discard_refuses_symlink_sitting_in_folder_driven_by_another_device() {
     discard_links_outside_the_driven_folder(addr, &made.path, &nested_dir).await;
 }
 
+#[tokio::test]
+async fn discard_refuses_link_when_another_driven_agent_is_recorded_at_that_link() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path();
+    let paths = paths_in(root);
+    let agents_dir = root.join("agents");
+    let made = dux_core::agent_folders::create_agent_folder(&agents_dir, "made").expect("made");
+    let target_dir = root.join("real-target");
+    std::fs::create_dir(&target_dir).expect("create target dir");
+    let sublink = made.path.join("sublink");
+    std::os::unix::fs::symlink(&target_dir, &sublink).expect("create sublink");
+    let pointer_to_link = made.path.join("points-at-sublink");
+    std::os::unix::fs::symlink(&sublink, &pointer_to_link).expect("create pointer link");
+
+    let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+    let mut made_session = standalone_session(
+        "made",
+        dux_core::model::FolderWorkspace {
+            folder_path: made.path.to_string_lossy().into_owned(),
+            origin: dux_core::model::FolderOrigin::CreatedByDux(made.identity),
+        },
+    );
+    made_session.desired_running = true;
+    store.create_session(&made_session).expect("create made");
+    let mut link_session = standalone_session(
+        "at-link",
+        dux_core::model::FolderWorkspace::chosen(sublink.to_string_lossy().into_owned()),
+    );
+    link_session.desired_running = true;
+    store
+        .create_session(&link_session)
+        .expect("create at-link");
+    drop(store);
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        dux_core::config::ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = build_app(
+        handle,
+        Router::<AppState>::new(),
+        RouterParams::plain_http(),
+    );
+    let addr = serve_on_loopback(app).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let made_view = get_json(addr, "/api/v1/sessions/made").await.1;
+        if made_view["workspace"]["repo_status"] == "no_repo" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "probe never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Drive `at-link` (recorded at `made/sublink`) from a phone while `made` is undriven.
+    let phone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
+                    (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+    let (_events, hello) = open_ws_with_ua(addr, "/ws/events", phone_ua).await;
+    let events_id = hello["id"].as_str().unwrap().to_string();
+    let page_phone = "00000000000000000000000000000001";
+    let _pty = take_over_session(addr, "at-link", &events_id, page_phone, phone_ua).await;
+    wait_driving_count(addr, &events_id, 1).await;
+
+    // Discarding `sublink` itself from `made`'s pane must be refused with 423 driven.
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{addr}/api/v1/sessions/made/changes/discard"
+        ))
+        .json(&json!({ "path": "sublink" }))
+        .send()
+        .await
+        .expect("POST discard sublink");
+    let status = resp.status().as_u16();
+    let reason = resp
+        .headers()
+        .get("x-dux-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body_text = resp.text().await.expect("body text");
+    assert_eq!(status, 423, "link recorded as driven folder: {body_text}");
+    assert_eq!(reason.as_deref(), Some("driven"), "{body_text}");
+    assert!(
+        body_text.contains("at-link"),
+        "423 refusal should name the driven agent: {body_text}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&sublink).is_ok(),
+        "sublink recorded as driven agent's folder must not be deleted"
+    );
+
+    // A separate link that only points at `sublink` is not refused.
+    let (ptr_status, ptr_reason, _, ptr_body) = post_answer(
+        addr,
+        "/api/v1/sessions/made/changes/discard",
+        json!({ "path": "points-at-sublink" }),
+    )
+    .await;
+    assert_eq!(
+        ptr_status, 200,
+        "link merely pointing at sublink should succeed: {ptr_body} {ptr_reason:?}"
+    );
+    assert!(std::fs::symlink_metadata(&pointer_to_link).is_err());
+    assert!(std::fs::symlink_metadata(&sublink).is_ok());
+}
+
 async fn discard_links_outside_the_driven_folder(
     addr: SocketAddr,
     made: &std::path::Path,
