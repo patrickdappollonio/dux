@@ -1054,4 +1054,330 @@ mod tests {
             ]
         );
     }
+
+    /// Decision table over every answer `DELETE /projects/{id}/worktrees` can
+    /// send: the CLI prints the server's sentence and exits with the matching
+    /// code.
+    #[test]
+    fn worktree_removal_answers_by_reason_and_exit_code() {
+        use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
+
+        struct Case {
+            label: &'static str,
+            status: u16,
+            headers: Vec<(&'static str, String)>,
+            body: String,
+            want_exit: Exit,
+            want_snippet: &'static str,
+        }
+
+        let cases = [
+            Case {
+                label: "422 branch refused after worktree removed",
+                status: 422,
+                headers: vec![
+                    (REASON_HEADER, "refused".into()),
+                    (DONE_HEADER, "worktree".into()),
+                    (FIELD_HEADER, "delete_branch".into()),
+                ],
+                body: json!({
+                    "error": "refused",
+                    "message": "Removed the worktree at /wt/app/feat, but its branch is still there.",
+                    "branch": { "name": "feat", "outcome": "refused", "reason": "checked out" }
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "Removed the worktree at /wt/app/feat, but its branch is still there.",
+            },
+            Case {
+                label: "409 in-the-way (attached / busy / wait expired)",
+                status: 409,
+                headers: vec![(REASON_HEADER, "in-the-way".into())],
+                body: json!({
+                    "error": "in-the-way",
+                    "message": "An agent is working in /wt/app/feat."
+                })
+                .to_string(),
+                want_exit: Exit::Refused,
+                want_snippet: "An agent is working in /wt/app/feat.",
+            },
+            Case {
+                label: "404 unknown worktree",
+                status: 404,
+                headers: vec![
+                    (REASON_HEADER, "unknown".into()),
+                    (SUBJECT_HEADER, "worktree".into()),
+                ],
+                body: json!({
+                    "error": "unknown",
+                    "message": "/wt/app/feat is not a managed worktree of this project."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "not a managed worktree",
+            },
+            Case {
+                label: "400 invalid path",
+                status: 400,
+                headers: vec![
+                    (REASON_HEADER, "invalid".into()),
+                    (FIELD_HEADER, "path".into()),
+                ],
+                body: json!({
+                    "error": "invalid",
+                    "message": "Specify the worktree path to remove."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "Specify the worktree path",
+            },
+            Case {
+                label: "500 failed leftover folder with registration done",
+                status: 500,
+                headers: vec![
+                    (REASON_HEADER, "failed".into()),
+                    (DONE_HEADER, "registration".into()),
+                ],
+                body: json!({
+                    "error": "failed",
+                    "message": "Git unregistered the worktree, but the folder is still there in the worktree manager."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "worktree manager",
+            },
+            Case {
+                label: "500 failed disk or git error",
+                status: 500,
+                headers: vec![(REASON_HEADER, "failed".into())],
+                body: json!({
+                    "error": "failed",
+                    "message": "dux could not remove the worktree at /wt/app/feat: git failed."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "git failed",
+            },
+            Case {
+                label: "500 reasonless server error",
+                status: 500,
+                headers: vec![],
+                body: "upstream error".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "server error 500",
+            },
+            Case {
+                label: "503 not-sent",
+                status: 503,
+                headers: vec![(REASON_HEADER, "not-sent".into())],
+                body: json!({
+                    "error": "not-sent",
+                    "message": "dux could not hand the request to its engine."
+                })
+                .to_string(),
+                want_exit: Exit::NotRunning,
+                want_snippet: "could not hand the request to its engine",
+            },
+            Case {
+                label: "503 no-answer",
+                status: 503,
+                headers: vec![(REASON_HEADER, "no-answer".into())],
+                body: json!({
+                    "error": "no-answer",
+                    "message": "dux stopped answering."
+                })
+                .to_string(),
+                want_exit: Exit::Unknown,
+                want_snippet: "stopped answering",
+            },
+        ];
+
+        for case in cases {
+            let status = case.status;
+            let headers = case.headers;
+            let body = case.body;
+            let dux = dux(move |_| Reply::with_headers(status, &headers, &body));
+            let planned = worktrees_rm(&dux.client, "app", "feat", BranchOnRemoval::Delete).unwrap();
+            let err = perform_worktree_removal(&dux.client, &planned).unwrap_err();
+            assert_eq!(err.exit, case.want_exit, "{}: {err}", case.label);
+            assert!(
+                err.message.contains(case.want_snippet),
+                "{}: expected {:?} in {:?}",
+                case.label,
+                case.want_snippet,
+                err.message
+            );
+        }
+    }
+
+    /// Decision table over every answer `POST /projects/{id}/leftover-folders/delete`
+    /// can send: busy / being removed exits 3, declined / already gone / still
+    /// there / disk failure exits 1, engine stopped exits 4, unanswered exits 6.
+    #[test]
+    fn leftover_removal_answers_by_reason_and_exit_code() {
+        use crate::answer::{REASON_HEADER, SUBJECT_HEADER};
+        use crate::client::stated::{DONE_HEADER, FIELD_HEADER};
+
+        struct Case {
+            label: &'static str,
+            status: u16,
+            headers: Vec<(&'static str, String)>,
+            body: String,
+            want_exit: Exit,
+            want_snippet: &'static str,
+        }
+
+        let cases = [
+            Case {
+                label: "404 unknown folder (not leftover)",
+                status: 404,
+                headers: vec![
+                    (REASON_HEADER, "unknown".into()),
+                    (SUBJECT_HEADER, "folder".into()),
+                ],
+                body: json!({
+                    "error": "unknown",
+                    "message": "Nothing was deleted: dux has no record of a left-over folder at /wt/app/old."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "no record of a left-over folder",
+            },
+            Case {
+                label: "404 unknown folder (already gone, branch deleted)",
+                status: 404,
+                headers: vec![
+                    (REASON_HEADER, "unknown".into()),
+                    (SUBJECT_HEADER, "folder".into()),
+                    (DONE_HEADER, "branches".into()),
+                ],
+                body: json!({
+                    "error": "unknown",
+                    "message": "The left-over folder at /wt/app/old was already gone. Deleted its branch old."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "was already gone",
+            },
+            Case {
+                label: "422 refused (symlink or holds checkout)",
+                status: 422,
+                headers: vec![(REASON_HEADER, "refused".into())],
+                body: json!({
+                    "error": "refused",
+                    "message": "Nothing was deleted: /wt/app/old is reached through a symbolic link."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "symbolic link",
+            },
+            Case {
+                label: "422 refused (folder deleted, branch refused)",
+                status: 422,
+                headers: vec![
+                    (REASON_HEADER, "refused".into()),
+                    (DONE_HEADER, "folder".into()),
+                    (FIELD_HEADER, "delete_branches".into()),
+                ],
+                body: json!({
+                    "error": "refused",
+                    "message": "Deleted the left-over folder at /wt/app/old. Branch old was kept."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "Branch old was kept",
+            },
+            Case {
+                label: "409 in-the-way (busy or being removed)",
+                status: 409,
+                headers: vec![(REASON_HEADER, "in-the-way".into())],
+                body: json!({
+                    "error": "in-the-way",
+                    "message": "Nothing was deleted from /wt/app/old: a terminal is running in it."
+                })
+                .to_string(),
+                want_exit: Exit::Refused,
+                want_snippet: "a terminal is running in it",
+            },
+            Case {
+                label: "500 failed (still there after delete attempt)",
+                status: 500,
+                headers: vec![
+                    (REASON_HEADER, "failed".into()),
+                    (DONE_HEADER, "folder".into()),
+                ],
+                body: json!({
+                    "error": "failed",
+                    "message": "dux could not delete everything in /wt/app/old (lock): permission denied.",
+                    "leftovers": ["lock"],
+                    "more": 0
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "could not delete everything",
+            },
+            Case {
+                label: "500 failed (disk or git unreadable)",
+                status: 500,
+                headers: vec![(REASON_HEADER, "failed".into())],
+                body: json!({
+                    "error": "failed",
+                    "message": "Nothing was deleted: dux could not read /wt/app/old (permission denied)."
+                })
+                .to_string(),
+                want_exit: Exit::Failed,
+                want_snippet: "could not read",
+            },
+            Case {
+                label: "500 reasonless server error",
+                status: 500,
+                headers: vec![],
+                body: "upstream error".into(),
+                want_exit: Exit::Unknown,
+                want_snippet: "server error 500",
+            },
+            Case {
+                label: "503 not-sent",
+                status: 503,
+                headers: vec![(REASON_HEADER, "not-sent".into())],
+                body: json!({
+                    "error": "not-sent",
+                    "message": "dux could not hand the request to its engine."
+                })
+                .to_string(),
+                want_exit: Exit::NotRunning,
+                want_snippet: "could not hand the request to its engine",
+            },
+            Case {
+                label: "503 no-answer",
+                status: 503,
+                headers: vec![(REASON_HEADER, "no-answer".into())],
+                body: json!({
+                    "error": "no-answer",
+                    "message": "dux stopped answering."
+                })
+                .to_string(),
+                want_exit: Exit::Unknown,
+                want_snippet: "stopped answering",
+            },
+        ];
+
+        for case in cases {
+            let status = case.status;
+            let headers = case.headers;
+            let body = case.body;
+            let dux = dux(move |_| Reply::with_headers(status, &headers, &body));
+            let planned = leftovers_rm(&dux.client, "app", "old", &LeftoverBranches::None).unwrap();
+            let err = perform_leftover_removal(&dux.client, &planned).unwrap_err();
+            assert_eq!(err.exit, case.want_exit, "{}: {err}", case.label);
+            assert!(
+                err.message.contains(case.want_snippet),
+                "{}: expected {:?} in {:?}",
+                case.label,
+                case.want_snippet,
+                err.message
+            );
+        }
+    }
 }
