@@ -269,6 +269,15 @@ describe("the older answers", () => {
     expect(outcome).toMatchObject({ kind: "partly-done", taken: true })
   })
 
+  it.each([200, 201])(
+    "reads a %i whose JSON body carries a message as done with that message, never raw JSON",
+    async (status) => {
+      const sentence = "The save ended."
+      const outcome = await readReply(json(status, { message: sentence }), change)
+      expect(outcome).toMatchObject({ kind: "done", message: sentence, prose: sentence })
+    },
+  )
+
   it("reads a 202 without a record that also skipped fields as partly done with dux's sentence, never raw JSON", async () => {
     const sentence = "dux took the request, but its record is no longer there."
     const outcome = await readReply(
