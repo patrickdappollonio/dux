@@ -1156,6 +1156,7 @@ fn view_from(f: &ChangedFile) -> ChangedFileView {
         diff_excluded: f.diff_excluded,
         renamed_from: f.renamed_from.clone(),
         folder: dux_core::viewmodel::FolderView::from_kind(&f.kind),
+        non_utf8_name: f.non_utf8_name,
     }
 }
 
@@ -1211,6 +1212,7 @@ fn model_from_view(view: &ChangedFileView) -> ChangedFile {
         diff_excluded: view.diff_excluded,
         renamed_from: view.renamed_from.clone(),
         kind,
+        non_utf8_name: view.non_utf8_name,
     }
 }
 
@@ -1242,6 +1244,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: renamed_from.map(str::to_string),
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 

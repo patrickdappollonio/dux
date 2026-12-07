@@ -1241,6 +1241,68 @@ async fn non_utf8_entries_are_listed_and_unexecutable_actions_are_refused() {
     assert_eq!(reason.as_deref(), Some("refused"));
     assert_answer_sentence(&body, "refused", Some(&lossy_file));
     assert!(fx.made.join(&bad_file).exists());
+
+    // Reading the non-UTF-8 file through `/files/read` also answers by the server's answer scheme.
+    let (status, reason, _, body) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/files/read",
+        json!({ "path": lossy_file }),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(reason.as_deref(), Some("refused"));
+    assert_answer_sentence(&body, "refused", Some(&lossy_file));
+
+    // Two non-UTF-8 names with the same lossy spelling are both listed and can be told apart.
+    let dup_a = OsString::from_vec(b"dup\x80.txt".to_vec());
+    let dup_b = OsString::from_vec(b"dup\x81.txt".to_vec());
+    std::fs::write(fx.made.join(&dup_a), "alpha\n").unwrap();
+    std::fs::write(fx.made.join(&dup_b), "beta\n").unwrap();
+    let (refresh_status, _, _, _) = post_answer(
+        fx.addr,
+        "/api/v1/sessions/made/git/refresh-changes",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refresh_status, 200);
+
+    let (status, body) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status, 200, "{body}");
+    let dup_rows: Vec<&serde_json::Value> = body["unstaged"]
+        .as_array()
+        .expect("unstaged")
+        .iter()
+        .filter(|row| {
+            row["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("dup") && p.ends_with(".txt"))
+        })
+        .collect();
+    assert_eq!(dup_rows.len(), 2, "both colliding names must be listed: {body}");
+    let path_a = dup_rows[0]["path"].as_str().unwrap();
+    let path_b = dup_rows[1]["path"].as_str().unwrap();
+    assert_ne!(
+        path_a, path_b,
+        "colliding non-UTF-8 names must be shown distinctly so they can be told apart: {dup_rows:?}"
+    );
+    assert_eq!(dup_rows[0]["non_utf8_name"], true, "{dup_rows:?}");
+    assert_eq!(dup_rows[1]["non_utf8_name"], true, "{dup_rows:?}");
+
+    for shown in [path_a, path_b] {
+        for route in [
+            "/api/v1/sessions/made/files/read",
+            "/api/v1/sessions/made/files/diff",
+            "/api/v1/sessions/made/changes/discard",
+        ] {
+            let (status, reason, _, body) =
+                post_answer(fx.addr, route, json!({ "path": shown })).await;
+            assert_eq!(status, 422, "{route} for {shown}: {body}");
+            assert_eq!(reason.as_deref(), Some("refused"), "{route} for {shown}");
+            assert_answer_sentence(&body, "refused", Some(shown));
+        }
+    }
+    assert!(fx.made.join(&dup_a).exists());
+    assert!(fx.made.join(&dup_b).exists());
 }
 
 #[tokio::test]

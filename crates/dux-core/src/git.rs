@@ -4676,6 +4676,7 @@ fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Ve
                 diff_excluded: false,
                 renamed_from: None,
                 kind,
+                non_utf8_name: false,
             });
             continue;
         }
@@ -4690,6 +4691,7 @@ fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Ve
                 diff_excluded: false,
                 renamed_from: rename_source(index_status, source.as_ref()),
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             });
         }
 
@@ -4703,6 +4705,7 @@ fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Ve
                 diff_excluded: false,
                 renamed_from: rename_source(worktree_status, source.as_ref()),
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             });
         }
     }
@@ -13681,6 +13684,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 status: "M".to_string(),
@@ -13691,6 +13695,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
         ];
 
@@ -13731,6 +13736,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 status: "M".to_string(),
@@ -13741,6 +13747,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: crate::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
         ];
         let tracked = HashMap::from([("tracked.txt".to_string(), DiffStat::Text(7, 4))]);

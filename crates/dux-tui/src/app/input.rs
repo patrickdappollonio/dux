@@ -10025,6 +10025,7 @@ impl App {
                 diff_excluded: false,
                 renamed_from: None,
                 kind,
+                non_utf8_name: false,
             };
             self.start_folder_op(FolderOp::Delete, &folder);
             return false;

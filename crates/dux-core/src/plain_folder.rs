@@ -239,8 +239,8 @@ pub fn list_level_cached(
 
     let prev_cached = cache.map(|c| c.snapshot_dir(&abs_dir)).unwrap_or_default();
     let mut next_cached: HashMap<OsString, (FileStamp, DiffStat)> = HashMap::new();
-    let mut rows: Vec<ChangedFile> = Vec::new();
-    let mut stat_budget = UNTRACKED_STATS_MAX_FILES;
+    let mut pending = Vec::new();
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
     for entry in read_dir {
         let entry = match entry {
             Ok(e) => e,
@@ -266,25 +266,45 @@ pub fn list_level_cached(
                 continue;
             }
         };
+        *name_counts.entry(name.clone()).or_insert(0) += 1;
+        pending.push((raw_name, name, non_utf8, ft, entry.path()));
+    }
+
+    let mut used_names: std::collections::HashSet<String> = pending
+        .iter()
+        .filter(|(_, _, non_utf8, _, _)| !*non_utf8)
+        .map(|(_, name, _, _, _)| name.clone())
+        .collect();
+    let mut rows: Vec<ChangedFile> = Vec::with_capacity(pending.len());
+    let mut stat_budget = UNTRACKED_STATS_MAX_FILES;
+    for (raw_name, lossy_name, non_utf8, ft, entry_path) in pending {
+        let name = if non_utf8 && name_counts.get(&lossy_name).copied().unwrap_or(0) > 1 {
+            let base = format_non_utf8_disambiguated(raw_name.as_bytes());
+            let mut candidate = base.clone();
+            let mut n = 2_usize;
+            while !used_names.insert(candidate.clone()) {
+                candidate = format!("{base} (non-UTF-8 #{n})");
+                n += 1;
+            }
+            candidate
+        } else {
+            used_names.insert(lossy_name.clone());
+            lossy_name
+        };
         let path = if rel_dir.is_empty() {
             name
         } else {
             format!("{rel_dir}/{name}")
         };
-        let entry_path = entry.path();
-        if ft.is_symlink() {
-            rows.push(ChangedFile::new(
-                "?".to_string(),
-                path,
-                ChangedFileKind::Symlink,
-            ));
+        let mut row = if ft.is_symlink() {
+            ChangedFile::new("?".to_string(), path, ChangedFileKind::Symlink)
         } else if ft.is_dir() {
             let fingerprint = dir_stat_fingerprint(&entry_path);
-            rows.push(ChangedFile::new(
+            ChangedFile::new(
                 "?".to_string(),
                 path,
                 ChangedFileKind::LazyDirectory { fingerprint },
-            ));
+            )
         } else {
             let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
             if ft.is_file()
@@ -316,8 +336,10 @@ pub fn list_level_cached(
                     }
                 }
             }
-            rows.push(file);
-        }
+            file
+        };
+        row.non_utf8_name = non_utf8;
+        rows.push(row);
     }
 
     if let Some(c) = cache {
@@ -330,7 +352,38 @@ pub fn list_level_cached(
     Ok(rows)
 }
 
-/// True when `parent` holds a non-UTF-8 entry whose lossy spelling matches `segment`.
+fn format_non_utf8_disambiguated(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() + 8);
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            out.push('\u{FFFD}');
+            out.push('<');
+            for byte in chunk.invalid() {
+                let _ = write!(out, "{byte:02x}");
+            }
+            out.push('>');
+        }
+    }
+    out
+}
+
+fn non_utf8_raw_matches_segment(raw_bytes: &[u8], segment: &str) -> bool {
+    if std::str::from_utf8(raw_bytes).is_ok() {
+        return false;
+    }
+    if String::from_utf8_lossy(raw_bytes) == segment {
+        return true;
+    }
+    let disambiguated = format_non_utf8_disambiguated(raw_bytes);
+    disambiguated == segment
+        || segment
+            .strip_prefix(&disambiguated)
+            .is_some_and(|rest| rest.starts_with(" (non-UTF-8 #"))
+}
+
+/// True when `parent` holds a non-UTF-8 entry whose shown spelling matches `segment`.
 pub(crate) fn has_non_utf8_lossy_match(parent: &Path, segment: &str) -> bool {
     if !segment.contains('\u{FFFD}') {
         return false;
@@ -338,10 +391,30 @@ pub(crate) fn has_non_utf8_lossy_match(parent: &Path, segment: &str) -> bool {
     let Ok(read_dir) = fs::read_dir(parent) else {
         return false;
     };
-    read_dir.flatten().any(|entry| {
-        let raw = entry.file_name();
-        raw.to_str().is_none() && raw.to_string_lossy() == segment
-    })
+    read_dir
+        .flatten()
+        .any(|entry| non_utf8_raw_matches_segment(entry.file_name().as_bytes(), segment))
+}
+
+/// True when `rel_path` does not name a valid UTF-8 entry on disk under `root`
+/// because some segment matches the shown spelling of a non-UTF-8 entry there.
+pub fn path_has_non_utf8_match(root: &Path, rel_path: &str) -> bool {
+    if !rel_path.contains('\u{FFFD}') || !is_lexically_normal_path(rel_path) {
+        return false;
+    }
+    let mut cursor = root.to_path_buf();
+    for segment in rel_path.split('/') {
+        let parent = cursor.clone();
+        cursor.push(segment);
+        match fs::symlink_metadata(&cursor) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return has_non_utf8_lossy_match(&parent, segment);
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Resolve `rel_dir` inside `folder` without traversing any symlink, verifying
@@ -469,10 +542,9 @@ fn has_non_utf8_lossy_match_in_fd(dir_fd: &OwnedFd, segment: &str) -> bool {
     let Ok(names) = dir_entry_names(dir_fd) else {
         return false;
     };
-    names.into_iter().any(|raw| {
-        let os = std::ffi::OsStr::from_bytes(raw.as_bytes());
-        os.to_str().is_none() && os.to_string_lossy() == segment
-    })
+    names
+        .into_iter()
+        .any(|raw| non_utf8_raw_matches_segment(raw.as_bytes(), segment))
 }
 
 fn inspect_delete_target(

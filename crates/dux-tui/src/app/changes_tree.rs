@@ -1024,6 +1024,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::directory(file_count),
+            non_utf8_name: false,
         }
     }
 
@@ -1037,6 +1038,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 

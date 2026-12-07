@@ -16508,6 +16508,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             })
             .collect();
         app.files_index = 1500;
@@ -30079,6 +30080,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }];
         app.focus = FocusPane::Files;
         app.right_section = RightSection::Unstaged;
@@ -30282,6 +30284,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 
@@ -30375,6 +30378,7 @@ mod tests {
             diff_excluded: true,
             renamed_from: None,
             kind: dux_core::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 
@@ -30478,6 +30482,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             })
             .collect();
         let title = recap_title(&app, &files);
@@ -30501,6 +30506,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 path: "logo.png".to_string(),
@@ -30511,6 +30517,7 @@ mod tests {
                 diff_excluded: false,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
             ChangedFile {
                 path: "locked.txt".to_string(),
@@ -30521,6 +30528,7 @@ mod tests {
                 diff_excluded: true,
                 renamed_from: None,
                 kind: dux_core::model::ChangedFileKind::File,
+                non_utf8_name: false,
             },
         ];
         app.panes.right_hidden = false;

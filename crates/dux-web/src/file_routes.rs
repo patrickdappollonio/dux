@@ -469,6 +469,17 @@ async fn tree_list_permit(
     }
 }
 
+fn non_utf8_refusal(path: &str, field: &'static str, verb: &str) -> Response {
+    crate::answer::Answer::prose(
+        dux_core::answer::Reason::Refused,
+        dux_core::prose::Prose::new()
+            .name(path)
+            .text(format!(" cannot be {verb} because its name is not valid UTF-8.")),
+    )
+    .field(field)
+    .into_response()
+}
+
 /// Lazy tree listing: one directory per request, no recursion, no cap; the blocking
 /// `read_dir` runs off the async reactor, bounded by [`tree_list_permit`].
 async fn list_tree<R: EditorRoot>(
@@ -483,15 +494,24 @@ async fn list_tree<R: EditorRoot>(
     };
     let dir = op.dir;
     let dir_echo = dir.clone();
-    match tokio::task::spawn_blocking(move || dux_core::git::list_dir(&worktree, &dir)).await {
+    match tokio::task::spawn_blocking(move || {
+        dux_core::git::list_dir(&worktree, &dir).map_err(|e| {
+            let non_utf8 = !dir.is_empty()
+                && dux_core::plain_folder::path_has_non_utf8_match(&worktree, &dir);
+            (e, non_utf8)
+        })
+    })
+    .await
+    {
         Ok(Ok(entries)) => Json(TreeList {
             dir: dir_echo,
             entries,
         })
         .into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&dir_echo, "dir", "opened"),
         // list_dir errors are containment/traversal/missing-dir conditions the
         // client caused, so surface them as a 400, not a server error.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("tree", &e),
     }
 }
@@ -499,18 +519,23 @@ async fn list_tree<R: EditorRoot>(
 async fn read_file<R: EditorRoot>(root: R, Json(op): Json<ReadOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
+    let path_for_err = path.clone();
     let requested = match requested_encoding(op.encoding.as_deref()) {
         Ok(requested) => requested,
         Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
     };
     match tokio::task::spawn_blocking(move || {
-        dux_core::worktree_file::read_file_as(&worktree, &path, requested)
+        dux_core::worktree_file::read_file_as(&worktree, &path, requested).map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
     })
     .await
     {
         Ok(Ok(file)) => Json(file).into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
         // read_file's errors are path/containment/binary/size: client conditions.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("read", &e),
     }
 }
@@ -715,11 +740,13 @@ async fn read_raw<R: EditorRoot>(
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let path = q.path;
+    let path_for_err = path.clone();
     let _permit = match tree_list_permit(&state).await {
         Ok(permit) => permit,
         Err(resp) => return resp.into_response(),
     };
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(&'static str, Vec<u8>)> {
+    let result = tokio::task::spawn_blocking(move || -> Result<(&'static str, Vec<u8>), (anyhow::Error, bool)> {
+        let work = || -> anyhow::Result<(&'static str, Vec<u8>)> {
         // Use the read-permissive resolver so symlinked images reach this proxy, but
         // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
         let (abs, is_git, is_outside) =
@@ -765,6 +792,11 @@ async fn read_raw<R: EditorRoot>(
         // above and the read: a swap to a symlink fails the open instead of following it.
         let bytes = dux_core::worktree_file::read_nofollow(&real)?;
         Ok((mime_for_path(&path), bytes))
+        };
+        work().map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
     })
     .await;
     match result {
@@ -784,8 +816,9 @@ async fn read_raw<R: EditorRoot>(
             bytes,
         )
             .into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
         // Path/containment/symlink/size are client-actionable.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("raw", &e),
     }
 }
@@ -861,6 +894,7 @@ async fn write_file<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let path_for_err = path.clone();
     let content = op.content;
     let expected = op
         .expected_size
@@ -898,6 +932,9 @@ async fn write_file<R: EditorRoot>(
     };
     let stamp = match tokio::task::spawn_blocking(move || {
         let _hold = hold;
+        if dux_core::plain_folder::path_has_non_utf8_match(&wt, &path) {
+            return Err(None);
+        }
         dux_core::worktree_file::write_file_encoded(
             &wt,
             &path,
@@ -921,11 +958,13 @@ async fn write_file<R: EditorRoot>(
                 }),
             )
         })
+        .map_err(Some)
     })
     .await
     {
         Ok(Ok(written)) => written,
-        Ok(Err(e)) => return write_refusal(&e),
+        Ok(Err(None)) => return non_utf8_refusal(&path_for_err, "path", "saved"),
+        Ok(Err(Some(e))) => return write_refusal(&e),
         Err(e) => {
             return blocking_failed("write", &e);
         }
@@ -972,13 +1011,20 @@ fn write_rejection(rejection: &JsonRejection) -> Response {
 async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
-    match tokio::task::spawn_blocking(move || dux_core::worktree_file::entry_info(&worktree, &path))
-        .await
+    let path_for_err = path.clone();
+    match tokio::task::spawn_blocking(move || {
+        dux_core::worktree_file::entry_info(&worktree, &path).map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
+    })
+    .await
     {
         Ok(Ok(info)) => Json(info).into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "inspected"),
         // A path that resolved cleanly but is GONE answers 404, while a refused path
         // (traversal, `.git`, an escaping symlink) answers 400; the info panel dismisses on 404 only.
-        Ok(Err(e)) => {
+        Ok(Err((e, false))) => {
             let status = if e
                 .downcast_ref::<dux_core::worktree_file::EntryMissing>()
                 .is_some()
@@ -1082,6 +1128,22 @@ async fn rename_entry<R: EditorRoot>(
     let wt = worktree.clone();
     let from = op.from;
     let to = op.to;
+    let wt_check = worktree.clone();
+    let from_check = from.clone();
+    let to_check = to.clone();
+    if let Ok(Some((bad, field))) = tokio::task::spawn_blocking(move || {
+        if dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &from_check) {
+            Some((from_check, "from"))
+        } else if dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &to_check) {
+            Some((to_check, "to"))
+        } else {
+            None
+        }
+    })
+    .await
+    {
+        return non_utf8_refusal(&bad, field, "renamed");
+    }
     let targets = [from.clone(), to.clone()];
     let outcome = destructive_editor_op(
         &state,
@@ -1109,6 +1171,15 @@ async fn delete_entry<R: EditorRoot>(
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let wt_check = worktree.clone();
+    let path_check = path.clone();
+    if let Ok(true) = tokio::task::spawn_blocking(move || {
+        dux_core::plain_folder::path_has_non_utf8_match(&wt_check, &path_check)
+    })
+    .await
+    {
+        return non_utf8_refusal(&path, "path", "deleted");
+    }
     let target = path.clone();
     let outcome = destructive_editor_op(
         &state,
@@ -1217,50 +1288,58 @@ async fn open_in_editor<R: EditorRoot>(
         Err(unanswered) => return unanswered.into_response(),
     };
     let path = op.path;
+    let path_for_err = path.clone();
     let requested = op.editor;
     // Detecting editors scans PATH and launching spawns a process, both blocking,
     // so run them off the async reactor.
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-        let abs = dux_core::git::resolve_worktree_path(&worktree, &path)?;
-        if !abs.exists() {
-            anyhow::bail!("file does not exist in the worktree");
-        }
-        let editors = dux_core::editor::detect_installed_editors();
-        let choice = match requested {
-            // An explicit pick from the web editor menu: launch THAT editor, or
-            // report it isn't installed (naming it even when absent from PATH).
-            Some(name) => {
-                // The key comes from the fixed editor menu: its length is bounded by
-                // chars, and the error names no raw value, which could carry controls.
-                if name.chars().count() > 64 {
-                    anyhow::bail!("unrecognized editor key");
-                }
-                let label = dux_core::editor::editor_label(&name)
-                    .ok_or_else(|| anyhow::anyhow!("unrecognized editor key"))?;
-                editors
-                    .into_iter()
-                    .find(|editor| dux_core::editor::matches_configured_editor(editor, &name))
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "{label} isn't installed on this machine (no matching command on PATH)"
-                        )
-                    })?
+    let result = tokio::task::spawn_blocking(move || -> Result<String, (anyhow::Error, bool)> {
+        let work = || -> anyhow::Result<String> {
+            let abs = dux_core::git::resolve_worktree_path(&worktree, &path)?;
+            if !abs.exists() {
+                anyhow::bail!("file does not exist in the worktree");
             }
-            // No pick: fall back to the configured/preferred editor.
-            None => dux_core::editor::preferred_editor(&editors, &configured).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "No supported editor found on PATH (install cursor, code, zed, vscodium, or sublime)"
-                )
-            })?,
+            let editors = dux_core::editor::detect_installed_editors();
+            let choice = match requested {
+                // An explicit pick from the web editor menu: launch THAT editor, or
+                // report it isn't installed (naming it even when absent from PATH).
+                Some(name) => {
+                    // The key comes from the fixed editor menu: its length is bounded by
+                    // chars, and the error names no raw value, which could carry controls.
+                    if name.chars().count() > 64 {
+                        anyhow::bail!("unrecognized editor key");
+                    }
+                    let label = dux_core::editor::editor_label(&name)
+                        .ok_or_else(|| anyhow::anyhow!("unrecognized editor key"))?;
+                    editors
+                        .into_iter()
+                        .find(|editor| dux_core::editor::matches_configured_editor(editor, &name))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "{label} isn't installed on this machine (no matching command on PATH)"
+                            )
+                        })?
+                }
+                // No pick: fall back to the configured/preferred editor.
+                None => dux_core::editor::preferred_editor(&editors, &configured).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "No supported editor found on PATH (install cursor, code, zed, vscodium, or sublime)"
+                    )
+                })?,
+            };
+            dux_core::editor::launch_editor(&choice, &abs)?;
+            Ok(choice.label.to_string())
         };
-        dux_core::editor::launch_editor(&choice, &abs)?;
-        Ok(choice.label.to_string())
+        work().map_err(|e| {
+            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+            (e, non_utf8)
+        })
     })
     .await;
     match result {
         Ok(Ok(editor)) => Json(OpenedEditor { editor }).into_response(),
+        Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
         // Path/containment/no-editor/spawn failures are all client-actionable.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => blocking_failed("open-in-editor", &e),
     }
 }

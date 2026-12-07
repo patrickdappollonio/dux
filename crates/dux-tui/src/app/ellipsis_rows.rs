@@ -345,6 +345,7 @@ fn the_changes_list_cuts_a_wide_path_and_keeps_the_stats_right_aligned() {
         diff_excluded: false,
         renamed_from: None,
         kind: dux_core::model::ChangedFileKind::File,
+        non_utf8_name: false,
     };
     let wide_path = format!("docs/{LONG_CJK}/{LONG_CJK}.md");
     app.engine.unstaged_files = vec![file("plain.md"), file(&wide_path)];

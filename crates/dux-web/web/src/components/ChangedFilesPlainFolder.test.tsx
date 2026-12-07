@@ -417,9 +417,9 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(text).not.toMatch(/untracked|changes/i)
   })
 
-  it("renders a symlink row without line counts or Edit, refuses opening with a sentence, and lists non-UTF-8 entries", async () => {
+  it("renders a symlink row without line counts or Edit, refuses opening with a sentence, and lists non-UTF-8 entries without Edit", async () => {
     const linkRow = makeFile("link-dir", 0, { kind: "symlink" })
-    const badUtf8Row = makeFile("bad\uFFFDname.txt", 2)
+    const badUtf8Row = makeFile("bad\uFFFDname.txt", 2, { non_utf8_name: true })
     mockState = plainFolderState([badUtf8Row, linkRow])
     render(<ChangedFiles />)
 
@@ -427,6 +427,14 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(screen.getByText("bad\uFFFDname.txt")).toBeTruthy()
     expect(screen.getByText("link-dir")).toBeTruthy()
     expect(screen.queryByText("link-dir/")).toBeNull()
+
+    // Non-UTF-8 file row offers no Edit in its menu — only Discard….
+    fireEvent.click(screen.getByLabelText("Actions for bad\uFFFDname.txt"))
+    const badMenuEl = await screen.findByRole("menu")
+    const badLayout = menuLayout(badMenuEl)
+    expect(separatorProblems(badLayout)).toEqual([])
+    expect(badLayout).toEqual(["Discard…"])
+    fireEvent.keyDown(document, { key: "Escape" })
 
     // Symlink row has no line count and no Edit menu item — only Discard….
     const linkRowEl = screen.getByText("link-dir").closest('[role="row"]') as HTMLElement

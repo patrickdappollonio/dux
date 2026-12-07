@@ -7545,6 +7545,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: crate::model::ChangedFileKind::File,
+            non_utf8_name: false,
         }
     }
 

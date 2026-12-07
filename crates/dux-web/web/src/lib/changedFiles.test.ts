@@ -216,6 +216,7 @@ describe("reuseUnchangedFiles", () => {
       bare_repositories: ["a.git"],
       files_in_bare_repositories: 0,
       repositories_inside: ["a"],
+      non_utf8_name: false,
     }
     expect(Object.keys(CHANGED_FILE_FIELDS).sort()).toEqual(Object.keys(full).sort())
     const changed: { [K in keyof ChangedFileView]-?: ChangedFileView[K] } = {
@@ -236,6 +237,7 @@ describe("reuseUnchangedFiles", () => {
       bare_repositories: ["b.git"],
       files_in_bare_repositories: 1,
       repositories_inside: ["b"],
+      non_utf8_name: true,
     }
     for (const key of Object.keys(full) as (keyof ChangedFileView)[]) {
       const next = { ...full, [key]: changed[key] }

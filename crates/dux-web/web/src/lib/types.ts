@@ -407,6 +407,8 @@ export interface ChangedFileView {
   /** Worktree-relative paths of nested repos and linked worktrees inside a
    * `"directory"` row (staged side: those left out of staging); absent when none. */
   repositories_inside?: string[]
+  /** True when the entry's on-disk name is not valid UTF-8 and cannot be edited. */
+  non_utf8_name?: boolean
 }
 
 export interface ChangedFiles {

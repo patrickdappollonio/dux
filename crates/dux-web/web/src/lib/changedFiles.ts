@@ -236,6 +236,7 @@ export const CHANGED_FILE_FIELDS = {
   bare_repositories: true,
   files_in_bare_repositories: true,
   repositories_inside: true,
+  non_utf8_name: true,
 } as const satisfies Record<keyof ChangedFileView, true>
 
 const FIELD_KEYS = Object.keys(CHANGED_FILE_FIELDS) as (keyof ChangedFileView)[]

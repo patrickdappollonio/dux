@@ -1738,6 +1738,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::File,
+            non_utf8_name: false,
         }];
         let unstaged = vec![ChangedFile {
             status: "?".to_string(),
@@ -1748,6 +1749,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::directory(0),
+            non_utf8_name: false,
         }];
 
         let folded = fold_added_directories(root, staged, &unstaged);
@@ -2102,6 +2104,7 @@ mod tests {
             diff_excluded: false,
             renamed_from: None,
             kind: ChangedFileKind::directory(0),
+            non_utf8_name: false,
         };
         let mut unstaged = vec![row("here"), row("gone")];
         apply_folder_counts(&mut unstaged, counts);

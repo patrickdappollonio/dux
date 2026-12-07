@@ -1067,6 +1067,10 @@ pub struct ChangedFileView {
     /// file row exactly as before.
     #[serde(flatten)]
     pub folder: Option<FolderView>,
+    /// True when the entry's on-disk name is not valid UTF-8, so it is shown
+    /// lossily and cannot be opened in the editor. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_utf8_name: bool,
 }
 
 /// What a folder row stands for on the wire. See

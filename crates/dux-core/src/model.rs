@@ -1219,6 +1219,8 @@ pub struct ChangedFile {
     pub renamed_from: Option<String>,
     /// Whether this row is one file or a whole folder folded into one row.
     pub kind: ChangedFileKind,
+    /// True when the on-disk entry name is not valid UTF-8 and is shown lossily.
+    pub non_utf8_name: bool,
 }
 
 /// What one changed-files row stands for. A folder is folded the way `git status`
@@ -1316,6 +1318,7 @@ impl ChangedFile {
             diff_excluded: false,
             renamed_from: None,
             kind,
+            non_utf8_name: false,
         }
     }
 
@@ -1796,6 +1799,7 @@ mod changed_file_kind_tests {
             diff_excluded: false,
             renamed_from: None,
             kind,
+            non_utf8_name: false,
         }
     }
 

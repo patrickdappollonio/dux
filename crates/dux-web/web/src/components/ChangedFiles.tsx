@@ -436,7 +436,7 @@ const FileRow = memo(function FileRow({
       ? openedAdditions
       : file.additions
   const expandable = isExpandable(file)
-  const showEdit = kind !== "deleted" && !isFolder && !isSymlink
+  const showEdit = kind !== "deleted" && !isFolder && !isSymlink && !file.non_utf8_name
   const showStageAction = !plainFolder && (action === "unstage" || stageActsOn(file))
   const showDiscard = action === "stage" && discardActsOn(file)
   const hasMenuItems = showEdit || showStageAction || showDiscard
