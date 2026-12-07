@@ -804,19 +804,6 @@ pub(crate) async fn hold_targets_answered(
         })
 }
 
-/// Hold every one of `paths` for a write, asking nothing about who drives, and
-/// answering refusals and task failures through [`crate::answer::Answer`].
-pub(crate) async fn hold_paths_answered(
-    state: &crate::server::AppState,
-    paths: Vec<std::path::PathBuf>,
-    kind: dux_core::worktree_ops::WorktreeOpKind,
-    what: &str,
-) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
-    acquire_path_holds(state, paths, kind)
-        .await
-        .map_err(|e| answered_hold_error(e, what))
-}
-
 /// Refuse a write to `paths` when one lands in the folder of an agent another device
 /// drives, with a `423` naming that agent and its driver. Resolves paths off the runtime.
 pub(crate) async fn refuse_landing_answered(
