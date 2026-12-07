@@ -4135,10 +4135,7 @@ mod tests {
                 let body = body_json(resp).await;
                 assert_eq!(body["error"], "refused", "{route} on {link_name}: {body}");
                 assert!(
-                    body["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("symbolic link"),
+                    body["message"].as_str().unwrap().contains("symbolic link"),
                     "{route} on {link_name}: {body}"
                 );
             }
@@ -4169,10 +4166,7 @@ mod tests {
             let body = body_json(resp).await;
             assert_eq!(body["error"], "refused", "rename onto {link_name}: {body}");
             assert!(
-                body["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("already exists"),
+                body["message"].as_str().unwrap().contains("already exists"),
                 "rename onto {link_name}: {body}"
             );
         }
@@ -4279,9 +4273,8 @@ mod tests {
             std::os::unix::fs::symlink("locked/secret.txt", wt.join("in-link")).unwrap();
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-            let result = std::panic::AssertUnwindSafe(assert_link_handled_at_link_itself(
-                &app, "in-link",
-            ));
+            let result =
+                std::panic::AssertUnwindSafe(assert_link_handled_at_link_itself(&app, "in-link"));
             let outcome = futures_util::FutureExt::catch_unwind(result).await;
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
             if let Err(payload) = outcome {
@@ -4469,8 +4462,8 @@ mod tests {
                     assert_raw_leaves_folder(&app, path).await;
                 }
             };
-            let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(check))
-                .await;
+            let outcome =
+                futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(check)).await;
             std::fs::set_permissions(&outside_locked, std::fs::Permissions::from_mode(0o755))
                 .unwrap();
             if let Err(payload) = outcome {

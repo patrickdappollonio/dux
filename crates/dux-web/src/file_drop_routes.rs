@@ -250,11 +250,7 @@ fn drain_limit(max_bytes: usize) -> usize {
     }
 }
 
-fn declared_exceeds(
-    body: &axum::body::Body,
-    content_length: Option<usize>,
-    limit: usize,
-) -> bool {
+fn declared_exceeds(body: &axum::body::Body, content_length: Option<usize>, limit: usize) -> bool {
     use axum::body::HttpBody;
 
     content_length.is_some_and(|len| len > limit)
@@ -2731,19 +2727,20 @@ mod tests {
     async fn draining_a_refused_drop_stops_when_the_time_limit_expires() {
         let (_tmp, _wt, app) = router_with_limits(1024, 4);
         let (_hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
-        let stream = futures_util::stream::unfold((false, Some(hold_rx)), |(sent, rx)| async move {
-            if !sent {
-                Some((
-                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
-                    (true, rx),
-                ))
-            } else {
-                if let Some(rx) = rx {
-                    let _ = rx.await;
+        let stream =
+            futures_util::stream::unfold((false, Some(hold_rx)), |(sent, rx)| async move {
+                if sent {
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    None
+                } else {
+                    Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
+                        (true, rx),
+                    ))
                 }
-                None
-            }
-        });
+            });
         let started = tokio::time::Instant::now();
         let resp = tokio::time::timeout(
             PERMIT_WAIT + std::time::Duration::from_secs(5),
@@ -2873,38 +2870,36 @@ mod tests {
         assert_eq!(body["error"], "unknown");
     }
 
-    #[tokio::test]
-    async fn every_drop_refusal_reads_as_a_clause_and_never_repeats_the_filename() {
-        let assert_clause = |label: &str, msg: &str| {
-            let first = msg
-                .chars()
-                .next()
-                .unwrap_or_else(|| panic!("{label}: empty message"));
-            assert!(
-                !first.is_uppercase(),
-                "{label}: starts with a capital letter mid-sentence: {msg:?}"
-            );
-            assert!(
-                !msg.contains("shot.png"),
-                "{label}: names the dropped file a second time: {msg:?}"
-            );
-        };
+    fn assert_drop_clause(label: &str, msg: &str) {
+        let first = msg
+            .chars()
+            .next()
+            .unwrap_or_else(|| panic!("{label}: empty message"));
+        assert!(
+            !first.is_uppercase(),
+            "{label}: starts with a capital letter mid-sentence: {msg:?}"
+        );
+        assert!(
+            !msg.contains("shot.png"),
+            "{label}: names the dropped file a second time: {msg:?}"
+        );
+    }
 
-        let extract_message = |resp: Response| async move {
-            let text = body_text(resp).await;
-            serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v["message"].as_str().map(str::to_string))
-                .unwrap_or(text)
-        };
+    async fn extract_drop_message(resp: Response) -> String {
+        let text = body_text(resp).await;
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v["message"].as_str().map(str::to_string))
+            .unwrap_or(text)
+    }
 
-        // Route-level refusals.
+    async fn assert_route_drop_refusals_are_clauses() {
         let (_tmp, _wt, off_app) = router_with_limits(0, 4);
         let resp = off_app
             .oneshot(drop_req("pty=s1-slot&filename=shot.png", b"x".to_vec()))
             .await
             .unwrap();
-        assert_clause("switched off", &extract_message(resp).await);
+        assert_drop_clause("switched off", &extract_drop_message(resp).await);
 
         let (_tmp, _wt, small_app) = router_with_limits(4, 4);
         let resp = small_app
@@ -2914,39 +2909,23 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_clause("too large", &extract_message(resp).await);
+        assert_drop_clause("too large", &extract_drop_message(resp).await);
 
         let world = drop_world().await;
         world.state.give_input_to("s1-slot", 7);
-        let resp = world
-            .app
-            .clone()
-            .oneshot(drop_req(
-                "pty=s1-slot&filename=shot.png&conn=99",
-                b"x".to_vec(),
-            ))
-            .await
-            .unwrap();
-        assert_clause("held elsewhere", &extract_message(resp).await);
-
-        let resp = world
-            .app
-            .clone()
-            .oneshot(drop_req("pty=nobody&filename=shot.png", b"x".to_vec()))
-            .await
-            .unwrap();
-        assert_clause("unknown pane", &extract_message(resp).await);
-
-        let resp = world
-            .app
-            .clone()
-            .oneshot(drop_req(
-                "pty=s1-slot&filename=shot.png&conn=abc",
-                b"x".to_vec(),
-            ))
-            .await
-            .unwrap();
-        assert_clause("malformed query", &extract_message(resp).await);
+        for (label, query) in [
+            ("held elsewhere", "pty=s1-slot&filename=shot.png&conn=99"),
+            ("unknown pane", "pty=nobody&filename=shot.png"),
+            ("malformed query", "pty=s1-slot&filename=shot.png&conn=abc"),
+        ] {
+            let resp = world
+                .app
+                .clone()
+                .oneshot(drop_req(query, b"x".to_vec()))
+                .await
+                .unwrap();
+            assert_drop_clause(label, &extract_drop_message(resp).await);
+        }
 
         let broken = axum::body::Body::from_stream(futures_util::stream::once(async {
             Err::<axum::body::Bytes, _>(std::io::Error::other("reset"))
@@ -2963,7 +2942,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_clause("incomplete body", &extract_message(resp).await);
+        assert_drop_clause("incomplete body", &extract_drop_message(resp).await);
 
         std::os::unix::fs::symlink("/tmp/other", world.wt.join("shot.png")).unwrap();
         let resp = world
@@ -2975,9 +2954,10 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_clause("symlink at same name", &extract_message(resp).await);
+        assert_drop_clause("symlink at same name", &extract_drop_message(resp).await);
+    }
 
-        // Exhaustive check across every refusal builder variant.
+    async fn assert_dir_drop_refusals_are_clauses() {
         let dir_cases: Vec<(&str, DropDirError)> = vec![
             (
                 "dir io",
@@ -3018,16 +2998,17 @@ mod tests {
             ),
             ("dir tree vanished", DropDirError::TreeDirVanished),
             ("dir mount ns", DropDirError::ForeignMountNamespace),
-            (
-                "dir fg unreadable",
-                DropDirError::ForegroundGroupUnreadable,
-            ),
+            ("dir fg unreadable", DropDirError::ForegroundGroupUnreadable),
         ];
         for (label, err) in dir_cases {
-            let msg = extract_message(drop_dir_error_answer(&err, Some("dir")).into_response()).await;
-            assert_clause(label, &msg);
+            let msg =
+                extract_drop_message(drop_dir_error_answer(&err, Some("dir")).into_response())
+                    .await;
+            assert_drop_clause(label, &msg);
         }
+    }
 
+    async fn assert_save_and_blocking_drop_refusals_are_clauses() {
         let save_cases: Vec<(&str, DropSaveError)> = vec![
             ("name empty", DropSaveError::Name(DropNameError::Empty)),
             ("name dot", DropSaveError::Name(DropNameError::DotSegment)),
@@ -3060,8 +3041,10 @@ mod tests {
             ),
         ];
         for (label, err) in save_cases {
-            let msg = extract_message(drop_save_error_answer(&err, "shot.png").into_response()).await;
-            assert_clause(label, &msg);
+            let msg =
+                extract_drop_message(drop_save_error_answer(&err, "shot.png").into_response())
+                    .await;
+            assert_drop_clause(label, &msg);
         }
 
         let blocking_cases = vec![
@@ -3087,8 +3070,15 @@ mod tests {
             ),
         ];
         for (label, err) in blocking_cases {
-            let msg = extract_message(unsaved_drop_response(&err, None, "shot.png")).await;
-            assert_clause(label, &msg);
+            let msg = extract_drop_message(unsaved_drop_response(&err, None, "shot.png")).await;
+            assert_drop_clause(label, &msg);
         }
+    }
+
+    #[tokio::test]
+    async fn every_drop_refusal_reads_as_a_clause_and_never_repeats_the_filename() {
+        assert_route_drop_refusals_are_clauses().await;
+        assert_dir_drop_refusals_are_clauses().await;
+        assert_save_and_blocking_drop_refusals_are_clauses().await;
     }
 }

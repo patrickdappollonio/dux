@@ -7082,9 +7082,10 @@ pub(crate) fn walk_worktree_path(real_worktree: &Path, rel_path: &str) -> WalkOu
                             if cycle.iter().any(|p| !p.starts_with(real_worktree)) {
                                 return WalkOutcome::EscapesWorktree;
                             }
-                            if cycle.iter().any(|p| {
-                                p.strip_prefix(real_worktree).is_ok_and(has_git_component)
-                            }) {
+                            if cycle
+                                .iter()
+                                .any(|p| p.strip_prefix(real_worktree).is_ok_and(has_git_component))
+                            {
                                 return WalkOutcome::GitDirectory;
                             }
                             return WalkOutcome::StaysInside;
@@ -7102,7 +7103,9 @@ pub(crate) fn walk_worktree_path(real_worktree: &Path, rel_path: &str) -> WalkOu
                         link_chain.push(next.clone());
                         match std::fs::read_link(&next) {
                             Ok(target) => push_path_steps_front(&target, &mut queue),
-                            Err(_) => return classify_stopped_walk(real_worktree, &cur, name, queue),
+                            Err(_) => {
+                                return classify_stopped_walk(real_worktree, &cur, name, queue);
+                            }
                         }
                     }
                     Ok(_) => cur = next,
