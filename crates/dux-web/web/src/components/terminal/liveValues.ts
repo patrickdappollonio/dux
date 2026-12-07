@@ -14,6 +14,8 @@ export type TerminalLiveSettings = {
   fontSize: number
   // Derived from [server] file_drop_max_bytes > 0; false before bootstrap loads.
   fileDropEnabled: boolean
+  // Published [server] file_drop_max_bytes limit; 0 when switched off or before bootstrap.
+  fileDropMaxBytes?: number
   /// `ui.upload_pasted_text_chars`, 0 when off or unpublished.
   pastedTextChars: number
   attentionGraceMs: number

@@ -10,6 +10,8 @@ import {
   dropToastFor,
   pasteExceedsAttachmentLimit,
   pastePayload,
+  preDropRefusal,
+  refusedReasonList,
   type ConfiguredDropPaste,
   type DragDropPasteForm,
   type DropOutcome,
@@ -1614,5 +1616,123 @@ describe("which drop reports wait for the user", () => {
   it("does NOT pin a plain success", () => {
     expect(dropToastFor([sent("shot.png")], agent).sticky).toBe(false)
     expect(dropToastFor([sent("a.png"), sent("b.png")], agent).sticky).toBe(false)
+  })
+})
+
+describe("pre-send size and switched-off checks", () => {
+  it("refuses files over the limit naming the limit and setting chips, and allows exact-limit files", () => {
+    expect(preDropRefusal({ size: 1024 }, 1024)).toBeNull()
+    expect(preDropRefusal({ size: 9999 }, undefined)).toBeNull()
+    const refusal = preDropRefusal({ size: 1025 }, 1024)
+    expect(refusal).not.toBeNull()
+    expect(proseText(refusal!)).toContain("1 KiB")
+    expect(proseText(refusal!)).toContain("[server] file_drop_max_bytes")
+    expect(proseText(refusal!)).toContain("config.toml")
+    expect(refusal).toContainEqual(chip("[server] file_drop_max_bytes"))
+    expect(refusal).toContainEqual(chip("config.toml"))
+  })
+
+  it("refuses every file when file drop is switched off and names the setting chips", () => {
+    const refusal = preDropRefusal({ size: 1 }, 0)
+    expect(refusal).not.toBeNull()
+    expect(proseText(refusal!)).toContain("switched off")
+    expect(refusal).toContainEqual(chip("[server] file_drop_max_bytes"))
+    expect(refusal).toContainEqual(chip("config.toml"))
+  })
+})
+
+describe("dropped-files notice wording and total file-name cap", () => {
+  it("agrees in number for refused files alongside a stranded save", () => {
+    const one = dropToastFor(
+      [
+        notSent("kept.png"),
+        { kind: "refused", requestedName: "a.png", reason: "too large" },
+      ],
+      terminal,
+    )
+    expect(one.message).toContain("a.png (too large) was not saved at all.")
+
+    const two = dropToastFor(
+      [
+        notSent("kept.png"),
+        { kind: "refused", requestedName: "a.png", reason: "too large" },
+        { kind: "refused", requestedName: "b.png", reason: "too large" },
+      ],
+      terminal,
+    )
+    expect(two.message).toContain("a.png, b.png (too large) were not saved at all.")
+  })
+
+  it("uses singular path wording when 1 of N files is saved", () => {
+    const sentToast = dropToastFor(
+      [
+        sent("ok.png"),
+        { kind: "refused", requestedName: "b.png", reason: "too large" },
+        { kind: "refused", requestedName: "c.png", reason: "too large" },
+        { kind: "refused", requestedName: "d.png", reason: "too large" },
+      ],
+      terminal,
+    )
+    expect(sentToast.message).toContain("Saved 1 of 4 files to ~/code/app and sent its path.")
+
+    const draftToast = dropToastFor(
+      [
+        sent("ok.png"),
+        { kind: "refused", requestedName: "b.png", reason: "too large" },
+      ],
+      { kind: "agent", delivery: "draft" },
+    )
+    expect(draftToast.message).toContain("Saved 1 of 2 files to ~/code/app and added its path to your message.")
+
+    const pluralToast = dropToastFor(
+      [
+        sent("a.png"),
+        sent("b.png"),
+        { kind: "refused", requestedName: "c.png", reason: "too large" },
+      ],
+      terminal,
+    )
+    expect(pluralToast.message).toContain("Saved 2 of 3 files to ~/code/app and sent their paths.")
+  })
+
+  it("names at most MAX_NAMED_FILES files in total across groups and separates unshown reasons", () => {
+    const acrossTwo = refusedReasonList([
+      { requestedName: "a.png", reason: "too large" },
+      { requestedName: "b.png", reason: "too large" },
+      { requestedName: "c.png", reason: "too large" },
+      { requestedName: "d.png", reason: "bad name" },
+      { requestedName: "e.png", reason: "bad name" },
+      { requestedName: "f.png", reason: "bad name" },
+      { requestedName: "g.png", reason: "bad name" },
+    ])
+    const acrossTwoText = proseText(acrossTwo)
+    expect(acrossTwoText).toBe("a.png, b.png, c.png (too large); d.png, e.png and 2 more (bad name)")
+    expect(acrossTwoText).not.toContain("f.png")
+
+    const sixDistinct = refusedReasonList(
+      Array.from({ length: MAX_NAMED_FILES + 2 }, (_, i) => ({
+        requestedName: `f${i}.png`,
+        reason: `reason ${i}`,
+      })),
+    )
+    const sixDistinctText = proseText(sixDistinct)
+    expect(sixDistinctText).toBe(
+      "f0.png (reason 0), f1.png (reason 1), f2.png (reason 2), f3.png (reason 3), f4.png (reason 4); and 2 more for other reasons",
+    )
+    expect(sixDistinctText).not.toContain("f5.png")
+
+    const oneOtherGroup = refusedReasonList([
+      { requestedName: "a.png", reason: "r1" },
+      { requestedName: "b.png", reason: "r1" },
+      { requestedName: "c.png", reason: "r1" },
+      { requestedName: "d.png", reason: "r2" },
+      { requestedName: "e.png", reason: "r2" },
+      { requestedName: "f.png", reason: "r2" },
+      { requestedName: "g.png", reason: "r3" },
+      { requestedName: "h.png", reason: "r3" },
+    ])
+    expect(proseText(oneOtherGroup)).toBe(
+      "a.png, b.png, c.png (r1); d.png, e.png and 1 more (r2); and 2 more for another reason",
+    )
   })
 })

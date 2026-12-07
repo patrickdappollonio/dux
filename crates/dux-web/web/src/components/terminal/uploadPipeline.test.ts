@@ -593,3 +593,52 @@ describe("a paste or a pick made while this page's take-over of the row is in fl
     expect(attachers.has("p1")).toBe(false)
   })
 })
+
+describe("pre-send size and switched-off checks in uploadPipeline", () => {
+  it("refuses an oversize file before sending while uploading smaller files in the same drop", async () => {
+    const { proseText } = await import("@/lib/prose")
+    const { view, live, term } = setup()
+    live.current.fileDropMaxBytes = 10
+    const big = new File([new Uint8Array(20)], "huge.bin")
+    const small = new File([new Uint8Array(5)], "ok.txt")
+
+    await act(async () => {
+      await view.result.current.runUpload(
+        [big, small],
+        view.result.current.activeUploadSink(),
+      )
+    })
+
+    expect(uploads.map((u) => u.name)).toEqual(["ok.txt"])
+    expect(term.pasted).toEqual(["/tmp/uploads/ok.txt "])
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    const message = proseText(final.prose as Parameters<typeof proseText>[0])
+    expect(message).toContain("Saved 1 of 2 files")
+    expect(message).toContain("sent its path")
+    expect(message).toContain("huge.bin")
+    expect(message).toContain("10 B")
+    expect(message).toContain("[server] file_drop_max_bytes")
+  })
+
+  it("refuses dropped files before sending when file drop is switched off", async () => {
+    const { proseText } = await import("@/lib/prose")
+    const { view, live, term } = setup()
+    live.current.fileDropMaxBytes = 0
+    live.current.fileDropEnabled = false
+
+    await act(async () => {
+      await view.result.current.runUpload(
+        [file("a.png"), file("b.png")],
+        view.result.current.activeUploadSink(),
+      )
+    })
+
+    expect(uploads).toEqual([])
+    expect(term.pasted).toEqual([])
+    const final = toasts.filter((t) => t.kind === "final").at(-1)!
+    const message = proseText(final.prose as Parameters<typeof proseText>[0])
+    expect(message).toContain("a.png, b.png")
+    expect(message).toContain("switched off")
+    expect(message).toContain("[server] file_drop_max_bytes")
+  })
+})

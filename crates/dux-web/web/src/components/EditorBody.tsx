@@ -1216,6 +1216,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       // stranded spinner means a slow request rather than a quiet server.
       reportBusy: (message) => notifyBusy(message, { id: toastId, origin: "local" }),
       reportFinal: (t) => notify(t.tone, t.prose, { id: toastId, sticky: t.sticky }),
+      maxBytes: bootstrap?.file_drop_max_bytes ?? 0,
     })
   }
 

@@ -1,6 +1,7 @@
 // Pure helpers for a file drop onto a terminal or agent pane. dux saves the file
 // and pastes its path: no agent CLI reads a file from its input stream.
 
+import { formatBytes } from "./formatStats"
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
 import type { Reason, Unanswered } from "./reply"
 import { singleQuoted } from "./shellQuote"
@@ -37,8 +38,28 @@ export type DropOutcome =
   // Not saved; `reason` is dux's own words, keeping any name chips.
   | { kind: "refused"; requestedName: string; reason: string | Prose }
 
-// Used for remaining files skipped after a refusal about the terminal itself.
+// Used for remaining files skipped after a refusal about the whole row or terminal.
 export const NOT_SENT_SAME_REASON = "not sent, for the same reason"
+
+export function fileDropDisabledReason(): Prose {
+  return prose`file drop is switched off on this server. Set ${chip("[server] file_drop_max_bytes")} in ${chip("config.toml")} to a size in bytes and restart to turn it back on`
+}
+
+export function fileTooLargeReason(maxBytes: number): Prose {
+  return prose`it is over the ${formatBytes(maxBytes)} limit for a dropped file. Raise ${chip("[server] file_drop_max_bytes")} in ${chip("config.toml")} and restart to allow bigger files`
+}
+
+// Refuses a file in the browser before sending when file drop is switched off
+// or the file exceeds the published limit; `undefined` skips the check.
+export function preDropRefusal(
+  file: Pick<File, "size">,
+  maxBytes: number | undefined,
+): Prose | null {
+  if (maxBytes === undefined) return null
+  if (maxBytes <= 0) return fileDropDisabledReason()
+  if (file.size > maxBytes) return fileTooLargeReason(maxBytes)
+  return null
+}
 
 export interface DropRefusal {
   reason: Reason | Unanswered | null
@@ -345,13 +366,12 @@ export function asClauseProse(text: string | Prose): Prose {
   return out
 }
 
-function namedFiles(names: readonly string[]): Prose {
+function namedGroupFiles(shown: readonly string[], extra: number): Prose {
   const listed = joinProse(
-    names.slice(0, MAX_NAMED_FILES).map((name) => [chip(name)]),
+    shown.map((name) => [chip(name)]),
     ", ",
   )
-  const rest = names.length - MAX_NAMED_FILES
-  return rest > 0 ? prose`${listed} and ${rest} more` : listed
+  return extra > 0 ? prose`${listed} and ${extra} more` : listed
 }
 
 /** Refused files grouped by sentence so a shared refusal is read once.
@@ -367,14 +387,29 @@ export function refusedReasonList(
     if (group) group.files.push(item.requestedName)
     else groups.push({ key, reason, files: [item.requestedName] })
   }
-  const shown = groups.slice(0, MAX_NAMED_FILES)
-  const sep = shown.some((g) => g.files.length > 1) ? "; " : ", "
+  const shown: { reason: Prose; files: string[]; extra: number }[] = []
+  let remaining = MAX_NAMED_FILES
+  let nextIndex = 0
+  for (; nextIndex < groups.length && remaining > 0; nextIndex++) {
+    const group = groups[nextIndex]
+    const take = Math.min(group.files.length, remaining)
+    shown.push({
+      reason: group.reason,
+      files: group.files.slice(0, take),
+      extra: group.files.length - take,
+    })
+    remaining -= take
+  }
+  const sep = shown.some((g) => g.files.length > 1 || g.extra > 0) ? "; " : ", "
   const listed = joinProse(
-    shown.map((g) => prose`${namedFiles(g.files)} (${g.reason})`),
+    shown.map((g) => prose`${namedGroupFiles(g.files, g.extra)} (${g.reason})`),
     sep,
   )
-  const skipped = groups.slice(MAX_NAMED_FILES).reduce((n, g) => n + g.files.length, 0)
-  return skipped > 0 ? prose`${listed} and ${skipped} more` : listed
+  const unshownGroups = groups.slice(nextIndex)
+  const skipped = unshownGroups.reduce((n, g) => n + g.files.length, 0)
+  if (skipped === 0) return listed
+  const why = unshownGroups.length === 1 ? "for another reason" : "for other reasons"
+  return prose`${listed}; and ${skipped} more ${why}`
 }
 
 function renameNote(saved: SavedFile[], ctx: DropContext): Prose {
@@ -467,7 +502,9 @@ function savedFilesToast(
   if (notSent.length > 0) {
     const groups = strandedByReason(notSent)
     const alsoRefused: Prose =
-      refused.length > 0 ? prose` ${refusedReasonList(refused)} was not saved at all.` : []
+      refused.length > 0
+        ? prose` ${refusedReasonList(refused)} ${refused.length === 1 ? "was" : "were"} not saved at all.`
+        : []
     const head =
       groups.length === 1
         ? prose`Saved${toPhrase(savedFiles, ctx)}, but the path was ${notDelivered(ctx)}: ${endSentence(groups[0].reason)} The file is at ${strandedList(groups[0].files)}.`
@@ -487,11 +524,12 @@ function savedFilesToast(
 
   if (refused.length > 0) {
     const total = outcomes.length
+    const delivered = savedFiles.length === 1 ? deliveredOne(ctx) : deliveredMany(ctx)
     return dropToast(
       "warning",
       // Not sticky: the originals are still wherever they were dragged from.
       false,
-      prose`Saved ${savedFiles.length} of ${total} files${toPhrase(savedFiles, ctx)} and ${deliveredMany(ctx)}. Refused: ${endProse(refusedReasonList(refused))}${renameNote(savedFiles, ctx)}${folderBreakdown(savedFiles, ctx)}`,
+      prose`Saved ${savedFiles.length} of ${total} files${toPhrase(savedFiles, ctx)} and ${delivered}. Refused: ${endProse(refusedReasonList(refused))}${renameNote(savedFiles, ctx)}${folderBreakdown(savedFiles, ctx)}`,
     )
   }
 

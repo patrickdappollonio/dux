@@ -141,6 +141,7 @@ function terminalBasePreferences(bootstrap: DuxState["bootstrap"]) {
     fontFamily: bootstrap?.terminal_font_family ?? "",
     fontSize: bootstrap?.terminal_font_size ?? 14,
     fileDropEnabled: (bootstrap?.file_drop_max_bytes ?? 0) > 0,
+    fileDropMaxBytes: bootstrap?.file_drop_max_bytes ?? 0,
     pastedTextChars: bootstrap?.upload_pasted_text_chars ?? 0,
     scrollbackLines:
       bootstrap?.agent_scrollback_lines ?? DEFAULT_SCROLLBACK_LINES,
@@ -253,6 +254,7 @@ function terminalLiveSettings(
     fontFamily: preferences.fontFamily,
     fontSize: preferences.fontSize,
     fileDropEnabled: preferences.fileDropEnabled,
+    fileDropMaxBytes: preferences.fileDropMaxBytes,
     pastedTextChars: preferences.pastedTextChars,
     attentionGraceMs: preferences.attentionGraceMs,
     webNotifications: preferences.webNotifications,
@@ -324,6 +326,7 @@ export function useTerminalPaneSetup(props: TerminalPartProps) {
     terminalFontFamilySetting: preferences.fontFamily,
     terminalFontSizeSetting: preferences.fontSize,
     fileDropEnabled: preferences.fileDropEnabled,
+    fileDropMaxBytes: preferences.fileDropMaxBytes,
     ...touch,
     session: target.session,
     hasOutput: target.hasOutput,
