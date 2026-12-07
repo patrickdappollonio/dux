@@ -4329,6 +4329,222 @@ mod tests {
             }
         }
 
+        async fn assert_leaves_folder(
+            app: &axum::Router,
+            route: &str,
+            payload: serde_json::Value,
+            field: &str,
+        ) {
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    &format!("/api/v1/sessions/s1/files/{route}"),
+                    &payload,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{route} {payload}");
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid"),
+                "{route} {payload}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some(field),
+                "{route} {payload}"
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "invalid", "{route} {payload}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "{route} {payload}: {body}"
+            );
+        }
+
+        async fn assert_raw_leaves_folder(app: &axum::Router, path: &str) {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/v1/sessions/s1/files/raw?path={path}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "raw {path}");
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid"),
+                "raw {path}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path"),
+                "raw {path}"
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "invalid", "raw {path}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "raw {path}: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_link_to_an_outside_loop_answers_400_invalid_everywhere() {
+            let (tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink("loop-b", outside.join("loop-a")).unwrap();
+            std::os::unix::fs::symlink("loop-a", outside.join("loop-b")).unwrap();
+            std::os::unix::fs::symlink(outside.join("loop-a"), wt.join("escape-loop")).unwrap();
+            std::os::unix::fs::symlink("hop-two", wt.join("hop-loop")).unwrap();
+            std::os::unix::fs::symlink(outside.join("loop-a"), wt.join("hop-two")).unwrap();
+            std::os::unix::fs::symlink(outside.join("cross-b"), wt.join("cross-a")).unwrap();
+            std::os::unix::fs::symlink(wt.join("cross-a"), outside.join("cross-b")).unwrap();
+
+            for path in ["escape-loop", "hop-loop", "cross-a"] {
+                for (route, payload, field) in [
+                    ("info", serde_json::json!({ "path": path }), "path"),
+                    (
+                        "write",
+                        serde_json::json!({ "path": path, "content": "x" }),
+                        "path",
+                    ),
+                    ("diff", serde_json::json!({ "path": path }), "path"),
+                    ("create-file", serde_json::json!({ "path": path }), "path"),
+                    ("create-dir", serde_json::json!({ "path": path }), "path"),
+                    (
+                        "rename",
+                        serde_json::json!({ "from": "hello.txt", "to": path }),
+                        "to",
+                    ),
+                    (
+                        "open-in-editor",
+                        serde_json::json!({ "path": path }),
+                        "path",
+                    ),
+                    ("tree", serde_json::json!({ "dir": path }), "dir"),
+                ] {
+                    assert_leaves_folder(&app, route, payload, field).await;
+                }
+                assert_raw_leaves_folder(&app, path).await;
+            }
+            // A path through a link to an outside loop is refused on delete and rename source too.
+            assert_leaves_folder(
+                &app,
+                "delete",
+                serde_json::json!({ "path": "escape-loop/child" }),
+                "path",
+            )
+            .await;
+            assert_leaves_folder(
+                &app,
+                "rename",
+                serde_json::json!({ "from": "escape-loop/child", "to": "dst.txt" }),
+                "from",
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_path_through_a_link_into_an_unreadable_outside_folder_answers_400_invalid() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let (tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            let outside_locked = tmp.path().join("outside-locked");
+            std::fs::create_dir(&outside_locked).unwrap();
+            let secret = outside_locked.join("secret.txt");
+            std::fs::write(&secret, "do not touch\n").unwrap();
+            std::os::unix::fs::symlink(&outside_locked, wt.join("escape-dir")).unwrap();
+            std::fs::set_permissions(&outside_locked, std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+
+            let check = async {
+                for path in ["escape-dir/secret.txt", "escape-dir/sub/secret.txt"] {
+                    for (route, payload, field) in [
+                        ("info", serde_json::json!({ "path": path }), "path"),
+                        (
+                            "write",
+                            serde_json::json!({ "path": path, "content": "pwned" }),
+                            "path",
+                        ),
+                        ("diff", serde_json::json!({ "path": path }), "path"),
+                        ("create-file", serde_json::json!({ "path": path }), "path"),
+                        ("create-dir", serde_json::json!({ "path": path }), "path"),
+                        (
+                            "rename",
+                            serde_json::json!({ "from": "hello.txt", "to": path }),
+                            "to",
+                        ),
+                        (
+                            "rename",
+                            serde_json::json!({ "from": path, "to": "moved.txt" }),
+                            "from",
+                        ),
+                        ("delete", serde_json::json!({ "path": path }), "path"),
+                        (
+                            "open-in-editor",
+                            serde_json::json!({ "path": path }),
+                            "path",
+                        ),
+                        ("tree", serde_json::json!({ "dir": path }), "dir"),
+                    ] {
+                        assert_leaves_folder(&app, route, payload, field).await;
+                    }
+                    assert_raw_leaves_folder(&app, path).await;
+                }
+            };
+            let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(check))
+                .await;
+            std::fs::set_permissions(&outside_locked, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            if let Err(payload) = outcome {
+                std::panic::resume_unwind(payload);
+            }
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "do not touch\n");
+        }
+
+        #[tokio::test]
+        async fn a_vanished_worktree_answers_404_not_escapes_worktree() {
+            let (_tmp, wt, app) = router_with_session();
+            std::fs::remove_dir_all(&wt).unwrap();
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": "hello.txt" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            let body = body_json(resp).await;
+            assert!(
+                !body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "{body}"
+            );
+        }
+
         #[tokio::test]
         async fn overlong_unknown_encoding_name_is_shortened_with_ellipsis() {
             let (_tmp, _wt, app) = router_with_session();

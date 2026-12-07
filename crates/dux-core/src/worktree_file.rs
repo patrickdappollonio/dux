@@ -179,12 +179,30 @@ fn check_parent_contained(worktree: &Path, parent: &Path, rel_path: &str) -> any
         .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
     let real_parent = match std::fs::canonicalize(parent) {
         Ok(p) => p,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(anyhow::Error::new(ParentMissing {
-                path: rel_path.to_string(),
-            }));
-        }
         Err(e) => {
+            if let Ok(parent_rel) = parent.strip_prefix(worktree)
+                && !parent_rel.as_os_str().is_empty()
+                && let Some(parent_rel_str) = parent_rel.to_str()
+            {
+                match crate::git::walk_worktree_path(&real_worktree, parent_rel_str) {
+                    crate::git::WalkOutcome::EscapesWorktree => {
+                        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                            path: rel_path.to_string(),
+                        }));
+                    }
+                    crate::git::WalkOutcome::GitDirectory => {
+                        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                            path: rel_path.to_string(),
+                        }));
+                    }
+                    crate::git::WalkOutcome::StaysInside => {}
+                }
+            }
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return Err(anyhow::Error::new(ParentMissing {
+                    path: rel_path.to_string(),
+                }));
+            }
             return Err(e).with_context(|| format!("cannot inspect parent of {rel_path}"));
         }
     };
@@ -374,42 +392,35 @@ pub fn resolve_worktree_path_for_read(
     }
     let joined = worktree.join(rel_path);
 
-    // Canonicalize the FULL path so intermediate-directory symlinks are followed and
-    // containment is checked against the real location; for a missing leaf, its parent.
-    let real = match std::fs::canonicalize(&joined) {
-        Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let parent = joined.parent().unwrap_or(worktree);
-            let real_parent = std::fs::canonicalize(parent)
-                .with_context(|| format!("cannot resolve path {rel_path}"))?;
-            let leaf = joined.file_name().ok_or_else(|| {
-                anyhow::Error::new(WorktreePathError::Invalid {
-                    path: rel_path.to_string(),
-                })
-            })?;
-            real_parent.join(leaf)
-        }
-        Err(e) => {
-            return Err(e).with_context(|| format!("cannot resolve path {rel_path}"));
-        }
-    };
-
-    // Containment check against the canonical worktree.
-    let real_worktree = std::fs::canonicalize(worktree).context("cannot canonicalize worktree")?;
-    let is_outside = !real.starts_with(&real_worktree);
-
     // Check the literal `.git` component first: a not-yet-existing leaf resolves to
     // its parent, so the canonical check would miss `.git/new-file`.
     let is_git_literal = crate::git::has_git_component(rp);
 
-    // Then the canonical path, covering symlinks that redirect into `.git/` even when
-    // the literal path has no `.git` component.
-    let is_git_canonical = real
-        .strip_prefix(&real_worktree)
-        .is_ok_and(crate::git::has_git_component);
-
-    let is_git = is_git_literal || is_git_canonical;
-    Ok((joined, is_git, is_outside))
+    // Canonicalize the FULL path so intermediate-directory symlinks are followed and
+    // containment is checked against the real location; when canonicalize fails, walk
+    // component-by-component so escapes through loops or unreadable folders stay flagged.
+    let real_worktree = std::fs::canonicalize(worktree).context("cannot canonicalize worktree")?;
+    match std::fs::canonicalize(&joined) {
+        Ok(real) => {
+            let is_outside = !real.starts_with(&real_worktree);
+            let is_git_canonical = real
+                .strip_prefix(&real_worktree)
+                .is_ok_and(crate::git::has_git_component);
+            Ok((joined, is_git_literal || is_git_canonical, is_outside))
+        }
+        Err(e) => match crate::git::walk_worktree_path(&real_worktree, rel_path) {
+            crate::git::WalkOutcome::EscapesWorktree => Ok((joined, is_git_literal, true)),
+            crate::git::WalkOutcome::GitDirectory if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok((joined, true, false))
+            }
+            crate::git::WalkOutcome::StaysInside if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok((joined, is_git_literal, false))
+            }
+            crate::git::WalkOutcome::GitDirectory | crate::git::WalkOutcome::StaysInside => {
+                Err(e).with_context(|| format!("cannot resolve path {rel_path}"))
+            }
+        },
+    }
 }
 
 /// Read bytes from `abs_path` with `O_NOFOLLOW | O_RDONLY`, refusing a symlink leaf
@@ -1046,14 +1057,7 @@ pub fn rename_entry<'c>(
 ) -> anyhow::Result<()> {
     let src = entry_literal_path(worktree, from_rel)?;
     let dst = resolve_worktree_path(worktree, to_rel).map_err(on_destination)?;
-    src.symlink_metadata().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow::Error::new(EntryMissing(from_rel.to_string()))
-        } else {
-            anyhow::Error::new(e).context(format!("cannot inspect {from_rel}"))
-        }
-    })?;
-    check_entry_parent_contained(worktree, &src, from_rel)?;
+    let _src_meta = stat_entry_checking_parent(worktree, &src, from_rel)?;
     let dst_parent = dst.parent().unwrap_or(worktree);
     check_parent_contained(worktree, dst_parent, to_rel).map_err(on_destination)?;
     // A link too: moving one leaves its target where it is, but an agent's
@@ -1187,6 +1191,37 @@ fn check_entry_parent_contained(
     check_parent_contained(worktree, parent, rel_path)
 }
 
+/// No-follow stat of an entry after ensuring its parent stays inside the worktree, so
+/// an unreadable or looping escaping parent reports escape rather than a disk error.
+fn stat_entry_checking_parent(
+    worktree: &Path,
+    path: &Path,
+    rel_path: &str,
+) -> anyhow::Result<std::fs::Metadata> {
+    match path.symlink_metadata() {
+        Ok(meta) => {
+            check_entry_parent_contained(worktree, path, rel_path)?;
+            Ok(meta)
+        }
+        Err(e) => {
+            check_entry_parent_contained(worktree, path, rel_path).map_err(|parent_err| {
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && parent_err.downcast_ref::<ParentMissing>().is_some()
+                {
+                    anyhow::Error::new(EntryMissing(rel_path.to_string()))
+                } else {
+                    parent_err
+                }
+            })?;
+            Err(if e.kind() == std::io::ErrorKind::NotFound {
+                anyhow::Error::new(EntryMissing(rel_path.to_string()))
+            } else {
+                anyhow::Error::new(e).context(format!("cannot inspect {rel_path}"))
+            })
+        }
+    }
+}
+
 /// Delete `rel_path`: a file or symlink with `remove_file` (the link, never its
 /// target), a directory recursively; the worktree root itself is refused.
 ///
@@ -1205,14 +1240,7 @@ pub fn delete_entry<'c>(
     let path = entry_literal_path(worktree, rel_path)?;
     // No-follow stat on the literal path: existence and kind of the entry
     // ITSELF, never its symlink target.
-    let meta = path.symlink_metadata().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow::Error::new(EntryMissing(rel_path.to_string()))
-        } else {
-            anyhow::Error::new(e).context(format!("cannot inspect {rel_path}"))
-        }
-    })?;
-    check_entry_parent_contained(worktree, &path, rel_path)?;
+    let meta = stat_entry_checking_parent(worktree, &path, rel_path)?;
     let canon_worktree = worktree
         .canonicalize()
         .context("cannot canonicalize worktree")?;
