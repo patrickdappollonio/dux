@@ -667,6 +667,66 @@ describe("missing subjects vs passing failures", () => {
     expect(notices).toEqual([])
   })
 
+  it("tells a failed release-notes read once in a notice after the dialog was closed", async () => {
+    const unavailable = [
+      "dux could not fetch the release notes for ",
+      chip("v1.2.3"),
+      ". Try again.",
+    ]
+    const missingTag = [
+      "GitHub has no published release for tag ",
+      chip("v1.2.3"),
+      ", so there are no release notes to show.",
+    ]
+    let resolveNotes: (r: Response) => void = () => {}
+    handler = (url) => {
+      if (!url.includes("/api/v1/release-notes")) return null
+      return new Promise<Response>((resolve) => (resolveNotes = resolve))
+    }
+
+    const mod = await loadStore()
+    const replayStatus = (tone: string, message: string) => {
+      mod.eventsSocket.onEvent({
+        event: "status",
+        key: "release-notes-fetch",
+        tone,
+        message,
+      } as never)
+    }
+
+    mod.openReleaseNotes()
+    mod.closeFirstLoad()
+    expect(mod.getSnapshot().firstLoad).toBeNull()
+    replayStatus("busy", "Fetching the release notes from GitHub...")
+    replayStatus("error", proseText(unavailable))
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, unavailable))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: unavailable })
+
+    notices.length = 0
+    mod.openReleaseNotes()
+    mod.closeFirstLoad()
+    replayStatus("error", proseText(missingTag))
+    resolveNotes(
+      duxAnswer(
+        404,
+        { "x-dux-reason": "unknown", "x-dux-subject": "release-notes" },
+        missingTag,
+      ),
+    )
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: missingTag })
+
+    notices.length = 0
+    mod.openReleaseNotes()
+    mod.openWelcomeScreen()
+    replayStatus("error", proseText(unavailable))
+    resolveNotes(duxAnswer(503, { "x-dux-reason": "unavailable" }, unavailable))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toEqual({ tone: "error", message: unavailable })
+    expect(mod.getSnapshot().firstLoad?.screen).toBe("welcome")
+  })
+
   it("stops following a clone operation on 404 unknown/operation, but keeps waiting on 404 unknown/route and 503 unavailable", async () => {
     const replies: Response[] = [
       duxAnswer(503, { "x-dux-reason": "unavailable" }, ["Temporarily unavailable."]),

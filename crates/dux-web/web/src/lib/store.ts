@@ -9532,7 +9532,7 @@ let releaseNotesSeq = 0
 /** Opens the What's new dialog on demand and fetches release notes (ignores `ui.disable_release_notes`). */
 export function openReleaseNotes(): void {
   const seq = ++releaseNotesSeq
-  // The dialog is the only telling for this read, so suppress the server's status on every try.
+  // Suppress the server's status so the dialog (or our fallback notice after close) tells it once.
   tellingOperation(RELEASE_NOTES_STATUS_KEY)
   setState({
     firstLoad: {
@@ -9565,8 +9565,10 @@ export function openReleaseNotes(): void {
       tellingOperation(RELEASE_NOTES_STATUS_KEY)
       const errorKind = readErrorKind(e, "release-notes")
       const message = errorNotice(e, "Could not load the release notes.")
-      if (state.firstLoad === null) return
-      if (state.firstLoad.screen !== "whats_new") return
+      if (state.firstLoad === null || state.firstLoad.screen !== "whats_new") {
+        notifyError(message)
+        return
+      }
       setState({
         firstLoad: {
           ...state.firstLoad,
