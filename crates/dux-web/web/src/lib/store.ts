@@ -30,7 +30,7 @@ import {
   type PatchProjectBody,
 } from "./projectsApi"
 import { type AttachedBlocker, AttachedError } from "./attached"
-import { AttachedReplyError, ReplyError, errorNotice } from "./jsonRequest"
+import { AttachedReplyError, ReplyError, errorNotice, isServerNoAnswer } from "./jsonRequest"
 import {
   type Accepted,
   type FailureKind,
@@ -170,6 +170,7 @@ import { isRowDriven } from "./rowDriven"
 import {
   type RawWorkspace,
   type Spine,
+  WorkspaceFetchError,
   fetchWorkspace,
   normalizeWorkspace,
   withClock,
@@ -423,6 +424,8 @@ export type ChangeBaseBranchListing =
 export interface DuxState {
   // Workspace snapshot (projects, sessions, sidebar order); null until first load.
   spine: Spine | null
+  // Server error from the initial workspace read while `spine` is still null.
+  workspaceError: Notice | null
   // Config-derived bootstrap document; refetched on `config.changed`, null until first load.
   bootstrap: Bootstrap | null
   // Set synchronously when boot runs.
@@ -829,6 +832,7 @@ function bootIsTheater(): boolean {
 
 let state: DuxState = {
   spine: null,
+  workspaceError: null,
   bootstrap: null,
   booted: false,
   conn: "connecting",
@@ -1863,6 +1867,16 @@ function loadWorkspace(): void {
     },
     (err) => {
       console.warn("[dux] spine fetch failed; will retry on reconnect", err)
+      if (
+        seq === loadWorkspaceSeq &&
+        state.spine === null &&
+        err instanceof WorkspaceFetchError &&
+        (isServerNoAnswer(err) || err.kind === "failed")
+      ) {
+        setState({
+          workspaceError: errorNotice(err, "dux could not be reached."),
+        })
+      }
     },
   )
 }
@@ -1903,6 +1917,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   setState({
     ...pinMove,
     spine,
+    workspaceError: null,
     startedDormantTabs:
       prunedDormant.length === state.startedDormantTabs.length ? state.startedDormantTabs : prunedDormant,
     composeDrafts: pruneComposeDrafts(state.composeDrafts, spine),

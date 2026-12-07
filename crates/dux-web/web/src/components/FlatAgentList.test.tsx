@@ -1857,6 +1857,27 @@ describe("FlatAgentList empty state", () => {
     expect(screen.getByText("No agents yet")).toBeTruthy()
     expect(screen.queryByText(/Nothing matches/)).toBeNull()
   })
+
+  it("never says No agents yet and offers nothing needing the workspace when initial workspace read failed, then shows the list once it arrives", () => {
+    mockState = {
+      ...makeState("name"),
+      spine: null,
+      workspaceError: "dux's engine could not be reached. Try again in a moment.",
+    } as unknown as DuxState
+    const { rerender } = render(<FlatAgentList handlers={handlers} />)
+    expect(screen.getByRole("alert").textContent).toBe(
+      "dux's engine could not be reached. Try again in a moment.",
+    )
+    expect(screen.queryByText("No agents yet")).toBeNull()
+    expect(screen.queryByRole("button", { name: /^new agent$/i })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^add project$/i })).toBeNull()
+    expect(screen.queryByLabelText("Search agents and terminals")).toBeNull()
+
+    mockState = { ...makeState("name"), workspaceError: null } as unknown as DuxState
+    rerender(<FlatAgentList handlers={handlers} />)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("Alpha")).toBeTruthy()
+  })
 })
 
 describe("FlatAgentList search result state", () => {

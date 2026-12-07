@@ -200,6 +200,59 @@ describe("read error classes carry ReplyError reason, subject and chips", () => 
   })
 })
 
+describe("workspace read failures", () => {
+  it("records workspaceError on initial 503 not-sent/no-answer and clears it once the workspace arrives", async () => {
+    const engineDown = ["dux's engine is not running."]
+    let workspaceMode: "not-sent" | "no-answer" | "ok" = "not-sent"
+    handler = (url) => {
+      if (!url.includes("/api/v1/workspace")) return null
+      if (workspaceMode === "not-sent") {
+        return duxAnswer(503, { "x-dux-reason": "not-sent" }, engineDown)
+      }
+      if (workspaceMode === "no-answer") {
+        return duxAnswer(503, { "x-dux-reason": "no-answer" }, ["dux's engine did not answer."])
+      }
+      return new Response(JSON.stringify(SPINE), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+
+    const mod = await import("./store")
+    await vi.waitFor(() => expect(mod.getSnapshot().workspaceError).toEqual(engineDown))
+    expect(mod.getSnapshot().spine).toBeNull()
+
+    workspaceMode = "ok"
+    mod.eventsSocket.onEvent({ event: "workspace", workspace: SPINE } as never)
+    await vi.waitFor(() => expect(mod.getSnapshot().spine).not.toBeNull())
+    expect(mod.getSnapshot().workspaceError).toBeNull()
+  })
+
+  it("keeps a workspace already on screen when a later workspace fetch answers 503 no-answer", async () => {
+    let failWorkspace = false
+    handler = (url) => {
+      if (url.includes("/api/v1/workspace") && failWorkspace) {
+        return duxAnswer(503, { "x-dux-reason": "no-answer" }, ["dux's engine did not answer."])
+      }
+      return null
+    }
+    const mod = await loadStore()
+    expect(mod.getSnapshot().spine?.sessions).toHaveLength(1)
+    expect(mod.getSnapshot().workspaceError).toBeNull()
+
+    failWorkspace = true
+    mod.eventsSocket.onEvent({ event: "sessions.changed" } as never)
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/v1/workspace")).length,
+      ).toBeGreaterThanOrEqual(2),
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mod.getSnapshot().spine?.sessions).toHaveLength(1)
+    expect(mod.getSnapshot().workspaceError).toBeNull()
+  })
+})
+
 describe("project reads preserve chips and never look empty on 503 or 500", () => {
   it("openAttachWorktree sets attachWorktreeError with chips on 500 failed without toasting", async () => {
     const failed = ["dux could not list worktrees for ", chip("alpha"), ": git failed."]
