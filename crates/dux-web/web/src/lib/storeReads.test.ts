@@ -276,7 +276,7 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
     expect(notices).toEqual([])
   })
 
-  it("openAttachWorktree keeps existing entries on screen when a refresh answers 503 not-sent", async () => {
+  it("drops the deleted worktree or leftover row and shows the refresh failure when a refresh after a made delete answers 503 not-sent", async () => {
     let calls = 0
     const unavailable = ["dux's engine could not be reached. Try again."]
     handler = (url) => {
@@ -297,8 +297,40 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
                 being_removed: false,
                 in_use: null,
               },
+              {
+                branch_name: "other",
+                worktree_path: "/wt/other",
+                branch: "other",
+                adoptable: true,
+                reason: null,
+                dirty: false,
+                agent_id: null,
+                being_removed: false,
+                in_use: null,
+              },
             ],
-            leftovers: [],
+            leftovers: [
+              {
+                path: "/wt/stuck",
+                branches: ["stuck"],
+                undeletable: [],
+                branch_provenance: "created",
+                left_by: "agent",
+                offers_delete: true,
+                in_use: null,
+                folder_present: true,
+              },
+              {
+                path: "/wt/keep-stuck",
+                branches: [],
+                undeletable: [],
+                branch_provenance: null,
+                left_by: "agent",
+                offers_delete: true,
+                in_use: null,
+                folder_present: true,
+              },
+            ],
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         )
@@ -307,7 +339,8 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
     }
     const mod = await loadStore()
     mod.openAttachWorktree("p1")
-    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(1))
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(2))
+    expect(mod.getSnapshot().attachWorktreeLeftovers).toHaveLength(2)
 
     handler = (url, init) => {
       if (url.includes("/api/v1/projects/p1/worktrees") && init?.method === "DELETE") {
@@ -316,14 +349,29 @@ describe("project reads preserve chips and never look empty on 503 or 500", () =
           headers: { "content-type": "application/json" },
         })
       }
+      if (url.includes("/api/v1/projects/p1/leftover-folders/delete") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            removed: true,
+            warning: false,
+            message: "Deleted the left-over folder.",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
       if (url.includes("/api/v1/projects/p1/worktrees")) {
         return duxAnswer(503, { "x-dux-reason": "not-sent" }, unavailable)
       }
       return null
     }
+
     await mod.deleteProjectWorktree("p1", "/wt/feat", false)
     await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeError).toEqual(unavailable))
-    expect(mod.getSnapshot().attachWorktreeEntries).toHaveLength(1)
+    expect(mod.getSnapshot().attachWorktreeEntries.map((e) => e.worktree_path)).toEqual(["/wt/other"])
+
+    await mod.deleteLeftoverFolder("p1", "/wt/stuck", ["stuck"])
+    await vi.waitFor(() => expect(mod.getSnapshot().attachWorktreeError).toEqual(unavailable))
+    expect(mod.getSnapshot().attachWorktreeLeftovers.map((f) => f.path)).toEqual(["/wt/keep-stuck"])
   })
 
   it("openChangeBaseBranch preserves project chips on 500 failed and 422 refused", async () => {

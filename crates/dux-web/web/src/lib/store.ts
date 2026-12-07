@@ -6974,15 +6974,22 @@ export function deleteProjectWorktree(
     (reply): ConfirmAnswer => {
       const report = worktreeDeleteReport(worktreePath, reply)
       notify(report.tone, report.message, { sticky: report.sticky })
+      if (state.attachWorktreeTarget === projectId) {
+        setState({
+          attachWorktreeEntries: state.attachWorktreeEntries.filter(
+            (entry) => entry.worktree_path !== worktreePath,
+          ),
+        })
+      }
       refreshWorktreeManager(projectId)
       return { kind: "went" }
     },
     (e: unknown): ConfirmAnswer => {
+      refreshWorktreeManager(projectId)
       if (e instanceof ReplyError && e.kind === "partly-done") {
         notifyWarning(errorNotice(e, "The worktree was only partly removed."), {
-          sticky: e.reason !== "unknown",
+          sticky: true,
         })
-        refreshWorktreeManager(projectId)
         return { kind: "went" }
       }
       return refusedChange(e, "remove the worktree", {})
@@ -7011,16 +7018,23 @@ export function deleteLeftoverFolder(
     (reply): ConfirmAnswer => {
       const report = leftoverDeleteReport(reply)
       notify(report.tone, report.message)
+      if (state.attachWorktreeTarget === projectId) {
+        setState({
+          attachWorktreeLeftovers: state.attachWorktreeLeftovers.filter(
+            (folder) => folder.path !== path,
+          ),
+        })
+      }
       refreshWorktreeManager(projectId)
       return { kind: "went" }
     },
     (e: unknown): ConfirmAnswer => {
+      refreshWorktreeManager(projectId)
       if (e instanceof ReplyError && e.kind === "partly-done") {
         notifyWarning(
           errorNotice(e, "The left-over folder was only partly deleted."),
-          { sticky: e.reason !== "unknown" },
+          { sticky: true },
         )
-        refreshWorktreeManager(projectId)
         return { kind: "went" }
       }
       return refusedChange(e, "delete the left-over folder", {})

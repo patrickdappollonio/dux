@@ -544,7 +544,13 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
             attachWorktreeLeftovers.length === 0 ? (
             // The spinner's box, so the dialog keeps its height when the list
             // turns out empty or failed to load.
-            <div className="flex h-64 items-center justify-center px-3 max-md:h-40">
+            <div
+              className={
+                attachWorktreeError !== null
+                  ? "flex h-64 items-center justify-center px-3 max-md:h-40"
+                  : "flex h-64 items-center justify-center max-md:h-40"
+              }
+            >
               {attachWorktreeError !== null ? (
                 <ErrorLine shape="block">
                   {typeof attachWorktreeError === "string"

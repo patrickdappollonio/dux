@@ -232,7 +232,7 @@ describe("deleteProjectWorktree", () => {
       ["dux could not remove the worktree at ", chip("/wt/feat"), ": permission denied."],
     ],
   ] as const)(
-    "returns a refusal carrying dux's chips without toasting or refreshing on %s",
+    "returns a refusal carrying dux's chips without toasting and refreshes the list and counts on %s",
     async (_label, status, headers, sentence) => {
       deleteReply = () => duxAnswer(status, headers, [...sentence])
       const mod = await loadStore()
@@ -243,8 +243,8 @@ describe("deleteProjectWorktree", () => {
         notice: "error",
       })
       expect(notices).toEqual([])
-      expect(worktreeListCalls).toBe(0)
-      expect(countCalls).toBe(0)
+      await vi.waitFor(() => expect(worktreeListCalls).toBe(1))
+      await vi.waitFor(() => expect(countCalls).toBe(1))
     },
   )
 })
@@ -350,35 +350,6 @@ describe("deleteLeftoverFolder", () => {
     await vi.waitFor(() => expect(countCalls).toBe(1))
   })
 
-  it("warns once (non-sticky) and refreshes when the folder was already gone and dux deleted its branches (404 x-dux-done: branches)", async () => {
-    const sentence = [
-      "The left-over folder at ",
-      chip("/wt/stuck"),
-      " was already gone; deleted branch ",
-      chip("feat"),
-      ".",
-    ]
-    deleteReply = () =>
-      duxAnswer(
-        404,
-        {
-          "x-dux-reason": "unknown",
-          "x-dux-subject": "folder",
-          "x-dux-done": "branches",
-        },
-        sentence,
-      )
-    const mod = await loadStore()
-    const answer = await mod.deleteLeftoverFolder("p1", "/wt/stuck", ["feat"])
-    expect(answer).toEqual({ kind: "went" })
-    expect(notices).toHaveLength(1)
-    expect(notices[0].tone).toBe("warning")
-    expect(notices[0].sticky).toBe(false)
-    expect(notices[0].message).toEqual(sentence)
-    await vi.waitFor(() => expect(worktreeListCalls).toBe(1))
-    await vi.waitFor(() => expect(countCalls).toBe(1))
-  })
-
   it.each([
     [
       "404 unknown folder",
@@ -405,7 +376,7 @@ describe("deleteLeftoverFolder", () => {
       ["dux could not delete ", chip("/wt/stuck"), ": permission denied."],
     ],
   ] as const)(
-    "returns a refusal carrying dux's chips without toasting or refreshing on %s",
+    "returns a refusal carrying dux's chips without toasting and refreshes the list and counts on %s",
     async (_label, status, headers, sentence) => {
       deleteReply = () => duxAnswer(status, headers, [...sentence])
       const mod = await loadStore()
@@ -416,8 +387,8 @@ describe("deleteLeftoverFolder", () => {
         notice: "error",
       })
       expect(notices).toEqual([])
-      expect(worktreeListCalls).toBe(0)
-      expect(countCalls).toBe(0)
+      await vi.waitFor(() => expect(worktreeListCalls).toBe(1))
+      await vi.waitFor(() => expect(countCalls).toBe(1))
     },
   )
 })

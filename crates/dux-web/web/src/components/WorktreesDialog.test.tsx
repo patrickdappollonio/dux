@@ -674,7 +674,9 @@ describe("WorktreesDialog", () => {
   it("still explains an empty project instead of dead-ending", () => {
     seed([])
     render(<WorktreesDialog />)
-    expect(screen.getByText(/no worktrees/i)).toBeTruthy()
+    const empty = screen.getByText(/no worktrees/i)
+    expect(empty).toBeTruthy()
+    expect(empty.parentElement?.className.split(/\s+/)).not.toContain("px-3")
   })
 
   it("shows dux's failure sentence with chips instead of an empty list when listing fails", () => {
