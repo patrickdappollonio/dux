@@ -2034,28 +2034,13 @@ enum OpenInEditorError {
 }
 
 #[cfg(test)]
-#[derive(Clone, Default)]
-struct EditorTestOverride {
-    editors: Option<Vec<dux_core::editor::DetectedEditor>>,
-    remove_before_launch: bool,
-}
-
-#[cfg(test)]
 tokio::task_local! {
-    static EDITOR_TEST_OVERRIDE: EditorTestOverride;
+    static DETECTED_EDITORS_OVERRIDE: Vec<dux_core::editor::DetectedEditor>;
 }
 
 #[cfg(test)]
 pub(crate) async fn with_no_installed_editors<F: std::future::Future>(f: F) -> F::Output {
-    EDITOR_TEST_OVERRIDE
-        .scope(
-            EditorTestOverride {
-                editors: Some(Vec::new()),
-                remove_before_launch: false,
-            },
-            f,
-        )
-        .await
+    DETECTED_EDITORS_OVERRIDE.scope(Vec::new(), f).await
 }
 
 #[cfg(test)]
@@ -2063,33 +2048,12 @@ async fn with_detected_editors<F: std::future::Future>(
     editors: Vec<dux_core::editor::DetectedEditor>,
     f: F,
 ) -> F::Output {
-    EDITOR_TEST_OVERRIDE
-        .scope(
-            EditorTestOverride {
-                editors: Some(editors),
-                remove_before_launch: false,
-            },
-            f,
-        )
-        .await
+    DETECTED_EDITORS_OVERRIDE.scope(editors, f).await
 }
 
 #[cfg(test)]
-async fn with_file_vanishing_before_editor_launch<F: std::future::Future>(f: F) -> F::Output {
-    EDITOR_TEST_OVERRIDE
-        .scope(
-            EditorTestOverride {
-                editors: None,
-                remove_before_launch: true,
-            },
-            f,
-        )
-        .await
-}
-
-#[cfg(test)]
-fn editor_test_override() -> Option<EditorTestOverride> {
-    EDITOR_TEST_OVERRIDE.try_with(Clone::clone).ok()
+fn detected_editors_override() -> Option<Vec<dux_core::editor::DetectedEditor>> {
+    DETECTED_EDITORS_OVERRIDE.try_with(Clone::clone).ok()
 }
 
 fn editor_spawn_unrunnable(err: &std::io::Error) -> bool {
@@ -2193,7 +2157,7 @@ async fn open_in_editor<R: EditorRoot>(
     let path_for_err = path.clone();
     let requested = op.editor;
     #[cfg(test)]
-    let test_override = editor_test_override();
+    let editors_override = detected_editors_override();
     // Detecting editors scans PATH and launching spawns a process, both blocking,
     // so run them off the async reactor.
     let result =
@@ -2209,10 +2173,8 @@ async fn open_in_editor<R: EditorRoot>(
                     Err(e) => return Err(OpenInEditorError::Path(anyhow::Error::new(e))),
                 }
                 #[cfg(test)]
-                let editors = match test_override.as_ref().and_then(|o| o.editors.clone()) {
-                    Some(editors) => editors,
-                    None => dux_core::editor::detect_installed_editors(),
-                };
+                let editors =
+                    editors_override.unwrap_or_else(dux_core::editor::detect_installed_editors);
                 #[cfg(not(test))]
                 let editors = dux_core::editor::detect_installed_editors();
                 let requested_editor = requested.is_some();
@@ -2235,13 +2197,6 @@ async fn open_in_editor<R: EditorRoot>(
                     None => dux_core::editor::preferred_editor(&editors, &configured)
                         .ok_or(OpenInEditorError::NoEditorAvailable)?,
                 };
-                #[cfg(test)]
-                if test_override
-                    .as_ref()
-                    .is_some_and(|o| o.remove_before_launch)
-                {
-                    let _ = std::fs::remove_file(&abs);
-                }
                 dux_core::editor::launch_editor(&choice, &abs).map_err(|error| {
                     OpenInEditorError::LaunchFailed {
                         label: choice.label,
@@ -3955,16 +3910,21 @@ mod tests {
 
         #[tokio::test]
         async fn open_in_editor_answers_404_when_file_vanishes_before_launch() {
-            let (_tmp, _wt, app) = router_with_session();
-            let resp = crate::file_routes::with_file_vanishing_before_editor_launch(async {
-                app.oneshot(json_req(
-                    "/api/v1/sessions/s1/files/open-in-editor",
-                    &serde_json::json!({ "path": "hello.txt" }),
-                ))
-                .await
-                .unwrap()
-            })
-            .await;
+            let tmp = tempfile::tempdir().unwrap();
+            let choice = dux_core::editor::detect_installed_editors()
+                .into_iter()
+                .next()
+                .expect("stand-in editors exist in test builds");
+            let error = dux_core::editor::launch_editor(&choice, &tmp.path().join("hello.txt"))
+                .expect_err("launching a missing path must fail with PathMissing");
+            let resp = crate::file_routes::open_in_editor_error_response(
+                &crate::file_routes::OpenInEditorError::LaunchFailed {
+                    label: choice.label,
+                    requested_editor: false,
+                    error,
+                },
+                "hello.txt",
+            );
             assert_eq!(resp.status(), StatusCode::NOT_FOUND);
             assert_eq!(
                 header(&resp, dux_core::answer::REASON_HEADER),
