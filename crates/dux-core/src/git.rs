@@ -95,7 +95,7 @@ pub fn create_agent_branch_preflight(repo_path: &Path, name: &str) -> CreateAgen
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffStat {
     Text(usize, usize),
     Binary,
@@ -5182,23 +5182,57 @@ pub(crate) fn untracked_file_stat(path: &Path) -> DiffStat {
         // and now. Nothing to count and nothing to claim about it.
         return DiffStat::Text(0, 0);
     };
+    count_file_lines(file, None).unwrap_or(DiffStat::Text(0, 0))
+}
+
+/// Line counts for one regular file up to `max_bytes`; returns `None` when the
+/// file exceeds `max_bytes` (so callers skip `+N` without flagging it binary).
+pub(crate) fn untracked_regular_file_stat_within(path: &Path, max_bytes: u64) -> Option<DiffStat> {
+    use rustix::fs::{Mode, OFlags};
+
+    if max_bytes == 0 {
+        return None;
+    }
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = fs::File::from(fd);
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    count_file_lines(file, Some(max_bytes))
+}
+
+fn count_file_lines(file: fs::File, max_bytes: Option<u64>) -> Option<DiffStat> {
     let mut reader = std::io::BufReader::new(file);
     let mut buffer = [0_u8; 8192];
     let mut lines = 0_usize;
-    let mut read_so_far = 0_usize;
+    let mut read_so_far = 0_u64;
     let mut last_byte = None;
     loop {
         let filled = match std::io::Read::read(&mut reader, &mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
             Err(ref err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return DiffStat::Text(0, 0),
+            Err(_) => return Some(DiffStat::Text(0, 0)),
         };
+        let next_total = read_so_far.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+        if let Some(limit) = max_bytes
+            && next_total > limit
+        {
+            return None;
+        }
         let chunk = &buffer[..filled];
-        if read_so_far < BINARY_SNIFF_BYTES {
-            let sniff = &chunk[..filled.min(BINARY_SNIFF_BYTES - read_so_far)];
+        let sniff_limit = u64::try_from(BINARY_SNIFF_BYTES).unwrap_or(u64::MAX);
+        if read_so_far < sniff_limit {
+            let remaining = usize::try_from(sniff_limit - read_so_far).unwrap_or(filled);
+            let sniff = &chunk[..filled.min(remaining)];
             if sniff.contains(&0) {
-                return DiffStat::Binary;
+                return Some(DiffStat::Binary);
             }
         }
         #[expect(
@@ -5208,13 +5242,13 @@ pub(crate) fn untracked_file_stat(path: &Path) -> DiffStat {
         let newlines = chunk.iter().filter(|byte| **byte == b'\n').count();
         lines += newlines;
         last_byte = chunk.last().copied();
-        read_so_far = read_so_far.saturating_add(filled);
+        read_so_far = next_total;
     }
     // A final line with no newline after it is still a line git counts.
     if matches!(last_byte, Some(byte) if byte != b'\n') {
         lines += 1;
     }
-    DiffStat::Text(lines, 0)
+    Some(DiffStat::Text(lines, 0))
 }
 
 /// The git oracle the in-process counting replaced, kept as the thing the

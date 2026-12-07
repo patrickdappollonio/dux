@@ -202,6 +202,8 @@ pub(crate) struct ChangesService {
     request_turn_wait: Mutex<Duration>,
     /// Live poll and existence-check cadences; changing this wakes both loops.
     timings_tx: watch::Sender<PollTimings>,
+    /// Shared line-count cache for plain-folder top-level and subfolder listings.
+    plain_folder_cache: Arc<dux_core::plain_folder::LineCountCache>,
     /// Total git computes run. Test instrumentation for the single-flight test.
     compute_count: AtomicUsize,
     /// Full listings read outside the cache to validate a folder-children request;
@@ -241,6 +243,7 @@ impl ChangesService {
             invalidations: Mutex::new(HashMap::new()),
             request_turn_wait: Mutex::new(dux_core::changes_lane::REQUEST_TURN_WAIT),
             timings_tx,
+            plain_folder_cache: Arc::new(dux_core::plain_folder::LineCountCache::new()),
             compute_count: AtomicUsize::new(0),
             #[cfg(test)]
             fresh_validation_reads: AtomicUsize::new(0),
@@ -862,6 +865,11 @@ impl ChangesService {
         }
     }
 
+    /// Shared line-count cache for plain-folder subfolder listings.
+    pub(crate) fn plain_folder_cache(&self) -> Arc<dux_core::plain_folder::LineCountCache> {
+        Arc::clone(&self.plain_folder_cache)
+    }
+
     /// Read the top level of a dux-created non-repo folder off the reactor.
     async fn compute_plain_folder(
         self: &Arc<Self>,
@@ -870,9 +878,15 @@ impl ChangesService {
         folder: std::path::PathBuf,
         read: Read,
     ) {
-        let listed =
-            tokio::task::spawn_blocking(move || dux_core::plain_folder::list_level(&folder, ""))
-                .await;
+        let max_bytes = self
+            .engine
+            .live_limits()
+            .plain_folder_line_count_max_bytes();
+        let cache = Arc::clone(&self.plain_folder_cache);
+        let listed = tokio::task::spawn_blocking(move || {
+            dux_core::plain_folder::list_level_cached(&folder, "", max_bytes, Some(&cache))
+        })
+        .await;
         match listed {
             Ok(Ok(raw)) => {
                 let unstaged = sorted_views(&raw);
@@ -2444,5 +2458,64 @@ mod tests {
             saw_new_file,
             "re-showing the Changes pane must resume reading and surface new files"
         );
+    }
+
+    #[tokio::test]
+    async fn plain_folder_poll_tick_does_not_reread_unchanged_files() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let paths = crate::test_support::test_paths(&root);
+        let folder =
+            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made").unwrap();
+        std::fs::write(folder.path.join("notes.md"), "one\ntwo\nthree\n").unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            seed_plain_folder_session(&store, "made", &folder);
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if folder_repo_status_wire(&handle, "made").await.as_deref() == Some("no_repo") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let bus = Arc::new(EventBus::new());
+        let svc = with_poll_timings(
+            PollTimings {
+                active: Duration::from_millis(25),
+                idle: Duration::from_millis(25),
+                existence: Duration::from_millis(25),
+            },
+            || ChangesService::new(handle, Arc::clone(&bus)),
+        );
+
+        let topic = crate::event_bus::changes_topic("made");
+        bus.add_interest(&topic);
+        let wait = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait && svc.compute_count() < 4 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(svc.compute_count() >= 4, "expected several poll ticks");
+        assert_eq!(
+            svc.plain_folder_cache().content_reads(),
+            1,
+            "multiple poll ticks must read an unchanged file's contents only once"
+        );
+
+        std::fs::write(folder.path.join("notes.md"), "1\n2\n3\n4\n5\n").unwrap();
+        let wait_edit = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_edit {
+            if let Some((_, unstaged)) = svc.cached_listing("made")
+                && unstaged
+                    .iter()
+                    .any(|f| f.path == "notes.md" && f.additions == 5)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(svc.plain_folder_cache().content_reads(), 2);
     }
 }

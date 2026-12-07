@@ -20,6 +20,7 @@ vi.mock("./changesApi", async (importOriginal) => {
 const {
   expansionsFor,
   reconcileFolders,
+  refreshAllExpandedFolders,
   resetExpansionsForTests,
   retryFolderChildren,
   toggleFolder,
@@ -141,6 +142,35 @@ describe("the expansion store", () => {
     reconcileFolders("s1", [], [file("other")])
     expect(request.aborted()).toBe(true)
     expect(expansionsFor("s1").size).toBe(0)
+  })
+
+  it("never cancels a listing still in flight when the next tick refreshes the same folder", async () => {
+    const plainDir: ChangedFileView = {
+      ...file("data"),
+      kind: "directory",
+      fingerprint: "fp1",
+    }
+    const opening = pending()
+    toggleFolder("s1", "unstaged", plainDir)
+    // A tick arriving while the initial open is still in flight must let it finish.
+    refreshAllExpandedFolders("s1")
+    expect(opening.aborted()).toBe(false)
+    expect(fetchFolderChildren).toHaveBeenCalledTimes(1)
+    opening.answer([file("data/a.txt")])
+    await vi.waitFor(() => expect(node("s1", "data")?.children).toEqual([file("data/a.txt")]))
+
+    // A second tick while the first tick's listing is still in flight must not cancel it.
+    const firstTick = pending()
+    refreshAllExpandedFolders("s1")
+    expect(fetchFolderChildren).toHaveBeenCalledTimes(2)
+    refreshAllExpandedFolders("s1")
+    expect(firstTick.aborted()).toBe(false)
+    expect(fetchFolderChildren).toHaveBeenCalledTimes(2)
+
+    firstTick.answer([file("data/a.txt"), file("data/b.txt")])
+    await vi.waitFor(() =>
+      expect(node("s1", "data")?.children).toEqual([file("data/a.txt"), file("data/b.txt")]),
+    )
   })
 })
 

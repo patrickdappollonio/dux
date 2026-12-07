@@ -1417,3 +1417,78 @@ async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
         "removed file must disappear: {nested}"
     );
 }
+
+#[tokio::test]
+async fn configured_line_count_max_bytes_skips_oversized_files_at_root_and_in_subfolders() {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path();
+    let paths = paths_in(root);
+    let made = dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made")
+        .expect("create made");
+    std::fs::create_dir(made.path.join("sub")).unwrap();
+    std::fs::write(made.path.join("small.txt"), "a\nb\nc\n").unwrap();
+    std::fs::write(made.path.join("big.txt"), "line\n".repeat(20)).unwrap();
+    std::fs::write(made.path.join("sub/small.txt"), "x\ny\n").unwrap();
+    std::fs::write(made.path.join("sub/big.txt"), "line\n".repeat(20)).unwrap();
+
+    let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
+    store
+        .create_session(&standalone_session(
+            "made",
+            dux_core::model::FolderWorkspace {
+                folder_path: made.path.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(made.identity),
+            },
+        ))
+        .expect("create made");
+    drop(store);
+
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.server.plain_folder_line_count_max_bytes = 32;
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = build_app(
+        handle,
+        Router::<AppState>::new(),
+        RouterParams::plain_http(),
+    );
+    let addr = serve_on_loopback(app).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let view = get_json(addr, "/api/v1/sessions/made").await.1;
+        if view["workspace"]["repo_status"] == "no_repo" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "probe never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let (status, root_body) = get_json(addr, "/api/v1/sessions/made/changes").await;
+    assert_eq!(status, 200, "{root_body}");
+    let unstaged = root_body["unstaged"].as_array().unwrap();
+    let root_small = unstaged.iter().find(|r| r["path"] == "small.txt").unwrap();
+    let root_big = unstaged.iter().find(|r| r["path"] == "big.txt").unwrap();
+    assert_eq!(root_small["additions"], 3);
+    assert_eq!(root_big["additions"], 0);
+    assert_eq!(root_big["binary"], false);
+
+    let (status, sub_body) = get_json(
+        addr,
+        "/api/v1/sessions/made/changes/children?dir=sub&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 200, "{sub_body}");
+    let children = sub_body["children"].as_array().unwrap();
+    let sub_small = children
+        .iter()
+        .find(|r| r["path"] == "sub/small.txt")
+        .unwrap();
+    let sub_big = children
+        .iter()
+        .find(|r| r["path"] == "sub/big.txt")
+        .unwrap();
+    assert_eq!(sub_small["additions"], 2);
+    assert_eq!(sub_big["additions"], 0);
+    assert_eq!(sub_big["binary"], false);
+}

@@ -352,6 +352,11 @@ pub const MAX_AGENT_TABS_MAX: u16 = 100;
 /// `0` disables the cap.
 pub const DEFAULT_SEARCH_INDEX_MAX_FILES: usize = 50_000;
 
+/// Default maximum size, in bytes, of a file read to count lines in a
+/// standalone plain folder's Changes pane (1 MiB). Larger files show no `+N`.
+/// `0` skips line counting for every file.
+pub const DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES: u64 = 1024 * 1024;
+
 /// Default number of lines the `start-web-server` flip's log viewer keeps for
 /// scrolling back.
 pub(crate) const DEFAULT_LOG_VIEWER_LINES: usize = 2000;
@@ -1016,6 +1021,11 @@ pub struct ServerConfig {
     /// the cap. Default 50000. A config reload applies it to the next search-index
     /// fetch.
     pub search_index_max_files: usize,
+    /// Maximum size, in bytes, of a file read to count lines when listing a
+    /// standalone plain folder in the Changes pane. Larger files are not read
+    /// and show no `+N`. `0` disables line counting. Default 1048576 (1 MiB).
+    /// A config reload applies it to the next listing.
+    pub plain_folder_line_count_max_bytes: u64,
     /// Maximum number of `/files/tree` directory listings, file-search walks and
     /// `/files/raw` image reads the web editor may run concurrently across all
     /// sessions. A request beyond the limit waits for a free slot rather than being
@@ -2104,6 +2114,7 @@ impl Default for ServerConfig {
             favicon: String::new(),
             shutdown_timeout_seconds: DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
             search_index_max_files: DEFAULT_SEARCH_INDEX_MAX_FILES,
+            plain_folder_line_count_max_bytes: DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES,
             tree_list_max_concurrency: DEFAULT_TREE_LIST_MAX_CONCURRENCY,
             release_notes_max_concurrency: DEFAULT_RELEASE_NOTES_MAX_CONCURRENCY,
             file_drop_max_bytes: DEFAULT_FILE_DROP_MAX_BYTES,
@@ -9762,6 +9773,7 @@ mod server_restart_split_tests {
         // `host` and `port`.
         next.access_log = !next.access_log;
         next.search_index_max_files += 1;
+        next.plain_folder_line_count_max_bytes += 1;
         next.allowed_hosts.push("dux.example".to_string());
         next.tailscale = "no".to_string();
         next.replay_wait_seconds += 1;

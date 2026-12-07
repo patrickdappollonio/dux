@@ -1,22 +1,98 @@
 //! One-level lazy listing and deletion for a standalone agent's dux-created
 //! plain folder (one with no git repository).
 
-use std::ffi::CString;
+use std::collections::HashMap;
+use std::ffi::{CString, OsString};
 use std::fs;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat, unlinkat};
 use rustix::io::Errno;
 
 use crate::agent_folders::MARKER_FILE_NAME;
+use crate::config::DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES;
 use crate::destructive::Cleared;
-use crate::git::{DiffStat, UNTRACKED_STATS_MAX_FILES, untracked_file_stat};
+use crate::git::{DiffStat, UNTRACKED_STATS_MAX_FILES, untracked_regular_file_stat_within};
 use crate::logger;
 use crate::model::{ChangedFile, ChangedFileKind, is_lexically_normal_path};
 use crate::prose::Prose;
+
+/// Upper bound on cached directories held in [`LineCountCache`].
+const MAX_CACHED_DIRS: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+}
+
+/// Per-directory line-count cache keyed by each file's stat stamp so refresh
+/// ticks skip reading unchanged files.
+#[derive(Debug, Default)]
+pub struct LineCountCache {
+    dirs: Mutex<HashMap<PathBuf, HashMap<OsString, (FileStamp, DiffStat)>>>,
+    content_reads: AtomicUsize,
+}
+
+impl LineCountCache {
+    /// Create an empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of times this cache missed and opened a file to count its lines.
+    pub fn content_reads(&self) -> usize {
+        self.content_reads.load(Ordering::Relaxed)
+    }
+
+    fn snapshot_dir(&self, abs_dir: &Path) -> HashMap<OsString, (FileStamp, DiffStat)> {
+        self.dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(abs_dir)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn store_dir(&self, abs_dir: PathBuf, entries: HashMap<OsString, (FileStamp, DiffStat)>) {
+        let mut dirs = self
+            .dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if dirs.len() >= MAX_CACHED_DIRS && !dirs.contains_key(&abs_dir) {
+            dirs.clear();
+        }
+        dirs.insert(abs_dir, entries);
+    }
+
+    fn note_content_read(&self) {
+        self.content_reads.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Why listing one level of a plain folder failed.
 #[derive(Debug)]
@@ -132,6 +208,28 @@ impl std::error::Error for PlainFolderDeleteError {
 /// Fails when `rel_dir` is invalid or leaves the folder, is not a real directory,
 /// or cannot be read.
 pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, PlainFolderListError> {
+    list_level_cached(
+        folder,
+        rel_dir,
+        DEFAULT_PLAIN_FOLDER_LINE_COUNT_MAX_BYTES,
+        None,
+    )
+}
+
+/// List one level of a plain folder with an explicit per-file byte limit for
+/// line counting and an optional [`LineCountCache`] so unchanged files are not
+/// read again on refresh ticks.
+///
+/// # Errors
+///
+/// Fails when `rel_dir` is invalid or leaves the folder, is not a real directory,
+/// or cannot be read.
+pub fn list_level_cached(
+    folder: &Path,
+    rel_dir: &str,
+    max_line_count_bytes: u64,
+    cache: Option<&LineCountCache>,
+) -> Result<Vec<ChangedFile>, PlainFolderListError> {
     let abs_dir = resolve_list_dir(folder, rel_dir)?;
     let read_dir = fs::read_dir(&abs_dir).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => PlainFolderListError::NotFound,
@@ -139,6 +237,8 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
         _ => PlainFolderListError::Io(err),
     })?;
 
+    let prev_cached = cache.map(|c| c.snapshot_dir(&abs_dir)).unwrap_or_default();
+    let mut next_cached: HashMap<OsString, (FileStamp, DiffStat)> = HashMap::new();
     let mut rows: Vec<ChangedFile> = Vec::new();
     let mut stat_budget = UNTRACKED_STATS_MAX_FILES;
     for entry in read_dir {
@@ -149,7 +249,8 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
                 continue;
             }
         };
-        let (name, non_utf8) = match entry.file_name().into_string() {
+        let raw_name = entry.file_name();
+        let (name, non_utf8) = match raw_name.clone().into_string() {
             Ok(valid) => (valid, false),
             Err(os) => (os.to_string_lossy().into_owned(), true),
         };
@@ -186,18 +287,41 @@ pub fn list_level(folder: &Path, rel_dir: &str) -> Result<Vec<ChangedFile>, Plai
             ));
         } else {
             let mut file = ChangedFile::new("?".to_string(), path, ChangedFileKind::File);
-            if ft.is_file() && stat_budget > 0 {
+            if ft.is_file()
+                && stat_budget > 0
+                && max_line_count_bytes > 0
+                && let Ok(meta) = fs::symlink_metadata(&entry_path)
+                && meta.is_file()
+                && meta.len() <= max_line_count_bytes
+            {
                 stat_budget -= 1;
-                match untracked_file_stat(&entry_path) {
-                    DiffStat::Text(additions, deletions) => {
-                        file.additions = additions;
-                        file.deletions = deletions;
+                let stamp = FileStamp::from_meta(&meta);
+                let stat = match prev_cached.get(&raw_name) {
+                    Some((prev_stamp, prev_stat)) if *prev_stamp == stamp => Some(*prev_stat),
+                    _ => {
+                        if let Some(c) = cache {
+                            c.note_content_read();
+                        }
+                        untracked_regular_file_stat_within(&entry_path, max_line_count_bytes)
                     }
-                    DiffStat::Binary => file.binary = true,
+                };
+                if let Some(stat) = stat {
+                    next_cached.insert(raw_name, (stamp, stat));
+                    match stat {
+                        DiffStat::Text(additions, deletions) => {
+                            file.additions = additions;
+                            file.deletions = deletions;
+                        }
+                        DiffStat::Binary => file.binary = true,
+                    }
                 }
             }
             rows.push(file);
         }
+    }
+
+    if let Some(c) = cache {
+        c.store_dir(abs_dir, next_cached);
     }
 
     rows.sort_by(|a, b| {
@@ -897,5 +1021,107 @@ mod tests {
             !root.join("sub2-moved/tree").exists(),
             "the original checked tree must be what was removed"
         );
+    }
+
+    #[test]
+    fn list_level_skips_line_count_for_file_larger_than_default_limit() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        // Write a >1 MiB text file (550_000 two-byte lines = 1_100_000 bytes).
+        let big = "a\n".repeat(550_000);
+        assert!(big.len() > 1024 * 1024);
+        std::fs::write(root.join("huge.txt"), &big).unwrap();
+        std::fs::write(root.join("small.txt"), "one\ntwo\n").unwrap();
+
+        let entries = list_level(root, "").expect("list root");
+        let huge = entries.iter().find(|e| e.path == "huge.txt").expect("huge");
+        let small = entries
+            .iter()
+            .find(|e| e.path == "small.txt")
+            .expect("small");
+        assert_eq!(small.additions, 2);
+        assert_eq!(
+            huge.additions, 0,
+            "file over the line-count byte limit must show no +N"
+        );
+        assert!(
+            !huge.binary,
+            "file over the line-count byte limit must not be flagged binary"
+        );
+    }
+
+    #[test]
+    fn list_level_cached_reuses_unchanged_line_counts_and_skips_files_over_byte_limit() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        std::fs::write(root.join("small.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(root.join("large.txt"), "a\n".repeat(100)).unwrap();
+
+        let cache = LineCountCache::new();
+        let first = list_level_cached(root, "", 100, Some(&cache)).expect("first list");
+        assert_eq!(
+            first
+                .iter()
+                .find(|e| e.path == "small.txt")
+                .unwrap()
+                .additions,
+            3
+        );
+        let large = first.iter().find(|e| e.path == "large.txt").unwrap();
+        assert_eq!(large.additions, 0);
+        assert!(!large.binary);
+        assert_eq!(
+            cache.content_reads(),
+            1,
+            "only small.txt should be read; large.txt is over the limit"
+        );
+
+        // Second tick with nothing changed: zero new file content reads.
+        let second = list_level_cached(root, "", 100, Some(&cache)).expect("second list");
+        assert_eq!(
+            second
+                .iter()
+                .find(|e| e.path == "small.txt")
+                .unwrap()
+                .additions,
+            3
+        );
+        assert_eq!(
+            cache.content_reads(),
+            1,
+            "unchanged files must not be read again on refresh ticks"
+        );
+
+        // Modifying small.txt invalidates only its cached entry.
+        std::fs::write(root.join("small.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        let third = list_level_cached(root, "", 100, Some(&cache)).expect("third list");
+        assert_eq!(
+            third
+                .iter()
+                .find(|e| e.path == "small.txt")
+                .unwrap()
+                .additions,
+            5
+        );
+        assert_eq!(cache.content_reads(), 2);
+
+        // Raising the limit reads large.txt without re-reading unchanged small.txt.
+        let fourth = list_level_cached(root, "", 500, Some(&cache)).expect("fourth list");
+        assert_eq!(
+            fourth
+                .iter()
+                .find(|e| e.path == "large.txt")
+                .unwrap()
+                .additions,
+            100
+        );
+        assert_eq!(cache.content_reads(), 3);
+
+        // Setting the limit to 0 skips line counting for every file without reading.
+        let disabled = list_level_cached(root, "", 0, Some(&cache)).expect("disabled list");
+        assert!(disabled.iter().all(|e| e.additions == 0 && !e.binary));
+        assert_eq!(cache.content_reads(), 3);
     }
 }

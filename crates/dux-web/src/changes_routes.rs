@@ -183,7 +183,7 @@ async fn get_children(
     let worktree = match crate::git_routes::resolve_changes_directory(&state, id.clone()).await {
         Ok(crate::git_routes::ChangesDirectory::Git(worktree)) => worktree,
         Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
-            return list_plain_folder_children(folder, query.dir, side).await;
+            return list_plain_folder_children(&state, folder, query.dir, side).await;
         }
         Err(resp) => return resp.into_response(),
     };
@@ -367,6 +367,7 @@ async fn discard_plain_folder_entry(
 }
 
 async fn list_plain_folder_children(
+    state: &AppState,
     folder: std::path::PathBuf,
     dir: String,
     side: dux_core::git::ChangesSide,
@@ -385,8 +386,10 @@ async fn list_plain_folder_children(
             .into_response();
     }
     let dir_for_list = dir.clone();
+    let max_bytes = state.live_limits.plain_folder_line_count_max_bytes();
+    let cache = state.changes.plain_folder_cache();
     let answer = tokio::task::spawn_blocking(move || {
-        dux_core::plain_folder::list_level(&folder, &dir_for_list)
+        dux_core::plain_folder::list_level_cached(&folder, &dir_for_list, max_bytes, Some(&cache))
     })
     .await;
     match answer {
