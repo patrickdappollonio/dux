@@ -342,11 +342,13 @@ pub(crate) fn recorded_answer_applying(
             }
             // The answer names no record it discarded.
             outcome.operation = None;
-            let mut error = not_made(outcome);
-            if error.reason == dux_core::answer::Reason::HalfSaved {
-                error.done.extend(applied.map(str::to_string));
+            let error = not_made(outcome);
+            let half_saved = error.reason == dux_core::answer::Reason::HalfSaved;
+            let answer = crate::answer::Answer::from(crate::engine_actor::WireFailure::from(error));
+            match applied.filter(|_| half_saved) {
+                Some(applied) => answer.done([applied]).into_response(),
+                None => answer.into_response(),
             }
-            refusal(error)
         }
         Ok(outcome) if operation.asked() => operation_accepted(outcome.operation.as_deref()),
         Ok(outcome) => {

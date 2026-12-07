@@ -112,8 +112,6 @@ pub(crate) struct WireError {
     /// The operation record the refusal names: the one in the way, or the one a
     /// half-saved change ended.
     pub(crate) operation: Option<String>,
-    /// The parts of the request a half-saved change applied.
-    pub(crate) done: Vec<String>,
     /// Who is attached to what the change would end.
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
 }
@@ -129,7 +127,6 @@ impl WireError {
             subject: reasoned.subject,
             field: reasoned.field,
             operation: reasoned.operation,
-            done: Vec::new(),
             attached: (reasoned.reason == dux_core::answer::Reason::Attached)
                 .then_some(reasoned.blockers),
         }
@@ -154,7 +151,6 @@ impl From<String> for WireError {
             subject: None,
             field: None,
             operation: None,
-            done: Vec::new(),
             attached: None,
         }
     }
@@ -1154,9 +1150,6 @@ impl From<WireFailure> for crate::answer::Answer {
         }
         if let Some(operation) = error.operation {
             answer = answer.operation(operation);
-        }
-        if !error.done.is_empty() {
-            answer = answer.done(error.done);
         }
         if let Some(blockers) = error.attached {
             answer = answer.data(
