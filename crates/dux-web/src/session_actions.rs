@@ -1049,6 +1049,7 @@ fn partly_applied_frame(changed: &[&str], unchanged: &[&str], why: &str) -> (Str
 /// [`partly_applied`] for a request whose first field in `unknown` the engine
 /// took and never answered, so whether it changed is not known, and whose
 /// later fields were never tried.
+#[cfg(test)]
 fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
     let (prefix, suffix) = maybe_applied_frame(changed, unknown, why);
     format!("{prefix}{why}{suffix}")
@@ -1170,9 +1171,7 @@ async fn apply_session_fields(
     }
     // A take-over landing between two fields still refuses the later one,
     // and the answer then says which fields had been changed already.
-    let early_title = (!recorded_title)
-        .then(|| body.title.clone())
-        .flatten();
+    let early_title = (!recorded_title).then(|| body.title.clone()).flatten();
     let (applied, provider_change) = match apply_early_session_fields(
         state,
         id,

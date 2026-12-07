@@ -608,9 +608,9 @@ async fn unconfigured_provider_refusal(
         not_tried,
         the_settings(&others).as_deref(),
     )
-        .await
-        .err()
-        .map(|rejection| rejection.into_response())
+    .await
+    .err()
+    .map(|rejection| rejection.into_response())
 }
 
 /// The refusal of a PATCH whose environment step sets a variable the save

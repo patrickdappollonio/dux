@@ -2184,8 +2184,7 @@ impl Engine {
                 return Ok(crate::status_text!["It is linked to PR ", n(pr), "."]);
             }
             Ok(
-                crate::engine::PrAttachMade::Held(err)
-                | crate::engine::PrAttachMade::NotSaved(err),
+                crate::engine::PrAttachMade::Held(err) | crate::engine::PrAttachMade::NotSaved(err),
             ) => format!("{err:#}"),
             Err(err) => format!("{err:#}"),
         };
@@ -4941,52 +4940,7 @@ impl Engine {
             },
             crate::worker::PrLookupPurpose::Attach { session_id } => {
                 self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
-                // An answer about an agent that no longer exists is nobody's news:
-                // there is nothing to attach it to, so drop it for both purposes
-                // and both results. The log line is where it goes instead.
-                let session_gone = !self.sessions.iter().any(|session| session.id == session_id);
-                let outcome = if session_gone {
-                    crate::logger::debug(&format!(
-                        "[gh-integration] discarding a pull-request lookup answer for \
-                         session {session_id}, which no longer exists",
-                    ));
-                    crate::engine::PrAttachOutcome::AgentGone
-                } else {
-                    match result {
-                        Ok(pr) => {
-                            if let Some(remote) = pr.project_remote.clone() {
-                                self.record_own_pr_repository(&session_id, remote);
-                            }
-                            match self.apply_pr_attach(
-                                &session_id,
-                                &pr.host,
-                                &pr.owner_repo,
-                                pr.number,
-                                &pr.title,
-                                &pr.state,
-                                "",
-                            ) {
-                                Ok(crate::engine::PrAttachMade::Saved(message)) => {
-                                    crate::engine::PrAttachOutcome::Attached { message }
-                                }
-                                Ok(crate::engine::PrAttachMade::Held(message)) => {
-                                    crate::engine::PrAttachOutcome::Held { message }
-                                }
-                                Ok(crate::engine::PrAttachMade::NotSaved(message)) => {
-                                    crate::engine::PrAttachOutcome::Failed { message }
-                                }
-                                Err(error) => crate::engine::PrAttachOutcome::Failed {
-                                    message: crate::status_text![
-                                        "Failed to attach PR ",
-                                        n(format!("#{}", pr.number)),
-                                        format!(": {:#}", error)
-                                    ],
-                                },
-                            }
-                        }
-                        Err(message) => crate::engine::PrAttachOutcome::Failed { message },
-                    }
-                };
+                let outcome = self.apply_resolved_pr_attach(&session_id, result);
                 let attached = matches!(
                     outcome,
                     crate::engine::PrAttachOutcome::Attached { .. }
@@ -5027,6 +4981,55 @@ impl Engine {
                     final_reaction
                 }
             }
+        }
+    }
+
+    /// Apply a resolved pull-request lookup to `session_id`, discarding answers
+    /// for agents that no longer exist.
+    fn apply_resolved_pr_attach(
+        &mut self,
+        session_id: &str,
+        result: Result<ResolvedPullRequest, StatusText>,
+    ) -> crate::engine::PrAttachOutcome {
+        if !self.sessions.iter().any(|session| session.id == session_id) {
+            crate::logger::debug(&format!(
+                "[gh-integration] discarding a pull-request lookup answer for \
+                 session {session_id}, which no longer exists",
+            ));
+            return crate::engine::PrAttachOutcome::AgentGone;
+        }
+        let pr = match result {
+            Ok(pr) => pr,
+            Err(message) => return crate::engine::PrAttachOutcome::Failed { message },
+        };
+        if let Some(remote) = pr.project_remote.clone() {
+            self.record_own_pr_repository(session_id, remote);
+        }
+        match self.apply_pr_attach(
+            session_id,
+            &pr.host,
+            &pr.owner_repo,
+            pr.number,
+            &pr.title,
+            &pr.state,
+            "",
+        ) {
+            Ok(crate::engine::PrAttachMade::Saved(message)) => {
+                crate::engine::PrAttachOutcome::Attached { message }
+            }
+            Ok(crate::engine::PrAttachMade::Held(message)) => {
+                crate::engine::PrAttachOutcome::Held { message }
+            }
+            Ok(crate::engine::PrAttachMade::NotSaved(message)) => {
+                crate::engine::PrAttachOutcome::Failed { message }
+            }
+            Err(error) => crate::engine::PrAttachOutcome::Failed {
+                message: crate::status_text![
+                    "Failed to attach PR ",
+                    n(format!("#{}", pr.number)),
+                    format!(": {:#}", error)
+                ],
+            },
         }
     }
 
@@ -8621,7 +8624,9 @@ mod tests {
             .link_created_pull_request("s1", &pin)
             .expect_err("a link that could not be saved must warn, not claim linked");
         assert!(
-            warned.message().starts_with("dux could not link it to PR #42: ")
+            warned
+                .message()
+                .starts_with("dux could not link it to PR #42: ")
                 && warned.message().contains("Could not save the change")
                 && warned.message().contains("It holds until dux restarts.")
                 && warned

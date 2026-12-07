@@ -5161,10 +5161,7 @@ mod tests {
             assert_eq!(answered.field.as_deref(), Some("provider"), "{payload}");
             assert_eq!(answered.not_tried, expected_not_tried, "{payload}");
             let message = body["message"].as_str().unwrap_or_default();
-            assert!(
-                !message.contains("the whether"),
-                "{payload}: {message}"
-            );
+            assert!(!message.contains("the whether"), "{payload}: {message}");
             assert!(
                 message.ends_with(expected_tail),
                 "{payload}: got {message:?}, expected tail {expected_tail:?}"

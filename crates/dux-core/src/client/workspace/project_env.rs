@@ -200,8 +200,8 @@ fn refused_here(error: &anyhow::Error) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::connect::{Target, connect};
     use crate::answer::REASON_HEADER;
+    use crate::client::connect::{Target, connect};
     use crate::client::stated::FIELD_HEADER;
     use crate::client::test_server::{BUILD, FakeDux, Reply, Seen, private_dir};
 
