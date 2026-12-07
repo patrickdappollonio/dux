@@ -160,6 +160,8 @@ pub enum PlainFolderDeleteError {
     InvalidPath,
     /// The path names the folder's `.dux-agent-folder` marker.
     ProtectedMarker,
+    /// The path is another spelling that resolves to (or cannot be told apart from) the marker file.
+    SameFileAsMarker,
     /// An ancestor component of the path is a symbolic link.
     SymlinkTraversal,
     /// The path leaves the agent's folder through a symlink or resolves outside it.
@@ -181,6 +183,9 @@ impl std::fmt::Display for PlainFolderDeleteError {
         match self {
             Self::InvalidPath => f.write_str("invalid path inside the agent's folder"),
             Self::ProtectedMarker => f.write_str("cannot delete the dux folder marker"),
+            Self::SameFileAsMarker => {
+                f.write_str("entry is the same file as the dux folder marker")
+            }
             Self::SymlinkTraversal => f.write_str("path goes through a symbolic link"),
             Self::EscapesFolder => f.write_str("path leaves the agent's folder"),
             Self::NotFound => f.write_str("entry does not exist"),
@@ -198,6 +203,7 @@ impl std::error::Error for PlainFolderDeleteError {
             Self::Io(err) => Some(err),
             Self::InvalidPath
             | Self::ProtectedMarker
+            | Self::SameFileAsMarker
             | Self::SymlinkTraversal
             | Self::EscapesFolder
             | Self::NotFound
@@ -695,9 +701,34 @@ fn has_non_utf8_lossy_match_in_fd(dir_fd: &OwnedFd, segment: &str) -> bool {
         .any(|raw| non_utf8_raw_matches_segment(raw.as_bytes(), segment))
 }
 
+pub(crate) fn stat_marker(root_fd: &OwnedFd) -> Result<Option<Stat>, std::io::Error> {
+    match statat(root_fd, MARKER_FILE_NAME, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => Ok(Some(st)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+pub(crate) fn has_distinct_marker_and_leaf(names: &[CString], leaf: &str) -> bool {
+    let leaf_bytes = leaf.as_bytes();
+    let marker_bytes = MARKER_FILE_NAME.as_bytes();
+    leaf_bytes != marker_bytes
+        && names.iter().any(|n| n.as_bytes() == marker_bytes)
+        && names.iter().any(|n| n.as_bytes() == leaf_bytes)
+}
+
 fn inspect_delete_target(
     folder: &Path,
     rel_path: &str,
+) -> Result<PreparedDelete, PlainFolderDeleteError> {
+    inspect_delete_target_with(folder, rel_path, stat_marker, dir_entry_names)
+}
+
+fn inspect_delete_target_with(
+    folder: &Path,
+    rel_path: &str,
+    read_marker_stat: impl FnOnce(&OwnedFd) -> Result<Option<Stat>, std::io::Error>,
+    read_dir_names: impl FnOnce(&OwnedFd) -> std::io::Result<Vec<CString>>,
 ) -> Result<PreparedDelete, PlainFolderDeleteError> {
     if !is_lexically_normal_path(rel_path) {
         return Err(PlainFolderDeleteError::InvalidPath);
@@ -712,7 +743,7 @@ fn inspect_delete_target(
     )
     .map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
     let root_stat = fstat(&root_fd).map_err(|err| PlainFolderDeleteError::Io(err.into()))?;
-    let marker_stat = statat(&root_fd, MARKER_FILE_NAME, AtFlags::SYMLINK_NOFOLLOW).ok();
+    let marker_stat = read_marker_stat(&root_fd).map_err(PlainFolderDeleteError::Io)?;
     let canon_root = folder.canonicalize().map_err(PlainFolderDeleteError::Io)?;
     let canon_marker = canon_root.join(MARKER_FILE_NAME);
     let target = folder.join(rel_path);
@@ -759,14 +790,16 @@ fn inspect_delete_target(
             PlainFolderDeleteError::Io(err.into())
         }
     })?;
-    // At the root, the mark is protected as the file it is, so another spelling that
-    // names the same entry cannot delete it.
+    // At the root, an entry sharing the mark's file is allowed only when the directory
+    // lists it as a distinct entry (a hard link under another name); otherwise refuse.
     if same_inode(&parent_stat, &root_stat)
         && marker_stat
             .as_ref()
             .is_some_and(|marker| same_inode(&leaf_stat, marker))
+        && !read_dir_names(&current_fd)
+            .is_ok_and(|names| has_distinct_marker_and_leaf(&names, leaf))
     {
-        return Err(PlainFolderDeleteError::ProtectedMarker);
+        return Err(PlainFolderDeleteError::SameFileAsMarker);
     }
     if same_inode(&leaf_stat, &root_stat) {
         return Err(PlainFolderDeleteError::InvalidPath);
@@ -1338,5 +1371,52 @@ mod tests {
             "expected Changed, got {err:?}"
         );
         assert!(entry.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn marker_protection_allows_distinct_hard_link_refuses_alias_and_fails_closed_on_marker_error() {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
+        let root = &created.path;
+        let marker_bytes = fs::read(root.join(MARKER_FILE_NAME)).unwrap();
+        let link = root.join("user-hardlink.txt");
+        fs::hard_link(root.join(MARKER_FILE_NAME), &link).unwrap();
+
+        // When the directory cannot tell the entry apart from the mark (e.g. a case-insensitive
+        // alias not listed separately, or an unreadable directory), refuse with SameFileAsMarker.
+        let alias_err = inspect_delete_target_with(root, "user-hardlink.txt", stat_marker, |_| {
+            Ok(vec![CString::new(MARKER_FILE_NAME).unwrap()])
+        })
+        .expect_err("entry sharing mark inode without its own directory entry must be refused");
+        assert!(matches!(alias_err, PlainFolderDeleteError::SameFileAsMarker));
+
+        let unreadable_dir_err =
+            inspect_delete_target_with(root, "user-hardlink.txt", stat_marker, |_| {
+                Err(std::io::Error::from_raw_os_error(libc::EACCES))
+            })
+            .expect_err("unreadable directory must fail closed with SameFileAsMarker");
+        assert!(matches!(
+            unreadable_dir_err,
+            PlainFolderDeleteError::SameFileAsMarker
+        ));
+
+        // An error reading the mark (other than absence) refuses the discard rather than skipping.
+        let marker_read_err = inspect_delete_target_with(
+            root,
+            "user-hardlink.txt",
+            |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
+            dir_entry_names,
+        )
+        .expect_err("error reading mark must refuse discard");
+        assert!(matches!(
+            marker_read_err,
+            PlainFolderDeleteError::Io(ref err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+
+        // On a filesystem that lists the hard link separately, deleting it succeeds and keeps the mark.
+        delete_entry(root, "user-hardlink.txt", || Ok(Cleared::any_for_tests()))
+            .expect("distinct hard link should be deletable");
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(root.join(MARKER_FILE_NAME)).unwrap(), marker_bytes);
     }
 }

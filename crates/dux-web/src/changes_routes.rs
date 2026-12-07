@@ -476,6 +476,19 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
     match err {
         PlainFolderDeleteError::InvalidPath => invalid_plain_path(path).into_response(),
         PlainFolderDeleteError::ProtectedMarker => protected_marker_answer().into_response(),
+        PlainFolderDeleteError::SameFileAsMarker => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" is the same file as ")
+                .name(dux_core::agent_folders::MARKER_FILE_NAME)
+                .text(
+                    ", which marks this folder as one dux created, so dux will not delete it \
+                     from the Changes pane.",
+                ),
+        )
+        .field("path")
+        .into_response(),
         PlainFolderDeleteError::SymlinkTraversal => Answer::prose(
             Reason::Invalid,
             Prose::new()
@@ -751,6 +764,44 @@ mod tests {
         assert!(
             entry.join("keep.txt").exists(),
             "swapped directory and its file must not be removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn same_file_as_marker_response_names_entry_and_marker_as_chips() {
+        let resp = plain_discard_error_response(
+            ".DUX-AGENT-FOLDER",
+            PlainFolderDeleteError::SameFileAsMarker,
+        );
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            resp.headers()
+                .get("x-dux-reason")
+                .and_then(|v| v.to_str().ok()),
+            Some("refused")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-dux-field")
+                .and_then(|v| v.to_str().ok()),
+            Some("path")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "refused");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("is the same file as") && message.ends_with('.'),
+            "{body}"
+        );
+        let segs = body["segments"].as_array().unwrap();
+        assert!(segs.iter().any(|s| s["name"] == ".DUX-AGENT-FOLDER"), "{body}");
+        assert!(
+            segs.iter()
+                .any(|s| s["name"] == dux_core::agent_folders::MARKER_FILE_NAME),
+            "{body}"
         );
     }
 

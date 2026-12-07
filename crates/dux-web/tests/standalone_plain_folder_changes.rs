@@ -378,23 +378,73 @@ async fn discard_deletes_file_and_folder_and_refuses_marker_escapes_and_non_plai
 #[tokio::test]
 async fn discard_refuses_the_marker_under_another_spelling() {
     let fx = boot_with_timings(None).await;
-    // A hard link shares the marker's file, as another letter case does on a
-    // case-insensitive disk, so the protection must go by the file, not the name.
     let alias_name = MARKER_FILE_NAME.to_uppercase();
     let marker_alias = fx.made.join(&alias_name);
-    if std::fs::symlink_metadata(&marker_alias).is_err() {
+    let case_insensitive = std::fs::symlink_metadata(&marker_alias).is_ok();
+    if case_insensitive {
+        // On a case-insensitive disk, the uppercase spelling names the marker's own entry,
+        // so discarding it must be refused with a sentence saying it is the same file as the mark.
+        let (status, reason, _, body) = post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": alias_name }),
+        )
+        .await;
+        assert_eq!(status, 422, "marker under another spelling: {body}");
+        assert_eq!(reason.as_deref(), Some("refused"));
+        assert_answer_sentence(&body, "refused", Some(&alias_name));
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("is the same file as")),
+            "refusal must say the entry is the same file as the mark: {body}"
+        );
+        assert!(fx.made.join(MARKER_FILE_NAME).exists());
+    } else {
+        // On a case-sensitive disk, a hard link under that uppercase name is a distinct entry
+        // belonging to the user; deleting it removes only the hard link and keeps the mark.
         std::fs::hard_link(fx.made.join(MARKER_FILE_NAME), &marker_alias).unwrap();
+        let (status, reason, _, body) = post_answer(
+            fx.addr,
+            "/api/v1/sessions/made/changes/discard",
+            json!({ "path": alias_name }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "distinct hard link on case-sensitive disk: {body} {reason:?}"
+        );
+        assert!(std::fs::symlink_metadata(&marker_alias).is_err());
+        assert!(fx.made.join(MARKER_FILE_NAME).exists());
     }
+}
+
+#[tokio::test]
+async fn discard_allows_deleting_a_hard_link_to_the_marker_and_keeps_the_marker() {
+    let fx = boot_with_timings(None).await;
+    let marker_before = std::fs::read(fx.made.join(MARKER_FILE_NAME)).unwrap();
+    let user_link = fx.made.join("my-hardlink.txt");
+    std::fs::hard_link(fx.made.join(MARKER_FILE_NAME), &user_link).unwrap();
+
     let (status, reason, _, body) = post_answer(
         fx.addr,
         "/api/v1/sessions/made/changes/discard",
-        json!({ "path": alias_name }),
+        json!({ "path": "my-hardlink.txt" }),
     )
     .await;
-    assert_eq!(status, 422, "marker under another spelling: {body}");
-    assert_eq!(reason.as_deref(), Some("refused"));
-    assert!(marker_alias.exists(), "the marker's link must survive");
-    assert!(fx.made.join(MARKER_FILE_NAME).exists());
+    assert_eq!(
+        status, 200,
+        "a person's hard link under another name should be deletable: {body} {reason:?}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&user_link).is_err(),
+        "the hard link should be removed"
+    );
+    assert_eq!(
+        std::fs::read(fx.made.join(MARKER_FILE_NAME)).unwrap(),
+        marker_before,
+        "dux's own mark entry and its contents must survive"
+    );
 }
 
 #[tokio::test]
