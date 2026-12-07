@@ -19,6 +19,9 @@ import { FileTreeContextMenu } from "@/components/FileTreeContextMenu"
 import { FileTreeIcon } from "@/components/FileTreeIcon"
 import { dirIconKind, fileIconKind } from "@/lib/fileIcons"
 import { fileApi } from "@/lib/fileApi"
+import { replyNotice } from "@/lib/jsonRequest"
+import { notifyError } from "@/lib/notify"
+import { renderProse } from "@/lib/prose"
 import { dragCarriesFiles } from "@/lib/fileDrop"
 import { classifyDroppedItems } from "@/lib/editorDrop"
 import type { DroppedItems } from "@/lib/editorDrop"
@@ -146,7 +149,7 @@ export function FileTree({
   }, [viewportEl])
 
   const fetchDir = useCallback(
-    (dir: string) => {
+    (dir: string, asked = false) => {
       requestedRef.current.add(dir)
       const token = (requestTokenRef.current.get(dir) ?? 0) + 1
       requestTokenRef.current.set(dir, token)
@@ -169,13 +172,14 @@ export function FileTree({
         .catch((e) => {
           if (unmountedRef.current || requestTokenRef.current.get(dir) !== token)
             return
+          const message = replyNotice(e, "could not list directory")
+          if (asked && dir !== "") notifyError(message)
           // Keep marked as requested so ancestor effects do not retry failures in a loop.
           setDirs((prev) => {
             const next = new Map(prev)
             next.set(dir, {
               status: "error",
-              message:
-                e instanceof Error ? e.message : "could not list directory",
+              message,
             })
             return next
           })
@@ -237,8 +241,7 @@ export function FileTree({
             const next = new Map(prev)
             next.set(dir, {
               status: "error",
-              message:
-                e instanceof Error ? e.message : "could not list directory",
+              message: replyNotice(e, "could not list directory"),
             })
             return next
           })
@@ -390,7 +393,7 @@ export function FileTree({
           next.add(path)
           return next
         })
-        if (expandable && !requestedRef.current.has(path)) fetchDir(path)
+        if (expandable && !requestedRef.current.has(path)) fetchDir(path, true)
       }
     },
     [fetchDir, dirs, expanded],
@@ -487,7 +490,15 @@ export function FileTree({
             <Spinner kind="ring" size="md" tone="muted" />
           </ListLine>
         ) : rootState.status === "error" ? (
-          <FailedLoad layout="list" message={rootState.message} onRetry={() => fetchDir("")} />
+          <FailedLoad
+            layout="list"
+            message={
+              typeof rootState.message === "string"
+                ? rootState.message
+                : renderProse(rootState.message)
+            }
+            onRetry={() => fetchDir("")}
+          />
         ) : rootState.entries.length === 0 ? (
           <EmptyState size="compact" title="No files in this worktree." />
         ) : (
@@ -603,7 +614,7 @@ export function FileTree({
                   }}
                   label="Failed to load. Retry"
                   onRetry={() =>
-                    fetchDir(row.path.slice(0, -"/__error__".length))
+                    fetchDir(row.path.slice(0, -"/__error__".length), true)
                   }
                 />
               </li>

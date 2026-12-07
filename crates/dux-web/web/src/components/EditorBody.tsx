@@ -23,11 +23,12 @@ import {
   X,
 } from "lucide-react"
 import type { PanelImperativeHandle } from "react-resizable-panels"
-import { notify, notifyBusy, notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
+import { type Notice, notify, notifyBusy, notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
-import { chip, prose } from "@/lib/prose"
+import { chip, prose, renderProse } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { fileApi } from "@/lib/fileApi"
+import { replyNotice } from "@/lib/jsonRequest"
 import { OPEN_IN_EDITORS } from "@/lib/editors"
 import {
   bufferReadEncoding,
@@ -748,8 +749,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         setSearchIndex(result.files)
         setSearchTruncated(result.truncated ?? false)
       })
-      .catch(() => {
-        notifyError("could not index worktree files for search")
+      .catch((e) => {
+        notifyError(replyNotice(e, "could not index worktree files for search"))
       })
   }
 
@@ -1087,7 +1088,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       // "Opening" not "Opened": spawn succeeds without confirming a window appeared.
       .then((editor) => notifySuccess(prose`Opening in ${chip(editor)}…`))
       .catch((e) =>
-        notifyError(e instanceof Error ? e.message : "could not open in editor"),
+        notifyError(replyNotice(e, "could not open in editor")),
       )
       .finally(() => setOpeningEditor(false))
   }
@@ -1123,9 +1124,10 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
       .catch((e) => {
         notifyError(
-          e instanceof Error
-            ? e.message
-            : `could not create ${kind === "file" ? "file" : "folder"}`,
+          replyNotice(
+            e,
+            `could not create ${kind === "file" ? "file" : "folder"}`,
+          ),
         )
       })
   }
@@ -1147,7 +1149,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         return refreshSearchIndex()
       })
       .catch((e) => {
-        notifyError(e instanceof Error ? e.message : "could not rename")
+        notifyError(replyNotice(e, "could not rename"))
       })
   }
 
@@ -1183,7 +1185,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         return refreshSearchIndex()
       })
       .catch((e) => {
-        notifyError(e instanceof Error ? e.message : "could not delete")
+        notifyError(replyNotice(e, "could not delete"))
         // Revalidate on error too: a failed directory delete may have partially succeeded.
         revalidateDirs(
           target.isDir
@@ -2373,11 +2375,15 @@ function ErrorPane({
   message,
   onRetry,
 }: {
-  message: string
+  message: Notice
   onRetry: () => void
 }) {
   return (
-    <FailedLoad layout="center" message={message} onRetry={onRetry} />
+    <FailedLoad
+      layout="center"
+      message={typeof message === "string" ? message : renderProse(message)}
+      onRetry={onRetry}
+    />
   )
 }
 

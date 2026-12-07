@@ -11,6 +11,9 @@ import { EmptyState, ListLine } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { dirIconKind } from "@/lib/fileIcons"
 import { fileApi } from "@/lib/fileApi"
+import { replyNotice } from "@/lib/jsonRequest"
+import type { Notice } from "@/lib/notify"
+import { renderProse } from "@/lib/prose"
 import type { DirEntry } from "@/lib/fileTree"
 import { basename, moveTarget, parentDir, validateMove } from "@/lib/fileTreeOps"
 import type { EditorRoot } from "@/lib/editorRoot"
@@ -44,7 +47,7 @@ export function MoveEntryDialog(props: MoveEntryDialogProps) {
 type BrowseState =
   | { status: "loading" }
   | { status: "loaded"; entries: DirEntry[] }
-  | { status: "error"; message: string }
+  | { status: "error"; message: Notice }
 
 // Derives "loading" from a key mismatch so stale directory responses never render.
 function useDirListing(
@@ -73,8 +76,7 @@ function useDirListing(
           key,
           state: {
             status: "error",
-            message:
-              e instanceof Error ? e.message : "could not list that directory",
+            message: replyNotice(e, "could not list that directory"),
           },
         })
       })
@@ -194,7 +196,11 @@ function MoveEntryDialogBody({
           ) : state.status === "error" ? (
             <FailedLoad
               layout="list"
-              message={state.message}
+              message={
+                typeof state.message === "string"
+                  ? state.message
+                  : renderProse(state.message)
+              }
               onRetry={() => setReloadNonce((n) => n + 1)}
             />
           ) : folders.length === 0 ? (

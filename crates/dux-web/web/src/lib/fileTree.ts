@@ -1,4 +1,5 @@
 // Pure lazy-tree helpers; directory listings are fetched on expand and cached by path.
+import type { Notice } from "./notify"
 
 // One directory entry from the server's `/files/tree` route (mirrors the Rust
 // `DirEntryInfo`), pre-sorted dirs-first, case-insensitive.
@@ -16,7 +17,7 @@ export interface DirEntry {
 // Cached directory state keyed by dirPath (`""` = root).
 export type DirState =
   | { status: "loading" }
-  | { status: "error"; message: string }
+  | { status: "error"; message: Notice }
   | { status: "loaded"; entries: DirEntry[] }
 
 export function ancestorDirs(filePath: string): string[] {

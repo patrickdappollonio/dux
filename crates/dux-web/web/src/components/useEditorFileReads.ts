@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react"
 import type { Dispatch, RefObject, SetStateAction } from "react"
-import { fileApi, type WorktreeFile } from "@/lib/fileApi"
+import { fileApi, isEntryGoneError, type WorktreeFile } from "@/lib/fileApi"
+import { ReplyError, replyNotice } from "@/lib/jsonRequest"
 import {
   answerApplies,
   changeSignalFor,
@@ -34,7 +35,7 @@ import type { EditorTab } from "@/lib/editorTabs"
 import { isImagePreviewPath } from "@/lib/editorPreview"
 import { encodingLabel } from "@/lib/editorEncoding"
 import { notifyError, notifyInfo, notifySuccess } from "@/lib/notify"
-import { chip, prose, type Prose } from "@/lib/prose"
+import { chip, endProse, prose, type Prose } from "@/lib/prose"
 import { editorSetTabDirty } from "@/lib/store"
 
 interface UseEditorFileReadsOptions {
@@ -137,8 +138,7 @@ export function useEditorFileReads({
             ...current,
             loading: false,
             errorPath: path,
-            fileError:
-              error instanceof Error ? error.message : "could not open file",
+            fileError: replyNotice(error, "could not open file"),
           })
           return next
         })
@@ -265,6 +265,11 @@ export function useEditorFileReads({
         if (!applies()) return
         setLock(null)
         if (reopenAs !== null) {
+          if (error instanceof ReplyError && error.said !== null) {
+            const said = typeof error.said === "string" ? [error.said] : error.said
+            notifyError(prose`${endProse(said)} It is still open as it was.`)
+            return
+          }
           const reason =
             error instanceof Error ? error.message : "the read failed"
           notifyError(
@@ -272,7 +277,19 @@ export function useEditorFileReads({
           )
           return
         }
-        if (!asked) return
+        if (!asked) {
+          if (isEntryGoneError(error)) {
+            const fact = diskFactKey(null)
+            if (buffersRef.current.get(tabId)?.acknowledgedDisk !== fact) {
+              raiseDiskBanner(tabId, path, "deleted", fact)
+            }
+          }
+          return
+        }
+        if (error instanceof ReplyError && error.said !== null) {
+          notifyError(error.said)
+          return
+        }
         notifyError(
           error instanceof Error
             ? `could not reload from disk: ${error.message}`

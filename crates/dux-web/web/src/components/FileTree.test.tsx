@@ -15,7 +15,8 @@ import {
 // that one function is enough to drive every scenario below without a real
 // server. Follows TerminalArea.test.tsx's style of mocking only what's needed.
 const treeMock = vi.fn<(sessionId: string, dir: string) => Promise<unknown>>()
-vi.mock("@/lib/fileApi", () => ({
+vi.mock("@/lib/fileApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/fileApi")>()),
   fileApi: {
     tree: (sessionId: string, dir: string) => treeMock(sessionId, dir),
   },
@@ -1425,6 +1426,68 @@ describe("FileTree", () => {
       expect(screen.getByText("fresh.ts")).toBeTruthy()
       expect(screen.queryByText("stale.ts")).toBeNull()
       expect(screen.queryByText("Loading…")).toBeNull()
+    })
+  })
+
+  describe("structured tree answers", () => {
+    it("renders dux's sentence and chips in the root failure view without also toasting", async () => {
+      const { FileApiError } = await import("@/lib/fileApi")
+      const { answerRead } = await import("@/lib/jsonRequest")
+      const { chip } = await import("@/lib/prose")
+      const gone = [chip("worktree"), " is not in this folder; it may have been removed or moved."]
+      treeMock.mockRejectedValueOnce(
+        new FileApiError(404, "worktree is not in this folder; it may have been removed or moved.", {
+          ...answerRead(null),
+          kind: "wrong",
+          reason: "unknown",
+          subject: "folder",
+          said: gone,
+        }),
+      )
+      render(
+        <FileTree
+          root={agentRoot("s1")}
+          openPath={null}
+          changed={new Map()}
+          initialPath={null}
+          onOpen={() => {}}
+        />,
+      )
+      const alert = await screen.findByRole("alert")
+      expect(alert.textContent).toBe("worktree is not in this folder; it may have been removed or moved.")
+      expect(alert.querySelector("code")?.textContent).toBe("worktree")
+      expect(notifyMocks.notifyError).not.toHaveBeenCalled()
+    })
+
+    it("tells dux's sentence and chips once when expanding a subfolder that is gone", async () => {
+      const { FileApiError } = await import("@/lib/fileApi")
+      const { answerRead } = await import("@/lib/jsonRequest")
+      const { chip } = await import("@/lib/prose")
+      const gone = [chip("src"), " is not in this folder; it may have been removed or moved."]
+      treeMock.mockImplementation((_sid, d) => {
+        if (d === "") return Promise.resolve({ dir: "", entries: [dir("src")] })
+        return Promise.reject(
+          new FileApiError(404, "src is not in this folder; it may have been removed or moved.", {
+            ...answerRead(null),
+            kind: "wrong",
+            reason: "unknown",
+            subject: "folder",
+            said: gone,
+          }),
+        )
+      })
+      render(
+        <FileTree
+          root={agentRoot("s1")}
+          openPath={null}
+          changed={new Map()}
+          initialPath={null}
+          onOpen={() => {}}
+        />,
+      )
+      fireEvent.click(await screen.findByText("src"))
+      await waitFor(() => expect(notifyMocks.notifyError).toHaveBeenCalledTimes(1))
+      expect(notifyMocks.notifyError).toHaveBeenCalledWith(gone)
     })
   })
 })

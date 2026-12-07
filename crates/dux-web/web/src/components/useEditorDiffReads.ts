@@ -8,8 +8,9 @@ import type { TabBuffer } from "@/lib/editorBuffers"
 import type { EditorRoot } from "@/lib/editorRoot"
 import type { EditorTab } from "@/lib/editorTabs"
 import { encodingLabel } from "@/lib/editorEncoding"
+import { ReplyError, replyNotice } from "@/lib/jsonRequest"
 import { notifyError, notifySuccess } from "@/lib/notify"
-import { chip, prose } from "@/lib/prose"
+import { chip, endProse, prose } from "@/lib/prose"
 
 interface UseEditorDiffReadsOptions {
   root: EditorRoot
@@ -74,7 +75,7 @@ function withDiffError(
   const next = new Map(previous)
   next.set(request.tabId, {
     ...base,
-    diffError: error instanceof Error ? error.message : "could not load diff",
+    diffError: replyNotice(error, "could not load diff"),
   })
   return next
 }
@@ -195,6 +196,11 @@ export function useEditorDiffReads({
       })
       .catch((error) => {
         if (!isCurrentRequest(request)) return
+        if (error instanceof ReplyError && error.said !== null) {
+          const said = typeof error.said === "string" ? [error.said] : error.said
+          notifyError(prose`${endProse(said)} It is still shown as it was.`)
+          return
+        }
         const reason = error instanceof Error ? error.message : "the read failed"
         notifyError(
           prose`Couldn't read the diff of ${chip(path)} as ${encodingLabel(encoding, false)}: ${reason}. It is still shown as it was.`,

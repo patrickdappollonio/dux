@@ -6,6 +6,7 @@ import type {
   WorktreeFile,
 } from "./fileApi"
 import { encodingAfterSave, type SaveEncoding } from "./editorEncoding"
+import type { Notice } from "./notify"
 
 // The server's freshness token for a file's bytes: RFC 3339 mtime plus byte
 // size. Both halves travel together and are compared together; see `stampsDiffer`.
@@ -61,8 +62,8 @@ export interface TabBuffer {
   diffHead: FileDiffHead | null
   diffLoadedPath: string | null
   diffLoadedSignal: string
-  fileError: string | null
-  diffError: string | null
+  fileError: Notice | null
+  diffError: Notice | null
   // Path whose last load settled with an error; `shouldSkipFileLoad` reads this
   // to stop render-loop retries until the user clicks Retry.
   errorPath: string | null

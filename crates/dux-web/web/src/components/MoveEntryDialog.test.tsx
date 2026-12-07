@@ -228,4 +228,22 @@ describe("MoveEntryDialog", () => {
     await waitFor(() => screen.getByRole("button", { name: /^src-old$/ }))
     expect(screen.queryByText("the disk went away")).toBeNull()
   })
+
+  it("renders dux's sentence with its chips when a folder listing is gone or refused", async () => {
+    const { chip } = await import("@/lib/prose")
+    const { duxAnswer } = await import("@/test/duxAnswer")
+    const gone = [chip("src"), " is not in this folder; it may have been removed or moved."]
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          duxAnswer(404, { "x-dux-reason": "unknown", "x-dux-subject": "folder" }, gone),
+        ),
+      ),
+    )
+    renderDialog()
+    const alert = await waitFor(() => screen.getByRole("alert"))
+    expect(alert.textContent).toBe("src is not in this folder; it may have been removed or moved.")
+    expect(alert.querySelector("code")?.textContent).toBe("src")
+  })
 })
