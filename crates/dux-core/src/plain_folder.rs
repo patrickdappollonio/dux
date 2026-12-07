@@ -621,15 +621,14 @@ impl PreparedDelete {
         })?;
 
         let verify_unchanged = || -> Result<(), PlainFolderDeleteError> {
-            let cur = statat(&self.parent_fd, &self.leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
-                |err| {
+            let cur =
+                statat(&self.parent_fd, &self.leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
                     if err == Errno::NOENT {
                         PlainFolderDeleteError::NotFound
                     } else {
                         PlainFolderDeleteError::Io(err.into())
                     }
-                },
-            )?;
+                })?;
             if !same_entry(&cur, &self.leaf_stat) {
                 return Err(PlainFolderDeleteError::Changed);
             }
@@ -815,9 +814,8 @@ pub fn check_marker_write(
 
         if !is_last {
             parent_path.push(segment);
-            parent_is_root = fs::metadata(&parent_path).is_ok_and(|meta| {
-                meta.dev() == root_stat.st_dev && meta.ino() == root_stat.st_ino
-            });
+            parent_is_root = fs::metadata(&parent_path)
+                .is_ok_and(|meta| meta.dev() == root_stat.st_dev && meta.ino() == root_stat.st_ino);
         }
     }
     Ok(())
@@ -1496,7 +1494,8 @@ mod tests {
     }
 
     #[test]
-    fn marker_protection_allows_distinct_hard_link_refuses_alias_and_fails_closed_on_marker_error() {
+    fn marker_protection_allows_distinct_hard_link_refuses_alias_and_fails_closed_on_marker_error()
+    {
         let tmp = crate::test_scratch::ScratchDir::new();
         let created = create_agent_folder(tmp.path(), "scratch").expect("create agent folder");
         let root = &created.path;
@@ -1510,7 +1509,10 @@ mod tests {
             Ok(vec![CString::new(MARKER_FILE_NAME).unwrap()])
         })
         .expect_err("entry sharing mark inode without its own directory entry must be refused");
-        assert!(matches!(alias_err, PlainFolderDeleteError::SameFileAsMarker));
+        assert!(matches!(
+            alias_err,
+            PlainFolderDeleteError::SameFileAsMarker
+        ));
 
         let unreadable_dir_err =
             inspect_delete_target_with(root, "user-hardlink.txt", stat_marker, |_| {
@@ -1526,7 +1528,12 @@ mod tests {
         let marker_read_err = inspect_delete_target_with(
             root,
             "user-hardlink.txt",
-            |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ))
+            },
             dir_entry_names,
         )
         .expect_err("error reading mark must refuse discard");

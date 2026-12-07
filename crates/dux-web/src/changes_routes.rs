@@ -526,12 +526,10 @@ fn plain_discard_error_response(path: &str, err: PlainFolderDeleteError) -> Resp
         }
         PlainFolderDeleteError::Changed => Answer::prose(
             Reason::Changed,
-            Prose::new()
-                .name(path)
-                .text(
-                    " changed while dux was checking it, so nothing was deleted. Refresh the list \
+            Prose::new().name(path).text(
+                " changed while dux was checking it, so nothing was deleted. Refresh the list \
                      and try again.",
-                ),
+            ),
         )
         .subject(Subject::File)
         .into_response(),
@@ -623,14 +621,13 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
     }
 
-    #[tokio::test]
-    async fn discard_refuses_with_changed_and_keeps_disk_when_entry_is_swapped_after_check() {
+    async fn boot_plain_folder_router(
+        root: &std::path::Path,
+    ) -> (Router, std::path::PathBuf, std::thread::JoinHandle<()>) {
         use axum::body::Body;
         use axum::http::Request;
         use tower::ServiceExt as _;
 
-        let tmp = dux_core::test_scratch::ScratchDir::new();
-        let root = tmp.path();
         let config_dir = root.join("config");
         let paths = dux_core::config::DuxPaths {
             root: config_dir.clone(),
@@ -641,13 +638,8 @@ mod tests {
             socket_path: config_dir.join("dux.sock"),
         };
         std::fs::create_dir_all(&config_dir).unwrap();
-        let made =
-            dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made")
-                .expect("create made");
-        let outside = root.join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        let entry = made.path.join("entry");
-        std::os::unix::fs::symlink(&outside, &entry).unwrap();
+        let made = dux_core::agent_folders::create_agent_folder(&root.join("agents"), "made")
+            .expect("create made");
 
         let now = chrono::Utc::now();
         let session = dux_core::model::AgentSession {
@@ -662,12 +654,10 @@ mod tests {
             created_at: now,
             updated_at: now,
             last_focused_tab: None,
-            workspace: dux_core::model::AgentWorkspace::Folder(
-                dux_core::model::FolderWorkspace {
-                    folder_path: made.path.to_string_lossy().into_owned(),
-                    origin: dux_core::model::FolderOrigin::CreatedByDux(made.identity),
-                },
-            ),
+            workspace: dux_core::model::AgentWorkspace::Folder(dux_core::model::FolderWorkspace {
+                folder_path: made.path.to_string_lossy().into_owned(),
+                origin: dux_core::model::FolderOrigin::CreatedByDux(made.identity),
+            }),
         };
         let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
         store.create_session(&session).unwrap();
@@ -675,7 +665,7 @@ mod tests {
 
         let mut engine = crate::bootstrap::bootstrap_engine(&paths).expect("bootstrap");
         dux_core::test_provider::defuse_config(&mut engine.config);
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread_with_tick(
+        let (handle, join) = crate::engine_actor::spawn_engine_thread_with_tick(
             engine,
             std::time::Duration::from_millis(5),
         );
@@ -708,6 +698,21 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "probe never settled");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        (app, made.path, join)
+    }
+
+    #[tokio::test]
+    async fn discard_refuses_with_changed_and_keeps_disk_when_entry_is_swapped_after_check() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let (app, made_path, _join) = boot_plain_folder_router(tmp.path()).await;
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let entry = made_path.join("entry");
+        std::os::unix::fs::symlink(&outside, &entry).unwrap();
 
         // Between the initial check (seeing a symlink) and removal, replace `entry` with a real
         // directory containing a user file: nothing may be removed and the answer must say it changed.
@@ -797,7 +802,10 @@ mod tests {
             "{body}"
         );
         let segs = body["segments"].as_array().unwrap();
-        assert!(segs.iter().any(|s| s["name"] == ".DUX-AGENT-FOLDER"), "{body}");
+        assert!(
+            segs.iter().any(|s| s["name"] == ".DUX-AGENT-FOLDER"),
+            "{body}"
+        );
         assert!(
             segs.iter()
                 .any(|s| s["name"] == dux_core::agent_folders::MARKER_FILE_NAME),

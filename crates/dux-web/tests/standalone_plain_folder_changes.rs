@@ -1103,9 +1103,7 @@ async fn discard_refuses_link_when_another_driven_agent_is_recorded_at_that_link
         dux_core::model::FolderWorkspace::chosen(sublink.to_string_lossy().into_owned()),
     );
     link_session.desired_running = true;
-    store
-        .create_session(&link_session)
-        .expect("create at-link");
+    store.create_session(&link_session).expect("create at-link");
     drop(store);
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap");
@@ -1865,6 +1863,19 @@ async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
     }
 
     // 4. Rename/move from or onto the mark via `/files/rename`.
+    assert_editor_rename_and_delete_refuse_mark(fx.addr, &fx.made, &marker_path, &marker_before)
+        .await;
+
+    // Distinct hard links, subfolder files, and user-chosen folders stay editable.
+    assert_user_owned_marker_like_files_remain_editable(&fx, &marker_path, &marker_before).await;
+}
+
+async fn assert_editor_rename_and_delete_refuse_mark(
+    addr: SocketAddr,
+    made: &std::path::Path,
+    marker_path: &std::path::Path,
+    marker_before: &[u8],
+) {
     for payload in [
         json!({ "from": MARKER_FILE_NAME, "to": "moved.txt" }),
         json!({ "from": format!("self/{MARKER_FILE_NAME}"), "to": "moved.txt" }),
@@ -1872,7 +1883,7 @@ async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
         json!({ "from": "notes.md", "to": format!("self/{MARKER_FILE_NAME}") }),
     ] {
         assert_post_answer(
-            fx.addr,
+            addr,
             "/api/v1/sessions/made/files/rename",
             payload,
             422,
@@ -1881,18 +1892,20 @@ async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
             Some(MARKER_FILE_NAME),
         )
         .await;
-        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
-        assert!(fx.made.join("notes.md").exists());
-        assert!(!fx.made.join("moved.txt").exists());
+        assert_eq!(
+            std::fs::read(marker_path).expect("read marker after rename"),
+            marker_before
+        );
+        assert!(made.join("notes.md").exists());
+        assert!(!made.join("moved.txt").exists());
     }
 
-    // 5. Delete via `/files/delete` (direct and via symlink to root).
     for path in [
         MARKER_FILE_NAME.to_string(),
         format!("self/{MARKER_FILE_NAME}"),
     ] {
         assert_post_answer(
-            fx.addr,
+            addr,
             "/api/v1/sessions/made/files/delete",
             json!({ "path": path }),
             422,
@@ -1901,9 +1914,18 @@ async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
             Some(MARKER_FILE_NAME),
         )
         .await;
-        assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+        assert_eq!(
+            std::fs::read(marker_path).expect("read marker after delete"),
+            marker_before
+        );
     }
+}
 
+async fn assert_user_owned_marker_like_files_remain_editable(
+    fx: &Fixture,
+    marker_path: &std::path::Path,
+    marker_before: &[u8],
+) {
     // Renaming and deleting the user's distinct hard link succeed while keeping dux's mark intact.
     let (status, _, _, body) = post_answer(
         fx.addr,
@@ -1919,10 +1941,13 @@ async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
     )
     .await;
     assert_eq!(status, 200, "delete distinct hard link: {body}");
-    assert_eq!(std::fs::read(&marker_path).unwrap(), marker_before);
+    assert_eq!(
+        std::fs::read(marker_path).expect("read marker after hardlink"),
+        marker_before
+    );
 
     // A person's own `.dux-agent-folder` inside a subfolder or inside a user-chosen folder stays editable.
-    std::fs::create_dir(fx.made.join("sub")).unwrap();
+    std::fs::create_dir(fx.made.join("sub")).expect("create sub");
     let sub_mark = format!("sub/{MARKER_FILE_NAME}");
     let (status, _, _, body) = post_answer(
         fx.addr,
@@ -1939,7 +1964,8 @@ async fn editor_write_routes_refuse_touching_dux_mark_in_created_folder() {
     .await;
     assert_eq!(status, 200, "delete subfolder file: {body}");
 
-    std::fs::write(fx.chosen.join(MARKER_FILE_NAME), "user file\n").unwrap();
+    std::fs::write(fx.chosen.join(MARKER_FILE_NAME), "user file\n")
+        .expect("write user-chosen marker");
     let (status, _, _, body) = post_answer(
         fx.addr,
         "/api/v1/sessions/chosen/files/write",
