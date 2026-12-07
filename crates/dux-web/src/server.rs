@@ -3134,7 +3134,7 @@ fn subscribed_resource_frame(
         device,
     } = event;
     let deliver = match (event.as_str(), &id) {
-        ("session.changes", Some(session_id)) => {
+        ("session.changes" | "session.changes.tick", Some(session_id)) => {
             subscribed.contains(&event_bus::changes_topic(session_id))
         }
         ("config.changed", _) => subscribed.contains("config"),

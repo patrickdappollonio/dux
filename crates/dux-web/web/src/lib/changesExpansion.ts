@@ -106,7 +106,12 @@ function abortSubtree(sessionId: string, section: ChangesSection, path: string):
   }
 }
 
-function request(sessionId: string, section: ChangesSection, path: string): void {
+function request(
+  sessionId: string,
+  section: ChangesSection,
+  path: string,
+  { cascade = false }: { cascade?: boolean } = {},
+): void {
   const key = folderKey(section, path)
   abortRequest(sessionId, key)
   const controller = new AbortController()
@@ -124,12 +129,13 @@ function request(sessionId: string, section: ChangesSection, path: string): void
         section,
         path,
         answer.children,
+        { refetchAll: cascade },
       )
-      for (const key of current.keys()) {
-        if (!next.has(key)) abortRequest(sessionId, key)
+      for (const k of current.keys()) {
+        if (!next.has(k)) abortRequest(sessionId, k)
       }
       publish(sessionId, next)
-      for (const moved of refetch) request(sessionId, moved.section, moved.path)
+      for (const moved of refetch) request(sessionId, moved.section, moved.path, { cascade })
     },
     (error: unknown) => {
       if (error instanceof ChangesFetchAborted || inflight.get(id) !== controller) return
@@ -169,15 +175,18 @@ export function reconcileFolders(
   sessionId: string,
   staged: readonly ChangedFileView[],
   unstaged: readonly ChangedFileView[],
+  { refetchAll = false }: { refetchAll?: boolean } = {},
 ): void {
   const current = expansionsFor(sessionId)
   if (current.size === 0) return
-  const { next, refetch } = reconcileExpansions(current, staged, unstaged)
+  const { next, refetch } = reconcileExpansions(current, staged, unstaged, { refetchAll })
   for (const key of current.keys()) {
     if (!next.has(key)) abortRequest(sessionId, key)
   }
   publish(sessionId, next)
-  for (const { section, path } of refetch) request(sessionId, section, path)
+  for (const { section, path } of refetch) {
+    request(sessionId, section, path, { cascade: refetchAll })
+  }
 }
 
 /** Refetches every expanded parent folder of `paths` so deletes inside nested folders appear immediately. */
@@ -199,7 +208,18 @@ export function refreshExpandedParents(
   for (const dir of parents) request(sessionId, section, dir)
 }
 
-/** Quietly refetches every currently expanded folder for `sessionId` (used by explicit Refresh). */
+function hasExpandedAncestor(
+  current: Expansions,
+  section: ChangesSection,
+  path: string,
+): boolean {
+  for (let cut = path.lastIndexOf("/"); cut > 0; cut = path.lastIndexOf("/", cut - 1)) {
+    if (current.has(folderKey(section, path.slice(0, cut)))) return true
+  }
+  return false
+}
+
+/** Quietly refetches every currently expanded folder top-down, cascading into open descendants. */
 export function refreshAllExpandedFolders(sessionId: string): void {
   const current = expansionsFor(sessionId)
   if (current.size === 0) return
@@ -208,7 +228,8 @@ export function refreshAllExpandedFolders(sessionId: string): void {
     if (cut < 0) continue
     const section = key.slice(0, cut) as ChangesSection
     const path = key.slice(cut + 1)
-    request(sessionId, section, path)
+    if (hasExpandedAncestor(current, section, path)) continue
+    request(sessionId, section, path, { cascade: true })
   }
 }
 

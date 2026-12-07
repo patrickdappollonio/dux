@@ -446,4 +446,65 @@ describe("ChangedFiles for a dux-created standalone folder without git", () => {
     expect(proseText(notice)).toContain("link-dir")
     expect(proseText(notice)).toContain("does not follow links in this list")
   })
+
+  it("refreshes open folders two levels deep for adds, in-place edits, and deletes without pressing Refresh", async () => {
+    let nestedChildren = [makeFile("data/nested/deep.txt", 1)]
+    fetchFolderChildren.mockImplementation(async (_id: string, dir: string) => {
+      if (dir === "data") {
+        return {
+          dir: "data",
+          side: "unstaged",
+          children: [makeFolder("data/nested", "0000000000000002")],
+        }
+      }
+      if (dir === "data/nested") {
+        return { dir: "data/nested", side: "unstaged", children: nestedChildren }
+      }
+      throw new Error(`unexpected dir ${dir}`)
+    })
+
+    mockState = plainFolderState([makeFolder("data", "0000000000000001")])
+    render(<ChangedFiles />)
+
+    // Open `data/`, then `data/nested/`.
+    const dataRow = screen.getByText("data/").closest('[role="row"]') as HTMLElement
+    fireEvent.click(within(dataRow).getByRole("button", { name: /^data\// }))
+    await waitFor(() => expect(screen.getByText("nested/")).toBeTruthy())
+    const nestedRow = screen.getByText("nested/").closest('[role="row"]') as HTMLElement
+    fireEvent.click(within(nestedRow).getByRole("button", { name: /^nested\// }))
+    await waitFor(() => expect(screen.getByText("deep.txt")).toBeTruthy())
+    expect(within(nestedRow).getByText("1 file")).toBeTruthy()
+    expect(within(nestedRow).getByText("+1")).toBeTruthy()
+
+    // Add a file and edit `deep.txt` in place two levels deep with unchanged parent fingerprints.
+    nestedChildren = [
+      makeFile("data/nested/added.txt", 3),
+      makeFile("data/nested/deep.txt", 4),
+    ]
+    mockState = {
+      ...mockState,
+      changes: { ...mockState.changes, rev: 2 },
+    }
+    publishMockState()
+
+    await waitFor(() => expect(screen.getByText("added.txt")).toBeTruthy())
+    expect(screen.getByText("+3")).toBeTruthy()
+    expect(screen.getByText("+4")).toBeTruthy()
+    const nestedAfterAdd = screen.getByText("nested/").closest('[role="row"]') as HTMLElement
+    expect(within(nestedAfterAdd).getByText("2 files")).toBeTruthy()
+    expect(within(nestedAfterAdd).getByText("+7")).toBeTruthy()
+
+    // Remove `added.txt` two levels deep and trigger the next refresh.
+    nestedChildren = [makeFile("data/nested/deep.txt", 4)]
+    mockState = {
+      ...mockState,
+      changes: { ...mockState.changes, rev: 3 },
+    }
+    publishMockState()
+
+    await waitFor(() => expect(screen.queryByText("added.txt")).toBeNull())
+    const nestedAfterRemove = screen.getByText("nested/").closest('[role="row"]') as HTMLElement
+    expect(within(nestedAfterRemove).getByText("1 file")).toBeTruthy()
+    expect(within(nestedAfterRemove).getByText("+4")).toBeTruthy()
+  })
 })

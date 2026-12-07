@@ -1871,8 +1871,10 @@ export const ChangedFiles = memo(function ChangedFiles() {
   const liveSlice = changes.sessionId === selectedSessionId ? changes : null
   useEffect(() => {
     if (!selectedSessionId || !liveSlice || liveSlice.phase !== "loaded") return
-    reconcileFolders(selectedSessionId, liveSlice.staged, liveSlice.unstaged)
-  }, [selectedSessionId, liveSlice])
+    reconcileFolders(selectedSessionId, liveSlice.staged, liveSlice.unstaged, {
+      refetchAll: plainFolder,
+    })
+  }, [selectedSessionId, liveSlice, plainFolder])
 
   const bodyInstead = selectedSessionId
     ? changesBodyInstead(selectedSessionId, selectedSession, changes)

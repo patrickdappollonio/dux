@@ -783,8 +783,13 @@ impl ChangesService {
             return;
         };
         if access.lists_plain_folder() {
-            self.compute_plain_folder(session_id, generation, access.directory().to_path_buf())
-                .await;
+            self.compute_plain_folder(
+                session_id,
+                generation,
+                access.directory().to_path_buf(),
+                read,
+            )
+            .await;
             return;
         }
         if !access.changes_panel_works() {
@@ -853,6 +858,7 @@ impl ChangesService {
         session_id: &str,
         generation: u64,
         folder: std::path::PathBuf,
+        read: Read,
     ) {
         let listed =
             tokio::task::spawn_blocking(move || dux_core::plain_folder::list_level(&folder, ""))
@@ -860,14 +866,25 @@ impl ChangesService {
         match listed {
             Ok(Ok(raw)) => {
                 let unstaged = sorted_views(&raw);
-                self.store_ok_and_maybe_emit(
-                    session_id,
-                    generation,
-                    ListingKind::PlainFolder,
-                    Vec::new(),
-                    unstaged,
-                )
-                .await;
+                let emitted = self
+                    .store_ok_and_maybe_emit(
+                        session_id,
+                        generation,
+                        ListingKind::PlainFolder,
+                        Vec::new(),
+                        unstaged,
+                    )
+                    .await;
+                if read == Read::Poll && !emitted {
+                    self.bus.emit(Event::Resource {
+                        event: "session.changes.tick".to_string(),
+                        id: Some(session_id.to_string()),
+                        rev: None,
+                        owner: None,
+                        epoch: None,
+                        device: None,
+                    });
+                }
             }
             Ok(Err(
                 dux_core::plain_folder::PlainFolderListError::NotFound
@@ -900,7 +917,7 @@ impl ChangesService {
     }
 
     /// Store a successful compute and emit `session.changes` if the lists changed (or the
-    /// session is recovering from a cached error); a slow compute never overwrites a newer entry.
+    /// session is recovering from a cached error); returns whether an event was emitted.
     async fn store_ok_and_maybe_emit(
         self: &Arc<Self>,
         session_id: &str,
@@ -908,7 +925,7 @@ impl ChangesService {
         kind: ListingKind,
         staged: Vec<ChangedFileView>,
         unstaged: Vec<ChangedFileView>,
-    ) {
+    ) -> bool {
         let next = (staged, unstaged);
 
         // Decide whether anything changed, under the lock.
@@ -939,14 +956,14 @@ impl ChangesService {
             {
                 *stored = (*stored).max(generation);
             }
-            return;
+            return false;
         }
 
         let rev = self.engine.next_changes_rev(session_id.to_string()).await;
         // A rev of 0 is the engine-gone fallback (logged in `next_changes_rev`); emitting
         // `session.changes` with it would only trigger redundant client refetches.
         if rev == 0 {
-            return;
+            return false;
         }
 
         // Store conditionally, keeping the higher rev, and emit only when we stored, so a
@@ -983,6 +1000,7 @@ impl ChangesService {
                 device: None,
             });
         }
+        stored
     }
 
     /// Store a cached error and escalate to a keyed `Warning` after a streak.

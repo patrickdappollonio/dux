@@ -1198,3 +1198,106 @@ async fn symlinks_are_listed_without_line_counts_refused_on_open_and_unlinked_on
         "in-folder target must survive link discard"
     );
 }
+
+#[tokio::test]
+async fn poller_signals_nested_add_edit_and_remove_two_levels_deep() {
+    let fx = boot_with_timings(Some(PollTimings {
+        active: Duration::from_millis(30),
+        idle: Duration::from_millis(40),
+        existence: Duration::from_millis(100),
+    }))
+    .await;
+    std::fs::create_dir_all(fx.made.join("data/nested")).unwrap();
+    std::fs::write(fx.made.join("data/nested/deep.txt"), "one\n").unwrap();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws/events", fx.addr))
+        .await
+        .expect("connect ws");
+    ws.send(Message::Text(
+        json!({ "subscribe": ["session:made:changes"] })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("subscribe");
+
+    let (_, _) = get_json(fx.addr, "/api/v1/sessions/made/changes").await;
+    let (_, initial) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
+    )
+    .await;
+    assert_eq!(initial["children"].as_array().unwrap().len(), 1);
+
+    async fn wait_for_tick(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "poller never emitted a tick for an unchanged top-level plain folder"
+            );
+            if let Ok(Some(Ok(Message::Text(text)))) =
+                tokio::time::timeout(remaining, ws.next()).await
+                && let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text)
+                && frame["id"] == "made"
+                && frame["event"] == "session.changes.tick"
+            {
+                return;
+            }
+        }
+    }
+
+    // Add a file two levels deep (top-level `data` dir stat does not change).
+    std::fs::write(fx.made.join("data/nested/added.txt"), "a\nb\nc\n").unwrap();
+    wait_for_tick(&mut ws).await;
+    let (status, nested) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
+    )
+    .await;
+    assert_eq!(status, 200, "{nested}");
+    let children = nested["children"].as_array().unwrap();
+    let added = children
+        .iter()
+        .find(|r| r["path"] == "data/nested/added.txt")
+        .expect("added.txt listed two levels deep");
+    assert_eq!(added["additions"], 3);
+
+    // Edit in place two levels deep (neither `data` nor `data/nested` dir stat changes).
+    std::fs::write(fx.made.join("data/nested/added.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    wait_for_tick(&mut ws).await;
+    let (_, nested) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
+    )
+    .await;
+    let edited = nested["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == "data/nested/added.txt")
+        .expect("edited added.txt");
+    assert_eq!(edited["additions"], 5);
+
+    // Remove the file two levels deep.
+    std::fs::remove_file(fx.made.join("data/nested/added.txt")).unwrap();
+    wait_for_tick(&mut ws).await;
+    let (_, nested) = get_json(
+        fx.addr,
+        "/api/v1/sessions/made/changes/children?dir=data/nested&side=unstaged",
+    )
+    .await;
+    assert!(
+        !nested["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["path"] == "data/nested/added.txt"),
+        "removed file must disappear: {nested}"
+    );
+}

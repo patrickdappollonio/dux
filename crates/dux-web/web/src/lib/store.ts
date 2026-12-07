@@ -1142,6 +1142,15 @@ function handleSessionChanges(event: EventsServerMessage): void {
   }
 }
 
+function handleSessionChangesTick(event: EventsServerMessage): void {
+  const id = event.id
+  if (id === undefined || id !== state.selectedSessionId) return
+  const session = state.spine?.sessions.find((s) => s.id === id)
+  if (session !== undefined && isPlainFolderChanges(session.workspace)) {
+    refreshAllExpandedFolders(id)
+  }
+}
+
 function routeEvent(event: EventsServerMessage): void {
   switch (event.event) {
     case "connected":
@@ -1172,6 +1181,9 @@ function routeEvent(event: EventsServerMessage): void {
       return
     case "session.changes":
       handleSessionChanges(event)
+      return
+    case "session.changes.tick":
+      handleSessionChangesTick(event)
       return
   }
 }
