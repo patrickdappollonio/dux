@@ -1482,16 +1482,17 @@ async fn destructive_editor_op(
     .await;
     match outcome {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) if e.downcast_ref::<EditorMarkerRefusal>().is_some() => {
-            let refusal = e.downcast_ref::<EditorMarkerRefusal>().expect("checked");
-            Err(editor_marker_refusal_response(refusal).into())
+        Ok(Err(e)) => {
+            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
+                Err(editor_marker_refusal_response(refusal).into())
+            } else if e.downcast_ref::<dux_core::destructive::Refused>().is_some() {
+                Err((StatusCode::CONFLICT, e.to_string()).into_response().into())
+            } else {
+                Err((StatusCode::BAD_REQUEST, e.to_string())
+                    .into_response()
+                    .into())
+            }
         }
-        Ok(Err(e)) if e.downcast_ref::<dux_core::destructive::Refused>().is_some() => {
-            Err((StatusCode::CONFLICT, e.to_string()).into_response().into())
-        }
-        Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, e.to_string())
-            .into_response()
-            .into()),
         Err(e) => Err(blocking_failed(what, &e).into()),
     }
 }
