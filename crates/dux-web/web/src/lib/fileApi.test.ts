@@ -61,13 +61,10 @@ describe("the file requests that only look", () => {
     expect(sentAsChange()).toEqual([true])
   })
 
-  it("turns a lost network into dux's own words rather than the browser's", async () => {
-    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
-    await expect(fileApi.list(root)).rejects.toMatchObject({
-      name: "FileApiError",
-      message: "Could not reach the server.",
-      status: 0,
-    })
+  it("re-throws the browser's network failure when no reply comes back", async () => {
+    const networkFailure = new TypeError("Failed to fetch")
+    fetchMock.mockRejectedValueOnce(networkFailure)
+    await expect(fileApi.list(root)).rejects.toBe(networkFailure)
   })
 })
 

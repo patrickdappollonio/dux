@@ -6,7 +6,7 @@ import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
 import { type AnswerRead, ReplyError, answerRead } from "./jsonRequest"
-import { type Outcome, bodyOr, jsonBodyOr, send } from "./reply"
+import { type Outcome, bodyOr, jsonBodyOr, send, unansweredOutcome } from "./reply"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
 // edited. Mirrors the Rust `Unwritable`.
@@ -237,7 +237,11 @@ async function postFileOutcome<T>(
   body: Record<string, unknown>,
   request: FileRequest,
 ): Promise<Outcome<T>> {
-  return send<T>("POST", path, { change: request === "change", json: body })
+  const outcome = await send<T>("POST", path, { change: request === "change", json: body })
+  if (unansweredOutcome(outcome) && outcome.kind === "no-answer" && outcome.reason === "network") {
+    throw outcome.cause
+  }
+  return outcome
 }
 
 async function postFile<T>(
