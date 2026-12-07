@@ -4194,22 +4194,15 @@ impl Engine {
                         }
                         return LoopControl::Continue;
                     }
-                    let listed = crate::plain_folder::list_level_cached(
-                        worktree_path,
-                        "",
+                    let event = read_plain_folder_event(
+                        worktree_path.clone(),
+                        session_id,
+                        &cache,
                         max_bytes,
-                        Some(&cache),
+                        read,
                     );
                     last_sweep = started.elapsed();
-                    if let Ok(files) = listed
-                        && tx
-                            .send(WorkerEvent::ChangedFilesReady {
-                                outcome: Ok((Vec::new(), files)),
-                                worktree: worktree_path.clone(),
-                                read,
-                            })
-                            .is_err()
-                    {
+                    if tx.send(event).is_err() {
                         return LoopControl::Break;
                     }
                     return LoopControl::Continue;
@@ -8054,6 +8047,87 @@ mod tests {
             let other = engine.session_git_access("made").unwrap();
             assert!(!other.lists_plain_folder(), "{status:?} -> {other:?}");
         }
+    }
+
+    /// A plain folder that cannot be listed is a failed poll, not a quiet retry:
+    /// the poller hands the failure on, so the shared streak warns once in the
+    /// same sentence the browser gets.
+    #[test]
+    fn a_plain_folder_poll_that_cannot_list_hands_on_the_failure() {
+        let (mut engine, _tmp) = test_engine();
+        let folder_tmp = crate::test_scratch::ScratchDir::new();
+        let created = crate::agent_folders::create_agent_folder(folder_tmp.path(), "made").unwrap();
+        std::fs::write(created.path.join("notes.md"), "hello\n").unwrap();
+        let mut session =
+            sample_standalone_session("made", created.path.to_string_lossy().as_ref());
+        session.workspace = crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace {
+            folder_path: created.path.to_string_lossy().into_owned(),
+            origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
+        });
+        engine.sessions.push(session);
+        engine.record_folder_repo_status("made", crate::git::FolderRepoStatus::NoRepo);
+
+        let cache = crate::plain_folder::LineCountCache::new();
+        let max_bytes = 1024 * 1024;
+        let event = read_plain_folder_event(
+            created.path.clone(),
+            "made".to_string(),
+            &cache,
+            max_bytes,
+            0,
+        );
+        assert!(
+            matches!(
+                &event,
+                WorkerEvent::ChangedFilesReady {
+                    outcome: Ok((_, files)),
+                    ..
+                } if files.len() == 1
+            ),
+            "a readable folder polls its files: {event:?}"
+        );
+
+        // A regular file where the folder was keeps the repo verdict at NoRepo
+        // (git cannot enter it), so the poll reads it and fails.
+        std::fs::remove_dir_all(&created.path).unwrap();
+        std::fs::write(&created.path, "no longer a folder\n").unwrap();
+        let event = read_plain_folder_event(
+            created.path.clone(),
+            "made".to_string(),
+            &cache,
+            max_bytes,
+            0,
+        );
+        let WorkerEvent::ChangedFilesReady {
+            outcome: Err(message),
+            ..
+        } = &event
+        else {
+            panic!("a listing that fails must reach the panel as a failure, got {event:?}");
+        };
+        assert!(!message.is_empty(), "the failure carries why it failed");
+
+        *engine.watched_worktree.lock().unwrap() = Some(created.path.clone());
+        engine.watched_session_id = Some("made".to_string());
+        let mut warnings = Vec::new();
+        for _ in 0..crate::changes_status::ERROR_WARN_THRESHOLD {
+            let polled = read_plain_folder_event(
+                created.path.clone(),
+                "made".to_string(),
+                &cache,
+                max_bytes,
+                0,
+            );
+            if let EventReaction::Status(status) = engine.process_worker_event(polled) {
+                warnings.push(status);
+            }
+        }
+        assert_eq!(warnings.len(), 1, "a streak warns once, not once per poll");
+        assert_eq!(
+            warnings[0].message,
+            crate::changes_status::CHANGED_FILES_STUCK,
+            "the poller's failure uses the shared sentence"
+        );
     }
 
     #[test]

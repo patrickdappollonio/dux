@@ -343,6 +343,50 @@ fn plain_folder_refresh_updates_root_and_open_folders_and_stops_when_pane_hidden
     );
 }
 
+/// A plain-folder poll that cannot read the folder is a failure the panel hears
+/// about, not a tick that silently leaves it stale; the shared streak says it
+/// once, in the same sentence the browser gets.
+#[test]
+fn a_failing_plain_folder_poll_warns_once_on_the_status_line() {
+    let mut fx = plain_fixture();
+    std::fs::write(fx.made.join("notes.md"), "hello\n").unwrap();
+    fx.app.reload_changed_files();
+    drain_until(&mut fx.app, |app| app.engine.unstaged_files.len() == 1);
+
+    // A regular file where the folder was: git still reports no repository, so
+    // the poll is a read that fails rather than a repository change.
+    std::fs::remove_dir_all(&fx.made).unwrap();
+    std::fs::write(&fx.made, "no longer a folder\n").unwrap();
+
+    // The short cadence is the one a running agent gets, and it reaches the
+    // warning threshold inside the test's patience.
+    fx.app
+        .engine
+        .has_active_processes
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    fx.app.engine.spawn_changed_files_poller();
+
+    drain_until(&mut fx.app, |app| {
+        app.status.message().contains("cannot list the changed files")
+    });
+    assert_eq!(
+        fx.app.status.message(),
+        dux_core::changes_status::CHANGED_FILES_STUCK,
+        "the poller's failure paints the shared sentence"
+    );
+    let warning_key = dux_core::changes_status::warn_key("made");
+    assert_eq!(
+        fx.app
+            .status
+            .snapshot()
+            .iter()
+            .filter(|entry| entry.key.as_deref() == Some(warning_key.as_str()))
+            .count(),
+        1,
+        "a streak of failed polls warns once, not once per tick"
+    );
+}
+
 #[test]
 fn plain_folder_opening_file_renders_like_new_git_file() {
     let mut fx = plain_fixture();
