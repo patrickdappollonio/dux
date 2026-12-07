@@ -5,6 +5,7 @@ import { ProjectSaveNotice } from "@/components/ProjectSettingsDialog"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup } from "@/components/ui/form-group"
 import { Textarea } from "@/components/ui/textarea"
+import { notifyError, notifyWarning } from "@/lib/notify"
 import { chip, type Prose, prose } from "@/lib/prose"
 import {
   closeAgentStartupCommand,
@@ -68,7 +69,14 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
         if (!left.current) closeAgentStartupCommand()
         return
       }
-      if (result.kind === "stopped") setStop({ tone: result.tone, said: result.said })
+      if (result.kind === "stopped") {
+        if (left.current) {
+          if (result.tone === "error") notifyError(result.said)
+          else notifyWarning(result.said)
+          return
+        }
+        setStop({ tone: result.tone, said: result.said })
+      }
     } finally {
       setSaving(false)
     }

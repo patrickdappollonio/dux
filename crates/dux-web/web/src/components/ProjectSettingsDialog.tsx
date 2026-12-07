@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { envEdit, envLeftOutNote, envToText, type EnvEdit } from "@/lib/env"
+import { notifyError, notifyWarning } from "@/lib/notify"
 import { chip, type Prose, prose, renderProse } from "@/lib/prose"
 import { closeProjectSettings, updateProjectSettings, useDux } from "@/lib/store"
 import type { PatchProjectBody } from "@/lib/projectsApi"
@@ -156,6 +157,13 @@ function ProjectSettingsForm({ open, onClosed }: { open: boolean; onClosed: () =
         return
       }
       if (result.kind === "unchanged") return
+      // The person closed while saving, so the form is gone: the sentence is
+      // the notice instead.
+      if (left.current) {
+        if (result.tone === "error") notifyError(result.said)
+        else notifyWarning(result.said)
+        return
+      }
       // The fields dux wrote become the new baseline; the ones it never tried
       // stay as typed, so the next Save sends only those.
       const wrote = new Set(result.done)

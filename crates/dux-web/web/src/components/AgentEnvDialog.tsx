@@ -7,6 +7,7 @@ import { FormGroup } from "@/components/ui/form-group"
 import { Textarea } from "@/components/ui/textarea"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { envEdit, envLeftOutNote, envToText } from "@/lib/env"
+import { notifyError, notifyWarning } from "@/lib/notify"
 import { chip, type Prose, prose } from "@/lib/prose"
 import { closeAgentEnv, updateProjectSettings, useDux } from "@/lib/store"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
@@ -71,7 +72,14 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
         if (!left.current) closeAgentEnv()
         return
       }
-      if (result.kind === "stopped") setStop({ tone: result.tone, said: result.said })
+      if (result.kind === "stopped") {
+        if (left.current) {
+          if (result.tone === "error") notifyError(result.said)
+          else notifyWarning(result.said)
+          return
+        }
+        setStop({ tone: result.tone, said: result.said })
+      }
     } finally {
       setSaving(false)
     }

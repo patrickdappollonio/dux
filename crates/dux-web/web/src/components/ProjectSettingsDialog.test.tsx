@@ -2,8 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
-import type { DuxState } from "@/lib/store"
+import type { DuxState, ProjectSaveResult } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
+
+const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyWarning: vi.fn() }))
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return { ...actual, notifyError: notice.notifyError, notifyWarning: notice.notifyWarning }
+})
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -35,6 +41,8 @@ beforeEach(() => {
   installBootStubs()
   close.mockClear()
   vi.mocked(store.updateProjectSettings).mockReset()
+  notice.notifyError.mockClear()
+  notice.notifyWarning.mockClear()
 })
 
 afterEach(() => {
@@ -145,5 +153,40 @@ describe("ProjectSettingsDialog", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+  })
+
+  it("tells a stopped save once in a notice when the person closed while it was saving", async () => {
+    let answer: (saved: ProjectSaveResult) => void = () => {}
+    vi.mocked(store.updateProjectSettings).mockImplementation(
+      () => new Promise<ProjectSaveResult>((resolve) => (answer = resolve)),
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      seed("p1")
+      render(<ProjectSettingsDialog />)
+      fireEvent.change(screen.getByRole("textbox", { name: "Startup command" }), {
+        target: { value: "make" },
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      act(() => vi.advanceTimersByTime(5000))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await act(async () =>
+      answer({
+        kind: "stopped",
+        tone: "error",
+        said: "The startup command could not be written.",
+        field: "startup_command",
+        done: [],
+        notTried: [],
+      }),
+    )
+    expect(notice.notifyError).toHaveBeenCalledTimes(1)
+    expect(notice.notifyError).toHaveBeenCalledWith("The startup command could not be written.")
+    expect(notice.notifyWarning).not.toHaveBeenCalled()
   })
 })
