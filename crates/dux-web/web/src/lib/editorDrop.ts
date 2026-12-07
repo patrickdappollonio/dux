@@ -9,8 +9,7 @@ import {
   dropRefusalReason,
 } from "./fileDrop"
 import type { DropToast } from "./fileDrop"
-import { FileDropApiError } from "./fileDropApi"
-import { isRowDriven } from "./rowDriven"
+import { FileDropApiError, isPerFileDropRefusal } from "./fileDropApi"
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
 
 export type EditorDropOutcome =
@@ -171,7 +170,8 @@ export interface TreeDropDeps {
 }
 
 // Uploads sequentially (respecting server concurrency permits and drop order),
-// stopping early on 423 row-driven refusals; refreshes tree/search if any file saved.
+// stopping early when a refusal would answer the rest of the batch the same way;
+// refreshes tree/search if any file saved.
 export async function performTreeDrop(
   dir: string,
   dropped: DroppedItems,
@@ -223,7 +223,7 @@ export async function performTreeDrop(
               ? e.message
               : "the upload failed",
       })
-      if (isRowDriven(e)) {
+      if (!isPerFileDropRefusal(e)) {
         for (const unsent of files.slice(i + 1)) {
           outcomes.push({
             kind: "refused",

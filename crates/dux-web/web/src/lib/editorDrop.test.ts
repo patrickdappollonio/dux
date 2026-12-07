@@ -243,9 +243,18 @@ describe("performTreeDrop", () => {
   it("keeps going after one file is refused and reports both", async () => {
     // A refusal is per-file (an unusable name, a symlink in the way), so
     // abandoning the rest of the drop would lose files that were fine.
+    const { answerRead } = await import("./jsonRequest")
     const { deps, finals } = harness((file) =>
       file.name === "bad.png"
-        ? Promise.reject(new FileDropApiError("the file name is unusable", 400, "invalid"))
+        ? Promise.reject(
+            new FileDropApiError("the file name is unusable", 422, "invalid", {
+              ...answerRead(null),
+              kind: "wrong",
+              reason: "invalid",
+              subject: "file",
+              field: "filename",
+            }),
+          )
         : ok(file.name),
     )
     await performTreeDrop("docs", justFiles(f("bad.png"), f("good.png")), deps)
@@ -254,6 +263,39 @@ describe("performTreeDrop", () => {
     expect(finals[0].tone).toBe("warning")
     expect(finals[0].message).toContain("Saved 1 of 2 files to docs")
     expect(finals[0].message).toContain("bad.png (the file name is unusable)")
+  })
+
+  it("keeps going after a file is too large and reports both", async () => {
+    const { deps, finals } = harness((file) =>
+      file.name === "big.png"
+        ? Promise.reject(
+            new FileDropApiError("the file is over the 1 MiB limit", 413, "too-large"),
+          )
+        : ok(file.name),
+    )
+    await performTreeDrop("docs", justFiles(f("big.png"), f("good.png")), deps)
+
+    expect(finals[0].tone).toBe("warning")
+    expect(finals[0].message).toContain("Saved 1 of 2 files to docs")
+    expect(finals[0].message).toContain("big.png (the file is over the 1 MiB limit)")
+  })
+
+  it("stops the batch when dux refuses because the terminal is unknown, telling the rest once", async () => {
+    const unknown = "That terminal is not there any more."
+    const { deps, calls, finals } = harness((file) =>
+      file.name === "a.png"
+        ? Promise.reject(new FileDropApiError(unknown, 404, "unknown"))
+        : ok(file.name),
+    )
+    await performTreeDrop("docs", justFiles(f("a.png"), f("b.png"), f("c.png")), deps)
+
+    expect(calls.filter((call) => call.startsWith("upload:"))).toEqual([
+      "upload:a.png->docs",
+    ])
+    expect(finals).toHaveLength(1)
+    expect(finals[0].message.split(unknown.slice(0, -1))).toHaveLength(2)
+    expect(finals[0].message).toContain("b.png (not sent, for the same reason)")
+    expect(finals[0].message).toContain("c.png (not sent, for the same reason)")
   })
 
   it("does not refresh anything when nothing was saved", async () => {

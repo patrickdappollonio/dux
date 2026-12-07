@@ -31,6 +31,16 @@ export class FileDropApiError extends ReplyError {
   }
 }
 
+/** True when dux refused this one file for something about the file itself.
+ * Every other refusal (the drop off, an unknown terminal, another device
+ * driving the row) would answer the rest of the batch the same way. */
+export function isPerFileDropRefusal(error: unknown): boolean {
+  return (
+    error instanceof FileDropApiError &&
+    (error.reason === "too-large" || error.field === "filename")
+  )
+}
+
 // `dir !== undefined` targets the editor tree (`""` = root) instead of a pane. `conn`
 // is read after any in-flight takeover settles and sent via query (header is events-only).
 export async function uploadDroppedFile(
