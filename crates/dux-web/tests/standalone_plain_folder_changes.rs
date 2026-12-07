@@ -1160,6 +1160,38 @@ async fn plain_folder_routes_answer_with_reason_headers_full_sentences_and_name_
     );
     let body: serde_json::Value = resp.json().await.expect("json error body");
     assert_answer_sentence(&body, "invalid", None);
+
+    // Folder-children listing with malformed/missing query answers 400 `x-dux-reason: invalid`.
+    for bad_query in [
+        "/api/v1/sessions/made/changes/children",
+        "/api/v1/sessions/made/changes/children?dir=data",
+    ] {
+        let (status, reason, _, body) = get_answer(fx.addr, bad_query).await;
+        assert_eq!(status, 400, "{bad_query}: {body}");
+        assert_eq!(reason.as_deref(), Some("invalid"), "{bad_query}: {body}");
+        assert_answer_sentence(&body, "invalid", None);
+    }
+
+    // File display (diff) route with malformed JSON body answers 400 `x-dux-reason: invalid`.
+    for bad_body in ["{not json", "{}"] {
+        let resp = reqwest::Client::new()
+            .post(format!("http://{}/api/v1/sessions/made/files/diff", fx.addr))
+            .header("content-type", "application/json")
+            .body(bad_body)
+            .send()
+            .await
+            .expect("POST bad diff body");
+        assert_eq!(resp.status().as_u16(), 400, "{bad_body}");
+        assert_eq!(
+            resp.headers()
+                .get("x-dux-reason")
+                .and_then(|v| v.to_str().ok()),
+            Some("invalid"),
+            "{bad_body}"
+        );
+        let body: serde_json::Value = resp.json().await.expect("json error body");
+        assert_answer_sentence(&body, "invalid", None);
+    }
 }
 
 #[tokio::test]

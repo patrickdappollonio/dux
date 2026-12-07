@@ -7,7 +7,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -23,7 +23,7 @@ use dux_core::viewmodel::ChangedFileView;
 use crate::answer::Answer;
 use crate::changes::GitError;
 use crate::git_routes::{Landing, refresh_changed_files_now, refuse_landing, resolve_worktree};
-use crate::rest_common::{DuxJson, blocking_failed, id_within_bound, unknown_session};
+use crate::rest_common::{DuxJson, DuxQuery, blocking_failed, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// `Retry-After` seconds returned with a 409 so a client backs off before
@@ -155,7 +155,7 @@ fn list_children(
 async fn get_children(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(query): Query<ChildrenQuery>,
+    DuxQuery(query): DuxQuery<ChildrenQuery>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();

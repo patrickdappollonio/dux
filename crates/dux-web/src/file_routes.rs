@@ -33,7 +33,9 @@ use dux_core::engine::RowChange;
 use dux_core::model::TerminalRoute;
 
 use crate::git_routes::resolve_editor_worktree;
-use crate::rest_common::{RouteRejection, blocking_failed, id_within_bound, unknown_session};
+use crate::rest_common::{
+    DuxJson, RouteRejection, blocking_failed, id_within_bound, unknown_session,
+};
 use crate::server::AppState;
 
 /// Largest raw asset the markdown-preview proxy will serve: bigger than the editable-file
@@ -557,7 +559,7 @@ enum DiffAnswer {
 async fn diff_contents(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<String>,
-    Json(op): Json<ReadOp>,
+    DuxJson(op): DuxJson<ReadOp>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
