@@ -634,9 +634,43 @@ where
     }
 }
 
+/// Refuse a write to `paths` when one lands in the folder of an agent another device
+/// drives, with a `423` naming that agent and its driver. Resolves paths off the runtime.
+pub(crate) async fn refuse_landing_answered(
+    folders: dux_core::engine::DrivenFolders,
+    paths: Vec<std::path::PathBuf>,
+    landing: crate::git_routes::Landing,
+) -> Result<(), RouteRejection> {
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let refusal = tokio::task::spawn_blocking(move || {
+        paths.iter().find_map(|path| {
+            match landing {
+                crate::git_routes::Landing::At => folders.refusal_inside(path),
+                crate::git_routes::Landing::Taking => folders.refusal_touching(path),
+                crate::git_routes::Landing::UnlinkingLink => folders.refusal_unlinking_link(path),
+            }
+            .map(ToString::to_string)
+        })
+    })
+    .await;
+    match refusal {
+        Ok(None) => Ok(()),
+        Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
+        Err(e) => Err(
+            crate::answer::task_failed("check where the write lands", &e)
+                .into_response()
+                .into(),
+        ),
+    }
+}
+
 /// The answer to a JSON body axum could not read: 413 `too-large` over the
 /// route's body limit, else 400 `invalid`.
-fn unreadable_body(rejection: &axum::extract::rejection::JsonRejection) -> crate::answer::Answer {
+pub(crate) fn unreadable_body(
+    rejection: &axum::extract::rejection::JsonRejection,
+) -> crate::answer::Answer {
     if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return crate::answer::Answer::new(
             dux_core::answer::Reason::TooLarge,
