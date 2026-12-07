@@ -38,6 +38,7 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       projectsApi.patch("p1", value as never),
     mapsSerializationFailure: false,
+    resolvesBody: true,
   },
   {
     name: "sessionsApi",
@@ -47,15 +48,18 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       sessionsApi.patch("s1", value as never),
     mapsSerializationFailure: false,
+    resolvesBody: true,
   },
   {
     name: "tabsApi",
     ErrorType: TabsApiError,
+    // A tab close answers what dux took, never the body as it is.
     requestWithoutBody: () => tabsApi.remove("s1", "tab1"),
     requestWithBody: () => tabsApi.patch("s1", "tab1", "codex"),
     requestWithSerializationFailure: (value: unknown) =>
       tabsApi.patch("s1", "tab1", value as never),
     mapsSerializationFailure: true,
+    resolvesBody: false,
   },
   {
     name: "terminalsApi",
@@ -65,6 +69,7 @@ const clients = [
     requestWithSerializationFailure: (value: unknown) =>
       terminalsApi.reorder([value as never]),
     mapsSerializationFailure: true,
+    resolvesBody: true,
   },
 ]
 
@@ -133,14 +138,16 @@ describe.each(clients)("$name JSON transport", (client) => {
     }
   })
 
-  it("parses a successful JSON response", async () => {
+  const itBody = client.resolvesBody ? it : it.skip
+
+  itBody("parses a successful JSON response", async () => {
     const { text } = stubResponse(200, JSON.stringify({ current: true }))
 
     await expect(client.requestWithoutBody()).resolves.toEqual({ current: true })
     expect(text).toHaveBeenCalledOnce()
   })
 
-  it.each([
+  itBody.each([
     ["an empty body", ""],
     ["malformed JSON", "{"],
     ["an unreadable body", new Error("read failed")],
@@ -150,7 +157,7 @@ describe.each(clients)("$name JSON transport", (client) => {
     await expect(client.requestWithoutBody()).resolves.toBeUndefined()
   })
 
-  it("does not read a 204 response body", async () => {
+  itBody("does not read a 204 response body", async () => {
     const { text } = stubResponse(204, new Error("body must not be read"))
 
     await expect(client.requestWithoutBody()).resolves.toBeUndefined()

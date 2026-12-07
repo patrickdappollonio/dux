@@ -48,14 +48,14 @@ describe("tabsApi", () => {
     expect(JSON.parse(lastCall(fetchMock).body ?? "null")).toEqual({})
   })
 
-  it("remove DELETEs the nested tab endpoint (encoding ids) and resolves the authoritative detached flag", async () => {
-    const fetchMock = stubOkFetch(200, { detached: true })
+  it("remove DELETEs the nested tab endpoint (encoding ids) and resolves the tab that took the slot", async () => {
+    const fetchMock = stubOkFetch(200, { detached: false, promoted: "b3" })
     const result = await tabsApi.remove("s 1", "b/2")
     const c = lastCall(fetchMock)
     expect(c.url).toBe("/api/v1/sessions/s%201/tabs/b%2F2")
     expect(c.method).toBe("DELETE")
     expect(c.headers["x-connection-id"]).toBe("conn-7")
-    expect(result).toEqual({ detached: true })
+    expect(result).toEqual({ accepted: { kind: "made", operation: null }, promoted: "b3" })
 
     // Going ahead over everybody attached is asked for only when told to.
     await tabsApi.remove("s1", "b2", ["k1", "k2"])
@@ -64,11 +64,11 @@ describe("tabsApi", () => {
     )
   })
 
-  it("remove resolves undefined for an older server's bodiless 204", async () => {
+  it("remove names no promoted tab for a bodiless 204", async () => {
     const fetchMock = stubOkFetch(204, null)
     const result = await tabsApi.remove("s1", "b2")
     expect(lastCall(fetchMock).method).toBe("DELETE")
-    expect(result).toBeUndefined()
+    expect(result).toEqual({ accepted: { kind: "made", operation: null }, promoted: null })
   })
 
   it("start POSTs the nested start endpoint, encoding both ids", async () => {

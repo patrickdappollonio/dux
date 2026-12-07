@@ -159,7 +159,13 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
           : JSON.stringify({ error: reason, message: "the server said no", ...actionData }),
       headers: {
         get: (name: string) =>
-          name === "x-dux-reason" ? reason : name === "x-dux-subject" ? subject : null,
+          name === "x-dux-reason"
+            ? reason
+            : name === "x-dux-subject"
+              ? subject
+              : name === "x-dux-done"
+                ? actionDone
+                : null,
       },
     } as unknown as Response
   }
@@ -175,6 +181,8 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 // The subject a failing action names in `x-dux-subject`, and the status a
 // successful one answers with.
 let actionSubject: string | null = null
+// What a failing action names in `x-dux-done` as made before it stopped.
+let actionDone: string | null = null
 let actionOkStatus = 200
 // The body a successful action answers with.
 let actionOkBody: unknown = {}
@@ -228,6 +236,7 @@ beforeEach(() => {
   actionStatus = 400
   actionReason = null
   actionSubject = null
+  actionDone = null
   actionOkStatus = 200
   actionOkBody = {}
   actionData = {}
@@ -1458,41 +1467,161 @@ async function settle() {
 
 const prKey = { host: "github.com", owner_repo: "o/r", number: 12 }
 
-// dux tells how work it took under a record ends in its own status notice, so
-// the app raises nothing and follows no record, whether the record still runs
-// or already failed when dux answered.
-describe("an action dux took to run on under its record", () => {
-  const actions = [
-    ["reconnectSession", "agent.start", (m: Store) => m.reconnectSession("s1", false), { kind: "went" }],
-    ["killSessionPty", "agent.stop", (m: Store) => m.killSessionPty("s1"), { kind: "went" }],
-    ["rerunStartupCommand", "agent.startup_rerun", (m: Store) => m.rerunStartupCommand("s1"), undefined],
-    ["recreateWorkingCopy", "agent.recreate", (m: Store) => m.recreateWorkingCopy("s1", true), null],
-    ["startDormantTab", "tab.start", (m: Store) => m.startDormantTab("s1", "t1"), undefined],
-    ["closeTab", "tab.close", (m: Store) => m.closeTab("s1", "t1"), { kind: "went" }],
-    ["stopTab", "tab.stop", (m: Store) => m.stopTab("s1", "t1"), { kind: "went" }],
-    ["makeTabFirst", "tab.make_first", (m: Store) => m.makeTabFirst("s1", "t1"), undefined],
-    ["deleteTerminal", "terminal.close", (m: Store) => m.deleteTerminal("st-1"), { kind: "went" }],
-    ["deleteTerminalRow", "terminal.close", (m: Store) => m.deleteTerminalRow("trow-1"), { kind: "went" }],
-    ["pushAgentBranch", "agent.push", (m: Store) => m.pushAgentBranch("s1"), undefined],
-    ["pullAgentBranch", "agent.pull", (m: Store) => m.pullAgentBranch("s1"), undefined],
-  ] as const
+// The agent, tab, terminal, push and pull actions. A dialog's change answers
+// its dialog; the rest answer nothing.
+const actedOn = [
+  ["reconnectSession", (m: Store) => m.reconnectSession("s1", false), "dialog"],
+  ["killSessionPty", (m: Store) => m.killSessionPty("s1"), "dialog"],
+  ["rerunStartupCommand", (m: Store) => m.rerunStartupCommand("s1"), "notice"],
+  ["recreateWorkingCopy", (m: Store) => m.recreateWorkingCopy("s1", true), "notice"],
+  ["startDormantTab", (m: Store) => m.startDormantTab("s1", "t1"), "notice"],
+  ["closeTab", (m: Store) => m.closeTab("s1", "t1"), "dialog"],
+  ["stopTab", (m: Store) => m.stopTab("s1", "t1"), "dialog"],
+  ["makeTabFirst", (m: Store) => m.makeTabFirst("s1", "t1"), "notice"],
+  ["deleteTerminal", (m: Store) => m.deleteTerminal("st-1"), "dialog"],
+  ["deleteTerminalRow", (m: Store) => m.deleteTerminalRow("trow-1"), "dialog"],
+  ["pushAgentBranch", (m: Store) => m.pushAgentBranch("s1"), "notice"],
+  ["pullAgentBranch", (m: Store) => m.pullAgentBranch("s1"), "notice"],
+] as const
 
-  it.each(
-    actions.flatMap(([name, kind, act, answer]) =>
-      (["running", "failed"] as const).map((state) => [name, state, kind, act, answer] as const),
-    ),
-  )("%s is taken when its record is %s, and the app tells nothing of its own", async (_, state, kind, act, answer) => {
+// dux tells how work it took under a record ends in its own status notice, so
+// the app raises nothing and follows no record while the record runs.
+describe("an action dux took to run on under its record", () => {
+  it.each(actedOn)("%s is taken while its record runs, and the app tells nothing of its own", async (_, act, asks) => {
     workspaceTerminals = [listedTerminal]
     const mod = await loadStore()
-    actionAnswer = () => acceptedWith(record(state, { kind, message: "dux's own words." }))
+    actionAnswer = () => acceptedWith(record("running", { message: "dux's own words." }))
     const settled = await act(mod)
     await settle()
-    expect(settled).toEqual(answer)
+    if (asks === "dialog") expect(settled).toEqual({ kind: "went" })
     // Starting a tab also selects it, which saves the focused tab beside it.
     expect(actionCalls.filter((call) => !call.url.endsWith("/focused-tab"))).toHaveLength(1)
     expect(alerts).toEqual([])
     expect(raised).toEqual([])
     expect(operationCalls).toEqual([])
+  })
+
+  // As for a create, the app tells it, and dux's status for the same record is
+  // not shown as well.
+  it.each(actedOn)("%s tells once a record that had already failed when dux answered", async (_, act, asks) => {
+    workspaceTerminals = [listedTerminal]
+    const mod = await loadStore()
+    actionAnswer = () => acceptedWith(record("failed", { message: "dux's own words." }))
+    const settled = await act(mod)
+    await settle()
+    mod.eventsSocket.onEvent({ event: "status", key: "op-1", tone: "error", message: "dux's own words." })
+    if (asks === "dialog") {
+      expect(settled).toEqual({ kind: "refused", message: "dux's own words.", notice: "error" })
+      expect(toast.error).not.toHaveBeenCalled()
+    } else {
+      expect(alerts.filter((a) => a.tone === "error")).toEqual([
+        { tone: "error", text: "dux's own words.", id: undefined },
+      ])
+      expect(toast.error).toHaveBeenCalledTimes(1)
+    }
+    expect(raised).toEqual([])
+    expect(operationCalls).toEqual([])
+  })
+
+  it.each(actedOn)("%s shows dux's sentence once, as information, when dux took it without a record", async (_, act, asks) => {
+    workspaceTerminals = [listedTerminal]
+    const mod = await loadStore()
+    actionAnswer = withoutRecord
+    const settled = await act(mod)
+    await settle()
+    if (asks === "dialog") expect(settled).toEqual({ kind: "went" })
+    expect(raised).toEqual([{ tone: "info", text: UNRECORDED, id: undefined }])
+    expect(alerts).toEqual([])
+  })
+})
+
+// A change to an agent's pull requests that took effect and could not be
+// saved stays as the person left it, and dux's sentence is a warning.
+describe("a pull-request change dux made and could not save", () => {
+  const changes = [
+    ["detachPullRequest", (m: Store) => m.detachPullRequest("s1", prKey)],
+    ["hidePullRequest", (m: Store) => m.hidePullRequest("s1", prKey)],
+    ["showPullRequest", (m: Store) => m.showPullRequest("s1", prKey)],
+    ["setPullRequestSort", (m: Store) => m.setPullRequestSort("s1", "manual")],
+    ["movePullRequest", (m: Store) => m.movePullRequest("s1", prKey, "up")],
+    ["reorderPullRequests", (m: Store) => m.reorderPullRequests("s1", [prKey])],
+  ] as const
+
+  it.each(changes)("%s tells dux's sentence once as a warning", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 500
+    actionReason = "half-saved"
+    actionDone = "pull-requests"
+    const sentence = ["dux changed ", { name: "#12", quoted: false }, " but could not save it."]
+    actionData = { message: "dux changed #12 but could not save it.", segments: sentence }
+    await act(mod)
+    await settle()
+    expect(alerts).toEqual([
+      { tone: "warning", text: "dux changed #12 but could not save it.", id: undefined },
+    ])
+    expect(typeof vi.mocked(toast.warning).mock.calls[0][0]).toBe("object")
+  })
+
+  it("keeps a drag dux made and could not save", async () => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 500
+    actionReason = "half-saved"
+    actionDone = "pull-requests"
+    expect(await mod.reorderPullRequests("s1", [prKey])).toBe(true)
+  })
+})
+
+// A list that changed under the change is put back as dux has it, with dux's
+// sentence told once.
+describe("a list change dux refused because the list changed", () => {
+  const stale = () => {
+    actionFails = true
+    actionStatus = 409
+    actionReason = "changed"
+    actionSubject = "list"
+    actionData = { message: "The list changed. Drag again." }
+  }
+
+  it("puts a pull-request drag back", async () => {
+    const mod = await loadStore()
+    stale()
+    expect(await mod.reorderPullRequests("s1", [prKey])).toBe(false)
+    expect(alerts).toEqual([{ tone: "error", text: "The list changed. Drag again.", id: undefined }])
+  })
+
+  it("puts a tab order back", async () => {
+    const mod = await loadStore()
+    stale()
+    mod.reorderTabs("s1", ["t1"])
+    expect(mod.getSnapshot().pendingTabOrder.s1).toBeDefined()
+    await settle()
+    expect(mod.getSnapshot().pendingTabOrder).toEqual({})
+    expect(alerts).toEqual([{ tone: "error", text: "The list changed. Drag again.", id: undefined }])
+  })
+})
+
+// Each refusal keeps dux's names as chips, and says what was not done in a
+// full sentence of the app's own when dux gave none.
+describe("the refusals beside these actions", () => {
+  const refusals = [
+    ["addTab", (m: Store) => m.addTab("s1")],
+    ["stopAllRunning", (m: Store) => void m.stopAllRunning({ agents: ["s1"], terminals: [], blockers: [] })],
+    ["pullProject", (m: Store) => m.pullProject("p1")],
+  ] as const
+
+  it.each(refusals)("%s keeps the names dux sent as chips", async (_, act) => {
+    const mod = await loadStore()
+    actionFails = true
+    actionStatus = 500
+    actionReason = "failed"
+    const sentence = ["The agent ", { name: "otter", quoted: false }, " could not do it."]
+    actionData = { message: "The agent otter could not do it.", segments: sentence }
+    act(mod)
+    await settle()
+    expect(alerts).toEqual([{ tone: "error", text: "The agent otter could not do it.", id: undefined }])
+    expect(typeof vi.mocked(toast.error).mock.calls[0][0]).toBe("object")
   })
 })
 

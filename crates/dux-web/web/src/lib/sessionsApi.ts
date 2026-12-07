@@ -146,6 +146,23 @@ async function sendTaken(path: string, body: unknown): Promise<Accepted> {
   return acceptedOr(outcome, changeError)
 }
 
+/** What a change to an agent's pull requests came to: `saved`, or `unsaved`
+ * when dux made it and could not save it, which `said`, dux's sentence, tells. */
+export type PullRequestChange = { kind: "saved" } | { kind: "unsaved"; said: string | Prose }
+
+async function sendPullRequestChange(
+  method: string,
+  path: string,
+  body: unknown,
+): Promise<PullRequestChange> {
+  const outcome = await send(method, path, { change: true, json: body, connection: true })
+  if (outcome.kind === "partly-done") {
+    return { kind: "unsaved", said: answerRead(outcome).said ?? outcome.message }
+  }
+  if (!outcome.taken || outcome.kind === "failed") throw changeError(outcome)
+  return { kind: "saved" }
+}
+
 // Server resolution of a typed PR reference; `repository` omits the host
 // when unnamed rather than defaulting to github.com.
 export interface ResolvedPullRequestReference {
@@ -366,80 +383,45 @@ export const sessionsApi = {
       sessionUrl(id),
       body,
     ),
+  // Reconnect, kill, recreate the working copy and rerun the startup command
+  // answer what dux took, done or under the record whose end dux's status
+  // tells; one whose record had already failed throws `RecordFailedError`.
   reconnect: (id: string, force: boolean, accepted: readonly string[] | null = null) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/reconnect` +
-        forceConnectedQuery(accepted, true),
-      { force },
-    ),
+    sendTaken(`${sessionUrl(id)}/reconnect` + forceConnectedQuery(accepted, true), { force }),
   // Detaches the agent by stopping its processes (does not delete it);
   // `force` skips the shutdown grace period.
   kill: (id: string, force = false, accepted: readonly string[] | null = null) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/kill` +
-        forceConnectedQuery(accepted, true),
-      { force },
-    ),
-  // Recreates a missing worktree (async status op); `restartTabs` stops
-  // non-following tabs and returns 409 if another client is attached without `accepted`.
+    sendTaken(`${sessionUrl(id)}/kill` + forceConnectedQuery(accepted, true), { force }),
+  // Recreates a missing worktree; `restartTabs` stops non-following tabs and
+  // returns 409 if another client is attached without `accepted`.
   recreateWorkingCopy: (
     id: string,
     restartTabs: boolean,
     accepted: readonly string[] | null = null,
   ) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/recreate-working-copy` +
-        forceConnectedQuery(accepted, true),
+    sendTaken(
+      `${sessionUrl(id)}/recreate-working-copy` + forceConnectedQuery(accepted, true),
       { restart_tabs: restartTabs },
     ),
   // Attaches a PR reference: 202 with the record of its lookup, or a refusal.
   attachPullRequest: (id: string, pr: string) => sendTaken(`${sessionUrl(id)}/pull-requests`, { pr }),
-  // Detach one pull request the user attached. Synchronous; the info status
-  // rides the stream, and a change dux did not make is refused by its reason.
+  // Detach, hide, show again, sort, move and order are synchronous: the info
+  // status rides the stream, a change dux did not make is refused by its
+  // reason, and the changed list arrives with the next workspace document.
   detachPullRequest: (id: string, pr: PrKeyView) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/pull-requests/detach`,
-      pr,
-    ),
-  // Hide, show again, sort and move are synchronous too: the final status rides
-  // the stream, a change dux did not make is refused by its reason, and the
-  // changed list arrives with the next workspace document.
+    sendPullRequestChange("POST", `${sessionUrl(id)}/pull-requests/detach`, pr),
   hidePullRequest: (id: string, pr: PrKeyView) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/pull-requests/hide`,
-      pr,
-    ),
+    sendPullRequestChange("POST", `${sessionUrl(id)}/pull-requests/hide`, pr),
   showPullRequest: (id: string, pr: PrKeyView) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/pull-requests/show`,
-      pr,
-    ),
+    sendPullRequestChange("POST", `${sessionUrl(id)}/pull-requests/show`, pr),
   setPullRequestSort: (id: string, mode: "automatic" | "manual") =>
-    request<void>(
-      "PUT",
-      `${sessionUrl(id)}/pull-requests/sort`,
-      { mode },
-    ),
+    sendPullRequestChange("PUT", `${sessionUrl(id)}/pull-requests/sort`, { mode }),
   movePullRequest: (id: string, pr: PrKeyView, to: "top" | "up" | "down") =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/pull-requests/move`,
-      { pr, to },
-    ),
+    sendPullRequestChange("POST", `${sessionUrl(id)}/pull-requests/move`, { pr, to }),
   // The order a drag left the shown pull requests in. It must name exactly
   // the shown set; one that changed meanwhile is refused as stale.
   reorderPullRequests: (id: string, order: PrKeyView[]) =>
-    request<void>(
-      "PUT",
-      `${sessionUrl(id)}/pull-requests/order`,
-      { order },
-    ),
+    sendPullRequestChange("PUT", `${sessionUrl(id)}/pull-requests/order`, { order }),
   pullRequestBranches: (id: string) =>
     request<PrBranchesView>(
       "GET",
@@ -453,12 +435,8 @@ export const sessionsApi = {
     request<void>("POST", "/api/v1/sessions/reorder-global", {
       session_ids: sessionIds,
     }),
-  // Runs the startup command asynchronously; status toasts arrive over `/ws`.
   rerunStartupCommand: (id: string) =>
-    request<void>(
-      "POST",
-      `${sessionUrl(id)}/rerun-startup-command`,
-    ),
+    sendTaken(`${sessionUrl(id)}/rerun-startup-command`, undefined),
   // List the agent's startup-command log files (newest first) with the newest
   // file's contents pre-loaded for immediate display.
   startupLogs: (id: string) =>
