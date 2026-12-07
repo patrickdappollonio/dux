@@ -133,101 +133,122 @@ struct MkdirReply {
     path: String,
 }
 
-/// `POST /api/v1/browse/mkdir`: create one new directory inside an existing parent. The
-/// checks here are shape discipline and non-destructiveness; the GET browses everything.
-async fn mkdir(State(state): State<AppState>, DuxJson(body): DuxJson<MkdirBody>) -> Response {
-    let parent = body.parent;
+fn validate_mkdir_target(
+    parent: &str,
+    raw_name: &str,
+) -> Result<(String, std::path::PathBuf), Box<Answer>> {
     // The parent is checked as a path string: present, absolute and bounded.
     // Classifying what is there is the inspect endpoint's job, not this route's.
     if parent.is_empty() {
-        return Answer::new(
-            Reason::Invalid,
-            "A parent folder is required. Choose a folder and try again.",
-        )
-        .field("parent")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                "A parent folder is required. Choose a folder and try again.",
+            )
+            .field("parent"),
+        ));
     }
-    if !std::path::Path::new(&parent).is_absolute() {
+    if !std::path::Path::new(parent).is_absolute() {
         // A relative parent would silently resolve against the server cwd.
-        return Answer::new(
-            Reason::Invalid,
-            "The parent path must be absolute. Choose a folder and try again.",
-        )
-        .field("parent")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                "The parent path must be absolute. Choose a folder and try again.",
+            )
+            .field("parent"),
+        ));
     }
     if parent.chars().count() > MAX_PATH_LEN {
-        return Answer::new(
-            Reason::Invalid,
-            format!(
-                "The parent path is longer than the {MAX_PATH_LEN} character limit. \
-                 Choose a shorter path and try again."
-            ),
-        )
-        .field("parent")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                format!(
+                    "The parent path is longer than the {MAX_PATH_LEN} character limit. \
+                     Choose a shorter path and try again."
+                ),
+            )
+            .field("parent"),
+        ));
     }
-    let name = body.name.trim().to_string();
+    let name = raw_name.trim().to_string();
     if name.is_empty() {
-        return Answer::new(
-            Reason::Invalid,
-            "A folder name is required. Type a name and try again.",
-        )
-        .field("name")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                "A folder name is required. Type a name and try again.",
+            )
+            .field("name"),
+        ));
     }
     if name.len() > 255 {
-        return Answer::new(
-            Reason::Invalid,
-            "That folder name is longer than 255 bytes. Choose a shorter name and try again.",
-        )
-        .field("name")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                "That folder name is longer than 255 bytes. Choose a shorter name and try again.",
+            )
+            .field("name"),
+        ));
     }
     if name.contains('/') || name.contains('\0') {
-        return Answer::new(
-            Reason::Invalid,
-            "A folder name cannot contain path separators or null bytes. \
-             Choose another name and try again.",
-        )
-        .field("name")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                "A folder name cannot contain path separators or null bytes. \
+                 Choose another name and try again.",
+            )
+            .field("name"),
+        ));
     }
     if name == "." || name == ".." {
-        return Answer::prose(
-            Reason::Invalid,
-            Prose::new()
-                .name(&name)
-                .text(" is reserved and cannot be used as a folder name. Choose another name and try again."),
-        )
-        .field("name")
-        .into_response();
+        return Err(Box::new(
+            Answer::prose(
+                Reason::Invalid,
+                Prose::new().name(&name).text(
+                    " is reserved and cannot be used as a folder name. Choose another name and \
+                     try again.",
+                ),
+            )
+            .field("name"),
+        ));
     }
     if name.starts_with('.') {
         // The picker hides dotfolders, so a dot-named folder would be created
         // invisible and unreachable.
-        return Answer::new(
-            Reason::Invalid,
-            "Folder names starting with a dot are hidden in the picker. \
-             Choose another name and try again.",
-        )
-        .field("name")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                "Folder names starting with a dot are hidden in the picker. \
+                 Choose another name and try again.",
+            )
+            .field("name"),
+        ));
     }
     // The parent and the name each fit; their join still has to. Measured in
     // characters, the unit the parent check above uses.
-    let target = std::path::Path::new(&parent).join(&name);
+    let target = std::path::Path::new(parent).join(&name);
     if target.to_string_lossy().chars().count() > MAX_PATH_LEN {
-        return Answer::new(
-            Reason::Invalid,
-            format!(
-                "The folder's full path is longer than the {MAX_PATH_LEN} character limit. \
-                 Choose a shorter name or a shallower parent folder."
-            ),
-        )
-        .field("name")
-        .into_response();
+        return Err(Box::new(
+            Answer::new(
+                Reason::Invalid,
+                format!(
+                    "The folder's full path is longer than the {MAX_PATH_LEN} character limit. \
+                     Choose a shorter name or a shallower parent folder."
+                ),
+            )
+            .field("name"),
+        ));
     }
+    Ok((name, target))
+}
+
+/// `POST /api/v1/browse/mkdir`: create one new directory inside an existing parent. The
+/// checks here are shape discipline and non-destructiveness; the GET browses everything.
+async fn mkdir(State(state): State<AppState>, DuxJson(body): DuxJson<MkdirBody>) -> Response {
+    let parent = body.parent;
+    let (name, target) = match validate_mkdir_target(&parent, &body.name) {
+        Ok(valid) => valid,
+        Err(answer) => return (*answer).into_response(),
+    };
 
     let landing = match state
         .engine
@@ -268,7 +289,9 @@ async fn mkdir(State(state): State<AppState>, DuxJson(body): DuxJson<MkdirBody>)
                 Reason::Unknown,
                 Prose::new()
                     .text("The parent folder ")
-                    .name(dux_core::home_path::shorten_home(std::path::Path::new(&parent)))
+                    .name(dux_core::home_path::shorten_home(std::path::Path::new(
+                        &parent,
+                    )))
                     .text(" no longer exists. Choose another folder and try again."),
             )
             .subject(Subject::Folder)
@@ -532,8 +555,12 @@ mod tests {
 
     async fn read_json(resp: axum::response::Response) -> serde_json::Value {
         let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|e| panic!("expected JSON body ({e}): {:?}", String::from_utf8_lossy(&bytes)))
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "expected JSON body ({e}): {:?}",
+                String::from_utf8_lossy(&bytes)
+            )
+        })
     }
 
     #[tokio::test]
@@ -552,7 +579,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("invalid"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
         assert_eq!(
             header(&resp, dux_core::client::stated::FIELD_HEADER),
             Some("path")
@@ -625,7 +655,10 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "a relative parent must be rejected"
         );
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("invalid"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
         assert_eq!(
             header(&resp, dux_core::client::stated::FIELD_HEADER),
             Some("parent")
@@ -676,7 +709,10 @@ mod tests {
         let (_tmp, app) = router_no_auth();
         let resp = post_mkdir(app, &parent, &"n".repeat(32)).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("invalid"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
         assert_eq!(
             header(&resp, dux_core::client::stated::FIELD_HEADER),
             Some("name")
@@ -729,7 +765,10 @@ mod tests {
         let (_tmp, app) = router_no_auth();
         let resp = post_mkdir(app, &parent, "taken").await;
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("refused"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("refused")
+        );
         let body = read_json(resp).await;
         assert_eq!(body["error"], "refused");
         assert!(
@@ -742,15 +781,24 @@ mod tests {
         let (_tmp, app) = router_no_auth();
         let resp = post_mkdir(app, &parent, "file").await;
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("refused"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("refused")
+        );
         assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), b"x");
 
         let missing = dir.path().join("gone").to_string_lossy().to_string();
         let (_tmp, app) = router_no_auth();
         let resp = post_mkdir(app, &missing, "child").await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("unknown"));
-        assert_eq!(header(&resp, dux_core::answer::SUBJECT_HEADER), Some("folder"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("unknown")
+        );
+        assert_eq!(
+            header(&resp, dux_core::answer::SUBJECT_HEADER),
+            Some("folder")
+        );
         let body = read_json(resp).await;
         assert_eq!(body["error"], "unknown");
         assert!(
@@ -775,7 +823,10 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("failed"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("failed")
+        );
         let body = read_json(resp).await;
         assert_eq!(body["error"], "failed");
     }
@@ -794,7 +845,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("invalid"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
         assert_eq!(read_json(resp).await["error"], "invalid");
 
         let resp = app
@@ -809,7 +863,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(header(&resp, dux_core::answer::REASON_HEADER), Some("invalid"));
+        assert_eq!(
+            header(&resp, dux_core::answer::REASON_HEADER),
+            Some("invalid")
+        );
         assert_eq!(read_json(resp).await["error"], "invalid");
     }
 

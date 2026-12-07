@@ -346,11 +346,9 @@ fn drop_save_error_answer(err: &DropSaveError) -> Answer {
                 ),
                 DropNameError::DotSegment => Answer::prose(
                     Reason::Invalid,
-                    Prose::new()
-                        .name(".")
-                        .text(" and ")
-                        .name("..")
-                        .text(" are not file names, so nothing was saved. Rename the file and try again."),
+                    Prose::new().name(".").text(" and ").name("..").text(
+                        " are not file names, so nothing was saved. Rename the file and try again.",
+                    ),
                 ),
                 DropNameError::Separator => Answer::new(
                     Reason::Invalid,
@@ -376,13 +374,10 @@ fn drop_save_error_answer(err: &DropSaveError) -> Answer {
         }
         DropSaveError::Symlink { name } => Answer::prose(
             Reason::Invalid,
-            Prose::new()
-                .text("A symlink named ")
-                .name(name)
-                .text(
-                    " is already there, and dux will not write through it. Remove the link or \
+            Prose::new().text("A symlink named ").name(name).text(
+                " is already there, and dux will not write through it. Remove the link or \
                      rename the file and try again.",
-                ),
+            ),
         )
         .field("filename"),
         DropSaveError::NoUsableName => Answer::new(
@@ -657,8 +652,7 @@ mod tests {
 
     async fn body_json(resp: axum::response::Response) -> serde_json::Value {
         let text = body_text(resp).await;
-        serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("expected JSON body ({e}): {text:?}"))
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("expected JSON body ({e}): {text:?}"))
     }
 
     /// A workspace with agent `s1` at `<root>/wt`, project `p1` at `<root>`, and
@@ -831,7 +825,12 @@ mod tests {
         );
         let body = body_json(resp).await;
         assert_eq!(body["error"], "in-the-way");
-        assert!(body["message"].as_str().unwrap().contains("removing the worktree"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("removing the worktree")
+        );
         assert!(!world.wt.join(".dux").exists(), "nothing may be written");
     }
 
@@ -1008,7 +1007,12 @@ mod tests {
         );
         let body = body_json(resp).await;
         assert_eq!(body["error"], "in-the-way");
-        assert!(body["message"].as_str().unwrap().contains("removing the worktree"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("removing the worktree")
+        );
         assert!(
             !world.wt.join("shot.png").exists(),
             "nothing may be written into a folder being removed"
@@ -2303,7 +2307,10 @@ mod tests {
     async fn a_malformed_drop_query_answers_400_invalid() {
         let (_tmp, _wt, app) = router();
         let resp = app
-            .oneshot(drop_req("pty=s1-slot&filename=shot.png&conn=abc", b"x".to_vec()))
+            .oneshot(drop_req(
+                "pty=s1-slot&filename=shot.png&conn=abc",
+                b"x".to_vec(),
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);

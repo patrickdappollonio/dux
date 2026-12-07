@@ -57,7 +57,7 @@ struct ReadOp {
 fn requested_encoding(
     label: Option<&str>,
     field: &'static str,
-) -> Result<Option<&'static dux_core::text_encoding::Encoding>, Response> {
+) -> Result<Option<&'static dux_core::text_encoding::Encoding>, RouteRejection> {
     match label {
         None => Ok(None),
         Some(label) => dux_core::text_encoding::encoding_for_label(label)
@@ -67,11 +67,12 @@ fn requested_encoding(
                     Reason::Invalid,
                     Prose::new().name(truncate_chars(label, 64)).text(
                         " is not a text encoding dux recognises. Choose one from the list and \
-                             try again.",
+                         try again.",
                     ),
                 )
                 .field(field)
                 .into_response()
+                .into()
             }),
     }
 }
@@ -137,6 +138,154 @@ fn worktree_path_error_answer(
     }
 }
 
+fn encoding_error_answer(err: &anyhow::Error, path: &str) -> Option<Answer> {
+    use dux_core::text_encoding::{
+        DecodeRefused, LeadingMarkInText, NoBomForEncoding, Unwritable, WouldRewriteUntouched,
+    };
+
+    if let Some(decode) = find_in_chain::<DecodeRefused>(err) {
+        return Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .name(path)
+                    .text(" is not valid ")
+                    .name(decode.encoding.name())
+                    .text(format!(
+                        " at byte {}. Reopen it in another encoding.",
+                        decode.offset
+                    )),
+            )
+            .field("encoding"),
+        );
+    }
+    if let Some(mark) = find_in_chain::<LeadingMarkInText>(err) {
+        let prose = if mark.from_file {
+            Prose::new()
+                .name(path)
+                .text(" starts with the character U+FEFF, which ")
+                .name(mark.encoding.name())
+                .text(
+                    " can only write as a byte-order mark, so the converted file would read back \
+                     without it; nothing was written. dux can't convert this file; edit it \
+                     outside dux.",
+                )
+        } else {
+            Prose::new()
+                .text("The text starts with the character U+FEFF, which ")
+                .name(mark.encoding.name())
+                .text(
+                    " writes as a byte-order mark, so the file would read back without it; \
+                     nothing was written. Delete that character and save again; a byte-order mark \
+                     is chosen with Save with encoding, never typed.",
+                )
+        };
+        return Some(Answer::prose(Reason::Refused, prose));
+    }
+    if let Some(rewrite) = find_in_chain::<WouldRewriteUntouched>(err) {
+        let why = match rewrite.reason {
+            Unwritable::RoundTrip => {
+                "it would write some of the file's own characters back as different bytes"
+            }
+            Unwritable::DoubledMark => {
+                "the file starts with two byte-order marks and a save would drop one"
+            }
+            Unwritable::LeadingMark => {
+                "the file starts with a byte-order mark character a save would drop"
+            }
+        };
+        return Some(Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .text("dux cannot save ")
+                .name(path)
+                .text(" in ")
+                .name(rewrite.encoding.name())
+                .text(format!(
+                    ": {why}; nothing was written. Reopen the file in another encoding, or save \
+                     it in another one to convert it."
+                )),
+        ));
+    }
+    if let Some(no_bom) = find_in_chain::<NoBomForEncoding>(err) {
+        return Some(
+            Answer::prose(
+                Reason::Invalid,
+                Prose::new().name(no_bom.encoding.name()).text(
+                    " has no byte-order mark, so a save cannot write one. Save without a \
+                     byte-order mark instead.",
+                ),
+            )
+            .field("bom"),
+        );
+    }
+    if let Some(patch) = find_in_chain::<dux_core::diff::PatchNotInEncoding>(err) {
+        return Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .text("The diff of ")
+                    .name(path)
+                    .text(" is not valid ")
+                    .name(patch.encoding.name())
+                    .text(format!(
+                        ": line {} of the patch is not text in that encoding. Reopen the file in \
+                         another encoding.",
+                        patch.line
+                    )),
+            )
+            .field("encoding"),
+        );
+    }
+    None
+}
+
+fn worktree_file_refused_answer(
+    refused: &dux_core::worktree_file::WorktreeFileRefused,
+    path: &str,
+    field: &'static str,
+    doing: &str,
+) -> Answer {
+    use dux_core::worktree_file::WorktreeFileRefused;
+    match refused {
+        WorktreeFileRefused::Symlink { .. } => Answer::prose(
+            Reason::Refused,
+            Prose::new().name(path).text(format!(
+                " is a symbolic link, so dux did not {doing}. Open or edit its target \
+                 directly instead."
+            )),
+        )
+        .field(field),
+        WorktreeFileRefused::NotRegularFile { what, .. } => Answer::prose(
+            Reason::Refused,
+            Prose::new().name(path).text(format!(
+                " is {what}, not a regular file, so dux cannot {doing}."
+            )),
+        )
+        .field(field),
+        WorktreeFileRefused::NotUtf8OnDisk => Answer::prose(
+            Reason::Refused,
+            Prose::new().name(path).text(
+                " is not UTF-8 text on disk, so the editor never showed its contents and \
+                 saving would replace them; nothing was written. Reopen it in its encoding \
+                 and try again.",
+            ),
+        ),
+        WorktreeFileRefused::NotValidInReadEncoding { encoding } => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" on disk is not valid ")
+                .name(encoding.name())
+                .text(
+                    ", the encoding this save says it was read in, so it was not shown as it \
+                     is; nothing was written. Reopen it and try again.",
+                ),
+        )
+        .field("read_encoding"),
+    }
+}
+
 fn worktree_file_error_response(
     err: &anyhow::Error,
     path: &str,
@@ -144,9 +293,6 @@ fn worktree_file_error_response(
     subject: Subject,
     doing: &str,
 ) -> Response {
-    use dux_core::text_encoding::{
-        DecodeRefused, LeadingMarkInText, NoBomForEncoding, Unwritable, WouldRewriteUntouched,
-    };
     use dux_core::worktree_file::{
         EntryExists, EntryMissing, ParentMissing, ReadTooLarge, SaveTooLarge, WorktreeFileRefused,
         WorktreePathError,
@@ -173,7 +319,7 @@ fn worktree_file_error_response(
             Reason::Unknown,
             Prose::new().name(parent_label(&parent.path)).text(format!(
                 " does not exist, so dux could not {doing}. Create the parent folder first, \
-                     then try again."
+                 then try again."
             )),
         )
         .subject(Subject::Folder)
@@ -213,140 +359,11 @@ fn worktree_file_error_response(
         )
         .into_response();
     }
-    if let Some(decode) = find_in_chain::<DecodeRefused>(err) {
-        return Answer::prose(
-            Reason::Refused,
-            Prose::new()
-                .name(path)
-                .text(" is not valid ")
-                .name(decode.encoding.name())
-                .text(format!(
-                    " at byte {}. Reopen it in another encoding.",
-                    decode.offset
-                )),
-        )
-        .field("encoding")
-        .into_response();
-    }
-    if let Some(mark) = find_in_chain::<LeadingMarkInText>(err) {
-        let prose = if mark.from_file {
-            Prose::new()
-                .name(path)
-                .text(" starts with the character U+FEFF, which ")
-                .name(mark.encoding.name())
-                .text(
-                    " can only write as a byte-order mark, so the converted file would read back \
-                     without it; nothing was written. dux can't convert this file; edit it \
-                     outside dux.",
-                )
-        } else {
-            Prose::new()
-                .text("The text starts with the character U+FEFF, which ")
-                .name(mark.encoding.name())
-                .text(
-                    " writes as a byte-order mark, so the file would read back without it; \
-                     nothing was written. Delete that character and save again; a byte-order mark \
-                     is chosen with Save with encoding, never typed.",
-                )
-        };
-        return Answer::prose(Reason::Refused, prose).into_response();
-    }
-    if let Some(rewrite) = find_in_chain::<WouldRewriteUntouched>(err) {
-        let why = match rewrite.reason {
-            Unwritable::RoundTrip => {
-                "it would write some of the file's own characters back as different bytes"
-            }
-            Unwritable::DoubledMark => {
-                "the file starts with two byte-order marks and a save would drop one"
-            }
-            Unwritable::LeadingMark => {
-                "the file starts with a byte-order mark character a save would drop"
-            }
-        };
-        return Answer::prose(
-            Reason::Refused,
-            Prose::new()
-                .text("dux cannot save ")
-                .name(path)
-                .text(" in ")
-                .name(rewrite.encoding.name())
-                .text(format!(
-                    ": {why}; nothing was written. Reopen the file in another encoding, or save \
-                     it in another one to convert it."
-                )),
-        )
-        .into_response();
-    }
-    if let Some(no_bom) = find_in_chain::<NoBomForEncoding>(err) {
-        return Answer::prose(
-            Reason::Invalid,
-            Prose::new().name(no_bom.encoding.name()).text(
-                " has no byte-order mark, so a save cannot write one. Save without a \
-                     byte-order mark instead.",
-            ),
-        )
-        .field("bom")
-        .into_response();
+    if let Some(answer) = encoding_error_answer(err, path) {
+        return answer.into_response();
     }
     if let Some(refused) = find_in_chain::<WorktreeFileRefused>(err) {
-        return match refused {
-            WorktreeFileRefused::Symlink { .. } => Answer::prose(
-                Reason::Refused,
-                Prose::new().name(path).text(format!(
-                    " is a symbolic link, so dux did not {doing}. Open or edit its target \
-                     directly instead."
-                )),
-            )
-            .field(field)
-            .into_response(),
-            WorktreeFileRefused::NotRegularFile { what, .. } => Answer::prose(
-                Reason::Refused,
-                Prose::new().name(path).text(format!(
-                    " is {what}, not a regular file, so dux cannot {doing}."
-                )),
-            )
-            .field(field)
-            .into_response(),
-            WorktreeFileRefused::NotUtf8OnDisk => Answer::prose(
-                Reason::Refused,
-                Prose::new().name(path).text(
-                    " is not UTF-8 text on disk, so the editor never showed its contents and \
-                     saving would replace them; nothing was written. Reopen it in its encoding \
-                     and try again.",
-                ),
-            )
-            .into_response(),
-            WorktreeFileRefused::NotValidInReadEncoding { encoding } => Answer::prose(
-                Reason::Refused,
-                Prose::new()
-                    .name(path)
-                    .text(" on disk is not valid ")
-                    .name(encoding.name())
-                    .text(
-                        ", the encoding this save says it was read in, so it was not shown as it \
-                         is; nothing was written. Reopen it and try again.",
-                    ),
-            )
-            .field("read_encoding")
-            .into_response(),
-        };
-    }
-    if let Some(patch) = find_in_chain::<dux_core::diff::PatchNotInEncoding>(err) {
-        return Answer::prose(
-            Reason::Refused,
-            Prose::new()
-                .text("The diff of ")
-                .name(path)
-                .text(" is not valid ")
-                .name(patch.encoding.name())
-                .text(format!(
-                    ": line {} of the patch is not text in that encoding. Reopen the file in \
-                     another encoding.",
-                    patch.line
-                )),
-        )
-        .field("encoding")
-        .into_response();
+        return worktree_file_refused_answer(refused, path, field, doing).into_response();
     }
     if let Some(io_err) = find_in_chain::<std::io::Error>(err) {
         return crate::answer::from_io(io_err, subject, doing).into_response();
@@ -893,7 +910,7 @@ async fn read_file<R: EditorRoot>(root: R, DuxJson(op): DuxJson<ReadOp>) -> Resp
     let path_for_err = path.clone();
     let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
         Ok(requested) => requested,
-        Err(resp) => return resp,
+        Err(resp) => return resp.into_response(),
     };
     match tokio::task::spawn_blocking(move || {
         dux_core::worktree_file::read_file_as(&worktree, &path, requested).map_err(|e| {
@@ -978,7 +995,7 @@ async fn diff_contents(
             let path = op.path;
             let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
                 Ok(requested) => requested,
-                Err(resp) => return resp,
+                Err(resp) => return resp.into_response(),
             };
             let path_for_read = path.clone();
             return match tokio::task::spawn_blocking(move || {
@@ -998,7 +1015,7 @@ async fn diff_contents(
     let path_for_err = path.clone();
     let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
         Ok(requested) => requested,
-        Err(resp) => return resp,
+        Err(resp) => return resp.into_response(),
     };
     match tokio::task::spawn_blocking(move || {
         match dux_core::diff::file_diff_contents_as(&worktree, &path, requested) {
@@ -1413,7 +1430,7 @@ async fn write_file<R: EditorRoot>(
         });
     let read_as = match requested_encoding(op.read_encoding.as_deref(), "read_encoding") {
         Ok(read) => read.map(|read| (read, op.read_bom)),
-        Err(resp) => return resp,
+        Err(resp) => return resp.into_response(),
     };
     let encoding = match requested_encoding(op.encoding.as_deref(), "encoding") {
         Ok(encoding) => encoding.map(|encoding| dux_core::worktree_file::SaveEncoding {
@@ -1421,7 +1438,7 @@ async fn write_file<R: EditorRoot>(
             bom: op.bom,
             read_as,
         }),
-        Err(resp) => return resp,
+        Err(resp) => return resp.into_response(),
     };
     let created_folders = match protected_mark_folders(&state).await {
         Ok(folders) => folders,
@@ -1962,6 +1979,61 @@ fn editors_hidden_in_test() -> bool {
     }
 }
 
+fn open_in_editor_error_response(err: &OpenInEditorError, path: &str) -> Response {
+    match err {
+        OpenInEditorError::Path(e) => {
+            worktree_file_error_response(e, path, "path", Subject::File, "open the file")
+        }
+        OpenInEditorError::Missing => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(path)
+                .text(" is not in this folder; it may have been removed or moved."),
+        )
+        .subject(Subject::File)
+        .into_response(),
+        OpenInEditorError::UnknownEditor => Answer::new(
+            Reason::Invalid,
+            "That editor key is not one dux recognises. Choose a supported editor and try again.",
+        )
+        .field("editor")
+        .into_response(),
+        OpenInEditorError::EditorNotInstalled { label } => Answer::prose(
+            Reason::Refused,
+            Prose::new().name(*label).text(
+                " is not installed on this machine (no matching command on PATH). Install it or \
+                 choose another editor.",
+            ),
+        )
+        .field("editor")
+        .into_response(),
+        OpenInEditorError::NoEditorAvailable => Answer::new(
+            Reason::Refused,
+            "No supported editor was found on PATH. Install Cursor, VS Code, Zed, VSCodium, or \
+             Sublime Text and try again.",
+        )
+        .into_response(),
+        OpenInEditorError::LaunchFailed { label, error } => {
+            if let Some(io_err) = find_in_chain::<std::io::Error>(error) {
+                return crate::answer::from_io(
+                    io_err,
+                    Subject::File,
+                    "open the file in the editor",
+                )
+                .into_response();
+            }
+            dux_core::logger::error(&format!("could not launch {label}: {error:#}"));
+            Answer::prose(
+                Reason::Failed,
+                Prose::new().text("dux could not launch ").name(*label).text(
+                    ". Check that it is installed and runnable, or check dux's log for details.",
+                ),
+            )
+            .into_response()
+        }
+    }
+}
+
 /// Open a file in a locally-installed GUI editor, reusing the TUI's detection and launch
 /// path. `op.editor` names a dux-core editor config key, falling back to
 /// `config.editor.default`; the editor is spawned on the server machine.
@@ -2034,56 +2106,7 @@ async fn open_in_editor<R: EditorRoot>(
     match result {
         Ok(Ok(editor)) => Json(OpenedEditor { editor }).into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
-        Ok(Err((OpenInEditorError::Path(e), false))) => {
-            worktree_file_error_response(&e, &path_for_err, "path", Subject::File, "open the file")
-        }
-        Ok(Err((OpenInEditorError::Missing, false))) => Answer::prose(
-            Reason::Unknown,
-            Prose::new()
-                .name(&path_for_err)
-                .text(" is not in this folder; it may have been removed or moved."),
-        )
-        .subject(Subject::File)
-        .into_response(),
-        Ok(Err((OpenInEditorError::UnknownEditor, false))) => Answer::new(
-            Reason::Invalid,
-            "That editor key is not one dux recognises. Choose a supported editor and try again.",
-        )
-        .field("editor")
-        .into_response(),
-        Ok(Err((OpenInEditorError::EditorNotInstalled { label }, false))) => Answer::prose(
-            Reason::Refused,
-            Prose::new().name(label).text(
-                " is not installed on this machine (no matching command on PATH). Install it or \
-                 choose another editor.",
-            ),
-        )
-        .field("editor")
-        .into_response(),
-        Ok(Err((OpenInEditorError::NoEditorAvailable, false))) => Answer::new(
-            Reason::Refused,
-            "No supported editor was found on PATH. Install Cursor, VS Code, Zed, VSCodium, or \
-             Sublime Text and try again.",
-        )
-        .into_response(),
-        Ok(Err((OpenInEditorError::LaunchFailed { label, error }, false))) => {
-            if let Some(io_err) = find_in_chain::<std::io::Error>(&error) {
-                return crate::answer::from_io(
-                    io_err,
-                    Subject::File,
-                    "open the file in the editor",
-                )
-                .into_response();
-            }
-            dux_core::logger::error(&format!("could not launch {label}: {error:#}"));
-            Answer::prose(
-                Reason::Failed,
-                Prose::new().text("dux could not launch ").name(label).text(
-                    ". Check that it is installed and runnable, or check dux's log for details.",
-                ),
-            )
-            .into_response()
-        }
+        Ok(Err((e, false))) => open_in_editor_error_response(&e, &path_for_err),
         Err(e) => crate::answer::task_failed("open the file in the editor", &e).into_response(),
     }
 }

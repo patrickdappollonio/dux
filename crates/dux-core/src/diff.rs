@@ -618,9 +618,11 @@ pub fn file_diff_contents_as(
     // A path present neither at HEAD nor on disk is not a real file (a stale or
     // mistyped path). Error rather than render a confusing all-blank diff.
     if head_size.is_none() && working_meta.is_none() {
-        return Err(anyhow::Error::new(crate::worktree_file::EntryMissing(
-            rel_path.to_string(),
-        )));
+        return Err(
+            anyhow::Error::new(crate::worktree_file::EntryMissing(rel_path.to_string())).context(
+                format!("file not found in the worktree or at HEAD: {rel_path}"),
+            ),
+        );
     }
 
     let new_bytes = if working_meta.is_some() {

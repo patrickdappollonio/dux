@@ -6326,9 +6326,10 @@ impl Engine {
                         &directory,
                         crate::model::AgentWorkspaceKind::Folder,
                     );
-                    let quiet_reason = quiet_prose
-                        .as_ref()
-                        .map_or_else(|| status.quiet_reason().to_string(), |prose| prose.plain());
+                    let quiet_reason = quiet_prose.as_ref().map_or_else(
+                        || status.quiet_reason().to_string(),
+                        crate::prose::Prose::plain,
+                    );
                     if status == crate::git::FolderRepoStatus::NoRepo
                         && session.workspace.folder_created_by_dux()
                     {
