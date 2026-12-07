@@ -123,7 +123,16 @@ async fn a_terminal_editor_does_not_delete_a_live_agents_worktree() {
         worktree.display()
     );
     assert_eq!(status, reqwest::StatusCode::CONFLICT);
-    let text = resp.text().await.unwrap();
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("in-the-way"),
+        "the occupancy refusal must carry x-dux-reason: in-the-way"
+    );
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "in-the-way", "{body}");
+    let text = body["message"].as_str().unwrap();
     assert!(
         text.contains("did not delete"),
         "the refusal names what it did not do: {text}"
@@ -148,7 +157,16 @@ async fn a_terminal_editor_does_not_move_a_live_agents_worktree() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::CONFLICT);
-    let text = resp.text().await.unwrap();
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("in-the-way"),
+        "the occupancy refusal must carry x-dux-reason: in-the-way"
+    );
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "in-the-way", "{body}");
+    let text = body["message"].as_str().unwrap();
     assert!(text.contains("did not move"), "{text}");
     assert!(worktree.exists() && !repo.join("moved").exists());
 

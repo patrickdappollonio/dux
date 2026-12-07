@@ -634,9 +634,193 @@ where
     }
 }
 
+/// How a write treats the paths it names.
+#[derive(Clone, Copy)]
+pub(crate) enum Landing {
+    /// It creates or overwrites at the path.
+    At,
+    /// It removes or moves the path, with everything under it.
+    Taking,
+    /// It unlinks a symbolic link at its own path, never following it.
+    UnlinkingLink,
+}
+
+/// Why [`check_landing`] refused a write.
+pub(crate) enum LandingError {
+    /// Another device drives an agent whose folder a target lands in.
+    Driven(String),
+    /// The blocking check task failed to finish.
+    TaskFailed(tokio::task::JoinError),
+}
+
+/// Why [`acquire_path_holds`] could not hold a path.
+pub(crate) enum HoldPathsError {
+    /// Another worktree operation holds a path.
+    Refused(dux_core::worktree_ops::HoldRefused),
+    /// The blocking hold task failed to finish.
+    TaskFailed(tokio::task::JoinError),
+}
+
+/// Why [`acquire_target_holds`] refused or failed to hold a write's targets.
+pub(crate) enum HoldTargetsError {
+    /// The engine refused the write for the row itself.
+    Admit(RouteRejection),
+    /// A target landed in a folder another device drives, or its check failed.
+    Landing(LandingError),
+    /// Holding one of the paths was refused or failed.
+    Hold(HoldPathsError),
+}
+
+/// Check whether any of `paths` lands in the folder of an agent another device
+/// drives, resolving paths off the runtime.
+pub(crate) async fn check_landing(
+    folders: dux_core::engine::DrivenFolders,
+    paths: Vec<std::path::PathBuf>,
+    landing: Landing,
+) -> Result<(), LandingError> {
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let refusal = tokio::task::spawn_blocking(move || {
+        paths.iter().find_map(|path| {
+            match landing {
+                Landing::At => folders.refusal_inside(path),
+                Landing::Taking => folders.refusal_touching(path),
+                Landing::UnlinkingLink => folders.refusal_unlinking_link(path),
+            }
+            .map(ToString::to_string)
+        })
+    })
+    .await;
+    match refusal {
+        Ok(None) => Ok(()),
+        Ok(Some(sentence)) => Err(LandingError::Driven(sentence)),
+        Err(e) => Err(LandingError::TaskFailed(e)),
+    }
+}
+
+/// Hold every one of `paths` for a write off the runtime, asking nothing about who drives.
+pub(crate) async fn acquire_path_holds(
+    state: &crate::server::AppState,
+    paths: Vec<std::path::PathBuf>,
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, HoldPathsError> {
+    let ops = state.engine.worktree_ops().clone();
+    match tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|path| ops.hold(path, kind).map_err(HoldPathsError::Refused))
+            .collect::<Result<Vec<_>, HoldPathsError>>()
+    })
+    .await
+    {
+        Ok(holds) => holds,
+        Err(e) => Err(HoldPathsError::TaskFailed(e)),
+    }
+}
+
+/// Admit `row`, check where `targets` (or `root` when `targets` is empty) land,
+/// and hold `root` plus every target.
+pub(crate) async fn acquire_target_holds(
+    state: &crate::server::AppState,
+    row: &dux_core::engine::RowChange,
+    root: &std::path::Path,
+    targets: &[&str],
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, HoldTargetsError> {
+    let folders = state
+        .engine
+        .admit_write(row.clone())
+        .await
+        .map_err(HoldTargetsError::Admit)?;
+    let mut paths = vec![root.to_path_buf()];
+    paths.extend(targets.iter().map(|target| root.join(target)));
+    let landing = if targets.is_empty() {
+        paths.clone()
+    } else {
+        paths[1..].to_vec()
+    };
+    check_landing(folders, landing, Landing::At)
+        .await
+        .map_err(HoldTargetsError::Landing)?;
+    acquire_path_holds(state, paths, kind)
+        .await
+        .map_err(HoldTargetsError::Hold)
+}
+
+fn answered_landing_error(err: LandingError) -> RouteRejection {
+    match err {
+        LandingError::Driven(sentence) => crate::row_asker::driven_refusal(&sentence),
+        LandingError::TaskFailed(e) => {
+            crate::answer::task_failed("check where the write lands", &e)
+                .into_response()
+                .into()
+        }
+    }
+}
+
+fn answered_hold_error(err: HoldPathsError, what: &str) -> RouteRejection {
+    match err {
+        HoldPathsError::Refused(refused) => {
+            hold_refusal_answer(&refused, what).into_response().into()
+        }
+        HoldPathsError::TaskFailed(e) => crate::answer::task_failed("hold the folder", &e)
+            .into_response()
+            .into(),
+    }
+}
+
+/// The `409 in-the-way` answer for a folder held by another worktree operation,
+/// keeping the path as a name chip.
+pub(crate) fn hold_refusal_answer(
+    refused: &dux_core::worktree_ops::HoldRefused,
+    what: &str,
+) -> crate::answer::Answer {
+    let text = refused.sentence(what);
+    match text.prose() {
+        Some(prose) => {
+            crate::answer::Answer::prose(dux_core::answer::Reason::InTheWay, prose.clone())
+        }
+        None => crate::answer::Answer::new(dux_core::answer::Reason::InTheWay, text.message()),
+    }
+}
+
+/// Hold every path an editor operation touches, not its root, after refusing the
+/// write where another device drives the row or an agent whose folder a target lands in.
+pub(crate) async fn hold_targets_answered(
+    state: &crate::server::AppState,
+    row: &dux_core::engine::RowChange,
+    root: &std::path::Path,
+    targets: &[&str],
+    kind: dux_core::worktree_ops::WorktreeOpKind,
+    what: &str,
+) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
+    acquire_target_holds(state, row, root, targets, kind)
+        .await
+        .map_err(|err| match err {
+            HoldTargetsError::Admit(r) => r,
+            HoldTargetsError::Landing(e) => answered_landing_error(e),
+            HoldTargetsError::Hold(e) => answered_hold_error(e, what),
+        })
+}
+
+/// Refuse a write to `paths` when one lands in the folder of an agent another device
+/// drives, with a `423` naming that agent and its driver. Resolves paths off the runtime.
+pub(crate) async fn refuse_landing_answered(
+    folders: dux_core::engine::DrivenFolders,
+    paths: Vec<std::path::PathBuf>,
+    landing: Landing,
+) -> Result<(), RouteRejection> {
+    check_landing(folders, paths, landing)
+        .await
+        .map_err(answered_landing_error)
+}
+
 /// The answer to a JSON body axum could not read: 413 `too-large` over the
 /// route's body limit, else 400 `invalid`.
-fn unreadable_body(rejection: &axum::extract::rejection::JsonRejection) -> crate::answer::Answer {
+pub(crate) fn unreadable_body(
+    rejection: &axum::extract::rejection::JsonRejection,
+) -> crate::answer::Answer {
     if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return crate::answer::Answer::new(
             dux_core::answer::Reason::TooLarge,

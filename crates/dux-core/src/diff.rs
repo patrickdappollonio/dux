@@ -433,7 +433,11 @@ fn binary_head() -> DiffHead {
 fn read_prefix(path: &Path, limit: usize) -> anyhow::Result<Option<Vec<u8>>> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            anyhow::bail!("refusing to diff through a symlink: {}", path.display())
+            return Err(anyhow::Error::new(
+                crate::worktree_file::WorktreeFileRefused::Symlink {
+                    path: path.display().to_string(),
+                },
+            ));
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -445,7 +449,16 @@ fn read_prefix(path: &Path, limit: usize) -> anyhow::Result<Option<Vec<u8>>> {
         path,
         rustix::fs::OFlags::RDONLY,
         rustix::fs::Mode::empty(),
-        |e| anyhow::anyhow!("could not read {}: {e}", path.display()),
+        |e| {
+            if e == rustix::io::Errno::LOOP {
+                anyhow::Error::new(crate::worktree_file::WorktreeFileRefused::Symlink {
+                    path: path.display().to_string(),
+                })
+            } else {
+                anyhow::Error::new(std::io::Error::from(e))
+                    .context(format!("could not read {}", path.display()))
+            }
+        },
     )?;
     let mut buffer = Vec::new();
     file.take(crate::numeric::usize_to_u64(limit))
@@ -580,7 +593,11 @@ pub fn file_diff_contents_as(
     let working_meta = match std::fs::symlink_metadata(&working_path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
-                anyhow::bail!("refusing to diff through a symlink: {rel_path}");
+                return Err(anyhow::Error::new(
+                    crate::worktree_file::WorktreeFileRefused::Symlink {
+                        path: rel_path.to_string(),
+                    },
+                ));
             }
             if meta.len() > MAX_EDITABLE_BYTES {
                 return Err(anyhow::Error::new(DiffTooLarge {
@@ -601,7 +618,11 @@ pub fn file_diff_contents_as(
     // A path present neither at HEAD nor on disk is not a real file (a stale or
     // mistyped path). Error rather than render a confusing all-blank diff.
     if head_size.is_none() && working_meta.is_none() {
-        anyhow::bail!("file not found in the worktree or at HEAD: {rel_path}");
+        return Err(
+            anyhow::Error::new(crate::worktree_file::EntryMissing(rel_path.to_string())).context(
+                format!("file not found in the worktree or at HEAD: {rel_path}"),
+            ),
+        );
     }
 
     let new_bytes = if working_meta.is_some() {

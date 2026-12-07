@@ -21,7 +21,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, FromRequestParts, Path as ApiPath, Query, State, rejection::JsonRejection,
+        DefaultBodyLimit, FromRequestParts, Path as ApiPath, State, rejection::JsonRejection,
     },
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -29,13 +29,14 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use dux_core::answer::{Reason, Subject};
 use dux_core::engine::RowChange;
 use dux_core::model::TerminalRoute;
+use dux_core::prose::Prose;
 
+use crate::answer::Answer;
 use crate::git_routes::resolve_editor_worktree;
-use crate::rest_common::{
-    DuxJson, RouteRejection, blocking_failed, id_within_bound, unknown_session,
-};
+use crate::rest_common::{DuxJson, DuxQuery, RouteRejection, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// Largest raw asset the markdown-preview proxy will serve: bigger than the editable-file
@@ -51,17 +52,358 @@ struct ReadOp {
     encoding: Option<String>,
 }
 
-/// Resolve an optional client encoding label. An unknown one is answered 400 by
-/// the caller rather than the file being read or written some other way.
+/// Resolve an optional client encoding label; an unknown label is answered 400 `invalid`
+/// naming `field` rather than reading or writing the file in another encoding.
 fn requested_encoding(
     label: Option<&str>,
-) -> Result<Option<&'static dux_core::text_encoding::Encoding>, String> {
+    field: &'static str,
+) -> Result<Option<&'static dux_core::text_encoding::Encoding>, RouteRejection> {
     match label {
         None => Ok(None),
         Some(label) => dux_core::text_encoding::encoding_for_label(label)
             .map(Some)
-            .map_err(|e| e.to_string()),
+            .map_err(|_| {
+                Answer::prose(
+                    Reason::Invalid,
+                    Prose::new().name(truncate_chars(label, 64)).text(
+                        " is not a text encoding dux recognises. Choose one from the list and \
+                         try again.",
+                    ),
+                )
+                .field(field)
+                .into_response()
+                .into()
+            }),
     }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn find_in_chain<T: std::error::Error + Send + Sync + 'static>(err: &anyhow::Error) -> Option<&T> {
+    err.chain().find_map(|cause| cause.downcast_ref::<T>())
+}
+
+fn parent_label(rel_path: &str) -> &str {
+    StdPath::new(rel_path)
+        .parent()
+        .and_then(StdPath::to_str)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(rel_path)
+}
+
+fn worktree_path_error_answer(
+    err: &dux_core::worktree_file::WorktreePathError,
+    field: Option<&'static str>,
+) -> Answer {
+    use dux_core::worktree_file::WorktreePathError;
+    let mut answer = match err {
+        WorktreePathError::Invalid { path } => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" is not a valid path inside this folder. Fix the path and try again."),
+        ),
+        WorktreePathError::EscapesWorktree { path } => Answer::prose(
+            Reason::Invalid,
+            Prose::new().name(path).text(
+                " leaves this folder, so dux did not open or change it. Choose a path inside the \
+                 folder.",
+            ),
+        ),
+        WorktreePathError::GitDirectory { path } => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" is inside the ")
+                .name(".git")
+                .text(" directory, which dux will not change from here. Choose another path."),
+        ),
+        WorktreePathError::WorktreeRoot => Answer::new(
+            Reason::Invalid,
+            "dux cannot delete the agent's root folder from here. Choose a file or subfolder \
+             inside it instead.",
+        ),
+    };
+    if let Some(field) = field {
+        answer = answer.field(field);
+    }
+    answer
+}
+
+fn encoding_error_answer(err: &anyhow::Error, path: &str) -> Option<Answer> {
+    use dux_core::text_encoding::{
+        DecodeRefused, LeadingMarkInText, NoBomForEncoding, Unwritable, WouldRewriteUntouched,
+    };
+
+    if let Some(decode) = find_in_chain::<DecodeRefused>(err) {
+        return Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .name(path)
+                    .text(" is not valid ")
+                    .name(decode.encoding.name())
+                    .text(format!(
+                        " at byte {}. Reopen it in another encoding.",
+                        decode.offset
+                    )),
+            )
+            .field("encoding"),
+        );
+    }
+    if let Some(mark) = find_in_chain::<LeadingMarkInText>(err) {
+        let prose = if mark.from_file {
+            Prose::new()
+                .name(path)
+                .text(" starts with the character U+FEFF, which ")
+                .name(mark.encoding.name())
+                .text(
+                    " can only write as a byte-order mark, so the converted file would read back \
+                     without it; nothing was written. dux can't convert this file; edit it \
+                     outside dux.",
+                )
+        } else {
+            Prose::new()
+                .text("The text starts with the character U+FEFF, which ")
+                .name(mark.encoding.name())
+                .text(
+                    " writes as a byte-order mark, so the file would read back without it; \
+                     nothing was written. Delete that character and save again; a byte-order mark \
+                     is chosen with Save with encoding, never typed.",
+                )
+        };
+        return Some(Answer::prose(Reason::Refused, prose));
+    }
+    if let Some(rewrite) = find_in_chain::<WouldRewriteUntouched>(err) {
+        let why = match rewrite.reason {
+            Unwritable::RoundTrip => {
+                "it would write some of the file's own characters back as different bytes"
+            }
+            Unwritable::DoubledMark => {
+                "the file starts with two byte-order marks and a save would drop one"
+            }
+            Unwritable::LeadingMark => {
+                "the file starts with a byte-order mark character a save would drop"
+            }
+        };
+        return Some(Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .text("dux cannot save ")
+                .name(path)
+                .text(" in ")
+                .name(rewrite.encoding.name())
+                .text(format!(
+                    ": {why}; nothing was written. Reopen the file in another encoding, or save \
+                     it in another one to convert it."
+                )),
+        ));
+    }
+    if let Some(no_bom) = find_in_chain::<NoBomForEncoding>(err) {
+        return Some(
+            Answer::prose(
+                Reason::Invalid,
+                Prose::new().name(no_bom.encoding.name()).text(
+                    " has no byte-order mark, so a save cannot write one. Save without a \
+                     byte-order mark instead.",
+                ),
+            )
+            .field("bom"),
+        );
+    }
+    if let Some(patch) = find_in_chain::<dux_core::diff::PatchNotInEncoding>(err) {
+        return Some(
+            Answer::prose(
+                Reason::Refused,
+                Prose::new()
+                    .text("The diff of ")
+                    .name(path)
+                    .text(" is not valid ")
+                    .name(patch.encoding.name())
+                    .text(format!(
+                        ": line {} of the patch is not text in that encoding. Reopen the file in \
+                         another encoding.",
+                        patch.line
+                    )),
+            )
+            .field("encoding"),
+        );
+    }
+    None
+}
+
+fn worktree_file_refused_answer(
+    refused: &dux_core::worktree_file::WorktreeFileRefused,
+    path: &str,
+    field: Option<&'static str>,
+    doing: &str,
+) -> Answer {
+    use dux_core::worktree_file::WorktreeFileRefused;
+    let with_field = |answer: Answer| match field {
+        Some(field) => answer.field(field),
+        None => answer,
+    };
+    match refused {
+        WorktreeFileRefused::Symlink { .. } => with_field(Answer::prose(
+            Reason::Refused,
+            Prose::new().name(path).text(format!(
+                " is a symbolic link, so dux did not {doing}. Open or edit its target \
+                 directly instead."
+            )),
+        )),
+        WorktreeFileRefused::NotRegularFile { what, .. } => with_field(Answer::prose(
+            Reason::Refused,
+            Prose::new().name(path).text(format!(
+                " is {what}, not a regular file, so dux cannot {doing}."
+            )),
+        )),
+        WorktreeFileRefused::NotUtf8OnDisk => Answer::prose(
+            Reason::Refused,
+            Prose::new().name(path).text(
+                " is not UTF-8 text on disk, so the editor never showed its contents and \
+                 saving would replace them; nothing was written. Reopen it in its encoding \
+                 and try again.",
+            ),
+        ),
+        WorktreeFileRefused::NotValidInReadEncoding { encoding } => Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(path)
+                .text(" on disk is not valid ")
+                .name(encoding.name())
+                .text(
+                    ", the encoding this save says it was read in, so it was not shown as it \
+                     is; nothing was written. Reopen it and try again.",
+                ),
+        )
+        .field("read_encoding"),
+    }
+}
+
+fn untyped_worktree_failure_response(err: &anyhow::Error, path: &str, doing: &str) -> Response {
+    if path.is_empty() {
+        dux_core::logger::error(&format!("could not {doing}: {err:#}"));
+        Answer::new(
+            Reason::Failed,
+            format!(
+                "dux could not {doing}. Try again; if it keeps happening, dux's log has the \
+                 details."
+            ),
+        )
+        .into_response()
+    } else {
+        dux_core::logger::error(&format!("could not {doing} {path}: {err:#}"));
+        Answer::prose(
+            Reason::Failed,
+            Prose::new()
+                .text(format!("dux could not {doing} "))
+                .name(path)
+                .text(". Try again; if it keeps happening, dux's log has the details."),
+        )
+        .into_response()
+    }
+}
+
+fn worktree_file_error_response(
+    err: &anyhow::Error,
+    path: &str,
+    field: Option<&'static str>,
+    subject: Subject,
+    doing: &str,
+) -> Response {
+    use dux_core::worktree_file::{
+        EntryExists, EntryMissing, ParentMissing, ReadTooLarge, SaveTooLarge, WorktreeFileRefused,
+        WorktreePathError,
+    };
+
+    if let Some(refusal) = find_in_chain::<EditorMarkerRefusal>(err) {
+        return editor_marker_refusal_response(refusal);
+    }
+    if let Some(path_err) = find_in_chain::<WorktreePathError>(err) {
+        return worktree_path_error_answer(path_err, field).into_response();
+    }
+    if let Some(missing) = find_in_chain::<EntryMissing>(err) {
+        return Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(&missing.0)
+                .text(" is not in this folder; it may have been removed or moved."),
+        )
+        .subject(subject)
+        .into_response();
+    }
+    if let Some(parent) = find_in_chain::<ParentMissing>(err) {
+        return Answer::prose(
+            Reason::Unknown,
+            Prose::new().name(parent_label(&parent.path)).text(format!(
+                " does not exist, so dux could not {doing}. Create the parent folder first, \
+                 then try again."
+            )),
+        )
+        .subject(Subject::Folder)
+        .into_response();
+    }
+    if let Some(exists) = find_in_chain::<EntryExists>(err) {
+        let mut answer = Answer::prose(
+            Reason::Refused,
+            Prose::new()
+                .name(&exists.path)
+                .text(" already exists in this folder. Choose another name and try again."),
+        );
+        if let Some(field) = field {
+            answer = answer.field(field);
+        }
+        return answer.into_response();
+    }
+    if let Some(too_large) = find_in_chain::<ReadTooLarge>(err) {
+        return Answer::prose(
+            Reason::TooLarge,
+            Prose::new().name(path).text(format!(
+                " is too large for the editor to open ({} bytes; limit {} MB). Edit it outside \
+                 dux instead.",
+                too_large.size,
+                too_large.limit / (1024 * 1024)
+            )),
+        )
+        .into_response();
+    }
+    if let Some(too_large) = find_in_chain::<SaveTooLarge>(err) {
+        return Answer::prose(
+            Reason::TooLarge,
+            Prose::new().name(path).text(format!(
+                " is too large for the editor to save: it would be {} bytes on disk, over the {} \
+                 MB limit. Nothing was written. Edit it outside dux instead.",
+                too_large.size,
+                dux_core::worktree_file::MAX_SAVED_BYTES / (1024 * 1024)
+            )),
+        )
+        .into_response();
+    }
+    if let Some(answer) = encoding_error_answer(err, path) {
+        return answer.into_response();
+    }
+    if let Some(refused) = find_in_chain::<WorktreeFileRefused>(err) {
+        return worktree_file_refused_answer(refused, path, field, doing).into_response();
+    }
+    if let Some(io_err) = find_in_chain::<std::io::Error>(err) {
+        return crate::answer::from_io_at(
+            io_err,
+            subject,
+            doing,
+            (!path.is_empty()).then_some(path),
+            field,
+        )
+        .into_response();
+    }
+    untyped_worktree_failure_response(err, path, doing)
 }
 
 #[derive(Deserialize)]
@@ -88,18 +430,6 @@ struct WriteOp {
     read_encoding: Option<String>,
     #[serde(default)]
     read_bom: bool,
-}
-
-/// A save refused (422) because the text holds a character the chosen encoding has
-/// no bytes for; the browser names the character and where it is, in its own words.
-#[derive(Serialize)]
-struct UnmappableBody {
-    error: &'static str,
-    message: String,
-    character: String,
-    line: usize,
-    column: usize,
-    encoding: &'static str,
 }
 
 /// A save's success body: the file's stamp after the write, so the client can
@@ -442,9 +772,14 @@ fn editor_marker_refusal_response(refusal: &EditorMarkerRefusal) -> Response {
         )
         .field(refusal.field)
         .into_response(),
-        MarkerProtectionError::Io(err) => {
-            crate::answer::from_io(err, Subject::File, "check dux's folder mark").into_response()
-        }
+        MarkerProtectionError::Io(err) => crate::answer::from_io_at(
+            err,
+            Subject::File,
+            "check dux's folder mark for",
+            Some(&refusal.path),
+            Some(refusal.field),
+        )
+        .into_response(),
     }
 }
 
@@ -520,6 +855,7 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
         Err(resp) => return resp.into_response(),
     };
     let worktree = root.path().to_path_buf();
+    let folder_for_err = dux_core::home_path::shorten_home(&worktree);
     let max_files = state.live_limits.search_index_max_files();
     match tokio::task::spawn_blocking(move || R::search_walk(&worktree, max_files)).await {
         Ok(Ok(listing)) => Json(FileList {
@@ -527,8 +863,14 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
             truncated: listing.truncated,
         })
         .into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        Err(e) => blocking_failed("list", &e),
+        Ok(Err(e)) => worktree_file_error_response(
+            &e,
+            &folder_for_err,
+            None,
+            Subject::Folder,
+            "list the folder",
+        ),
+        Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
 }
 
@@ -541,21 +883,22 @@ async fn tree_list_permit(
     match &state.tree_list_semaphore {
         Some(sem) => match Arc::clone(sem).acquire_owned().await {
             Ok(permit) => Ok(Some(permit)),
-            Err(_) => Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "tree listing semaphore closed unexpectedly",
+            Err(_) => Err(Answer::new(
+                Reason::Failed,
+                "dux could not list the folder because its file-listing limit closed \
+                 unexpectedly. Restart dux and try again.",
             )
-                .into_response()
-                .into()),
+            .into_response()
+            .into()),
         },
         None => Ok(None),
     }
 }
 
 fn non_utf8_refusal(path: &str, field: &'static str, verb: &str) -> Response {
-    crate::answer::Answer::prose(
-        dux_core::answer::Reason::Refused,
-        dux_core::prose::Prose::new().name(path).text(format!(
+    Answer::prose(
+        Reason::Refused,
+        Prose::new().name(path).text(format!(
             " cannot be {verb} because its name is not valid UTF-8."
         )),
     )
@@ -568,9 +911,10 @@ fn non_utf8_refusal(path: &str, field: &'static str, verb: &str) -> Response {
 async fn list_tree<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Json(op): Json<TreeOp>,
+    DuxJson(op): DuxJson<TreeOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
+    let root_for_err = dux_core::home_path::shorten_home(&worktree);
     let _permit = match tree_list_permit(&state).await {
         Ok(permit) => permit,
         Err(resp) => return resp.into_response(),
@@ -592,20 +936,31 @@ async fn list_tree<R: EditorRoot>(
         })
         .into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&dir_echo, "dir", "opened"),
-        // list_dir errors are containment/traversal/missing-dir conditions the
-        // client caused, so surface them as a 400, not a server error.
-        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => blocking_failed("tree", &e),
+        Ok(Err((e, false))) => {
+            let path_for_err = if dir_echo.is_empty() {
+                root_for_err.as_str()
+            } else {
+                dir_echo.as_str()
+            };
+            worktree_file_error_response(
+                &e,
+                path_for_err,
+                Some("dir"),
+                Subject::Folder,
+                "list the folder",
+            )
+        }
+        Err(e) => crate::answer::task_failed("list the folder", &e).into_response(),
     }
 }
 
-async fn read_file<R: EditorRoot>(root: R, Json(op): Json<ReadOp>) -> Response {
+async fn read_file<R: EditorRoot>(root: R, DuxJson(op): DuxJson<ReadOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
     let path_for_err = path.clone();
-    let requested = match requested_encoding(op.encoding.as_deref()) {
+    let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
         Ok(requested) => requested,
-        Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
+        Err(resp) => return resp.into_response(),
     };
     match tokio::task::spawn_blocking(move || {
         dux_core::worktree_file::read_file_as(&worktree, &path, requested).map_err(|e| {
@@ -617,10 +972,53 @@ async fn read_file<R: EditorRoot>(root: R, Json(op): Json<ReadOp>) -> Response {
     {
         Ok(Ok(file)) => Json(file).into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
-        // read_file's errors are path/containment/binary/size: client conditions.
-        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => blocking_failed("read", &e),
+        Ok(Err((e, false))) => worktree_file_error_response(
+            &e,
+            &path_for_err,
+            Some("path"),
+            Subject::File,
+            "read the file",
+        ),
+        Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
     }
+}
+
+/// Resolve the directory `diff_contents` works in, answering by the shared scheme.
+async fn resolve_diff_directory(
+    state: &AppState,
+    session_id: String,
+) -> Result<crate::git_routes::ChangesDirectory, RouteRejection> {
+    let access = match state.engine.session_git_access(session_id.clone()).await {
+        Ok(Some(access)) => access,
+        Ok(None) => {
+            return match state
+                .engine
+                .operations()
+                .holder_of(&dux_core::engine::InFlightKey::Agent(session_id))
+            {
+                Some(in_the_way) => Err(crate::rest_common::refusal(
+                    crate::engine_actor::WireError::of(&in_the_way.into()),
+                )
+                .into()),
+                None => Err(unknown_session().into()),
+            };
+        }
+        Err(unanswered) => return Err(unanswered.into_response().into()),
+    };
+    if access.changes_panel_works() {
+        return Ok(crate::git_routes::ChangesDirectory::Git(
+            access.directory().to_path_buf(),
+        ));
+    }
+    if access.lists_plain_folder() {
+        return Ok(crate::git_routes::ChangesDirectory::PlainFolder(
+            access.directory().to_path_buf(),
+        ));
+    }
+    let prose = access
+        .quiet_reason_prose()
+        .unwrap_or_else(|| Prose::new().text("dux cannot work with git in this folder."));
+    Err(Answer::prose(Reason::Refused, prose).into_response().into())
 }
 
 /// What the diff endpoint answers with: the two sides, or the head of git's own patch
@@ -645,20 +1043,13 @@ async fn diff_contents(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let worktree = match crate::git_routes::resolve_changes_directory(&state, id).await {
+    let worktree = match resolve_diff_directory(&state, id).await {
         Ok(crate::git_routes::ChangesDirectory::Git(w)) => w,
         Ok(crate::git_routes::ChangesDirectory::PlainFolder(folder)) => {
             let path = op.path;
-            let Ok(requested) = requested_encoding(op.encoding.as_deref()) else {
-                let bad = op.encoding.as_deref().unwrap_or_default();
-                return crate::answer::Answer::prose(
-                    dux_core::answer::Reason::Invalid,
-                    dux_core::prose::Prose::new()
-                        .name(bad)
-                        .text(" is not a text encoding dux recognises."),
-                )
-                .field("encoding")
-                .into_response();
+            let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
+                Ok(requested) => requested,
+                Err(resp) => return resp.into_response(),
             };
             let path_for_read = path.clone();
             return match tokio::task::spawn_blocking(move || {
@@ -675,9 +1066,10 @@ async fn diff_contents(
         Err(r) => return r.into_response(),
     };
     let path = op.path;
-    let requested = match requested_encoding(op.encoding.as_deref()) {
+    let path_for_err = path.clone();
+    let requested = match requested_encoding(op.encoding.as_deref(), "encoding") {
         Ok(requested) => requested,
-        Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
+        Err(resp) => return resp.into_response(),
     };
     match tokio::task::spawn_blocking(move || {
         match dux_core::diff::file_diff_contents_as(&worktree, &path, requested) {
@@ -699,11 +1091,10 @@ async fn diff_contents(
                     {
                         Err(fallback)
                     }
-                    // The fallback failing does not make the file smaller: keep the
-                    // refusal first, with git's words after it.
-                    Err(fallback) => Err(anyhow::anyhow!(
-                        "{e}; the git fallback could not answer either: {fallback:#}"
-                    )),
+                    Err(fallback) => {
+                        Err(fallback
+                            .context(format!("{e}; the git fallback could not answer either")))
+                    }
                 }
             }
             Err(e) => Err(e),
@@ -712,10 +1103,14 @@ async fn diff_contents(
     .await
     {
         Ok(Ok(answer)) => Json(answer).into_response(),
-        // Mostly client conditions (path/containment, symlink); a git or IO failure
-        // also lands here as 400, matching `read_file`.
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => blocking_failed("diff", &e),
+        Ok(Err(e)) => worktree_file_error_response(
+            &e,
+            &path_for_err,
+            Some("path"),
+            Subject::File,
+            "diff the file",
+        ),
+        Err(e) => crate::answer::task_failed("diff the file", &e).into_response(),
     }
 }
 
@@ -807,8 +1202,54 @@ fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiff
             )),
         )
         .into_response(),
-        PlainFileDiffError::Io(err) => {
-            crate::answer::from_io(&err, Subject::File, "read the file").into_response()
+        PlainFileDiffError::Io(err) => crate::answer::from_io_at(
+            &err,
+            Subject::File,
+            "read the file",
+            Some(path),
+            Some("path"),
+        )
+        .into_response(),
+    }
+}
+
+enum RawReadError {
+    Outside,
+    GitInternal,
+    TooLarge { size: u64 },
+    Other(anyhow::Error),
+}
+
+fn raw_read_error_response(err: &RawReadError, path: &str) -> Response {
+    match err {
+        RawReadError::Outside => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" leaves this folder, so dux will not serve it."),
+        )
+        .field("path")
+        .into_response(),
+        RawReadError::GitInternal => Answer::prose(
+            Reason::Invalid,
+            Prose::new()
+                .name(path)
+                .text(" is inside the ")
+                .name(".git")
+                .text(" directory, which dux will not serve as a raw asset."),
+        )
+        .field("path")
+        .into_response(),
+        RawReadError::TooLarge { size } => Answer::prose(
+            Reason::TooLarge,
+            Prose::new().name(path).text(format!(
+                " is too large to serve raw ({size} bytes; limit {} MB).",
+                MAX_RAW_BYTES / (1024 * 1024)
+            )),
+        )
+        .into_response(),
+        RawReadError::Other(e) => {
+            worktree_file_error_response(e, path, Some("path"), Subject::File, "read the file")
         }
     }
 }
@@ -819,7 +1260,7 @@ fn plain_file_diff_error_response(path: &str, err: dux_core::diff::PlainFileDiff
 async fn read_raw<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Query(q): Query<RawQuery>,
+    DuxQuery(q): DuxQuery<RawQuery>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let path = q.path;
@@ -829,28 +1270,31 @@ async fn read_raw<R: EditorRoot>(
         Err(resp) => return resp.into_response(),
     };
     let result = tokio::task::spawn_blocking(
-        move || -> Result<(&'static str, Vec<u8>), (anyhow::Error, bool)> {
-            let work = || -> anyhow::Result<(&'static str, Vec<u8>)> {
+        move || -> Result<(&'static str, Vec<u8>), (RawReadError, bool)> {
+            let work = || -> Result<(&'static str, Vec<u8>), RawReadError> {
                 // Use the read-permissive resolver so symlinked images reach this proxy, but
                 // refuse .git/ internals: they hold no renderable assets and exposing them is risk.
                 let (abs, is_git, is_outside) =
-                    dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)?;
+                    dux_core::worktree_file::resolve_worktree_path_for_read(&worktree, &path)
+                        .map_err(RawReadError::Other)?;
 
                 // Stage 1: reject straight away a path the resolver found escaping the worktree
                 // through a symlink; the image proxy serves nothing outside the worktree.
                 if is_outside {
-                    anyhow::bail!("refusing to serve path outside the worktree");
+                    return Err(RawReadError::Outside);
                 }
 
                 // Also refuse .git/ internals: they are not renderable image assets.
                 if is_git {
-                    anyhow::bail!("refusing to serve git internal path via image proxy");
+                    return Err(RawReadError::GitInternal);
                 }
 
-                let meta = std::fs::symlink_metadata(&abs)?;
+                let meta = std::fs::symlink_metadata(&abs)
+                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
                 // Resolve symlinks to get the real target for the size check and read.
                 let real = if meta.file_type().is_symlink() {
-                    std::fs::canonicalize(&abs)? // follows the link; dangling → error
+                    std::fs::canonicalize(&abs)
+                        .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?
                 } else {
                     abs.clone()
                 };
@@ -859,22 +1303,23 @@ async fn read_raw<R: EditorRoot>(
                 // link was swapped between the resolver call and the canonicalize above.
                 if meta.file_type().is_symlink() {
                     let wt_real = std::fs::canonicalize(&worktree)
-                        .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
+                        .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
                     if !real.starts_with(&wt_real) {
-                        anyhow::bail!("refusing to serve symlink target outside worktree");
+                        return Err(RawReadError::Outside);
                     }
                 }
 
-                let real_meta = std::fs::metadata(&real)?;
+                let real_meta = std::fs::metadata(&real)
+                    .map_err(|e| RawReadError::Other(anyhow::Error::new(e)))?;
                 if real_meta.len() > MAX_RAW_BYTES {
-                    anyhow::bail!(
-                        "file too large to serve: {} bytes (limit {MAX_RAW_BYTES})",
-                        real_meta.len()
-                    );
+                    return Err(RawReadError::TooLarge {
+                        size: real_meta.len(),
+                    });
                 }
                 // read_nofollow (O_NOFOLLOW) closes the TOCTOU window between canonicalize()
                 // above and the read: a swap to a symlink fails the open instead of following it.
-                let bytes = dux_core::worktree_file::read_nofollow(&real)?;
+                let bytes =
+                    dux_core::worktree_file::read_nofollow(&real).map_err(RawReadError::Other)?;
                 Ok((mime_for_path(&path), bytes))
             };
             work().map_err(|e| {
@@ -902,9 +1347,8 @@ async fn read_raw<R: EditorRoot>(
         )
             .into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
-        // Path/containment/symlink/size are client-actionable.
-        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => blocking_failed("raw", &e),
+        Ok(Err((err, false))) => raw_read_error_response(&err, &path_for_err),
+        Err(e) => crate::answer::task_failed("read the file", &e).into_response(),
     }
 }
 
@@ -930,40 +1374,56 @@ fn mime_for_path(path: &str) -> &'static str {
 }
 
 /// The answer to a save the write itself refused: a freshness conflict, a file too
-/// large, text the chosen encoding cannot hold, or a path or containment problem.
-fn write_refusal(e: &anyhow::Error) -> Response {
-    if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
-        return editor_marker_refusal_response(refusal);
-    }
-    if let Some(conflict) = e.downcast_ref::<dux_core::worktree_file::WriteConflict>() {
-        return (
-            StatusCode::CONFLICT,
-            Json(WriteConflictBody {
-                modified: conflict.current.as_ref().and_then(|s| s.modified.clone()),
-                size: conflict.current.as_ref().map(|s| s.size),
-                deleted: conflict.deleted,
-            }),
-        )
+/// large, text the chosen encoding cannot hold, or a path or disk problem.
+fn write_refusal(e: &anyhow::Error, path: &str) -> Response {
+    if let Some(conflict) = find_in_chain::<dux_core::worktree_file::WriteConflict>(e) {
+        let prose = if conflict.deleted {
+            Prose::new().name(path).text(
+                " was deleted on disk after you opened it; nothing was written. Close it or keep \
+                 your copy.",
+            )
+        } else {
+            Prose::new().name(path).text(
+                " changed on disk after you opened it; nothing was written. Reload it or \
+                 overwrite it.",
+            )
+        };
+        return Answer::prose(Reason::Changed, prose)
+            .subject(Subject::File)
+            .data(
+                "conflict",
+                WriteConflictBody {
+                    modified: conflict.current.as_ref().and_then(|s| s.modified.clone()),
+                    size: conflict.current.as_ref().map(|s| s.size),
+                    deleted: conflict.deleted,
+                },
+            )
             .into_response();
     }
-    if let Some(too_large) = e.downcast_ref::<dux_core::worktree_file::SaveTooLarge>() {
-        return (StatusCode::PAYLOAD_TOO_LARGE, too_large.to_string()).into_response();
-    }
-    if let Some(refused) = e.downcast_ref::<dux_core::text_encoding::Unmappable>() {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(UnmappableBody {
-                error: "unmappable",
-                message: refused.to_string(),
-                character: refused.character.to_string(),
-                line: refused.line,
-                column: refused.column,
-                encoding: refused.encoding.name(),
-            }),
+    if let Some(refused) = find_in_chain::<dux_core::text_encoding::Unmappable>(e) {
+        return Answer::prose(
+            Reason::Unmappable,
+            Prose::new()
+                .name(path)
+                .text(" holds ")
+                .name(refused.character.to_string())
+                .text(format!(
+                    " at line {}, column {}, which ",
+                    refused.line, refused.column
+                ))
+                .name(refused.encoding.name())
+                .text(
+                    " cannot encode; nothing was written. Remove or replace that character, or \
+                     save in another encoding.",
+                ),
         )
-            .into_response();
+        .data("character", refused.character.to_string())
+        .data("line", refused.line)
+        .data("column", refused.column)
+        .data("encoding", refused.encoding.name())
+        .into_response();
     }
-    (StatusCode::BAD_REQUEST, e.to_string()).into_response()
+    worktree_file_error_response(e, path, Some("path"), Subject::File, "save the file")
 }
 
 fn run_write_file_blocking(
@@ -1037,25 +1497,23 @@ async fn write_file<R: EditorRoot>(
             modified: Some(modified),
             size,
         });
-    let read_as = match requested_encoding(op.read_encoding.as_deref()) {
+    let read_as = match requested_encoding(op.read_encoding.as_deref(), "read_encoding") {
         Ok(read) => read.map(|read| (read, op.read_bom)),
-        Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
+        Err(resp) => return resp.into_response(),
     };
-    let encoding = match requested_encoding(op.encoding.as_deref()) {
+    let encoding = match requested_encoding(op.encoding.as_deref(), "encoding") {
         Ok(encoding) => encoding.map(|encoding| dux_core::worktree_file::SaveEncoding {
             encoding,
             bom: op.bom,
             read_as,
         }),
-        Err(unknown) => return (StatusCode::BAD_REQUEST, unknown).into_response(),
+        Err(resp) => return resp.into_response(),
     };
-    // Path/containment errors are client conditions, so 400; a freshness conflict is
-    // a 409 carrying the file's current stamp, so the browser can offer a choice.
     let created_folders = match protected_mark_folders(&state).await {
         Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
-    let hold = match crate::git_routes::hold_targets_for_write(
+    let hold = match crate::rest_common::hold_targets_answered(
         &state,
         &root.row(),
         root.path(),
@@ -1083,9 +1541,9 @@ async fn write_file<R: EditorRoot>(
     {
         Ok(Ok(written)) => written,
         Ok(Err(None)) => return non_utf8_refusal(&path_for_err, "path", "saved"),
-        Ok(Err(Some(e))) => return write_refusal(&e),
+        Ok(Err(Some(e))) => return write_refusal(&e, &path_for_err),
         Err(e) => {
-            return blocking_failed("write", &e);
+            return crate::answer::task_failed("save the file", &e).into_response();
         }
     };
     refresh_root_changes(&state, &root, &worktree);
@@ -1104,30 +1562,29 @@ async fn write_file<R: EditorRoot>(
     .into_response()
 }
 
-/// Turn a save-route body rejection into a response the user can act on: the size case
-/// names the cap in MB and says the file can still be edited outside dux, the rest keep
-/// the framework's wording.
+/// Turn a save-route body rejection into a response by the shared scheme: the size case
+/// names the cap in MB and says the file can still be edited outside dux.
 fn write_rejection(rejection: &JsonRejection) -> Response {
     let too_large = matches!(rejection, JsonRejection::BytesRejection(_))
         || rejection.status() == StatusCode::PAYLOAD_TOO_LARGE;
     if too_large {
         let limit_mb = MAX_EDIT_WRITE_BYTES / (1024 * 1024);
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Answer::new(
+            Reason::TooLarge,
             format!(
                 "This file is too large for the editor to save: the request body \
                  is over the {limit_mb} MB limit. Edit it outside dux instead."
             ),
         )
-            .into_response();
+        .into_response();
     }
-    (rejection.status(), rejection.body_text()).into_response()
+    crate::rest_common::unreadable_body(rejection).into_response()
 }
 
 /// Describe one entry for the editor's read-only file-info panel: path, kind, size,
 /// modified time, permissions, and what git says. It is side-effect free, so unlike the
 /// mutating routes it does not touch the changed-files cache.
-async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response {
+async fn entry_info<R: EditorRoot>(root: R, DuxJson(op): DuxJson<PathOp>) -> Response {
     let worktree = root.path().to_path_buf();
     let path = op.path;
     let path_for_err = path.clone();
@@ -1141,20 +1598,14 @@ async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response 
     {
         Ok(Ok(info)) => Json(info).into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "inspected"),
-        // A path that resolved cleanly but is GONE answers 404, while a refused path
-        // (traversal, `.git`, an escaping symlink) answers 400; the info panel dismisses on 404 only.
-        Ok(Err((e, false))) => {
-            let status = if e
-                .downcast_ref::<dux_core::worktree_file::EntryMissing>()
-                .is_some()
-            {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (status, e.to_string()).into_response()
-        }
-        Err(e) => blocking_failed("info", &e),
+        Ok(Err((e, false))) => worktree_file_error_response(
+            &e,
+            &path_for_err,
+            Some("path"),
+            Subject::File,
+            "inspect the entry",
+        ),
+        Err(e) => crate::answer::task_failed("inspect the entry", &e).into_response(),
     }
 }
 
@@ -1163,16 +1614,17 @@ async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response 
 async fn create_file<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Json(op): Json<PathOp>,
+    DuxJson(op): DuxJson<PathOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let path_for_err = path.clone();
     let created_folders = match protected_mark_folders(&state).await {
         Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
-    let hold = match crate::git_routes::hold_targets_for_write(
+    let hold = match crate::rest_common::hold_targets_answered(
         &state,
         &root.row(),
         root.path(),
@@ -1202,13 +1654,16 @@ async fn create_file<R: EditorRoot>(
     {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
-                return editor_marker_refusal_response(refusal);
-            }
-            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+            return worktree_file_error_response(
+                &e,
+                &path_for_err,
+                Some("path"),
+                Subject::File,
+                "create the file",
+            );
         }
         Err(e) => {
-            return blocking_failed("create-file", &e);
+            return crate::answer::task_failed("create the file", &e).into_response();
         }
     }
     refresh_root_changes(&state, &root, &worktree);
@@ -1220,16 +1675,17 @@ async fn create_file<R: EditorRoot>(
 async fn create_dir<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Json(op): Json<PathOp>,
+    DuxJson(op): DuxJson<PathOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
     let path = op.path;
+    let path_for_err = path.clone();
     let created_folders = match protected_mark_folders(&state).await {
         Ok(folders) => folders,
         Err(r) => return r.into_response(),
     };
-    let hold = match crate::git_routes::hold_targets_for_write(
+    let hold = match crate::rest_common::hold_targets_answered(
         &state,
         &root.row(),
         root.path(),
@@ -1259,13 +1715,16 @@ async fn create_dir<R: EditorRoot>(
     {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
-                return editor_marker_refusal_response(refusal);
-            }
-            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+            return worktree_file_error_response(
+                &e,
+                &path_for_err,
+                Some("path"),
+                Subject::Folder,
+                "create the folder",
+            );
         }
         Err(e) => {
-            return blocking_failed("create-dir", &e);
+            return crate::answer::task_failed("create the folder", &e).into_response();
         }
     }
     refresh_root_changes(&state, &root, &worktree);
@@ -1277,7 +1736,7 @@ async fn create_dir<R: EditorRoot>(
 async fn rename_entry<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Json(op): Json<RenameOp>,
+    DuxJson(op): DuxJson<RenameOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
@@ -1349,7 +1808,7 @@ async fn rename_entry<R: EditorRoot>(
 async fn delete_entry<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Json(op): Json<PathOp>,
+    DuxJson(op): DuxJson<PathOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let wt = worktree.clone();
@@ -1414,7 +1873,7 @@ async fn destructive_editor_op(
     ) -> anyhow::Result<()>
     + Send
     + 'static,
-) -> Result<(), crate::rest_common::RouteRejection> {
+) -> Result<(), RouteRejection> {
     let folders = state.engine.admit_write(row.clone()).await?;
     let source_path = root.join(source);
     let dest_path = destination.map(|target| root.join(target));
@@ -1423,6 +1882,7 @@ async fn destructive_editor_op(
     if let Some(dest) = destination {
         targets.push(dest);
     }
+    let doing = format!("{what} the entry");
     // Off the async runtime: a claim may wait (bounded) for a removal
     // running inside the folder.
     let guard = {
@@ -1432,17 +1892,15 @@ async fn destructive_editor_op(
             .iter()
             .map(std::string::ToString::to_string)
             .collect();
+        let doing_for_guard = doing.clone();
         tokio::task::spawn_blocking(move || {
             let relative: Vec<&str> = relative.iter().map(String::as_str).collect();
-            crate::git_routes::guard_destructive_targets(
-                &state,
-                &root,
-                &relative,
-                &format!("{what} the entry"),
-            )
+            crate::git_routes::guard_destructive_targets(&state, &root, &relative, &doing_for_guard)
         })
         .await
-        .map_err(|e| crate::rest_common::RouteRejection::from(blocking_failed(what, &e)))??
+        .map_err(|e| {
+            RouteRejection::from(crate::answer::task_failed(&doing, &e).into_response())
+        })??
     };
     let mut check: Option<dux_core::engine::DestructiveCheck> = None;
     for target in &targets {
@@ -1450,9 +1908,7 @@ async fn destructive_editor_op(
             .engine
             .destructive_check(root.join(target))
             .await
-            .map_err(|unanswered| {
-                crate::rest_common::RouteRejection::from(unanswered.into_response())
-            })?;
+            .map_err(|unanswered| RouteRejection::from(unanswered.into_response()))?;
         check = Some(match check {
             Some(check) => check.and(one),
             None => one,
@@ -1460,29 +1916,63 @@ async fn destructive_editor_op(
     }
     let outcome = tokio::task::spawn_blocking(move || {
         let claims: Vec<&dux_core::worktree_ops::DestructiveClaim> = guard.claims.iter().collect();
+        let mut refused_prose: Option<Prose> = None;
         let mut clear = || match &check {
-            Some(check) => check.clear(&claims, what),
+            Some(check) => match check.clear_prose(&claims, what) {
+                Ok(cleared) => Ok(cleared),
+                Err(prose) => {
+                    let plain = prose.plain();
+                    refused_prose = Some(prose);
+                    Err(dux_core::destructive::Refused(plain))
+                }
+            },
             None => Err(dux_core::destructive::Refused(
-                "dux did not touch it: nothing was checked".to_string(),
+                "dux did not touch it: nothing was checked.".to_string(),
             )),
         };
-        op(&mut clear)
+        let result = op(&mut clear);
+        (result, refused_prose)
     })
     .await;
     match outcome {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => {
-            if let Some(refusal) = e.downcast_ref::<EditorMarkerRefusal>() {
-                Err(editor_marker_refusal_response(refusal).into())
-            } else if e.downcast_ref::<dux_core::destructive::Refused>().is_some() {
-                Err((StatusCode::CONFLICT, e.to_string()).into_response().into())
-            } else {
-                Err((StatusCode::BAD_REQUEST, e.to_string())
-                    .into_response()
-                    .into())
+        Ok((Ok(()), _)) => Ok(()),
+        Ok((Err(e), refused_prose)) => {
+            if let Some(refusal) = find_in_chain::<EditorMarkerRefusal>(&e) {
+                return Err(editor_marker_refusal_response(refusal).into());
             }
+            if let Some(refused) = find_in_chain::<dux_core::destructive::Refused>(&e) {
+                let answer = match refused_prose {
+                    Some(prose) => Answer::prose(Reason::InTheWay, prose),
+                    None => Answer::new(Reason::InTheWay, refused.to_string()),
+                };
+                return Err(answer.into_response().into());
+            }
+            let (err_path, field) = match destination {
+                Some(dest) => {
+                    if find_in_chain::<dux_core::worktree_file::RenamePathError>(&e)
+                        .is_some_and(|p| p.is_destination)
+                        || find_in_chain::<dux_core::worktree_file::EntryExists>(&e).is_some()
+                        || find_in_chain::<dux_core::worktree_file::WorktreePathError>(&e)
+                            .and_then(dux_core::worktree_file::WorktreePathError::path)
+                            == Some(dest)
+                        || find_in_chain::<dux_core::worktree_file::ParentMissing>(&e)
+                            .is_some_and(|p| p.path == dest)
+                    {
+                        (dest, "to")
+                    } else {
+                        (source, "from")
+                    }
+                }
+                None => (source, "path"),
+            };
+            Err(
+                worktree_file_error_response(&e, err_path, Some(field), Subject::File, &doing)
+                    .into(),
+            )
         }
-        Err(e) => Err(blocking_failed(what, &e).into()),
+        Err(e) => Err(crate::answer::task_failed(&doing, &e)
+            .into_response()
+            .into()),
     }
 }
 
@@ -1492,7 +1982,7 @@ async fn refuse_destructive_landing(
     folders: dux_core::engine::DrivenFolders,
     source: PathBuf,
     destination: Option<PathBuf>,
-) -> Result<(), crate::rest_common::RouteRejection> {
+) -> Result<(), RouteRejection> {
     if folders.is_empty() {
         return Ok(());
     }
@@ -1520,12 +2010,133 @@ async fn refuse_destructive_landing(
     match refusal {
         Ok(None) => Ok(()),
         Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the check of where the write lands failed: {e}"),
+        Err(e) => Err(
+            crate::answer::task_failed("check where the write lands", &e)
+                .into_response()
+                .into(),
+        ),
+    }
+}
+
+enum OpenInEditorError {
+    Path(anyhow::Error),
+    Missing,
+    UnknownEditor,
+    EditorNotInstalled {
+        label: &'static str,
+    },
+    NoEditorAvailable,
+    LaunchFailed {
+        label: &'static str,
+        requested_editor: bool,
+        error: anyhow::Error,
+    },
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static DETECTED_EDITORS_OVERRIDE: Vec<dux_core::editor::DetectedEditor>;
+}
+
+#[cfg(test)]
+pub(crate) async fn with_no_installed_editors<F: std::future::Future>(f: F) -> F::Output {
+    DETECTED_EDITORS_OVERRIDE.scope(Vec::new(), f).await
+}
+
+#[cfg(test)]
+async fn with_detected_editors<F: std::future::Future>(
+    editors: Vec<dux_core::editor::DetectedEditor>,
+    f: F,
+) -> F::Output {
+    DETECTED_EDITORS_OVERRIDE.scope(editors, f).await
+}
+
+#[cfg(test)]
+fn detected_editors_override() -> Option<Vec<dux_core::editor::DetectedEditor>> {
+    DETECTED_EDITORS_OVERRIDE.try_with(Clone::clone).ok()
+}
+
+fn editor_spawn_unrunnable(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::NotADirectory
+    ) || err.raw_os_error() == Some(rustix::io::Errno::NOEXEC.raw_os_error())
+}
+
+fn open_in_editor_error_response(err: &OpenInEditorError, path: &str) -> Response {
+    match err {
+        OpenInEditorError::Path(e) => {
+            worktree_file_error_response(e, path, Some("path"), Subject::File, "open the file")
+        }
+        OpenInEditorError::Missing => Answer::prose(
+            Reason::Unknown,
+            Prose::new()
+                .name(path)
+                .text(" is not in this folder; it may have been removed or moved."),
         )
+        .subject(Subject::File)
+        .into_response(),
+        OpenInEditorError::UnknownEditor => Answer::new(
+            Reason::Invalid,
+            "That editor key is not one dux recognises. Choose a supported editor and try again.",
+        )
+        .field("editor")
+        .into_response(),
+        OpenInEditorError::EditorNotInstalled { label } => Answer::prose(
+            Reason::Refused,
+            Prose::new().name(*label).text(
+                " is not installed on this machine (no matching command on PATH). Install it or \
+                 choose another editor.",
+            ),
+        )
+        .field("editor")
+        .into_response(),
+        OpenInEditorError::NoEditorAvailable => Answer::new(
+            Reason::Refused,
+            "No supported editor was found on PATH. Install Cursor, VS Code, Zed, VSCodium, or \
+             Sublime Text and try again.",
+        )
+        .into_response(),
+        OpenInEditorError::LaunchFailed {
+            label,
+            requested_editor,
+            error,
+        } => {
+            if let Some(launch_err) = find_in_chain::<dux_core::editor::EditorLaunchError>(error) {
+                match launch_err {
+                    dux_core::editor::EditorLaunchError::PathMissing { .. } => {
+                        return open_in_editor_error_response(&OpenInEditorError::Missing, path);
+                    }
+                    dux_core::editor::EditorLaunchError::SpawnFailed { source, .. }
+                        if editor_spawn_unrunnable(source) =>
+                    {
+                        let mut answer = Answer::prose(
+                            Reason::Refused,
+                            Prose::new().text("dux could not start ").name(*label).text(
+                                ". Check that it is installed and can be run, or choose another \
+                                 editor.",
+                            ),
+                        );
+                        if *requested_editor {
+                            answer = answer.field("editor");
+                        }
+                        return answer.into_response();
+                    }
+                    dux_core::editor::EditorLaunchError::SpawnFailed { .. } => {}
+                }
+            }
+            dux_core::logger::error(&format!("could not launch {label} for {path}: {error:#}"));
+            Answer::prose(
+                Reason::Failed,
+                Prose::new().text("dux could not launch ").name(*label).text(
+                    ". Check that it is installed and runnable, or check dux's log for details.",
+                ),
+            )
             .into_response()
-            .into()),
+        }
     }
 }
 
@@ -1535,7 +2146,7 @@ async fn refuse_destructive_landing(
 async fn open_in_editor<R: EditorRoot>(
     State(state): State<AppState>,
     root: R,
-    Json(op): Json<OpenInEditorOp>,
+    DuxJson(op): DuxJson<OpenInEditorOp>,
 ) -> Response {
     let worktree = root.path().to_path_buf();
     let configured = match state.engine.editor_default().await {
@@ -1545,57 +2156,67 @@ async fn open_in_editor<R: EditorRoot>(
     let path = op.path;
     let path_for_err = path.clone();
     let requested = op.editor;
+    #[cfg(test)]
+    let editors_override = detected_editors_override();
     // Detecting editors scans PATH and launching spawns a process, both blocking,
     // so run them off the async reactor.
-    let result = tokio::task::spawn_blocking(move || -> Result<String, (anyhow::Error, bool)> {
-        let work = || -> anyhow::Result<String> {
-            let abs = dux_core::git::resolve_worktree_path(&worktree, &path)?;
-            if !abs.exists() {
-                anyhow::bail!("file does not exist in the worktree");
-            }
-            let editors = dux_core::editor::detect_installed_editors();
-            let choice = match requested {
-                // An explicit pick from the web editor menu: launch THAT editor, or
-                // report it isn't installed (naming it even when absent from PATH).
-                Some(name) => {
-                    // The key comes from the fixed editor menu: its length is bounded by
-                    // chars, and the error names no raw value, which could carry controls.
-                    if name.chars().count() > 64 {
-                        anyhow::bail!("unrecognized editor key");
+    let result =
+        tokio::task::spawn_blocking(move || -> Result<String, (OpenInEditorError, bool)> {
+            let work = || -> Result<String, OpenInEditorError> {
+                let abs = dux_core::git::resolve_worktree_path(&worktree, &path)
+                    .map_err(OpenInEditorError::Path)?;
+                match std::fs::metadata(&abs) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(OpenInEditorError::Missing);
                     }
-                    let label = dux_core::editor::editor_label(&name)
-                        .ok_or_else(|| anyhow::anyhow!("unrecognized editor key"))?;
-                    editors
-                        .into_iter()
-                        .find(|editor| dux_core::editor::matches_configured_editor(editor, &name))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "{label} isn't installed on this machine (no matching command on PATH)"
-                            )
-                        })?
+                    Err(e) => return Err(OpenInEditorError::Path(anyhow::Error::new(e))),
                 }
-                // No pick: fall back to the configured/preferred editor.
-                None => dux_core::editor::preferred_editor(&editors, &configured).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "No supported editor found on PATH (install cursor, code, zed, vscodium, or sublime)"
-                    )
-                })?,
+                #[cfg(test)]
+                let editors =
+                    editors_override.unwrap_or_else(dux_core::editor::detect_installed_editors);
+                #[cfg(not(test))]
+                let editors = dux_core::editor::detect_installed_editors();
+                let requested_editor = requested.is_some();
+                let choice = match requested {
+                    Some(name) => {
+                        // The key comes from the fixed editor menu: bounded by chars,
+                        // and the refusal names no raw value, which could carry controls.
+                        if name.chars().count() > 64 {
+                            return Err(OpenInEditorError::UnknownEditor);
+                        }
+                        let label = dux_core::editor::editor_label(&name)
+                            .ok_or(OpenInEditorError::UnknownEditor)?;
+                        editors
+                            .into_iter()
+                            .find(|editor| {
+                                dux_core::editor::matches_configured_editor(editor, &name)
+                            })
+                            .ok_or(OpenInEditorError::EditorNotInstalled { label })?
+                    }
+                    None => dux_core::editor::preferred_editor(&editors, &configured)
+                        .ok_or(OpenInEditorError::NoEditorAvailable)?,
+                };
+                dux_core::editor::launch_editor(&choice, &abs).map_err(|error| {
+                    OpenInEditorError::LaunchFailed {
+                        label: choice.label,
+                        requested_editor,
+                        error,
+                    }
+                })?;
+                Ok(choice.label.to_string())
             };
-            dux_core::editor::launch_editor(&choice, &abs)?;
-            Ok(choice.label.to_string())
-        };
-        work().map_err(|e| {
-            let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
-            (e, non_utf8)
+            work().map_err(|e| {
+                let non_utf8 = dux_core::plain_folder::path_has_non_utf8_match(&worktree, &path);
+                (e, non_utf8)
+            })
         })
-    })
-    .await;
+        .await;
     match result {
         Ok(Ok(editor)) => Json(OpenedEditor { editor }).into_response(),
         Ok(Err((_, true))) => non_utf8_refusal(&path_for_err, "path", "opened"),
-        // Path/containment/no-editor/spawn failures are all client-actionable.
-        Ok(Err((e, false))) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => blocking_failed("open-in-editor", &e),
+        Ok(Err((e, false))) => open_in_editor_error_response(&e, &path_for_err),
+        Err(e) => crate::answer::task_failed("open the file in the editor", &e).into_response(),
     }
 }
 
@@ -1963,8 +2584,12 @@ mod tests {
             assert!(wt.join("hello.txt").exists());
         }
 
+        fn header<'a>(resp: &'a axum::response::Response, name: &str) -> Option<&'a str> {
+            resp.headers().get(name).and_then(|v| v.to_str().ok())
+        }
+
         /// Every editor write into a worktree whose removal has begun is
-        /// refused with a 409 that says so, and writes nothing: a save landing
+        /// refused with a 409 in-the-way that says so, and writes nothing: a save landing
         /// after the folder went would otherwise bring it back.
         #[tokio::test]
         async fn editor_writes_are_refused_once_the_worktree_removal_has_begun() {
@@ -1992,14 +2617,19 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(resp.status(), StatusCode::CONFLICT, "{route}");
-                let text = String::from_utf8(
-                    axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                        .await
-                        .unwrap()
-                        .to_vec(),
-                )
-                .unwrap();
-                assert!(text.contains("removing the worktree"), "{route}: {text}");
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("in-the-way"),
+                    "{route}"
+                );
+                let json = body_json(resp).await;
+                assert_eq!(json["error"], "in-the-way", "{route}: {json}");
+                assert!(
+                    json["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("removing the worktree")),
+                    "{route}: {json}"
+                );
             }
             assert!(!wt.join("new.txt").exists());
             assert!(!wt.join("made.txt").exists());
@@ -2068,7 +2698,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn create_file_endpoint_rejects_overwrite_with_400() {
+        async fn create_file_endpoint_rejects_overwrite_with_422_refused() {
             let (_tmp, _wt, app) = router_with_session();
             let resp = app
                 .oneshot(json_req(
@@ -2077,7 +2707,19 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "hello.txt")),
+                "{body}"
+            );
         }
 
         #[tokio::test]
@@ -2091,6 +2733,14 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
+            );
         }
 
         #[tokio::test]
@@ -2108,7 +2758,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn create_dir_endpoint_rejects_existing_entry_with_400() {
+        async fn create_dir_endpoint_rejects_existing_entry_with_422_refused() {
             let (_tmp, _wt, app) = router_with_session();
             let resp = app
                 .oneshot(json_req(
@@ -2117,7 +2767,11 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
         }
 
         #[tokio::test]
@@ -2136,7 +2790,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn rename_endpoint_rejects_existing_destination_with_400() {
+        async fn rename_endpoint_rejects_existing_destination_with_422_refused() {
             let (_tmp, wt, app) = router_with_session();
             std::fs::write(wt.join("dst.txt"), "already here\n").unwrap();
             let resp = app
@@ -2146,7 +2800,11 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
             // The refused rename must not overwrite the destination's content
             // (no partial/silent clobber on a rejected no-overwrite request).
             assert_eq!(
@@ -2166,6 +2824,14 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("to")
+            );
         }
 
         #[tokio::test]
@@ -2330,7 +2996,11 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
             assert_eq!(std::fs::read(wt.join("nec.txt")).unwrap(), [0x87, 0x90]);
 
             std::fs::write(wt.join("latin1.txt"), b"caf\xe9\n").unwrap();
@@ -2364,9 +3034,18 @@ mod tests {
                 serde_json::json!({ "path": "jp.txt", "encoding": "utf-8" }),
             )
             .await;
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let text = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-            assert!(String::from_utf8_lossy(&text).contains("not valid UTF-8"));
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            let body = body_json(resp).await;
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("not valid UTF-8")),
+                "{body}"
+            );
 
             let resp = read_json(
                 &app,
@@ -2374,6 +3053,14 @@ mod tests {
             )
             .await;
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("encoding")
+            );
         }
 
         #[tokio::test]
@@ -2417,6 +3104,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unmappable")
+            );
             assert_eq!(body_json(resp).await["character"], "\u{a5}");
             assert!(!wt.join("yen.txt").exists());
         }
@@ -2500,12 +3191,17 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unmappable")
+            );
             let body = body_json(resp).await;
             assert_eq!(body["error"], "unmappable");
             assert_eq!(body["character"], "\u{65e5}");
             assert_eq!(body["line"], 2);
             assert_eq!(body["column"], 2);
             assert_eq!(body["encoding"], "windows-1252");
+            assert!(body["segments"].is_array(), "{body}");
             assert_eq!(std::fs::read(wt.join("latin1.txt")).unwrap(), b"caf\xe9\n");
         }
 
@@ -2529,7 +3225,11 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
             assert_eq!(std::fs::read(wt.join("latin1.txt")).unwrap(), b"caf\xe9\n");
         }
 
@@ -2634,10 +3334,25 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("changed")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("file")
+            );
             let body = body_json(resp).await;
-            assert_eq!(body["deleted"], false);
-            assert_eq!(body["size"], "the agent's work\n".len());
-            assert!(body["modified"].is_string());
+            assert_eq!(body["error"], "changed");
+            assert_eq!(body["conflict"]["deleted"], false);
+            assert_eq!(body["conflict"]["size"], "the agent's work\n".len());
+            assert!(body["conflict"]["modified"].is_string());
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "hello.txt")),
+                "{body}"
+            );
             assert_eq!(
                 std::fs::read_to_string(wt.join("hello.txt")).unwrap(),
                 "the agent's work\n",
@@ -2672,9 +3387,18 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("changed")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("file")
+            );
             let body = body_json(resp).await;
-            assert_eq!(body["deleted"], true);
-            assert!(body["modified"].is_null());
+            assert_eq!(body["error"], "changed");
+            assert_eq!(body["conflict"]["deleted"], true);
+            assert!(body["conflict"]["modified"].is_null());
             assert!(!wt.join("hello.txt").exists());
         }
 
@@ -2735,19 +3459,19 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-            let body = String::from_utf8(
-                to_bytes(resp.into_body(), usize::MAX)
-                    .await
-                    .unwrap()
-                    .to_vec(),
-            )
-            .unwrap();
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("too-large")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "too-large");
+            let msg = body["message"].as_str().unwrap();
             let limit = format!(
                 "{} MB",
                 crate::file_routes::MAX_EDIT_WRITE_BYTES / (1024 * 1024)
             );
             assert!(
-                body.contains("too large") && body.contains(&limit),
+                msg.contains("too large") && msg.contains(&limit),
                 "the refusal must name the cause and the limit: {body}"
             );
             assert!(
@@ -2803,14 +3527,14 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-            let body = String::from_utf8(
-                to_bytes(resp.into_body(), usize::MAX)
-                    .await
-                    .unwrap()
-                    .to_vec(),
-            )
-            .unwrap();
-            assert!(body.contains("on disk") && body.contains("10 MB"), "{body}");
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("too-large")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "too-large");
+            let msg = body["message"].as_str().unwrap();
+            assert!(msg.contains("on disk") && msg.contains("10 MB"), "{body}");
             assert!(!wt.join("huge.txt").exists());
         }
 
@@ -2865,14 +3589,18 @@ mod tests {
                     ))
                     .await
                     .unwrap();
-                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{encoding}");
-                let text = String::from_utf8(
-                    to_bytes(resp.into_body(), usize::MAX)
-                        .await
-                        .unwrap()
-                        .to_vec(),
-                )
-                .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{encoding}"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("refused"),
+                    "{encoding}"
+                );
+                let body = body_json(resp).await;
+                let text = body["message"].as_str().unwrap();
                 assert!(
                     text.contains("U+FEFF") && text.contains("nothing was written"),
                     "{text}"
@@ -2897,6 +3625,907 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("session")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_read_only_directory_makes_create_and_write_answer_500_failed() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let (_tmp, wt, app) = router_with_session();
+            let locked = wt.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+            for (route, payload, expected_path) in [
+                (
+                    "create-file",
+                    serde_json::json!({ "path": "locked/new.txt" }),
+                    "locked/new.txt",
+                ),
+                (
+                    "create-dir",
+                    serde_json::json!({ "path": "locked/sub" }),
+                    "locked/sub",
+                ),
+                (
+                    "write",
+                    serde_json::json!({ "path": "locked/new.txt", "content": "x" }),
+                    "locked/new.txt",
+                ),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let reason = header(&resp, dux_core::answer::REASON_HEADER).map(str::to_string);
+                let body = body_json(resp).await;
+                if status != StatusCode::INTERNAL_SERVER_ERROR {
+                    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{route}: {body}");
+                assert_eq!(reason.as_deref(), Some("failed"), "{route}: {body}");
+                assert_eq!(body["error"], "failed", "{route}: {body}");
+                assert!(
+                    body["segments"]
+                        .as_array()
+                        .is_some_and(|segs| segs.iter().any(|s| s["name"] == expected_path)),
+                    "{route}: disk failure must name {expected_path} as a chip: {body}"
+                );
+            }
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        #[tokio::test]
+        async fn missing_files_and_folders_answer_404_unknown_with_their_subject() {
+            let (_tmp, _wt, app) = router_with_session();
+
+            for (route, payload, subject) in [
+                ("read", serde_json::json!({ "path": "gone.txt" }), "file"),
+                ("info", serde_json::json!({ "path": "gone.txt" }), "file"),
+                (
+                    "rename",
+                    serde_json::json!({ "from": "gone.txt", "to": "dst.txt" }),
+                    "file",
+                ),
+                ("delete", serde_json::json!({ "path": "gone.txt" }), "file"),
+                (
+                    "open-in-editor",
+                    serde_json::json!({ "path": "gone.txt" }),
+                    "file",
+                ),
+                ("tree", serde_json::json!({ "dir": "gone-dir" }), "folder"),
+                (
+                    "create-file",
+                    serde_json::json!({ "path": "no-parent/new.txt" }),
+                    "folder",
+                ),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{route}");
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("unknown"),
+                    "{route}"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::answer::SUBJECT_HEADER),
+                    Some(subject),
+                    "{route}"
+                );
+                assert_eq!(body_json(resp).await["error"], "unknown", "{route}");
+            }
+
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/v1/sessions/s1/files/raw?path=gone.txt")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("file")
+            );
+        }
+
+        #[tokio::test]
+        async fn read_raw_over_the_size_limit_answers_413_too_large() {
+            let (_tmp, wt, app) = router_with_session();
+            let huge = std::fs::File::create(wt.join("huge.bin")).unwrap();
+            huge.set_len(crate::file_routes::MAX_RAW_BYTES + 1).unwrap();
+
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/v1/sessions/s1/files/raw?path=huge.bin")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("too-large")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "too-large");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "huge.bin")),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn open_in_editor_rejects_unknown_key_as_400_and_missing_editor_as_422() {
+            let (_tmp, _wt, app) = router_with_session();
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/open-in-editor",
+                    &serde_json::json!({ "path": "hello.txt", "editor": "emacs" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("editor")
+            );
+
+            let resp = crate::file_routes::with_no_installed_editors(async {
+                app.oneshot(json_req(
+                    "/api/v1/sessions/s1/files/open-in-editor",
+                    &serde_json::json!({ "path": "hello.txt" }),
+                ))
+                .await
+                .unwrap()
+            })
+            .await;
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            assert_eq!(body_json(resp).await["error"], "refused");
+        }
+
+        #[tokio::test]
+        async fn open_in_editor_answers_422_when_editor_program_is_missing_or_unrunnable() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let (tmp, _wt, app) = router_with_session();
+            let missing_cmd = tmp.path().join("no-such-dir").join("true");
+            let missing_editor = dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::Zed,
+                label: "Zed",
+                config_key: "zed",
+                command: missing_cmd.to_string_lossy().into_owned(),
+            };
+            let resp = crate::file_routes::with_detected_editors(vec![missing_editor], async {
+                app.clone()
+                    .oneshot(json_req(
+                        "/api/v1/sessions/s1/files/open-in-editor",
+                        &serde_json::json!({ "path": "hello.txt", "editor": "zed" }),
+                    ))
+                    .await
+                    .unwrap()
+            })
+            .await;
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused");
+            let msg = body["message"].as_str().unwrap();
+            assert!(msg.contains("Zed") && msg.contains("installed"), "{body}");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "Zed")),
+                "{body}"
+            );
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let non_exec = tmp.path().join("true");
+            std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let unrunnable_editor = dux_core::editor::DetectedEditor {
+                kind: dux_core::editor::EditorKind::VsCode,
+                label: "VS Code",
+                config_key: "vscode",
+                command: non_exec.to_string_lossy().into_owned(),
+            };
+            let resp = crate::file_routes::with_detected_editors(vec![unrunnable_editor], async {
+                app.oneshot(json_req(
+                    "/api/v1/sessions/s1/files/open-in-editor",
+                    &serde_json::json!({ "path": "hello.txt", "editor": "vscode" }),
+                ))
+                .await
+                .unwrap()
+            })
+            .await;
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused");
+            let msg = body["message"].as_str().unwrap();
+            assert!(
+                msg.contains("VS Code") && msg.contains("installed"),
+                "{body}"
+            );
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "VS Code")),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn open_in_editor_answers_404_when_file_vanishes_before_launch() {
+            let tmp = tempfile::tempdir().unwrap();
+            let choice = dux_core::editor::detect_installed_editors()
+                .into_iter()
+                .next()
+                .expect("stand-in editors exist in test builds");
+            let error = dux_core::editor::launch_editor(&choice, &tmp.path().join("hello.txt"))
+                .expect_err("launching a missing path must fail with PathMissing");
+            let resp = crate::file_routes::open_in_editor_error_response(
+                &crate::file_routes::OpenInEditorError::LaunchFailed {
+                    label: choice.label,
+                    requested_editor: false,
+                    error,
+                },
+                "hello.txt",
+            );
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::SUBJECT_HEADER),
+                Some("file")
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "unknown");
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == "hello.txt")),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn malformed_file_route_bodies_and_queries_answer_400_invalid() {
+            let (_tmp, _wt, app) = router_with_session();
+            for route in ["read", "write", "create-file", "tree"] {
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!("/api/v1/sessions/s1/files/{route}"))
+                            .header("content-type", "application/json")
+                            .body(axum::body::Body::from("{bad json"))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{route}");
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("invalid"),
+                    "{route}"
+                );
+                assert_eq!(body_json(resp).await["error"], "invalid", "{route}");
+            }
+
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/v1/sessions/s1/files/raw")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(body_json(resp).await["error"], "invalid");
+        }
+
+        #[tokio::test]
+        async fn disk_rejected_file_names_answer_400_invalid_with_their_field() {
+            let (_tmp, _wt, app) = router_with_session();
+            let too_long = "a".repeat(300);
+
+            for (route, payload, field) in [
+                ("read", serde_json::json!({ "path": too_long }), "path"),
+                (
+                    "create-file",
+                    serde_json::json!({ "path": too_long }),
+                    "path",
+                ),
+                (
+                    "create-dir",
+                    serde_json::json!({ "path": too_long }),
+                    "path",
+                ),
+                (
+                    "write",
+                    serde_json::json!({ "path": too_long, "content": "x" }),
+                    "path",
+                ),
+                ("info", serde_json::json!({ "path": too_long }), "path"),
+                ("delete", serde_json::json!({ "path": too_long }), "path"),
+                (
+                    "rename",
+                    serde_json::json!({ "from": too_long, "to": "dst.txt" }),
+                    "from",
+                ),
+                (
+                    "rename",
+                    serde_json::json!({ "from": "hello.txt", "to": too_long }),
+                    "to",
+                ),
+                ("tree", serde_json::json!({ "dir": too_long }), "dir"),
+                (
+                    "open-in-editor",
+                    serde_json::json!({ "path": too_long }),
+                    "path",
+                ),
+                ("read", serde_json::json!({ "path": "bad\0name" }), "path"),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{route} ({field})");
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("invalid"),
+                    "{route} ({field})"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::client::stated::FIELD_HEADER),
+                    Some(field),
+                    "{route} ({field})"
+                );
+                assert_eq!(
+                    body_json(resp).await["error"],
+                    "invalid",
+                    "{route} ({field})"
+                );
+            }
+
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/v1/sessions/s1/files/raw?path={too_long}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
+            );
+            assert_eq!(body_json(resp).await["error"], "invalid");
+        }
+
+        fn init_git_worktree(wt: &std::path::Path) {
+            for args in [
+                ["init", "-q"].as_slice(),
+                ["config", "user.name", "test"].as_slice(),
+                ["config", "user.email", "test@example.com"].as_slice(),
+                ["add", "hello.txt"].as_slice(),
+                ["commit", "-q", "-m", "initial"].as_slice(),
+            ] {
+                let status = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(wt)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "git {args:?} failed");
+            }
+        }
+
+        async fn assert_link_handled_at_link_itself(app: &axum::Router, link_name: &str) {
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": link_name }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "info on {link_name}");
+            let body = body_json(resp).await;
+            assert_eq!(body["kind"], "symlink", "info on {link_name}: {body}");
+
+            for (route, payload) in [
+                (
+                    "write",
+                    serde_json::json!({ "path": link_name, "content": "x" }),
+                ),
+                ("diff", serde_json::json!({ "path": link_name })),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{route} on {link_name}"
+                );
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("refused"),
+                    "{route} on {link_name}"
+                );
+                let body = body_json(resp).await;
+                assert_eq!(body["error"], "refused", "{route} on {link_name}: {body}");
+                assert!(
+                    body["message"].as_str().unwrap().contains("symbolic link"),
+                    "{route} on {link_name}: {body}"
+                );
+            }
+
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/rename",
+                    &serde_json::json!({ "from": "hello.txt", "to": link_name }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "rename onto {link_name}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("refused"),
+                "rename onto {link_name}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("to"),
+                "rename onto {link_name}"
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "refused", "rename onto {link_name}: {body}");
+            assert!(
+                body["message"].as_str().unwrap().contains("already exists"),
+                "rename onto {link_name}: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_symlink_loop_is_handled_at_the_link_and_never_escapes_worktree() {
+            let (tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            std::os::unix::fs::symlink("loop-b", wt.join("loop-a")).unwrap();
+            std::os::unix::fs::symlink("loop-a", wt.join("loop-b")).unwrap();
+
+            assert_link_handled_at_link_itself(&app, "loop-a").await;
+
+            for (route, payload) in [
+                ("read", serde_json::json!({ "path": "loop-a" })),
+                ("open-in-editor", serde_json::json!({ "path": "loop-a" })),
+                ("tree", serde_json::json!({ "dir": "loop-a" })),
+            ] {
+                let resp = app
+                    .clone()
+                    .oneshot(json_req(
+                        &format!("/api/v1/sessions/s1/files/{route}"),
+                        &payload,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{route}");
+                assert_eq!(
+                    header(&resp, dux_core::answer::REASON_HEADER),
+                    Some("failed"),
+                    "{route}"
+                );
+                let body = body_json(resp).await;
+                assert_eq!(body["error"], "failed", "{route}: {body}");
+                assert!(
+                    !body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("leaves this folder"),
+                    "{route}: {body}"
+                );
+            }
+
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/v1/sessions/s1/files/raw?path=loop-a")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("failed")
+            );
+            assert_eq!(body_json(resp).await["error"], "failed");
+
+            // A symlink that truly points outside still answers 400 invalid ("leaves this folder").
+            let outside = tmp.path().join("outside.txt");
+            std::fs::write(&outside, "secret\n").unwrap();
+            std::os::unix::fs::symlink(&outside, wt.join("escape.txt")).unwrap();
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": "escape.txt" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path")
+            );
+            let body = body_json(resp).await;
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_link_to_an_unreadable_in_folder_target_is_handled_at_the_link_itself() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let (_tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            let locked = wt.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("secret.txt"), "secret\n").unwrap();
+            std::os::unix::fs::symlink("locked/secret.txt", wt.join("in-link")).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+            let result =
+                std::panic::AssertUnwindSafe(assert_link_handled_at_link_itself(&app, "in-link"));
+            let outcome = futures_util::FutureExt::catch_unwind(result).await;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if let Err(payload) = outcome {
+                std::panic::resume_unwind(payload);
+            }
+        }
+
+        async fn assert_leaves_folder(
+            app: &axum::Router,
+            route: &str,
+            payload: serde_json::Value,
+            field: &str,
+        ) {
+            let resp = app
+                .clone()
+                .oneshot(json_req(
+                    &format!("/api/v1/sessions/s1/files/{route}"),
+                    &payload,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{route} {payload}");
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid"),
+                "{route} {payload}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some(field),
+                "{route} {payload}"
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "invalid", "{route} {payload}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "{route} {payload}: {body}"
+            );
+        }
+
+        async fn assert_raw_leaves_folder(app: &axum::Router, path: &str) {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/v1/sessions/s1/files/raw?path={path}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "raw {path}");
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid"),
+                "raw {path}"
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("path"),
+                "raw {path}"
+            );
+            let body = body_json(resp).await;
+            assert_eq!(body["error"], "invalid", "raw {path}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "raw {path}: {body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_link_to_an_outside_loop_answers_400_invalid_everywhere() {
+            let (tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink("loop-b", outside.join("loop-a")).unwrap();
+            std::os::unix::fs::symlink("loop-a", outside.join("loop-b")).unwrap();
+            std::os::unix::fs::symlink(outside.join("loop-a"), wt.join("escape-loop")).unwrap();
+            std::os::unix::fs::symlink("hop-two", wt.join("hop-loop")).unwrap();
+            std::os::unix::fs::symlink(outside.join("loop-a"), wt.join("hop-two")).unwrap();
+            std::os::unix::fs::symlink(outside.join("cross-b"), wt.join("cross-a")).unwrap();
+            std::os::unix::fs::symlink(wt.join("cross-a"), outside.join("cross-b")).unwrap();
+
+            for path in ["escape-loop", "hop-loop", "cross-a"] {
+                for (route, payload, field) in [
+                    ("info", serde_json::json!({ "path": path }), "path"),
+                    (
+                        "write",
+                        serde_json::json!({ "path": path, "content": "x" }),
+                        "path",
+                    ),
+                    ("diff", serde_json::json!({ "path": path }), "path"),
+                    ("create-file", serde_json::json!({ "path": path }), "path"),
+                    ("create-dir", serde_json::json!({ "path": path }), "path"),
+                    (
+                        "rename",
+                        serde_json::json!({ "from": "hello.txt", "to": path }),
+                        "to",
+                    ),
+                    (
+                        "open-in-editor",
+                        serde_json::json!({ "path": path }),
+                        "path",
+                    ),
+                    ("tree", serde_json::json!({ "dir": path }), "dir"),
+                ] {
+                    assert_leaves_folder(&app, route, payload, field).await;
+                }
+                assert_raw_leaves_folder(&app, path).await;
+            }
+            // A path through a link to an outside loop is refused on delete and rename source too.
+            assert_leaves_folder(
+                &app,
+                "delete",
+                serde_json::json!({ "path": "escape-loop/child" }),
+                "path",
+            )
+            .await;
+            assert_leaves_folder(
+                &app,
+                "rename",
+                serde_json::json!({ "from": "escape-loop/child", "to": "dst.txt" }),
+                "from",
+            )
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_path_through_a_link_into_an_unreadable_outside_folder_answers_400_invalid() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let (tmp, wt, app) = router_with_session();
+            init_git_worktree(&wt);
+            let outside_locked = tmp.path().join("outside-locked");
+            std::fs::create_dir(&outside_locked).unwrap();
+            let secret = outside_locked.join("secret.txt");
+            std::fs::write(&secret, "do not touch\n").unwrap();
+            std::os::unix::fs::symlink(&outside_locked, wt.join("escape-dir")).unwrap();
+            std::fs::set_permissions(&outside_locked, std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+
+            let check = async {
+                for path in ["escape-dir/secret.txt", "escape-dir/sub/secret.txt"] {
+                    for (route, payload, field) in [
+                        ("info", serde_json::json!({ "path": path }), "path"),
+                        (
+                            "write",
+                            serde_json::json!({ "path": path, "content": "pwned" }),
+                            "path",
+                        ),
+                        ("diff", serde_json::json!({ "path": path }), "path"),
+                        ("create-file", serde_json::json!({ "path": path }), "path"),
+                        ("create-dir", serde_json::json!({ "path": path }), "path"),
+                        (
+                            "rename",
+                            serde_json::json!({ "from": "hello.txt", "to": path }),
+                            "to",
+                        ),
+                        (
+                            "rename",
+                            serde_json::json!({ "from": path, "to": "moved.txt" }),
+                            "from",
+                        ),
+                        ("delete", serde_json::json!({ "path": path }), "path"),
+                        (
+                            "open-in-editor",
+                            serde_json::json!({ "path": path }),
+                            "path",
+                        ),
+                        ("tree", serde_json::json!({ "dir": path }), "dir"),
+                    ] {
+                        assert_leaves_folder(&app, route, payload, field).await;
+                    }
+                    assert_raw_leaves_folder(&app, path).await;
+                }
+            };
+            let outcome =
+                futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(check)).await;
+            std::fs::set_permissions(&outside_locked, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            if let Err(payload) = outcome {
+                std::panic::resume_unwind(payload);
+            }
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "do not touch\n");
+        }
+
+        #[tokio::test]
+        async fn a_vanished_worktree_answers_404_not_escapes_worktree() {
+            let (_tmp, wt, app) = router_with_session();
+            std::fs::remove_dir_all(&wt).unwrap();
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/info",
+                    &serde_json::json!({ "path": "hello.txt" }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("unknown")
+            );
+            let body = body_json(resp).await;
+            assert!(
+                !body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("leaves this folder"),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn overlong_unknown_encoding_name_is_shortened_with_ellipsis() {
+            let (_tmp, _wt, app) = router_with_session();
+            let long_label = "x".repeat(80);
+            let resp = app
+                .oneshot(json_req(
+                    "/api/v1/sessions/s1/files/read",
+                    &serde_json::json!({ "path": "hello.txt", "encoding": long_label }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                header(&resp, dux_core::answer::REASON_HEADER),
+                Some("invalid")
+            );
+            assert_eq!(
+                header(&resp, dux_core::client::stated::FIELD_HEADER),
+                Some("encoding")
+            );
+            let body = body_json(resp).await;
+            let expected = format!("{}…", "x".repeat(64));
+            assert!(
+                body["segments"]
+                    .as_array()
+                    .is_some_and(|segs| segs.iter().any(|s| s["name"] == expected)),
+                "shortened encoding label must end with '…': {body}"
+            );
         }
     }
 }

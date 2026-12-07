@@ -540,13 +540,14 @@ async fn diff_route_opens_plain_folder_file_as_all_insert_and_refuses_chosen_fol
     assert_eq!(body["modified"], "line one\nline two\n");
     assert_eq!(body["binary"], false);
 
-    let (chosen_status, _, _, _) = post_answer(
+    let (chosen_status, chosen_reason, _, _) = post_answer(
         fx.addr,
         "/api/v1/sessions/chosen/files/diff",
         json!({ "path": "mine.txt" }),
     )
     .await;
-    assert_eq!(chosen_status, 409);
+    assert_eq!(chosen_status, 422);
+    assert_eq!(chosen_reason.as_deref(), Some("refused"));
 }
 
 #[tokio::test]

@@ -353,7 +353,7 @@ pub(crate) enum EngineRequest {
     ),
     /// The sentence a route owes before it touches an agent's directory, or `None`
     /// when the directory is there.
-    SessionMissingDirectoryReason(String, oneshot::Sender<Option<String>>),
+    SessionMissingDirectoryReason(String, oneshot::Sender<Option<dux_core::prose::Prose>>),
     /// What a changed-files read answered for one agent: `None` for a success,
     /// `Some(message)` for a failure, which the engine turns into a status.
     NoteChangedFilesOutcome(String, dux_core::changes_status::ReadOutcome),
@@ -2122,7 +2122,7 @@ impl EngineHandle {
     pub(crate) async fn session_missing_directory_reason(
         &self,
         session_id: String,
-    ) -> Result<Option<String>, Unanswered> {
+    ) -> Result<Option<dux_core::prose::Prose>, Unanswered> {
         let (tx, rx) = oneshot::channel();
         self.question(
             EngineRequest::SessionMissingDirectoryReason(session_id, tx),
@@ -5342,9 +5342,12 @@ fn session_worktree(engine: &Engine, session_id: &str) -> Option<String> {
 
 /// Why an agent's directory is gone, if it is. Refreshed off-thread, so this call
 /// answers with the previous verdict and the next one sees the new answer.
-fn missing_directory_reason(engine: &mut Engine, session_id: &str) -> Option<String> {
+fn missing_directory_reason(
+    engine: &mut Engine,
+    session_id: &str,
+) -> Option<dux_core::prose::Prose> {
     engine.spawn_folder_repo_probe(session_id);
-    engine.missing_directory_reason(session_id)
+    engine.missing_directory_prose(session_id)
 }
 
 /// What git may do in an agent's folder. Refresh first: the probe is off-thread, so

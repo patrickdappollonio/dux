@@ -5318,29 +5318,43 @@ mod tests {
 
     /// A nested file route with a KNOWN seeded session id resolves the worktree
     /// from `:id` and gets past routing: reading a non-existent file in the seeded
-    /// worktree is a 400 (a non-routing outcome), proving `:id` was extracted.
+    /// worktree answers 404 `unknown` with subject `file`, rather than a route or
+    /// session 404, proving `:id` was extracted and the handler ran.
     #[tokio::test]
     async fn nested_file_read_resolves_known_session() {
         let tmp = tempfile::tempdir().unwrap();
         let handle = seeded_engine_handle(tmp.path());
         let app = build_app(handle, Router::new(), RouterParams::plain_http());
 
-        let status = oneshot_status(
-            &app,
-            "POST",
-            "/api/v1/sessions/s1/files/read",
-            Some(r#"{"path":"does-not-exist.txt"}"#),
-        )
-        .await;
-        assert_ne!(
-            status,
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/sessions/s1/files/read")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"path":"does-not-exist.txt"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
             StatusCode::NOT_FOUND,
-            "a known session id must resolve past routing (not a 404)"
+            "reading a missing file in the resolved worktree answers 404"
         );
         assert_eq!(
-            status,
-            StatusCode::BAD_REQUEST,
-            "reading a missing file in the resolved worktree is a 400 client condition"
+            resp.headers()
+                .get(dux_core::answer::REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("unknown"),
+            "missing file in the resolved worktree must carry reason unknown"
+        );
+        assert_eq!(
+            resp.headers()
+                .get(dux_core::answer::SUBJECT_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("file"),
+            "a known session id must resolve past routing and session lookup to subject file"
         );
     }
 

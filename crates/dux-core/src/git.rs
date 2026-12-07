@@ -4483,8 +4483,10 @@ pub fn list_dir(worktree: &Path, rel_dir: &str) -> Result<Vec<DirEntryInfo>> {
         let (abs, _is_git_dir, is_outside) =
             crate::worktree_file::resolve_worktree_path_for_read(worktree, rel_dir)?;
         if is_outside {
-            return Err(anyhow!(
-                "directory resolves outside the worktree: {rel_dir}"
+            return Err(anyhow::Error::new(
+                crate::worktree_file::WorktreePathError::EscapesWorktree {
+                    path: rel_dir.to_string(),
+                },
             ));
         }
         abs
@@ -6902,6 +6904,7 @@ pub fn is_under(base: &Path, candidate: &Path) -> bool {
 ///
 /// Fails when the path is malformed, escapes the worktree, or reaches into the git directory.
 pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf> {
+    use crate::worktree_file::WorktreePathError;
     let rp = Path::new(rel_path);
     if rp.as_os_str().is_empty()
         || rp.is_absolute()
@@ -6915,79 +6918,203 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
         // string instead, catching every `.` segment anywhere in the path.
         || rel_path.split('/').any(|seg| seg == ".")
     {
-        anyhow::bail!("invalid worktree path: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::Invalid {
+            path: rel_path.to_string(),
+        }));
     }
     // Never touch a git metadata directory: `.git` is rejected as ANY component,
     // because a nested repo's `.git` must be unreachable too; case-insensitively.
     if has_git_component(rp) {
-        anyhow::bail!("refusing to access the git directory: {rel_path}");
+        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+            path: rel_path.to_string(),
+        }));
     }
     let joined = worktree.join(rel_path);
-    // A symlink inside the worktree could point outside it or into a `.git` dir, so
-    // a path that exists is resolved and refused when its realpath escapes or lands there.
-    if joined.exists() {
-        if !is_under(worktree, &joined) {
-            anyhow::bail!("path escapes worktree: {rel_path}");
+    match std::fs::canonicalize(&joined) {
+        Ok(real) => {
+            check_canonical_under_worktree(worktree, &real, rel_path)?;
         }
-        if resolves_into_git_dir(worktree, &joined) {
-            anyhow::bail!("refusing to access the git directory: {rel_path}");
-        }
-    } else if std::fs::symlink_metadata(&joined).is_ok_and(|m| m.file_type().is_symlink()) {
-        // A DANGLING symlink: `exists()` follows the link and answers false, so the
-        // checks above never ran, which let an escaping link through because its
-        // target was removed. Resolve as far as the filesystem allows, then textually.
-        match dangling_link_destination(&joined) {
-            Some(target) => {
-                let root = worktree
-                    .canonicalize()
-                    .unwrap_or_else(|_| worktree.to_path_buf());
-                match target.strip_prefix(&root) {
-                    Ok(rel) => {
-                        if has_git_component(rel) {
-                            anyhow::bail!("refusing to access the git directory: {rel_path}");
-                        }
-                    }
-                    Err(_) => anyhow::bail!("path escapes worktree: {rel_path}"),
+        Err(err) => {
+            let real_worktree = std::fs::canonicalize(worktree)
+                .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+            match walk_worktree_path(&real_worktree, rel_path) {
+                WalkOutcome::EscapesWorktree => {
+                    return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+                        path: rel_path.to_string(),
+                    }));
                 }
+                WalkOutcome::GitDirectory => {
+                    return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+                        path: rel_path.to_string(),
+                    }));
+                }
+                WalkOutcome::StaysInside => match std::fs::symlink_metadata(&joined) {
+                    // An unfollowable leaf symlink (dangling, looping, or pointing into an
+                    // unreadable in-worktree folder) still resolves at the link itself.
+                    Ok(meta) if meta.file_type().is_symlink() => {}
+                    // Neither a target nor a link exists yet; create callers check parent containment.
+                    Err(sym_err)
+                        if err.kind() == std::io::ErrorKind::NotFound
+                            && sym_err.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => {
+                        return Err(anyhow::Error::new(err)
+                            .context(format!("cannot resolve path {rel_path}")));
+                    }
+                },
             }
-            // The link or its directory cannot be resolved: refuse rather than answer
-            // about a location that could not be established.
-            None => anyhow::bail!("path escapes worktree: {rel_path}"),
         }
     }
     Ok(joined)
 }
 
-/// Where a DANGLING symlink points, resolved as far as the filesystem allows: the
-/// link's directory is canonicalized and only the missing target tail is normalized
-/// textually; `None` when the link or its directory cannot be read.
-fn dangling_link_destination(link: &Path) -> Option<PathBuf> {
-    let target = std::fs::read_link(link).ok()?;
-    let joined = if target.is_absolute() {
-        target
-    } else {
-        link.parent()?.canonicalize().ok()?.join(target)
+/// Checks that `real_candidate` stays inside `worktree` and outside `.git`,
+/// propagating any disk error from canonicalizing `worktree`.
+fn check_canonical_under_worktree(
+    worktree: &Path,
+    real_candidate: &Path,
+    rel_path: &str,
+) -> anyhow::Result<()> {
+    use crate::worktree_file::WorktreePathError;
+    let real_worktree = std::fs::canonicalize(worktree)
+        .with_context(|| format!("cannot canonicalize worktree for {rel_path}"))?;
+    let Ok(rel) = real_candidate.strip_prefix(&real_worktree) else {
+        return Err(anyhow::Error::new(WorktreePathError::EscapesWorktree {
+            path: rel_path.to_string(),
+        }));
     };
-    Some(lexically_normalize(&joined))
+    if has_git_component(rel) {
+        return Err(anyhow::Error::new(WorktreePathError::GitDirectory {
+            path: rel_path.to_string(),
+        }));
+    }
+    Ok(())
 }
 
-/// Collapse `.` and `..` segments textually; only sound for a path whose existing
-/// prefix has been canonicalized (see [`dangling_link_destination`]).
-fn lexically_normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
+/// Where a worktree-relative path leads when `canonicalize` could not resolve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WalkOutcome {
+    StaysInside,
+    EscapesWorktree,
+    GitDirectory,
+}
+
+enum WalkStep {
+    Root,
+    Parent,
+    Normal(std::ffi::OsString),
+}
+
+fn push_path_steps_front(path: &Path, queue: &mut std::collections::VecDeque<WalkStep>) {
+    let steps: Vec<WalkStep> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::RootDir => Some(WalkStep::Root),
+            Component::ParentDir => Some(WalkStep::Parent),
+            Component::Normal(name) => Some(WalkStep::Normal(name.to_os_string())),
+            Component::CurDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    for step in steps.into_iter().rev() {
+        queue.push_front(step);
+    }
+}
+
+fn classify_path(real_worktree: &Path, candidate: &Path) -> WalkOutcome {
+    let Ok(rel) = candidate.strip_prefix(real_worktree) else {
+        return WalkOutcome::EscapesWorktree;
+    };
+    if has_git_component(rel) {
+        return WalkOutcome::GitDirectory;
+    }
+    WalkOutcome::StaysInside
+}
+
+fn normalize_remaining(base: &Path, steps: impl IntoIterator<Item = WalkStep>) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for step in steps {
+        match step {
+            WalkStep::Root => out = PathBuf::from("/"),
+            WalkStep::Parent => {
+                out.pop();
             }
-            other => out.push(other.as_os_str()),
+            WalkStep::Normal(name) => out.push(name),
         }
     }
     out
+}
+
+fn classify_stopped_walk(
+    real_worktree: &Path,
+    cur: &Path,
+    name: std::ffi::OsString,
+    queue: std::collections::VecDeque<WalkStep>,
+) -> WalkOutcome {
+    // Once the walk has left the worktree and hit an unreadable or missing step,
+    // never let unverified `..` segments claim to return.
+    if !cur.starts_with(real_worktree) {
+        return WalkOutcome::EscapesWorktree;
+    }
+    let dest = normalize_remaining(cur, std::iter::once(WalkStep::Normal(name)).chain(queue));
+    classify_path(real_worktree, &dest)
+}
+
+/// Walk `rel_path` from `real_worktree`, expanding symlinks manually so dangling,
+/// looping, or unreadable paths are still classified as inside, `.git`, or escaping.
+pub(crate) fn walk_worktree_path(real_worktree: &Path, rel_path: &str) -> WalkOutcome {
+    const MAX_SYMLINK_HOPS: usize = 40;
+    let mut cur = real_worktree.to_path_buf();
+    let mut queue = std::collections::VecDeque::new();
+    push_path_steps_front(Path::new(rel_path), &mut queue);
+    let mut link_chain: Vec<PathBuf> = Vec::new();
+
+    while let Some(step) = queue.pop_front() {
+        match step {
+            WalkStep::Root => cur = PathBuf::from("/"),
+            WalkStep::Parent => {
+                cur.pop();
+            }
+            WalkStep::Normal(name) => {
+                let next = cur.join(&name);
+                match std::fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        if let Some(cycle_start) = link_chain.iter().position(|p| p == &next) {
+                            let cycle = &link_chain[cycle_start..];
+                            if cycle.iter().any(|p| !p.starts_with(real_worktree)) {
+                                return WalkOutcome::EscapesWorktree;
+                            }
+                            if cycle
+                                .iter()
+                                .any(|p| p.strip_prefix(real_worktree).is_ok_and(has_git_component))
+                            {
+                                return WalkOutcome::GitDirectory;
+                            }
+                            return WalkOutcome::StaysInside;
+                        }
+                        if link_chain.len() >= MAX_SYMLINK_HOPS {
+                            let rest = normalize_remaining(
+                                &cur,
+                                std::iter::once(WalkStep::Normal(name)).chain(queue),
+                            );
+                            if link_chain.iter().any(|p| !p.starts_with(real_worktree)) {
+                                return WalkOutcome::EscapesWorktree;
+                            }
+                            return classify_path(real_worktree, &rest);
+                        }
+                        link_chain.push(next.clone());
+                        match std::fs::read_link(&next) {
+                            Ok(target) => push_path_steps_front(&target, &mut queue),
+                            Err(_) => {
+                                return classify_stopped_walk(real_worktree, &cur, name, queue);
+                            }
+                        }
+                    }
+                    Ok(_) => cur = next,
+                    Err(_) => return classify_stopped_walk(real_worktree, &cur, name, queue),
+                }
+            }
+        }
+    }
+    classify_path(real_worktree, &cur)
 }
 
 /// Whether `path` has a `.git` component, ignoring case.
@@ -6998,15 +7125,6 @@ pub(crate) fn has_git_component(path: &Path) -> bool {
             .to_str()
             .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
     })
-}
-
-/// True when `candidate`'s realpath lies inside a `.git` directory under the
-/// worktree, a nested one or one reached through a symlinked directory.
-pub(crate) fn resolves_into_git_dir(worktree: &Path, candidate: &Path) -> bool {
-    match (worktree.canonicalize(), candidate.canonicalize()) {
-        (Ok(wt), Ok(c)) => c.strip_prefix(&wt).is_ok_and(has_git_component),
-        _ => false,
-    }
 }
 
 /// Shorten `path` for display by stripping a leading `base` directory, boundary-safe
@@ -16662,6 +16780,85 @@ mod tests {
         fn a_plain_missing_path_is_still_allowed_through() {
             let wt = tempfile::tempdir().unwrap();
             assert!(resolve_worktree_path(wt.path(), "brand-new.txt").is_ok());
+        }
+
+        #[test]
+        fn an_in_worktree_symlink_loop_resolves_at_the_link_itself() {
+            let wt = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink("loop-b", wt.path().join("loop-a")).unwrap();
+            std::os::unix::fs::symlink("loop-a", wt.path().join("loop-b")).unwrap();
+            assert_eq!(
+                resolve_worktree_path(wt.path(), "loop-a").unwrap(),
+                wt.path().join("loop-a")
+            );
+        }
+
+        #[test]
+        fn a_link_to_an_unreadable_in_worktree_target_resolves_at_the_link_itself() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let wt = tempfile::tempdir().unwrap();
+            let locked = wt.path().join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("secret.txt"), "hi\n").unwrap();
+            std::os::unix::fs::symlink("locked/secret.txt", wt.path().join("link")).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+            let res = resolve_worktree_path(wt.path(), "link");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            assert_eq!(res.unwrap(), wt.path().join("link"));
+        }
+
+        #[test]
+        fn an_unsearchable_directory_returns_an_io_error_not_escapes_worktree() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if rustix::process::geteuid().is_root() {
+                return;
+            }
+            let wt = tempfile::tempdir().unwrap();
+            let sub = wt.path().join("sub");
+            std::fs::create_dir(&sub).unwrap();
+            std::os::unix::fs::symlink("missing", sub.join("link")).unwrap();
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let res = resolve_worktree_path(wt.path(), "sub/link");
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let err = res.expect_err("an unsearchable parent must fail");
+            assert!(
+                err.chain()
+                    .find_map(|c| c.downcast_ref::<crate::worktree_file::WorktreePathError>())
+                    .is_none(),
+                "a permission error must not be reported as escaping: {err:?}"
+            );
+            let io_err = err
+                .chain()
+                .find_map(|c| c.downcast_ref::<std::io::Error>())
+                .expect("a permission error must carry its io::Error");
+            assert_eq!(io_err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn a_vanished_worktree_during_containment_returns_not_found_not_escapes() {
+            let wt = tempfile::tempdir().unwrap();
+            let gone = wt.path().join("vanished");
+            let err = check_canonical_under_worktree(&gone, &gone.join("a.txt"), "a.txt")
+                .expect_err("a vanished worktree must fail");
+            assert!(
+                err.chain()
+                    .find_map(|c| c.downcast_ref::<crate::worktree_file::WorktreePathError>())
+                    .is_none(),
+                "a vanished worktree must not be reported as escaping: {err:?}"
+            );
+            let io_err = err
+                .chain()
+                .find_map(|c| c.downcast_ref::<std::io::Error>())
+                .expect("a vanished worktree must carry its io::Error");
+            assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound);
         }
     }
 }

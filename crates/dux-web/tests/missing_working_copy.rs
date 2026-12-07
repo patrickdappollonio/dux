@@ -520,15 +520,26 @@ async fn the_editor_refuses_a_directory_that_is_gone_in_the_same_sentence() {
         .send()
         .await
         .unwrap();
-    // 409 like the git routes: the agent exists and the route is real, and only
-    // the directory cannot answer.
-    assert_eq!(resp.status(), 409);
-    let body = resp.text().await.unwrap();
+    assert_eq!(resp.status(), 422);
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("refused")
+    );
+    let body: serde_json::Value = resp.json().await.unwrap();
+    let msg = body["message"].as_str().unwrap();
     assert!(
-        body.contains(worktree.to_string_lossy().as_ref()),
+        msg.contains(worktree.to_string_lossy().as_ref()),
         "the refusal names the path: {body}"
     );
-    assert!(body.contains("recreated"), "and the way back: {body}");
+    assert!(msg.contains("recreated"), "and the way back: {body}");
+    assert!(
+        body["segments"]
+            .as_array()
+            .is_some_and(|segs| segs.iter().any(|s| s["name"].is_string())),
+        "path should be a name chip: {body}"
+    );
 
     // The write door is shut too, not only the read one.
     let resp = client
@@ -537,7 +548,13 @@ async fn the_editor_refuses_a_directory_that_is_gone_in_the_same_sentence() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.status(), 422);
+    assert_eq!(
+        resp.headers()
+            .get(dux_core::answer::REASON_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("refused")
+    );
 }
 
 /// Recreating one agent's working copy must not sever another's. Measured on

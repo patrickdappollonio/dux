@@ -83,7 +83,8 @@ impl Unwritable {
 /// A save refused because the text starts with U+FEFF in UTF-8 or UTF-16, where
 /// it is the bytes of a mark; nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LeadingMarkInText {
+pub struct LeadingMarkInText {
+    /// The encoding the save asked for.
     pub encoding: &'static Encoding,
     /// The file itself starts with that character, read in the encoding the save says
     /// it was read in, so it opens read-only and the only fix is outside dux.
@@ -118,8 +119,10 @@ impl std::error::Error for LeadingMarkInText {}
 /// A save refused because the file on disk reads in the save's encoding but that
 /// encoding cannot write it back unchanged; nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WouldRewriteUntouched {
+pub struct WouldRewriteUntouched {
+    /// The encoding the save asked for.
     pub encoding: &'static Encoding,
+    /// Why a save in `encoding` would rewrite bytes nobody edited.
     pub reason: Unwritable,
 }
 
@@ -149,6 +152,25 @@ impl std::fmt::Display for WouldRewriteUntouched {
 }
 
 impl std::error::Error for WouldRewriteUntouched {}
+
+/// A save refused because it asked for a byte-order mark in an encoding that has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoBomForEncoding {
+    /// The encoding the save asked for.
+    pub encoding: &'static Encoding,
+}
+
+impl std::fmt::Display for NoBomForEncoding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} has no byte-order mark, so a save cannot write one",
+            self.encoding.name()
+        )
+    }
+}
+
+impl std::error::Error for NoBomForEncoding {}
 
 /// What a read of a just-saved file would say about it, judged without reading
 /// it back: whether its encoding writes it back unchanged, and its line endings.
@@ -468,10 +490,7 @@ pub fn encode(
 ) -> anyhow::Result<Vec<u8>> {
     let bom = mark == ByteOrderMark::Written;
     if bom && !has_bom(encoding) {
-        anyhow::bail!(
-            "{} has no byte-order mark, so a save cannot write one",
-            encoding.name()
-        );
+        return Err(anyhow::Error::new(NoBomForEncoding { encoding }));
     }
     if has_bom(encoding) && text.starts_with('\u{feff}') {
         return Err(anyhow::Error::new(LeadingMarkInText {

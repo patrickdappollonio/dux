@@ -158,7 +158,7 @@ pub(crate) async fn resolve_worktree(
     }
 }
 
-/// Resolve the directory the editor may root at for an agent. Refused with `409`
+/// Resolve the directory the editor may root at for an agent. Refused with `422`
 /// when the directory is gone, and deliberately not gated on the repository verdict.
 pub(crate) async fn resolve_editor_worktree(
     state: &AppState,
@@ -169,7 +169,13 @@ pub(crate) async fn resolve_editor_worktree(
         .session_missing_directory_reason(session_id.clone())
         .await
     {
-        Ok(Some(reason)) => return Err((StatusCode::CONFLICT, reason).into_response().into()),
+        Ok(Some(prose)) => {
+            return Err(
+                crate::answer::Answer::prose(dux_core::answer::Reason::Refused, prose)
+                    .into_response()
+                    .into(),
+            );
+        }
         Ok(None) => {}
         Err(unanswered) => return Err(unanswered.into_response().into()),
     }
@@ -250,18 +256,31 @@ pub(crate) async fn hold_root_for_write(
     Ok(holds.swap_remove(0))
 }
 
-/// [`hold_root_for_write`] for a caller already off the async runtime.
-fn hold_path_blocking(
-    ops: &dux_core::worktree_ops::WorktreeOps,
-    path: &Path,
-    kind: dux_core::worktree_ops::WorktreeOpKind,
-    what: &str,
-) -> Result<dux_core::worktree_ops::WorktreeOpGuard, RouteRejection> {
-    ops.hold(path, kind).map_err(|refused| {
-        (StatusCode::CONFLICT, refused.sentence(what).to_string())
+pub(crate) use crate::rest_common::Landing;
+
+fn plain_landing_error(err: crate::rest_common::LandingError) -> RouteRejection {
+    match err {
+        crate::rest_common::LandingError::Driven(sentence) => {
+            crate::row_asker::driven_refusal(&sentence)
+        }
+        crate::rest_common::LandingError::TaskFailed(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the check of where the write lands failed: {e}"),
+        )
             .into_response()
-            .into()
-    })
+            .into(),
+    }
+}
+
+fn plain_hold_error(err: crate::rest_common::HoldPathsError, what: &str) -> RouteRejection {
+    match err {
+        crate::rest_common::HoldPathsError::Refused(refused) => {
+            (StatusCode::CONFLICT, refused.sentence(what).to_string())
+                .into_response()
+                .into()
+        }
+        crate::rest_common::HoldPathsError::TaskFailed(e) => blocking_failed("hold", &e).into(),
+    }
 }
 
 /// Hold every path an editor operation touches, not its root, after refusing the
@@ -274,27 +293,13 @@ pub(crate) async fn hold_targets_for_write(
     kind: dux_core::worktree_ops::WorktreeOpKind,
     what: &str,
 ) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
-    let folders = state.engine.admit_write(row.clone()).await?;
-    let mut paths = vec![root.to_path_buf()];
-    paths.extend(targets.iter().map(|target| root.join(target)));
-    let landing = if targets.is_empty() {
-        paths.clone()
-    } else {
-        paths[1..].to_vec()
-    };
-    refuse_landing(folders, landing, Landing::At).await?;
-    hold_paths(state, paths, kind, what).await
-}
-
-/// How a write treats the paths it names.
-#[derive(Clone, Copy)]
-pub(crate) enum Landing {
-    /// It creates or overwrites at the path.
-    At,
-    /// It removes or moves the path, with everything under it.
-    Taking,
-    /// It unlinks a symbolic link at its own path, never following it.
-    UnlinkingLink,
+    crate::rest_common::acquire_target_holds(state, row, root, targets, kind)
+        .await
+        .map_err(|err| match err {
+            crate::rest_common::HoldTargetsError::Admit(r) => r,
+            crate::rest_common::HoldTargetsError::Landing(e) => plain_landing_error(e),
+            crate::rest_common::HoldTargetsError::Hold(e) => plain_hold_error(e, what),
+        })
 }
 
 /// Refuse a write to `paths` when one lands in the folder of an agent another device
@@ -304,53 +309,9 @@ pub(crate) async fn refuse_landing(
     paths: Vec<PathBuf>,
     landing: Landing,
 ) -> Result<(), RouteRejection> {
-    if folders.is_empty() {
-        return Ok(());
-    }
-    let refusal = tokio::task::spawn_blocking(move || {
-        paths.iter().find_map(|path| {
-            match landing {
-                Landing::At => folders.refusal_inside(path),
-                Landing::Taking => folders.refusal_touching(path),
-                Landing::UnlinkingLink => folders.refusal_unlinking_link(path),
-            }
-            .map(ToString::to_string)
-        })
-    })
-    .await;
-    match refusal {
-        Ok(None) => Ok(()),
-        Ok(Some(sentence)) => Err(crate::row_asker::driven_refusal(&sentence)),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the check of where the write lands failed: {e}"),
-        )
-            .into_response()
-            .into()),
-    }
-}
-
-/// Hold every one of `paths` for a write, the root first, asking nothing
-/// about who drives: for a caller that has asked already.
-pub(crate) async fn hold_paths(
-    state: &AppState,
-    paths: Vec<PathBuf>,
-    kind: dux_core::worktree_ops::WorktreeOpKind,
-    what: &str,
-) -> Result<Vec<dux_core::worktree_ops::WorktreeOpGuard>, RouteRejection> {
-    let ops = state.engine.worktree_ops().clone();
-    let what = what.to_string();
-    match tokio::task::spawn_blocking(move || {
-        paths
-            .iter()
-            .map(|path| hold_path_blocking(&ops, path, kind, &what))
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .await
-    {
-        Ok(holds) => holds,
-        Err(e) => Err(blocking_failed("hold", &e).into()),
-    }
+    crate::rest_common::check_landing(folders, paths, landing)
+        .await
+        .map_err(plain_landing_error)
 }
 
 /// What an editor delete or move holds while it runs (see
@@ -370,12 +331,13 @@ pub(crate) fn guard_destructive_targets(
 ) -> Result<DestructiveGuard, RouteRejection> {
     let ops = state.engine.worktree_ops();
     let mut guard = DestructiveGuard {
-        _root: hold_path_blocking(
-            ops,
-            root,
-            dux_core::worktree_ops::WorktreeOpKind::EditorWrite,
-            what,
-        )?,
+        _root: ops
+            .hold(root, dux_core::worktree_ops::WorktreeOpKind::EditorWrite)
+            .map_err(|refused| {
+                RouteRejection::from(
+                    crate::rest_common::hold_refusal_answer(&refused, what).into_response(),
+                )
+            })?,
         claims: Vec::new(),
     };
     let root_key = dux_core::worktree_ops::lexical_key(root);
@@ -395,15 +357,15 @@ pub(crate) fn guard_destructive_targets(
         ) {
             Ok(claim) => guard.claims.push(claim),
             Err(reason) => {
-                return Err((
-                    StatusCode::CONFLICT,
-                    format!(
-                        "dux did not {what} {}: {reason}.",
-                        dux_core::home_path::shorten_home(&path)
-                    ),
+                return Err(crate::answer::Answer::prose(
+                    dux_core::answer::Reason::InTheWay,
+                    dux_core::prose::Prose::new()
+                        .text(format!("dux did not {what} "))
+                        .name(dux_core::home_path::shorten_home(&path))
+                        .text(format!(": {reason}.")),
                 )
-                    .into_response()
-                    .into());
+                .into_response()
+                .into());
             }
         }
     }

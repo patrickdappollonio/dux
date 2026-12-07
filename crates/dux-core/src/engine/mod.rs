@@ -2051,6 +2051,8 @@ pub enum SessionGitAccess {
         directory: PathBuf,
         /// The sentence the quiet changes region shows.
         quiet_reason: String,
+        /// The same sentence as prose segments so paths render as name chips.
+        quiet_prose: Option<crate::prose::Prose>,
     },
 }
 
@@ -2121,6 +2123,28 @@ impl SessionGitAccess {
             Self::PlainFolder { quiet_reason, .. } | Self::NoRepository { quiet_reason, .. } => {
                 Some(quiet_reason.clone())
             }
+        }
+    }
+
+    /// [`Self::quiet_reason`] as prose segments so paths render as name chips.
+    pub fn quiet_reason_prose(&self) -> Option<crate::prose::Prose> {
+        match self {
+            Self::Full { .. } | Self::ChangesOnly { .. } => None,
+            Self::WorkingCopyMissing { worktree } => {
+                Some(crate::working_copy::missing_working_copy_prose(worktree))
+            }
+            Self::PlainFolder { quiet_reason, .. } => {
+                Some(crate::prose::Prose::new().text(quiet_reason.as_str()))
+            }
+            Self::NoRepository {
+                quiet_reason,
+                quiet_prose,
+                ..
+            } => Some(
+                quiet_prose
+                    .clone()
+                    .unwrap_or_else(|| crate::prose::Prose::new().text(quiet_reason.as_str())),
+            ),
         }
     }
 
@@ -4022,12 +4046,18 @@ impl Engine {
     /// The sentence a surface owes before it touches an agent's directory, or `None`
     /// when it is there; one question for every door onto that directory.
     pub fn missing_directory_reason(&self, session_id: &str) -> Option<String> {
+        self.missing_directory_prose(session_id)
+            .map(|prose| prose.plain())
+    }
+
+    /// [`Self::missing_directory_reason`] as prose segments so the path renders as a name chip.
+    pub fn missing_directory_prose(&self, session_id: &str) -> Option<crate::prose::Prose> {
         let session = self.session_by_id(session_id)?;
         let status = self.folder_repo_status(session_id);
         if status != crate::git::FolderRepoStatus::Missing {
             return None;
         }
-        crate::working_copy::quiet_reason(
+        crate::working_copy::quiet_reason_prose(
             status,
             Path::new(session.directory()),
             session.workspace.kind(),
@@ -6275,12 +6305,14 @@ impl Engine {
                     }
                     // A stat dux could not answer (an unreadable parent, a down mount) fails
                     // closed onto the same hedged sentence a standalone folder gets, not "deleted".
-                    crate::git::FolderRepoStatus::Indeterminate => SessionGitAccess::NoRepository {
-                        quiet_reason: crate::working_copy::unreachable_working_copy_reason(
-                            &worktree,
-                        ),
-                        directory: worktree,
-                    },
+                    crate::git::FolderRepoStatus::Indeterminate => {
+                        let prose = crate::working_copy::unreachable_working_copy_prose(&worktree);
+                        SessionGitAccess::NoRepository {
+                            quiet_reason: prose.plain(),
+                            quiet_prose: Some(prose),
+                            directory: worktree,
+                        }
+                    }
                     _ => SessionGitAccess::Full { worktree },
                 }
             }
@@ -6289,12 +6321,15 @@ impl Engine {
                 if status.changes_panel_works() {
                     SessionGitAccess::ChangesOnly { directory }
                 } else {
-                    let quiet_reason = crate::working_copy::quiet_reason(
+                    let quiet_prose = crate::working_copy::quiet_reason_prose(
                         status,
                         &directory,
                         crate::model::AgentWorkspaceKind::Folder,
-                    )
-                    .unwrap_or_else(|| status.quiet_reason().to_string());
+                    );
+                    let quiet_reason = quiet_prose.as_ref().map_or_else(
+                        || status.quiet_reason().to_string(),
+                        crate::prose::Prose::plain,
+                    );
                     if status == crate::git::FolderRepoStatus::NoRepo
                         && session.workspace.folder_created_by_dux()
                     {
@@ -6305,6 +6340,7 @@ impl Engine {
                     } else {
                         SessionGitAccess::NoRepository {
                             quiet_reason,
+                            quiet_prose,
                             directory,
                         }
                     }
