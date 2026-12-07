@@ -290,10 +290,20 @@ function base(reply: Reply, body: unknown, taken: boolean): Common {
   }
 }
 
+/** The sentence of a taken reply: its JSON body's `message`, or a plain-text
+ * body; a JSON body without one is data, never the sentence. */
+function takenSentence(common: Common, body: unknown): Pick<Common, "message" | "prose"> {
+  if (isRecord(body) && typeof body.message === "string") {
+    return { message: body.message, prose: wireProse(body.message, body.segments) }
+  }
+  const message = body === undefined ? common.reply.text : ""
+  return { message, prose: message }
+}
+
 /** The outcome a record states: succeeded is done, running or unknown still
  * runs, partial is partly done, failed is failed. */
 function byRecord(common: Common, record: OperationRecord): Outcome {
-  const message = typeof record.message === "string" ? record.message : common.message
+  const message = typeof record.message === "string" ? record.message : ""
   const withRecord: Common = {
     ...common,
     record,
@@ -323,10 +333,13 @@ function successOutcome(reply: Reply, body: unknown): Outcome {
 }
 
 function byStatus(common: Common, body: unknown): Outcome {
-  if (common.reply.status !== 202) return { ...common, kind: "done", reason: null }
+  if (common.reply.status !== 202) {
+    return { ...common, ...takenSentence(common, body), kind: "done", reason: null }
+  }
   if (isOperationRecord(body)) return byRecord(common, body)
   return {
     ...common,
+    ...takenSentence(common, body),
     kind: "running",
     reason: null,
     withoutRecord: header(common.reply, ACCEPTED_HEADER) === ACCEPTED_WITHOUT_RECORD,

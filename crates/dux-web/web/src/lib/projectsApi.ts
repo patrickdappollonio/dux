@@ -1,7 +1,7 @@
 import { forceConnectedQuery } from "./attached"
 import { type AnswerRead, ReplyError, answerRead, createJsonRequest, refusedReplyError } from "./jsonRequest"
 import type { Prose } from "./prose"
-import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
+import { type Accepted, type Outcome, acceptedOr, send, statedMessage, unansweredOutcome } from "./reply"
 import type { DeleteWorktreeReply } from "./worktreeDelete"
 import type {
   BranchChoiceView,
@@ -38,24 +38,61 @@ const request = createJsonRequest(
   (message, status, _responseText, read) => new ProjectsApiError(message, status, read),
 )
 
-/** What became of a settings save dux took: saved; still being written, whose
- * end dux tells in its own status; or stopped while still writing one field,
- * with the later fields never tried, which `said`, dux's sentence from the
- * save's record, tells, or null when the record gives none. */
+/** What became of a settings save dux took: `saved`; `still-writing`, whose
+ * end dux tells in its own status; `unrecorded`, whose sentence `said` gives;
+ * or `stopped-writing`, with dux's sentence in `said` (null when the record
+ * gave none), the field it stopped at in `field` (null when it named none),
+ * the fields it wrote in `done`, the ones it never attempted in `notTried`,
+ * the record dux's status would end in `operation` (null when none), and
+ * `endedPartly` true when that record has already ended with only part of the
+ * save made. */
 export type ProjectSaveTaken =
   | { kind: "saved" }
   | { kind: "still-writing" }
-  | { kind: "stopped-writing"; said: string | Prose | null }
+  | { kind: "unrecorded"; said: string }
+  | {
+      kind: "stopped-writing"
+      said: string | Prose | null
+      field: string | null
+      done: string[]
+      notTried: string[]
+      operation: string | null
+      endedPartly: boolean
+    }
 
 async function patchSettings(id: string, body: PatchProjectBody): Promise<ProjectSaveTaken> {
   const outcome = await send("PATCH", projectUrl(id), { change: true, json: body, connection: true })
   if (!outcome.taken) {
-    const status = unansweredOutcome(outcome) ? 0 : outcome.reply.status
-    throw new ProjectsApiError(outcome.message, status, answerRead(outcome))
+    throw refusedReplyError(
+      outcome,
+      (failed) =>
+        new ProjectsApiError(
+          failed.message,
+          unansweredOutcome(failed) ? 0 : failed.reply.status,
+          answerRead(failed),
+        ),
+    )
   }
   if (outcome.kind === "done") return { kind: "saved" }
-  if (outcome.kind === "partly-done") {
-    return { kind: "stopped-writing", said: outcome.message.trim() === "" ? null : outcome.prose }
+  const wroteStoppedField = outcome.record?.state === "succeeded"
+  const endedPartly =
+    outcome.record?.state === "succeeded" || outcome.record?.state === "partial"
+  const done = outcome.stopped?.done ?? []
+  const stopped = {
+    said: outcome.message.trim() === "" ? null : outcome.prose,
+    field: outcome.field,
+    done:
+      wroteStoppedField && outcome.field !== null ? [...done, outcome.field] : done,
+    notTried: outcome.stopped?.notTried ?? [],
+    operation: endedPartly ? outcome.operation : null,
+    endedPartly,
+  }
+  if (outcome.kind === "partly-done") return { kind: "stopped-writing", ...stopped }
+  // A record that already failed is a refusal the form keeps open, never a
+  // save still being written.
+  if (outcome.kind === "failed") throw refusedReplyError(outcome, changeError)
+  if (outcome.kind === "running" && outcome.withoutRecord) {
+    return { kind: "unrecorded", said: statedMessage(outcome) ?? "" }
   }
   return { kind: "still-writing" }
 }

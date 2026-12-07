@@ -375,12 +375,15 @@ export const sessionsApi = {
       undefined,
       { read: true },
     ),
-  patch: (id: string, body: PatchSessionBody) =>
-    request<{ provider_change?: string }>(
+  patch: async (id: string, body: PatchSessionBody) => {
+    const outcome = await send<{ provider_change?: string }>(
       "PATCH",
       sessionUrl(id),
-      body,
-    ),
+      { change: true, json: body, connection: true },
+    )
+    const accepted = acceptedOr(outcome, changeError)
+    return { accepted, body: (outcome.body ?? {}) as { provider_change?: string } }
+  },
   // Reconnect, kill, recreate the working copy and rerun the startup command
   // answer what dux took, done or under the record whose end dux's status
   // tells; one whose record had already failed throws `RecordFailedError`.

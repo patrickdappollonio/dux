@@ -1,8 +1,8 @@
 import { SetChangedError } from "./configApi"
+import { ReplyError, answerRead, refusedReplyError } from "./jsonRequest"
 import type { ProseSegment } from "./prose"
 import {
   type Outcome,
-  bodyOr,
   jsonBodyOr,
   plainError,
   send,
@@ -85,20 +85,30 @@ export interface SaveProvidersResult {
   segments?: ProseSegment[]
 }
 
-type StatusError = Error & { status: number; reason: Outcome<unknown>["reason"] }
+/** What became of a provider-list save dux took: saved; still being written,
+ * whose end dux's status tells; or taken with no record to follow, which
+ * `said`, dux's sentence, tells the person. */
+export type ProviderSaveTaken =
+  | ({ kind: "saved" } & SaveProvidersResult)
+  | { kind: "running" }
+  | { kind: "unrecorded"; said: string }
 
-function statusError(outcome: Outcome<unknown>): StatusError {
-  const err = new Error(outcome.message) as StatusError
-  err.status = outcome.reply.status
-  err.reason = outcome.reason
-  return err
+/** A provider-list save dux refused or could not finish, read by its reason
+ * and carrying the record a half-saved save names. */
+export class ProvidersApiError extends ReplyError {
+  constructor(message: string, status: number, read: ReturnType<typeof answerRead>) {
+    super(message, status, read)
+    this.name = "ProvidersApiError"
+  }
 }
 
 function failure(outcome: Outcome<unknown>): Error {
   if (unansweredOutcome(outcome)) return plainError(outcome)
   const message = statedMessage(outcome)
-  if (outcome.reason === "changed" && message !== null) return new SetChangedError(message)
-  return statusError(outcome)
+  if (outcome.reason === "changed" && outcome.subject === "set" && message !== null) {
+    return new SetChangedError(message)
+  }
+  return new ProvidersApiError(outcome.message, outcome.reply.status, answerRead(outcome))
 }
 
 const DEADLINE_MS = 15_000
@@ -113,7 +123,7 @@ export const providersApi = {
       failure,
     ),
 
-  save: async (request: SaveProvidersRequest): Promise<SaveProvidersResult> => {
+  save: async (request: SaveProvidersRequest): Promise<ProviderSaveTaken> => {
     const { forceConnected, ...body } = request
     const path = forceConnected
       ? "/api/v1/providers?force_connected=true"
@@ -124,16 +134,27 @@ export const providersApi = {
       connection: true,
       timeoutMs: DEADLINE_MS,
     })
-    const parsed = bodyOr(outcome, failure)
+    if (!outcome.taken) throw failure(outcome)
+    if (outcome.kind === "partly-done" || outcome.kind === "failed") {
+      throw refusedReplyError(outcome, failure)
+    }
+    if (outcome.kind === "running") {
+      if (outcome.withoutRecord) {
+        return { kind: "unrecorded", said: statedMessage(outcome) ?? outcome.message }
+      }
+      return { kind: "running" }
+    }
+    const parsed = outcome.body
     if (typeof parsed !== "object" || parsed === null) {
-      return { message: "Saved provider settings." }
+      return { kind: "saved", message: statedMessage(outcome) ?? "" }
     }
     const saved = parsed as Partial<Record<keyof SaveProvidersResult, unknown>>
     return {
+      kind: "saved",
       version: typeof saved.version === "string" ? saved.version : undefined,
       default_provider:
         typeof saved.default_provider === "string" ? saved.default_provider : undefined,
-      message: typeof saved.message === "string" ? saved.message : "Saved provider settings.",
+      message: typeof saved.message === "string" ? saved.message : "",
       segments: Array.isArray(saved.segments) ? (saved.segments as ProseSegment[]) : undefined,
     }
   },

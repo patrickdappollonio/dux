@@ -11,7 +11,7 @@ import type { Bootstrap } from "./bootstrapApi"
 
 // Exercises the store's agent-tab lifecycle wiring (mirrors storeTerminals.test.ts):
 // addTab POSTs the nested endpoint and focuses the returned tab; closeTab retargets
-// a focused extra tab back to the session-slot tab and DELETEs; retargetTab validates + PATCHes.
+// a focused extra tab back to the session-slot tab and DELETEs; retargetTab PATCHes.
 // The tabsApi wire behaviour itself is in tabsApi.test.ts.
 
 // These cases await the store's real async lifecycle against a faked network, so
@@ -879,11 +879,13 @@ describe("store agent-tab lifecycle", () => {
     })
   })
 
-  it("retargetTab rejects an unconfigured provider without a request", async () => {
+  it("retargetTab sends even a provider the bootstrap does not list, so dux answers it", async () => {
     const mod = await loadStore()
-    const ok = await mod.retargetTab("s1", "b2", "not-a-provider")
-    expect(ok).toBe(false)
-    expect(find((u) => u.includes("/tabs/"))).toBeUndefined()
+    await mod.retargetTab("s1", "b2", "not-a-provider")
+    const patch = find(
+      (u, init) => u === "/api/v1/sessions/s1/tabs/b2" && init?.method === "PATCH",
+    )
+    expect(patch).toBeDefined()
   })
 
   it("answers the Start button only once dux answered the start", async () => {

@@ -2,8 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
-import type { DuxState } from "@/lib/store"
+import type { DuxState, ProjectSaveResult } from "@/lib/store"
 import { installBootStubs } from "@/test/bootStubs"
+
+const notice = vi.hoisted(() => ({ notifyError: vi.fn(), notifyWarning: vi.fn() }))
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return { ...actual, notifyError: notice.notifyError, notifyWarning: notice.notifyWarning }
+})
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -53,6 +59,9 @@ function seed(target: string | null, sessions: unknown[], projects: unknown[]) {
 beforeEach(() => {
   installBootStubs()
   closeAgentEnv.mockClear()
+  vi.mocked(store.updateProjectSettings).mockReset()
+  notice.notifyError.mockClear()
+  notice.notifyWarning.mockClear()
 })
 
 afterEach(() => {
@@ -104,9 +113,9 @@ describe("AgentEnvDialog", () => {
   })
 
   it("offers Close while saving after five seconds, and the save's late answer leaves the dialog opened since alone", async () => {
-    let answer: (saved: boolean) => void = () => {}
+    let answer: (saved: { kind: "saved" }) => void = () => {}
     vi.mocked(store.updateProjectSettings).mockImplementation(
-      () => new Promise<boolean>((resolve) => (answer = resolve)),
+      () => new Promise<{ kind: "saved" }>((resolve) => (answer = resolve)),
     )
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     try {
@@ -129,7 +138,7 @@ describe("AgentEnvDialog", () => {
       vi.useRealTimers()
     }
     closeAgentEnv.mockClear()
-    await act(async () => answer(true))
+    await act(async () => answer({ kind: "saved" }))
     expect(closeAgentEnv).not.toHaveBeenCalled()
   })
 
@@ -142,5 +151,70 @@ describe("AgentEnvDialog", () => {
     expect(note.textContent).toMatch(/Save leaves it out/)
     expect(note.className).toContain("text-xs")
     expect(note.className).not.toContain("text-sm")
+  })
+
+  it("shows dux's sentence in the form and keeps it open when dux stops the save", async () => {
+    vi.mocked(store.updateProjectSettings).mockResolvedValue({
+      kind: "stopped",
+      tone: "error",
+      said: "The environment for project acme names FOO twice.",
+      field: "env",
+      done: [],
+      notTried: [],
+      sticky: false,
+    })
+    seed("s1", [session], [project])
+    render(<AgentEnvDialog />)
+    fireEvent.change(screen.getByRole("textbox", { name: "Environment variables" }), {
+      target: { value: "FOO=1" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The environment for project acme names FOO twice.",
+    )
+    expect(screen.getByRole("textbox", { name: "Environment variables" })).toHaveProperty(
+      "value",
+      "FOO=1",
+    )
+    expect(closeAgentEnv).not.toHaveBeenCalled()
+  })
+
+  it("tells a stopped save once in a notice when the person closed while it was saving", async () => {
+    let answer: (saved: ProjectSaveResult) => void = () => {}
+    vi.mocked(store.updateProjectSettings).mockImplementation(
+      () => new Promise<ProjectSaveResult>((resolve) => (answer = resolve)),
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      seed("s1", [session], [project])
+      render(<AgentEnvDialog />)
+      fireEvent.change(screen.getByRole("textbox", { name: "Environment variables" }), {
+        target: { value: "FOO=1" },
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      act(() => vi.advanceTimersByTime(5000))
+      fireEvent.click(screen.getByRole("button", { name: "Close while saving" }))
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await act(async () =>
+      answer({
+        kind: "stopped",
+        tone: "error",
+        said: "The environment for project acme could not be written.",
+        field: "env",
+        done: [],
+        notTried: [],
+        sticky: true,
+      }),
+    )
+    expect(notice.notifyError).toHaveBeenCalledTimes(1)
+    expect(notice.notifyError).toHaveBeenCalledWith(
+      "The environment for project acme could not be written.",
+      { sticky: true },
+    )
+    expect(notice.notifyWarning).not.toHaveBeenCalled()
   })
 })

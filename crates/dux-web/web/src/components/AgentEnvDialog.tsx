@@ -1,12 +1,14 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
+import { ProjectSaveNotice } from "@/components/ProjectSaveNotice"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FormGroup } from "@/components/ui/form-group"
 import { Textarea } from "@/components/ui/textarea"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { envEdit, envLeftOutNote, envToText } from "@/lib/env"
-import { chip, prose } from "@/lib/prose"
+import { notifyError, notifyWarning } from "@/lib/notify"
+import { chip, type Prose, prose } from "@/lib/prose"
 import { closeAgentEnv, updateProjectSettings, useDux } from "@/lib/store"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 
@@ -43,9 +45,21 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   const [text, setText] = useState(opened)
   const [savingNow, setSaving] = useState(false)
   const saving = useHeldWhileClosed(open, savingNow)
+  // dux's sentence for a save it stopped, shown in the form; cleared by the
+  // next save.
+  const [stop, setStop] = useState<{
+    tone: "error" | "warning"
+    said: string | Prose
+  } | null>(null)
   // Set by Close while saving: the save's answer is then the store's notice
   // alone, and closes nothing.
   const left = useRef(false)
+  // The form as it stands now, so an answer that lands after its close or
+  // after the agent or project vanished is told in a notice instead.
+  const live = useRef({ open, session, project })
+  useEffect(() => {
+    live.current = { open, session, project }
+  }, [open, session, project])
   const edit = envEdit(openedTable, opened, text)
   const leftOutNote = envLeftOutNote(edit.leftOut)
   const phone = useIsMobile()
@@ -53,9 +67,29 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
   async function handleSave() {
     if (project === undefined || edit.changed === 0 || saving) return
     setSaving(true)
+    setStop(null)
     try {
-      const saved = await updateProjectSettings(project.id, { env: edit.changes }, "environment")
-      if (saved && !left.current) closeAgentEnv()
+      const result = await updateProjectSettings(
+        project.id,
+        { env: edit.changes },
+        "environment",
+      )
+      if (result.kind === "saved" || result.kind === "still-writing") {
+        if (!left.current) closeAgentEnv()
+        return
+      }
+      if (result.kind === "stopped") {
+        const now = live.current
+        if (left.current || !now.open || now.session === undefined || now.project === undefined) {
+          if (result.tone === "error") {
+            notifyError(result.said, { sticky: result.sticky })
+          } else {
+            notifyWarning(result.said, { sticky: result.sticky })
+          }
+          return
+        }
+        setStop({ tone: result.tone, said: result.said })
+      }
     } finally {
       setSaving(false)
     }
@@ -118,6 +152,7 @@ function AgentEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void 
           />
         )}
       </FormGroup>
+      {stop === null ? null : <ProjectSaveNotice tone={stop.tone} said={stop.said} />}
     </Modal>
   )
 }

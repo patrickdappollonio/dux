@@ -246,9 +246,9 @@ describe.each([
   })
 
   it("is busy while a save is on its way: no way out asks or closes, and a second press sends nothing", async () => {
-    let finish: (ok: boolean) => void = () => {}
+    let finish: (ok: { kind: "saved" }) => void = () => {}
     vi.mocked(store.updateProjectSettings).mockReturnValue(
-      new Promise<boolean>((resolve) => {
+      new Promise<{ kind: "saved" }>((resolve) => {
         finish = resolve
       }),
     )
@@ -264,7 +264,7 @@ describe.each([
     expect(close()).not.toHaveBeenCalled()
     expect(store.updateProjectSettings).toHaveBeenCalledTimes(1)
     expect(vi.mocked(store.updateProjectSettings).mock.calls[0].slice(0, 2)).toEqual(["p1", patch])
-    await act(async () => finish(true))
+    await act(async () => finish({ kind: "saved" }))
     expect(close()).toHaveBeenCalledTimes(1)
   })
 })
@@ -294,7 +294,7 @@ describe.each([
   ["the project settings", ProjectSettingsDialog],
 ])("%s' environment save", (_name, Dialog) => {
   it("leaves a variable set elsewhere while it was open alone", async () => {
-    vi.mocked(store.updateProjectSettings).mockResolvedValue(true)
+    vi.mocked(store.updateProjectSettings).mockResolvedValue({ kind: "saved" })
     const { rerender } = render(<Dialog />)
     mockState = {
       ...mockState,
@@ -315,7 +315,7 @@ describe.each([
   })
 
   it("leaves a value ending in spaces or tabs alone, and holds Save while nothing was edited", async () => {
-    vi.mocked(store.updateProjectSettings).mockResolvedValue(true)
+    vi.mocked(store.updateProjectSettings).mockResolvedValue({ kind: "saved" })
     mockState = {
       ...mockState,
       spine: {

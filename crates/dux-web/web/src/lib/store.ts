@@ -4877,15 +4877,13 @@ export async function retargetTab(
   tabId: string,
   provider: string,
 ): Promise<boolean> {
-  if (!providerIsConfigured(provider)) {
-    notifyError(providerNotConfigured(provider))
-    return false
-  }
   try {
-    await tabsApi.patch(sessionId, tabId, provider)
+    const accepted = await tabsApi.patch(sessionId, tabId, provider)
+    tellAccepted(accepted)
     return true
   } catch (e) {
-    notifyError(errorText(e, "Could not change the provider."))
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not change the provider."))
     return false
   }
 }
@@ -5302,10 +5300,15 @@ export async function renameSession(
   renameBranch = false,
 ): Promise<boolean> {
   try {
-    await sessionsApi.patch(sessionId, { title, rename_branch: renameBranch })
+    const { accepted } = await sessionsApi.patch(sessionId, {
+      title,
+      rename_branch: renameBranch,
+    })
+    tellAccepted(accepted)
     return true
   } catch (e) {
-    notifyError(errorText(e, "Could not rename the session."))
+    tellingFailedRecord(e)
+    notifyError(errorNotice(e, "Could not rename the session."))
     return false
   }
 }
@@ -5461,30 +5464,13 @@ export function closeChangeProvider(): void {
   setState({ changeProviderTarget: null })
 }
 
-// Whether `provider` is in the bootstrap document's configured provider list.
-// The server re-validates, but checking first matters for the multi-field
-// project PATCH, which is not atomic: a provider rejected mid-sequence would
-// leave the rename and auto-reopen already committed. An empty list, before the
-// bootstrap lands, treats every provider as unconfigured.
-function providerIsConfigured(provider: string): boolean {
-  return (state.bootstrap?.available_providers ?? []).includes(provider)
-}
-
-function providerNotConfigured(provider: string): Prose {
-  return prose`Provider ${chip(provider)} is not configured. Pick one of the configured providers.`
-}
-
-/** Swaps a session's provider for its next launch. A provider the bootstrap
- * does not list is refused before anything is sent. */
+/** Swaps a session's provider for its next launch. dux answers a provider it
+ * does not configure itself, and its sentence stays inside the dialog. */
 export function changeAgentProvider(sessionId: string, provider: string): Promise<ConfirmAnswer> {
-  if (!providerIsConfigured(provider)) {
-    return Promise.resolve({
-      kind: "refused",
-      message: providerNotConfigured(provider),
-      notice: "error",
-    })
-  }
-  return confirmedChange(sessionsApi.patch(sessionId, { provider }), "change the provider", {
+  const request = sessionsApi
+    .patch(sessionId, { provider })
+    .then(({ accepted }) => tellAccepted(accepted))
+  return confirmedChange(request, "change the provider", {
     session: agentNamed(sessionId),
   })
 }
@@ -5495,10 +5481,12 @@ export function toggleSessionAutoReopen(
 ): void {
   sessionsApi
     .patch(sessionId, { auto_reopen: enabled })
-    .catch((e) =>
-      notifyError(
-        errorText(e, "Could not update auto-reopen."),
-      ),
+    .then(
+      ({ accepted }) => tellAccepted(accepted),
+      (e) =>
+        notifyError(
+          errorNotice(e, "Could not update auto-reopen."),
+        ),
     )
 }
 
@@ -5556,13 +5544,19 @@ export function closeGlobalEnv(): void {
 // status for the same write is not shown again.
 const toldHere = new Set<string>()
 
+/** Takes away dux's status for a write whose record `operation` names, and
+ * keeps its end from showing, since the caller tells what became of it. */
+function tellingOperation(operation: string): void {
+  if (toldHere.size >= 20) toldHere.clear()
+  toldHere.add(operation)
+  dismissNotification(operation)
+}
+
 /** Takes away dux's status for a write whose already failed record `e` names,
  * and keeps its end from showing, since the caller tells that refusal. */
 function tellingFailedRecord(e: unknown): void {
   if (!(e instanceof RecordFailedError)) return
-  if (toldHere.size >= 20) toldHere.clear()
-  toldHere.add(e.operation)
-  dismissNotification(e.operation)
+  tellingOperation(e.operation)
 }
 
 /** Shows dux's sentence for a change it took but has no record of, which
@@ -6510,50 +6504,79 @@ export function deleteProject(
   )
 }
 
-/** Applies a tri-state project settings PATCH (omitted = untouched, null = clear) and toasts the outcome. */
+/** What a project-settings save came to. `still-writing` closes the form and
+ * leaves the end to dux's own status; `stopped` keeps it open, shows dux's
+ * sentence, and names the field that stopped it with the fields dux wrote in
+ * `done` and the ones it never tried in `notTried`. */
+export type ProjectSaveResult =
+  | { kind: "saved" }
+  | { kind: "still-writing" }
+  | { kind: "unchanged" }
+  | {
+      kind: "stopped"
+      tone: "error" | "warning"
+      said: string | Prose
+      field: string | null
+      done: string[]
+      notTried: string[]
+      /** True when the sentence needs a look: dux wrote only part of the save,
+       * or could not write it, so a notice stays until dismissed. */
+      sticky: boolean
+    }
+
+/** Applies a tri-state project settings PATCH (omitted = untouched, null = clear). */
 export async function updateProjectSettings(
   projectId: string,
   patch: PatchProjectBody,
   subject: ProjectSettingsSubject = "settings",
-): Promise<boolean> {
+): Promise<ProjectSaveResult> {
   const projectName =
     state.spine?.projects.find((p) => p.id === projectId)?.name ?? projectId
   if (Object.keys(patch).length === 0) {
     notifyInfo(projectSettingsUnchanged(projectName, subject))
-    return true
-  }
-  // Validate a provider SET (a non-null provider) up front: the PATCH dispatches
-  // its fields as independent wire sub-commands with no rollback, so a provider the
-  // server rejects mid-sequence would leave the earlier fields already committed.
-  // Catching it here (and the backend's matching up-front check) keeps a bad
-  // provider from partially applying. `null` clears the provider and needs no check.
-  if (
-    patch.provider != null &&
-    !providerIsConfigured(patch.provider)
-  ) {
-    notifyError(providerNotConfigured(patch.provider))
-    return false
+    return { kind: "unchanged" }
   }
   try {
     const taken = await projectsApi.patch(projectId, patch)
-    if (taken.kind === "saved") notifySuccess(projectSettingsSaved(projectName, patch))
-    if (taken.kind === "stopped-writing") {
-      // The dialog stays open on the edits dux did not try.
-      notifyWarning(
-        taken.said ??
-          prose`dux is still writing part of the ${subject} for project ${chip(projectName)} to config.toml, and did not try to save the rest. Look at them, then save again.`,
-      )
-      return false
+    if (taken.kind === "saved") {
+      notifySuccess(projectSettingsSaved(projectName, patch))
+      return { kind: "saved" }
     }
-    return true
+    if (taken.kind === "still-writing") return { kind: "still-writing" }
+    if (taken.kind === "unrecorded") {
+      tellUnrecordedSaid(taken.said)
+      return { kind: "still-writing" }
+    }
+    if (taken.endedPartly && taken.operation !== null) {
+      tellingOperation(taken.operation)
+    }
+    // The form stays open on the edits dux did not try, showing its sentence.
+    return {
+      kind: "stopped",
+      tone: "warning",
+      said:
+        taken.said ??
+        (taken.endedPartly
+          ? prose`dux ended the save of the ${subject} for project ${chip(projectName)} with only part of it made, and did not try to save the rest. Look at them, then save again.`
+          : prose`dux is still writing part of the ${subject} for project ${chip(projectName)} to config.toml, and did not try to save the rest. Look at them, then save again.`),
+      field: taken.field,
+      done: taken.done,
+      notTried: taken.notTried,
+      sticky: taken.endedPartly,
+    }
   } catch (e) {
-    // Sticky when dux could not write config.toml, or wrote only part of the
-    // save: the person has to look at the file.
-    notifyError(
-      errorText(e, "Could not update project settings."),
-      { sticky: e instanceof ProjectsApiError && readsAs(e, "failed") },
-    )
-    return false
+    tellingFailedRecord(e)
+    return {
+      kind: "stopped",
+      tone: "error",
+      said: errorNotice(e, "Could not update project settings."),
+      field: e instanceof ReplyError ? e.field : null,
+      done: e instanceof ReplyError ? (e.stopped?.done ?? []) : [],
+      notTried: e instanceof ReplyError ? (e.stopped?.notTried ?? []) : [],
+      sticky:
+        e instanceof RecordFailedError ||
+        (e instanceof ReplyError && (e.reason === "half-saved" || e.reason === "failed")),
+    }
   }
 }
 
@@ -8249,13 +8272,26 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
   })
   const left = () => providersSavesLeft.has(saveEpoch)
   try {
-    await providersApi.save(buildSaveRequest(edit))
+    const taken = await providersApi.save(buildSaveRequest(edit))
+    if (taken.kind === "unrecorded") tellUnrecordedSaid(taken.said)
     if (saveEpoch !== providersSaveEpoch && !left()) return
     // dux's own status for the save, sent to this page, confirms it or, while
     // dux is still writing it, tells how it ends.
     if (!left()) closeProvidersDialog()
     void refetchBootstrap().catch(() => {})
   } catch (e) {
+    tellingFailedRecord(e)
+    // A save only partly applied is told once, whether the dialog is open or
+    // closed; an open dialog reloads so it shows the list as dux holds it.
+    if (e instanceof ReplyError && (e.reason === "half-saved" || e.kind === "partly-done")) {
+      if (e.operation !== null) tellingOperation(e.operation)
+      notifyWarning(errorNotice(e, "Could not save the providers."), { sticky: true })
+      if (left()) return
+      if (saveEpoch !== providersSaveEpoch) return
+      setState({ providersSaving: false })
+      await reloadProvidersDraft()
+      return
+    }
     if (left()) {
       if (e instanceof SetChangedError) notifyWarning(PROVIDERS_LEFT_REFUSED)
       else notifyError(errorNotice(e, "Could not save the providers."))
@@ -8279,7 +8315,7 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
       return
     }
     setState({ providersSaving: false })
-    notifyError(errorText(e, "Could not save the providers."))
+    notifyError(errorNotice(e, "Could not save the providers."))
   } finally {
     providersSavesLeft.delete(saveEpoch)
   }

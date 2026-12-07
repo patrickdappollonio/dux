@@ -112,16 +112,25 @@ describe("tabsApi", () => {
   it("throws a typed TabsApiError carrying status + message on non-2xx", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({
-        ok: false,
-        status: 400,
-        text: async () => 'provider "nope" is not configured',
-        headers: { get: () => null },
-      })) as unknown as typeof fetch,
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ error: "invalid", message: 'provider "nope" is not configured' }),
+          {
+            status: 400,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "invalid",
+              "x-dux-field": "provider",
+            },
+          },
+        ),
+      ) as unknown as typeof fetch,
     )
     const err = await tabsApi.patch("s1", "b1", "nope").catch((e) => e)
     expect(err).toBeInstanceOf(TabsApiError)
     expect(err.status).toBe(400)
+    expect(err.reason).toBe("invalid")
+    expect(err.field).toBe("provider")
     expect(err.message).toBe('provider "nope" is not configured')
 
     // A refusal because somebody else is attached carries who, and a sentence

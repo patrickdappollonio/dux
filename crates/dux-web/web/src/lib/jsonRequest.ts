@@ -1,6 +1,7 @@
 import { type AttachedBlocker, AttachedError, attachedBlockers } from "./attached"
 import type { Prose } from "./prose"
 import {
+  type Kind,
   type Outcome,
   type Reason,
   type Stopped,
@@ -14,9 +15,14 @@ import {
 
 /** What the reader read from a reply that did not succeed. */
 export interface AnswerRead {
+  kind: Kind | null
   reason: Reason | Unanswered | null
   subject: Subject | null
   stopped: Stopped | null
+  /** The request field dux blamed, or null. */
+  field: string | null
+  /** The operation record the answer names, or null. */
+  operation: string | null
   /** dux's own sentence, with its names as chips when dux sent them, or the
    * app's own for a request it could not send; null when the reply carried no
    * sentence or no reply came. */
@@ -28,12 +34,24 @@ export interface AnswerRead {
 /** What `outcome` says; `null` is a request that was never sent. */
 export function answerRead(outcome: Outcome<unknown> | null): AnswerRead {
   if (outcome === null) {
-    return { reason: null, subject: null, stopped: null, said: null, unsure: false }
+    return {
+      kind: null,
+      reason: null,
+      subject: null,
+      stopped: null,
+      field: null,
+      operation: null,
+      said: null,
+      unsure: false,
+    }
   }
   return {
+    kind: outcome.kind,
     reason: outcome.reason,
     subject: outcome.subject,
     stopped: outcome.stopped,
+    field: outcome.field,
+    operation: outcome.operation,
     said: saidIn(outcome),
     unsure: outcome.kind === "no-answer" && outcome.changed === "unknown",
   }
@@ -51,9 +69,12 @@ function saidIn(outcome: Outcome<unknown>): string | Prose | null {
  * is the HTTP status, or 0 when no reply came. */
 export class ReplyError extends Error {
   readonly status: number
+  readonly kind: Kind | null
   readonly reason: Reason | Unanswered | null
   readonly subject: Subject | null
   readonly stopped: Stopped | null
+  readonly field: string | null
+  readonly operation: string | null
   readonly said: string | Prose | null
   readonly unsure: boolean
 
@@ -61,9 +82,12 @@ export class ReplyError extends Error {
     super(message)
     this.name = "ReplyError"
     this.status = status
+    this.kind = read.kind
     this.reason = read.reason
     this.subject = read.subject
     this.stopped = read.stopped
+    this.field = read.field
+    this.operation = read.operation
     this.said = read.said
     this.unsure = read.unsure
   }
@@ -134,6 +158,19 @@ function serializeJsonBody(body: unknown): string | undefined {
   return body === undefined ? undefined : JSON.stringify(body)
 }
 
+/** Serializes `body` as JSON, throwing `onError` with the unbuilt sentence if
+ * serialization fails so no request goes out. */
+export function serializeJsonBodyOr(
+  body: unknown,
+  onError: (message: string, read: AnswerRead) => Error,
+): string | undefined {
+  try {
+    return serializeJsonBody(body)
+  } catch {
+    throw onError(UNBUILT, { ...answerRead(null), said: UNBUILT })
+  }
+}
+
 function outcomeError(outcome: Outcome<unknown>, createError: RequestErrorFactory): Error {
   // Every guarded route refuses with the same `attached` body, read here once.
   return refusedReplyError(outcome, (failed) => {
@@ -160,16 +197,9 @@ export function createJsonRequest(
       headers["content-type"] = "application/json"
     }
 
-    let payload: string | undefined
-    if (mapSerializationErrors) {
-      try {
-        payload = serializeJsonBody(body)
-      } catch {
-        throw createError(UNBUILT, 0, "", { ...answerRead(null), said: UNBUILT })
-      }
-    } else {
-      payload = serializeJsonBody(body)
-    }
+    const payload = mapSerializationErrors
+      ? serializeJsonBodyOr(body, (message, read) => createError(message, 0, "", read))
+      : serializeJsonBody(body)
 
     const outcome = await send<T>(method, path, {
       change: requestOptions.read !== true,

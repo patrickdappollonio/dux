@@ -7,6 +7,7 @@ import {
   answerRead,
   createJsonRequest,
   refusedReplyError,
+  serializeJsonBodyOr,
 } from "./jsonRequest"
 import { type Accepted, type Outcome, acceptedOr, send, unansweredOutcome } from "./reply"
 
@@ -117,12 +118,23 @@ export const tabsApi = {
       { tab_ids: tabIds },
     ),
   // Retarget a tab's provider (effective on its next launch).
-  patch: (sessionId: string, tabId: string, provider: string) =>
-    request<void>(
+  patch: async (sessionId: string, tabId: string, provider: string): Promise<Accepted> => {
+    const raw = serializeJsonBodyOr(
+      { provider },
+      (message, read) => new TabsApiError(message, 0, read),
+    )
+    const outcome = await send(
       "PATCH",
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}`,
-      { provider },
-    ),
+      {
+        change: true,
+        raw,
+        headers: { "content-type": "application/json" },
+        connection: true,
+      },
+    )
+    return acceptedOr(outcome, actionError)
+  },
   // Persists the focused tab (`null` clears); fire-and-forget so selection does not block.
   setFocusedTab: (sessionId: string, tabId: string | null) =>
     request<void>(

@@ -41,7 +41,12 @@ let putOutcome:
   | { kind: "stale" }
   | { kind: "driven"; message: string }
   | { kind: "bad"; message: string }
+  | { kind: "failed"; message: string; segments: unknown[] }
+  | { kind: "half-saved"; message: string; segments: unknown[]; operation: string }
   | { kind: "still-writing"; message: string }
+  | { kind: "without-record"; message: string }
+  | { kind: "failed-record"; message: string }
+  | { kind: "partial-record"; message: string; segments?: unknown[]; operation: string }
 let lastPutUrl = ""
 let lastPutBody: unknown = null
 
@@ -164,24 +169,118 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
             error: "changed",
             message: "The provider list changed after this dialog read it.",
           }),
-          { status: 409, headers: { "content-type": "application/json" } },
+          {
+            status: 409,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "changed",
+              "x-dux-subject": "set",
+            },
+          },
         )
       }
       if (putOutcome.kind === "driven") {
-        return new Response(putOutcome.message, { status: 423 })
+        return new Response(putOutcome.message, {
+          status: 423,
+          headers: { "x-dux-reason": "driven" },
+        })
       }
       if (putOutcome.kind === "bad") {
-        return new Response(putOutcome.message, { status: 400 })
+        return new Response(
+          JSON.stringify({ error: "invalid", message: putOutcome.message }),
+          {
+            status: 400,
+            headers: { "content-type": "application/json", "x-dux-reason": "invalid" },
+          },
+        )
+      }
+      if (putOutcome.kind === "failed") {
+        return new Response(
+          JSON.stringify({
+            error: "failed",
+            message: putOutcome.message,
+            segments: putOutcome.segments,
+          }),
+          {
+            status: 500,
+            headers: { "content-type": "application/json", "x-dux-reason": "failed" },
+          },
+        )
+      }
+      if (putOutcome.kind === "half-saved") {
+        return new Response(
+          JSON.stringify({
+            error: "half-saved",
+            message: putOutcome.message,
+            segments: putOutcome.segments,
+          }),
+          {
+            status: 500,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-reason": "half-saved",
+              "x-dux-operation": putOutcome.operation,
+            },
+          },
+        )
       }
       if (putOutcome.kind === "still-writing") {
         return new Response(
-          JSON.stringify({ version: "v2", default_provider: "claude", message: putOutcome.message }),
+          JSON.stringify({
+            id: "op-9",
+            state: "running",
+            kind: "config.write",
+            message: putOutcome.message,
+          }),
           {
             status: 202,
             headers: {
               "content-type": "application/json",
-              "x-dux-failure": "still-writing",
               "x-dux-operation": "op-9",
+            },
+          },
+        )
+      }
+      if (putOutcome.kind === "without-record") {
+        return new Response(JSON.stringify({ message: putOutcome.message }), {
+          status: 202,
+          headers: {
+            "content-type": "application/json",
+            "x-dux-accepted": "without-record",
+          },
+        })
+      }
+      if (putOutcome.kind === "failed-record") {
+        return new Response(
+          JSON.stringify({
+            id: "op-8",
+            state: "failed",
+            kind: "config.write",
+            message: putOutcome.message,
+          }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-operation": "op-8",
+            },
+          },
+        )
+      }
+      if (putOutcome.kind === "partial-record") {
+        return new Response(
+          JSON.stringify({
+            id: putOutcome.operation,
+            state: "partial",
+            kind: "config.write",
+            message: putOutcome.message,
+            ...(putOutcome.segments ? { segments: putOutcome.segments } : {}),
+          }),
+          {
+            status: 202,
+            headers: {
+              "content-type": "application/json",
+              "x-dux-operation": putOutcome.operation,
             },
           },
         )
@@ -646,4 +745,230 @@ describe("store providers dialog", () => {
       }
     },
   )
+
+  it("keeps the dialog and edits open with dux's sentence, once, when the write failed", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const draft = store.getSnapshot().providersDraft!
+    const edited = {
+      ...draft,
+      items: updateProvider(draft.items, draft.items[1].key, { argsText: "--yes-always" }),
+    }
+    const sentence = [
+      "Could not save provider ",
+      { name: "aider", quoted: false },
+      ": the config file is read-only.",
+    ]
+    putOutcome = {
+      kind: "failed",
+      message: "Could not save provider aider: the config file is read-only.",
+      segments: sentence,
+    }
+
+    await store.saveProviders(edited)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    // The draft is not reloaded over the edits the form still holds.
+    expect(store.getSnapshot().providersDraft).toBe(draft)
+    expect(notifySpies.notifyError).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyError).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+  })
+
+  it("warns once when dux wrote only half, then shows the list as dux holds it and never calls it saved", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const draft = store.getSnapshot().providersDraft!
+    const edited = {
+      ...draft,
+      items: updateProvider(draft.items, draft.items[1].key, { argsText: "--yes-always" }),
+    }
+    const sentence = [
+      "The providers were written to ",
+      { name: "config.toml", quoted: false },
+      " but not to the database.",
+    ]
+    putOutcome = {
+      kind: "half-saved",
+      message:
+        "The providers were written to config.toml but not to the database.",
+      segments: sentence,
+      operation: "op-7",
+    }
+    readSnapshot = sampleSnapshot("v2")
+    bootstrapProvidersVersion = "v2"
+
+    await store.saveProviders(edited)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    // The list dux holds, not the edits that were only half written.
+    expect(store.getSnapshot().providersDraft?.baseline.version).toBe("v2")
+    expect(store.getSnapshot().providersDraft?.items[1].argsText).toBe("--watch-files")
+    expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence, { sticky: true })
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+    // dux's own status for the record it named is not a second telling.
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-7")
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-7",
+      tone: "error",
+      message: "The provider save failed.",
+    })
+    expect(notifySpies.notifyStatus).not.toHaveBeenCalledWith(
+      "error",
+      "The provider save failed.",
+      expect.anything(),
+    )
+  })
+
+  it("warns once when only half was written after Close while saving, and does not repeat dux's later status", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const sentence = "The providers were written to config.toml but not to the database."
+    putOutcome = { kind: "half-saved", message: sentence, segments: [sentence], operation: "op-7" }
+    let releasePut!: () => void
+    holdPut = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+    store.leaveProvidersWhileSaving()
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    releasePut()
+    await saving
+
+    expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith([sentence], { sticky: true })
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-7")
+
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-7",
+      tone: "error",
+      message: "The provider save failed.",
+    })
+    expect(notifySpies.notifyStatus).not.toHaveBeenCalledWith(
+      "error",
+      "The provider save failed.",
+      expect.anything(),
+    )
+  })
+
+  it("keeps the dialog and edits open with dux's sentence, once, when the save's record had already failed", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const draft = store.getSnapshot().providersDraft!
+    const sentence = "The provider list already failed to save."
+    putOutcome = { kind: "failed-record", message: sentence }
+
+    await store.saveProviders(draft)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersDraft).toBe(draft)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(notifySpies.notifyError).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyError).toHaveBeenCalledWith(sentence)
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-8")
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+  })
+
+  it("tells dux's sentence once for a save it took without a record, and closes", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    putOutcome = {
+      kind: "without-record",
+      message: "dux took the provider save, but keeps no record of it.",
+    }
+
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    expect(notifySpies.notifyInfo).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyInfo).toHaveBeenCalledWith(
+      "dux took the provider save, but keeps no record of it.",
+    )
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+  })
+
+  it("warns once, suppresses dux's status for the same record, and reloads the list when a 202 record already ended partly", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const draft = store.getSnapshot().providersDraft!
+    const edited = {
+      ...draft,
+      items: updateProvider(draft.items, draft.items[1].key, { argsText: "--yes-always" }),
+    }
+    const sentence = [
+      "Saved provider settings to ",
+      { name: "config.toml", quoted: false },
+      ", but dux could not adopt them.",
+    ]
+    putOutcome = {
+      kind: "partial-record",
+      message: "Saved provider settings to config.toml, but dux could not adopt them.",
+      segments: sentence,
+      operation: "op-5",
+    }
+    readSnapshot = sampleSnapshot("v2")
+    bootstrapProvidersVersion = "v2"
+
+    await store.saveProviders(edited)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(store.getSnapshot().providersDraft?.baseline.version).toBe("v2")
+    expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence, { sticky: true })
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+    expect(notifySpies.notifySuccess).not.toHaveBeenCalled()
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-5")
+
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-5",
+      tone: "warning",
+      message: "Saved provider settings to config.toml, but dux could not adopt them.",
+    })
+    expect(notifySpies.notifyStatus).not.toHaveBeenCalled()
+  })
+
+  it("warns once and suppresses dux's status for a 202 partial record after Close while saving", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => expect(store.getSnapshot().providersDraft).not.toBeNull())
+    const sentence = "Saved provider settings to config.toml, but dux could not adopt them."
+    putOutcome = { kind: "partial-record", message: sentence, operation: "op-5" }
+    let releasePut!: () => void
+    holdPut = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    const saving = store.saveProviders(store.getSnapshot().providersDraft!)
+    store.leaveProvidersWhileSaving()
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    releasePut()
+    await saving
+
+    expect(notifySpies.notifyWarning).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyWarning).toHaveBeenCalledWith(sentence, { sticky: true })
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("op-5")
+
+    store.eventsSocket.onEvent({
+      event: "status",
+      key: "op-5",
+      tone: "warning",
+      message: sentence,
+    })
+    expect(notifySpies.notifyStatus).not.toHaveBeenCalled()
+  })
 })
