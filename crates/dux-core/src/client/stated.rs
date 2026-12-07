@@ -128,12 +128,6 @@ impl Stated {
         }
     }
 
-    /// What the request saved before the field it stopped at and never tried
-    /// after it, as sentences to follow another; empty when neither.
-    pub(crate) fn others_sentence(&self) -> String {
-        others_sentence(&self.done, &self.not_tried)
-    }
-
     /// The sentence a command prints for a failure whose body is only the
     /// browser's, built from what the dux stated; `None` when the body is the
     /// dux's own reason and is printed as it is.
@@ -192,12 +186,6 @@ impl Answered {
         })
     }
 
-    /// What the request applied before the stop and never tried after it, as
-    /// sentences to follow another; empty when neither.
-    pub(crate) fn others_sentence(&self) -> String {
-        others_sentence(&self.done, &self.not_tried)
-    }
-
     /// The sentence a command prints for a request the engine was never handed
     /// or stopped answering about; `None` for every other reason, whose body is
     /// the dux's own sentence.
@@ -233,16 +221,22 @@ fn lost_sentence(
     done: &[String],
     not_tried: &[String],
 ) -> String {
-    let field = field.map_or("the change", field_words);
-    let mut sentence = match lost {
-        Lost::NoAnswer => format!(
-            "{target} stopped answering before it said whether {field} was changed, so it may \
-             or may not have been."
+    let mut sentence = match (lost, field) {
+        (Lost::NoAnswer, Some(field)) => format!(
+            "{target} stopped answering before it said whether {} was changed, so it may or may \
+             not have been.",
+            field_words(field)
         ),
-        Lost::NotSent => {
-            format!(
-                "{target} could not hand the request to its engine, so {field} was not changed."
-            )
+        (Lost::NoAnswer, None) => format!(
+            "{target} stopped answering before it said whether the change was made, so it may or \
+             may not have been."
+        ),
+        (Lost::NotSent, Some(field)) => format!(
+            "{target} could not hand the request to its engine, so {} was not changed.",
+            field_words(field)
+        ),
+        (Lost::NotSent, None) => {
+            format!("{target} could not hand the request to its engine, so nothing was changed.")
         }
     };
     if let Some(done) = the_fields(done) {
@@ -269,17 +263,6 @@ fn header_list(reply: &Response, name: &str) -> Vec<String> {
             .map(str::to_string)
             .collect()
     })
-}
-
-fn others_sentence(done: &[String], not_tried: &[String]) -> String {
-    let mut sentence = String::new();
-    if let Some(done) = the_fields(done) {
-        let _ = write!(sentence, " Already saved before that: {done}.");
-    }
-    if let Some(not_tried) = the_fields(not_tried) {
-        let _ = write!(sentence, " Not attempted: {not_tried}.");
-    }
-    sentence
 }
 
 /// The sentence the project settings route answers the browser with for a

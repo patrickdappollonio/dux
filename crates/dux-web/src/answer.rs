@@ -68,6 +68,18 @@ impl Answer {
         self
     }
 
+    /// `sentence` appended after the answer's own, its names still drawn as
+    /// chips when the answer had them.
+    pub fn with_sentence(mut self, sentence: &str) -> Self {
+        self.message.push_str(sentence);
+        self.segments = self.segments.map(|segments| {
+            Prose::from_segments(segments)
+                .text(sentence)
+                .into_segments()
+        });
+        self
+    }
+
     /// What kind of thing an [`Reason::Unknown`] or [`Reason::Changed`] answer is about.
     pub fn subject(mut self, subject: Subject) -> Self {
         debug_assert!(
@@ -300,6 +312,15 @@ pub fn not_sent() -> Answer {
 pub fn not_sent_sentence() -> String {
     format!(
         "dux could not hand the request to its engine, so nothing was changed. {}",
+        dux_core::answer::NOT_SENT_ADVICE
+    )
+}
+
+/// The sentence for a request whose earlier parts were applied but whose next
+/// part never reached the engine.
+pub fn not_sent_after_saved_sentence() -> String {
+    format!(
+        "dux could not hand the rest of the request to its engine, so the rest was not changed. {}",
         dux_core::answer::NOT_SENT_ADVICE
     )
 }

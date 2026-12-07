@@ -200,8 +200,9 @@ fn refused_here(error: &anyhow::Error) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::REASON_HEADER;
     use crate::client::connect::{Target, connect};
-    use crate::client::stated::{Failure, Stated};
+    use crate::client::stated::FIELD_HEADER;
     use crate::client::test_server::{BUILD, FakeDux, Reply, Seen, private_dir};
 
     /// [`crate::client::workspace::perform_answered`] with a wait long enough
@@ -391,14 +392,11 @@ mod tests {
         let dux = dux(|seen| match seen.method.as_str() {
             "PUT" => Reply::with_headers(
                 503,
-                &Stated {
-                    failure: Failure::NoAnswer,
-                    field: Some("env".to_string()),
-                    done: Vec::new(),
-                    not_tried: Vec::new(),
-                }
-                .headers(),
-                "The server stopped answering.",
+                &[
+                    (REASON_HEADER, "no-answer".to_string()),
+                    (FIELD_HEADER, "env".to_string()),
+                ],
+                r#"{"error":"no-answer","message":"The server stopped answering."}"#,
             ),
             _ => Reply::json(404, "{}"),
         });

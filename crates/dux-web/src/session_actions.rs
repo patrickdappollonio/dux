@@ -38,9 +38,8 @@ use dux_core::wire::WireCommand;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     DuxJson, DuxQuery, ForceConnectedQuery, OperationQuery, delete_answer, dispatch_guarded,
-    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
-    recorded_answer, refusal, require_configured_provider, scope_from_headers, unknown_session,
-    unrecorded_answer,
+    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, recorded_answer,
+    refusal, require_configured_provider, scope_from_headers, unknown_session, unrecorded_answer,
 };
 use crate::server::AppState;
 
@@ -1027,44 +1026,97 @@ struct PatchSessionResponse {
 /// What a request that changes several fields answers when one failed: `why` alone
 /// when nothing had changed, otherwise which fields changed and which did not.
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
+    let (prefix, suffix) = partly_applied_frame(changed, unchanged, why);
+    format!("{prefix}{why}{suffix}")
+}
+
+/// The text placed before and after `why` for [`partly_applied`].
+fn partly_applied_frame(changed: &[&str], unchanged: &[&str], why: &str) -> (String, String) {
+    let stop = full_stop(why);
     if changed.is_empty() {
-        return why.to_string();
+        let rest = not_attempted(unchanged.get(1..).unwrap_or(&[]));
+        return (String::new(), format!("{stop}{rest}"));
     }
-    format!(
+    let prefix = format!(
         "Only part of this request was applied. dux changed {} and that stays changed; it did \
-         not change {}. What stopped it: {why}",
+         not change {}. What stopped it: ",
         changed.join(" and "),
         unchanged.join(" or "),
-    )
+    );
+    (prefix, stop.to_string())
 }
 
 /// [`partly_applied`] for a request whose first field in `unknown` the engine
 /// took and never answered, so whether it changed is not known, and whose
 /// later fields were never tried.
+#[cfg(test)]
 fn maybe_applied(changed: &[&str], unknown: &[&str], why: &str) -> String {
+    let (prefix, suffix) = maybe_applied_frame(changed, unknown, why);
+    format!("{prefix}{why}{suffix}")
+}
+
+/// The text placed before and after `why` for [`maybe_applied`].
+fn maybe_applied_frame(changed: &[&str], unknown: &[&str], why: &str) -> (String, String) {
+    let stop = full_stop(why);
     let Some((asked, untried)) = unknown.split_first().filter(|_| !changed.is_empty()) else {
-        return why.to_string();
+        let rest = not_attempted(unknown.get(1..).unwrap_or(&[]));
+        return (String::new(), format!("{stop}{rest}"));
     };
     let untried = if untried.is_empty() {
         String::new()
     } else {
         format!(", and it did not change {}", untried.join(" or "))
     };
-    format!(
-        "dux changed {} and that stays changed; it is not known whether it changed \
-         {asked}{untried}. What stopped it: {why}",
+    let prefix = format!(
+        "dux changed {} and that stays changed; it is not known whether {}{untried}. What \
+         stopped it: ",
         changed.join(" and "),
-    )
+        may_have_changed(asked),
+    );
+    (prefix, stop.to_string())
+}
+
+/// What a part dux may or may not have changed is said to be, after "it is not
+/// known whether".
+fn may_have_changed(part: &str) -> String {
+    if part == "whether it reopens when dux starts" {
+        "it now reopens when dux starts".to_string()
+    } else {
+        format!("it changed {part}")
+    }
+}
+
+/// A full stop to append after `why` when it ends without sentence punctuation.
+fn full_stop(why: &str) -> &'static str {
+    if why.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`; `None` for no fields.
+fn join_fields(fields: &[&str]) -> Option<String> {
+    match fields {
+        [] => None,
+        [one] => Some((*one).to_string()),
+        [init @ .., last] => Some(format!("{} and {last}", init.join(", "))),
+    }
+}
+
+/// The fields never tried, after a sentence that stopped before them.
+fn not_attempted(fields: &[&str]) -> String {
+    join_fields(fields).map_or_default(|joined| format!(" Not attempted: {joined}."))
 }
 
 async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(operation): Query<OperationQuery>,
-    Query(force_connected): Query<ForceConnectedQuery>,
+    DuxQuery(operation): DuxQuery<OperationQuery>,
+    DuxQuery(force_connected): DuxQuery<ForceConnectedQuery>,
     headers: HeaderMap,
     client: crate::server::SocketClient,
-    Json(body): Json<PatchSessionBody>,
+    DuxJson(body): DuxJson<PatchSessionBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -1072,50 +1124,54 @@ async fn patch_session(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    // A branch rename outlives this answer, so the command follows it as an
-    // operation like every other change that finishes later.
-    if operation.asked()
-        && body.provider.is_none()
-        && body.auto_reopen.is_none()
-        && let Some(title) = body.title.clone()
-    {
-        return followed_change(
-            &state,
-            WireCommand::RenameSession {
-                session_id: id.clone(),
-                title,
-                rename_branch: body.rename_branch,
-            },
-            &headers,
-            OperationKind::AgentRename,
-            &operation,
-            &force_connected,
-            &client,
-        )
-        .await;
-    }
-    apply_session_fields(&state, &id, &headers, body).await
+    apply_session_fields(
+        &state,
+        &id,
+        &headers,
+        body,
+        &operation,
+        &force_connected,
+        &client,
+    )
+    .await
 }
 
-/// [`patch_session`]'s independently applied fields, in the order the browser's
-/// dialog sends them.
+/// Applies [`patch_session`]'s fields in order; a branch rename or followed
+/// title-only rename goes last and answers with its record.
 async fn apply_session_fields(
     state: &AppState,
     id: &str,
     headers: &HeaderMap,
     body: PatchSessionBody,
+    operation: &OperationQuery,
+    force_connected: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
 ) -> Response {
     let scope = scope_from_headers(headers, &state.connections);
+    let title_only = body.title.is_some() && body.auto_reopen.is_none() && body.provider.is_none();
+    let recorded_title =
+        body.title.is_some() && (body.rename_branch || (title_only && operation.asked()));
 
-    // Validate a provider before the independently applied fields so an invalid
-    // value cannot leave earlier fields partially committed.
-    if let Some(provider) = body.provider.as_deref()
-        && let Err(rejection) = require_configured_provider(&state.engine, provider).await
-    {
-        return rejection.into_response();
-    }
     // Asked once, before any field: each field is a command of its own, and
     // a request refused at its second would have applied its first.
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    if !recorded_title && body.title.is_some() {
+        fields.push(("the name", "title"));
+    }
+    if body.auto_reopen.is_some() {
+        fields.push(("whether it reopens when dux starts", "auto_reopen"));
+    }
+    if body.provider.is_some() {
+        fields.push(("the provider", "provider"));
+    }
+    if recorded_title {
+        fields.push(("the name", "title"));
+    }
+    if let Some(provider) = body.provider.as_deref()
+        && let Some(rejection) = unconfigured_provider_refusal(state, provider, &fields).await
+    {
+        return rejection;
+    }
     if let Err(refused) = state
         .engine
         .admit_row_change(dux_core::engine::RowChange::Agent(id.to_string()))
@@ -1125,43 +1181,97 @@ async fn apply_session_fields(
     }
     // A take-over landing between two fields still refuses the later one,
     // and the answer then says which fields had been changed already.
-    let asked = [
-        (body.title.is_some(), "the name", "title"),
-        (
-            body.auto_reopen.is_some(),
-            "whether it reopens when dux starts",
-            "auto_reopen",
-        ),
-        (body.provider.is_some(), "the provider", "provider"),
-    ];
-    let fields: Vec<(&str, &str)> = asked
-        .iter()
-        .filter_map(|(asked, words, field)| asked.then_some((*words, *field)))
-        .collect();
-    let mut applied = 0;
-    let stopped = |applied: usize, failure: crate::engine_actor::WireFailure| {
-        stopped_at(&fields, applied, &failure)
+    let early_title = (!recorded_title).then(|| body.title.clone()).flatten();
+    let (applied, provider_change) = match apply_early_session_fields(
+        state,
+        id,
+        scope.clone(),
+        early_title,
+        body.auto_reopen,
+        body.provider.as_deref(),
+    )
+    .await
+    {
+        Ok(done) => done,
+        Err((applied, failure)) => return stopped_at(&fields, applied, &failure),
     };
 
-    if let Some(title) = body.title {
+    if recorded_title && let Some(title) = body.title {
+        let command = WireCommand::RenameSession {
+            session_id: id.to_string(),
+            title,
+            rename_branch: body.rename_branch,
+        };
+        if operation.asked() {
+            return match dispatch_guarded(
+                state,
+                command,
+                headers,
+                OperationKind::AgentRename,
+                operation,
+                force_connected,
+                client,
+            )
+            .await
+            {
+                Ok(Ok(guarded)) => operation_accepted(&guarded.record),
+                Ok(Err(failure)) => stopped_at(&fields, applied, &failure),
+                Err(refused) => refused.into_response(),
+            };
+        }
+        let result = state
+            .engine
+            .apply_wire_recorded(command, scope, OperationKind::AgentRename)
+            .await;
+        let result = match result {
+            Err(failure) => return stopped_at(&fields, applied, &failure),
+            Ok(outcome) => Ok(outcome),
+        };
+        return crate::rest_common::recorded_answer(state, result, operation, |_| {
+            (
+                StatusCode::OK,
+                Json(PatchSessionResponse { provider_change }),
+            )
+                .into_response()
+        });
+    }
+
+    (
+        StatusCode::OK,
+        Json(PatchSessionResponse { provider_change }),
+    )
+        .into_response()
+}
+
+/// Applies the non-recorded name, auto-reopen setting and provider in order;
+/// returns the count applied and provider note, or the count before a failure.
+async fn apply_early_session_fields(
+    state: &AppState,
+    id: &str,
+    scope: dux_core::statusline::StatusScope,
+    title: Option<String>,
+    auto_reopen: Option<bool>,
+    provider: Option<&str>,
+) -> Result<(usize, Option<String>), (usize, Box<crate::engine_actor::WireFailure>)> {
+    let mut applied = 0;
+    if let Some(title) = title {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
                 WireCommand::RenameSession {
                     session_id: id.to_string(),
                     title,
-                    rename_branch: body.rename_branch,
+                    rename_branch: false,
                 },
                 scope.clone(),
             )
             .await
         {
-            return stopped(applied, e);
+            return Err((applied, Box::new(e)));
         }
         applied += 1;
     }
-
-    if let Some(enabled) = body.auto_reopen {
+    if let Some(enabled) = auto_reopen {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
@@ -1173,36 +1283,66 @@ async fn apply_session_fields(
             )
             .await
         {
-            return stopped(applied, e);
+            return Err((applied, Box::new(e)));
         }
         applied += 1;
     }
-
     let mut provider_change = None;
-    if let Some(provider) = body.provider {
+    if let Some(provider) = provider {
         if let Err(e) = state
             .engine
             .apply_wire_scoped(
                 WireCommand::ChangeAgentProvider {
                     session_id: id.to_string(),
-                    provider,
+                    provider: provider.to_string(),
                 },
                 scope,
             )
             .await
         {
-            return stopped(applied, e);
+            return Err((applied, Box::new(e)));
         }
         // A provider change never kills a running agent; it takes effect on the
         // next reconnect. Tell the caller so it does not assume the live switch.
         provider_change = Some("pending_reconnect".to_string());
+        applied += 1;
     }
+    Ok((applied, provider_change))
+}
 
-    (
-        StatusCode::OK,
-        Json(PatchSessionResponse { provider_change }),
+/// The refusal of a request whose provider is not configured, naming the other
+/// fields as never tried; `None` when the provider is configured.
+async fn unconfigured_provider_refusal(
+    state: &AppState,
+    provider: &str,
+    fields: &[(&str, &str)],
+) -> Option<Response> {
+    let index = fields
+        .iter()
+        .position(|(_, field)| *field == "provider")
+        .expect("a sent provider is a field");
+    let others: Vec<&str> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, (words, _))| *words)
+        .collect();
+    let not_tried: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, (_, field))| (*field).to_string())
+        .collect();
+    require_configured_provider(
+        &state.engine,
+        provider,
+        dux_core::answer::Reason::Invalid,
+        not_tried,
+        join_fields(&others).as_deref(),
     )
-        .into_response()
+    .await
+    .err()
+    .map(|rejection| rejection.into_response())
 }
 
 /// [`apply_session_fields`]' answer when the field at `applied` of `fields` (each
@@ -1223,12 +1363,37 @@ fn stopped_at(
     crate::row_asker::RowAsker::current()
         .amend_refusal(|sentence| partly_applied(changed, unchanged, sentence));
     let reason = failure.reason();
-    let why = failure.sentence();
-    let message = match failure {
-        crate::engine_actor::WireFailure::NoAnswer => maybe_applied(changed, unchanged, &why),
-        _ => partly_applied(changed, unchanged, &why),
+    let why = match failure {
+        crate::engine_actor::WireFailure::NotSent if applied > 0 => {
+            crate::answer::not_sent_after_saved_sentence()
+        }
+        _ => failure.sentence(),
     };
-    crate::answer::Answer::new(reason, message)
+    let (prefix, suffix) = match failure {
+        crate::engine_actor::WireFailure::NoAnswer => maybe_applied_frame(changed, unchanged, &why),
+        _ => partly_applied_frame(changed, unchanged, &why),
+    };
+    let message = format!("{prefix}{why}{suffix}");
+    let mut answer = crate::answer::Answer::new(reason, message);
+    if let crate::engine_actor::WireFailure::Refused(error) = failure {
+        if let Some(segments) = &error.segments {
+            let prose = dux_core::prose::Prose::new()
+                .text(&prefix)
+                .then(dux_core::prose::Prose::from_segments(segments.to_vec()))
+                .text(&suffix);
+            answer = answer.segments(prose.into_segments());
+        }
+        if let Some(subject) = error.subject {
+            answer = answer.subject(subject);
+        }
+        if let Some(operation) = &error.operation {
+            answer = answer.operation(operation.clone());
+        }
+        if let Some(attached) = &error.attached {
+            answer = answer.data("blockers", crate::rest_common::blockers_with_keys(attached));
+        }
+    }
+    answer
         .field(fields[applied].1)
         .done(named(&fields[..applied]))
         .not_tried(named(&fields[applied + 1..]))
@@ -1880,6 +2045,213 @@ mod tests {
         );
     }
 
+    /// An agent field the engine refused answers with everything the refusal
+    /// carried: its reason and status, its subject, the record in the way, the
+    /// field it stopped at, and the names in its sentence.
+    #[tokio::test]
+    async fn a_refused_agent_field_keeps_what_the_refusal_carried() {
+        use dux_core::answer::{Reason, Subject};
+        use dux_core::prose::Prose;
+
+        let prose = Prose::new()
+            .text("The agent ")
+            .name("p1")
+            .text(" is not there.");
+        let failure = crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
+            message: "The agent p1 is not there.".to_string(),
+            segments: Some(prose.into_segments().into_boxed_slice()),
+            reason: Reason::Unknown,
+            subject: Some(Subject::Session),
+            field: None,
+            operation: Some("op-7".to_string()),
+            attached: None,
+        });
+
+        let response = super::stopped_at(
+            &[("the name", "title"), ("the provider", "provider")],
+            1,
+            &failure,
+        );
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "unknown"
+        );
+        assert_eq!(
+            response.headers()[dux_core::answer::SUBJECT_HEADER],
+            "session"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-7"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::FIELD_HEADER],
+            "provider"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::DONE_HEADER],
+            "title"
+        );
+        assert!(
+            !response
+                .headers()
+                .contains_key(dux_core::client::stated::NOT_TRIED_HEADER)
+        );
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "unknown", "{body}");
+        assert_eq!(
+            body["message"],
+            "Only part of this request was applied. dux changed the name and that stays \
+             changed; it did not change the provider. What stopped it: The agent p1 is not \
+             there."
+        );
+        assert_eq!(body["segments"][1]["name"], "p1", "{body}");
+    }
+
+    /// Stopping at the first, middle, or last field, with or without a full
+    /// stop on the engine's sentence, never panics and sends `segments` whose
+    /// plain text equals `message`.
+    #[tokio::test]
+    async fn stopped_at_segments_always_spell_the_message() {
+        use dux_core::answer::Reason;
+        use dux_core::prose::{Prose, ProseSegment};
+
+        let fields = [
+            ("the name", "title"),
+            ("whether it reopens when dux starts", "auto_reopen"),
+            ("the provider", "provider"),
+        ];
+        let refusals = [
+            Prose::new().text("The agent ").name("p1").text(" is busy."),
+            Prose::new().text("The agent ").name("p1").text(" is busy"),
+        ];
+
+        for applied in 0..fields.len() {
+            for prose in &refusals {
+                let failure =
+                    crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
+                        message: prose.plain(),
+                        segments: Some(prose.segments().to_vec().into_boxed_slice()),
+                        reason: Reason::InTheWay,
+                        subject: None,
+                        field: None,
+                        operation: None,
+                        attached: None,
+                    });
+                let response = super::stopped_at(&fields, applied, &failure);
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let message = body["message"].as_str().expect("message");
+                let segments: Vec<ProseSegment> =
+                    serde_json::from_value(body["segments"].clone()).expect("segments");
+                assert_eq!(
+                    Prose::from_segments(segments.clone()).plain(),
+                    message,
+                    "applied={applied} refusal={}",
+                    prose.plain()
+                );
+                assert!(
+                    segments
+                        .iter()
+                        .any(|seg| matches!(seg, ProseSegment::Name { name, .. } if name == "p1")),
+                    "name chip kept for applied={applied}: {segments:?}"
+                );
+            }
+        }
+    }
+
+    /// A part dux may or may not have changed is named in plain English for
+    /// each of an agent's parts.
+    #[test]
+    fn a_part_dux_may_have_changed_is_named_in_plain_english() {
+        let why = "The engine stopped answering.";
+        for (changed, asked, expected) in [
+            (
+                "the provider",
+                "the name",
+                "dux changed the provider and that stays changed; it is not known whether it \
+                 changed the name. What stopped it: The engine stopped answering.",
+            ),
+            (
+                "the name",
+                "the provider",
+                "dux changed the name and that stays changed; it is not known whether it changed \
+                 the provider. What stopped it: The engine stopped answering.",
+            ),
+            (
+                "the name",
+                "whether it reopens when dux starts",
+                "dux changed the name and that stays changed; it is not known whether it now \
+                 reopens when dux starts. What stopped it: The engine stopped answering.",
+            ),
+        ] {
+            assert_eq!(
+                super::maybe_applied(&[changed], &[asked], why),
+                expected,
+                "{asked}"
+            );
+        }
+    }
+
+    /// A stop before any field changed names the fields never tried, and two
+    /// clauses are separated by a full stop.
+    #[test]
+    fn a_stop_before_anything_names_the_fields_not_tried() {
+        assert_eq!(
+            super::partly_applied(
+                &[],
+                &["the name", "the provider"],
+                "Another device drives it."
+            ),
+            "Another device drives it. Not attempted: the provider."
+        );
+        assert_eq!(
+            super::maybe_applied(
+                &[],
+                &["the name", "the provider"],
+                "The engine stopped answering."
+            ),
+            "The engine stopped answering. Not attempted: the provider."
+        );
+        assert_eq!(
+            super::partly_applied(&["the name"], &["the provider"], "Another device drives it"),
+            "Only part of this request was applied. dux changed the name and that stays \
+             changed; it did not change the provider. What stopped it: Another device drives \
+             it."
+        );
+        assert_eq!(
+            super::partly_applied(
+                &[],
+                &[
+                    "the name",
+                    "whether it reopens when dux starts",
+                    "the provider"
+                ],
+                "Another device drives it."
+            ),
+            "Another device drives it. Not attempted: whether it reopens when dux starts and the \
+             provider."
+        );
+        assert_eq!(
+            super::maybe_applied(
+                &[],
+                &[
+                    "the name",
+                    "whether it reopens when dux starts",
+                    "the provider"
+                ],
+                "The engine stopped answering."
+            ),
+            "The engine stopped answering. Not attempted: whether it reopens when dux starts and \
+             the provider."
+        );
+    }
+
+    /// A sidebar order sent against a list that already changed is refused as
+    /// `409 changed`.
     #[tokio::test]
     async fn a_sidebar_order_refuses_a_stale_list_as_changed() {
         let (_tmp, app) = router_no_auth();
@@ -2168,6 +2540,12 @@ mod tests {
         let mut requests: Vec<(&str, String, &str)> = Vec::new();
         requests.extend(posts.iter().map(|uri| ("POST", uri.clone(), "{")));
         requests.extend(puts.iter().map(|uri| ("PUT", uri.clone(), "{")));
+        requests.push(("PATCH", "/api/v1/sessions/s1".to_string(), "{"));
+        requests.push((
+            "PATCH",
+            "/api/v1/sessions/s1?operation=yes".to_string(),
+            "{}",
+        ));
         for uri in [
             "/api/v1/sessions/s1/kill?operation=yes",
             "/api/v1/sessions/s1/reconnect?force_connected=1&force_connected=2",
@@ -3528,6 +3906,67 @@ mod tests {
             None => builder.body(axum::body::Body::empty()).unwrap(),
         };
         app.clone().oneshot(req).await.unwrap()
+    }
+
+    /// A title change that also renames the git branch goes on after the answer,
+    /// so the route answers `202` with its record even though the client did not
+    /// ask to follow it.
+    #[tokio::test]
+    async fn a_branch_rename_answers_its_record_without_being_asked_to_follow() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let (status, operation, record) = answer_of(
+            &app,
+            Request::patch("/api/v1/sessions/s1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({ "title": "renamed", "rename_branch": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{record}");
+        assert!(operation.is_some(), "the record was not named: {record}");
+        assert_eq!(record["kind"], "agent.rename", "{record}");
+    }
+
+    /// A provider no configured provider matches is answered `400 invalid`,
+    /// naming the field it stopped at, before any other field is applied.
+    #[tokio::test]
+    async fn an_agent_provider_that_is_not_configured_is_invalid_naming_the_field() {
+        let (_tmp, app) = router_with_seeded_session("s1");
+        let resp = send_json(
+            &app,
+            "PATCH",
+            "/api/v1/sessions/s1",
+            Some(serde_json::json!({ "provider": "nope", "auto_reopen": true })),
+        )
+        .await;
+        let status = resp.status();
+        let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+        let field = resp
+            .headers()
+            .get(dux_core::client::stated::FIELD_HEADER)
+            .cloned();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            reason,
+            Some(axum::http::HeaderValue::from_static("invalid")),
+            "{body}"
+        );
+        assert_eq!(
+            field,
+            Some(axum::http::HeaderValue::from_static("provider")),
+            "{body}"
+        );
+        assert_eq!(body["error"], "invalid", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("is not configured")),
+            "{body}"
+        );
     }
 
     #[tokio::test]

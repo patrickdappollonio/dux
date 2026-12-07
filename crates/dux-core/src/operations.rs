@@ -593,10 +593,15 @@ fn close_end(end: &mut End, said: Option<&(String, Option<Vec<ProseSegment>>)>, 
     if closing.is_empty() {
         return;
     }
-    end.message.push_str(closing);
+    let tail = if end.message.ends_with(['.', '!', '?']) {
+        closing.to_string()
+    } else {
+        format!(".{closing}")
+    };
+    end.message.push_str(&tail);
     end.segments = end.segments.take().map(|segments| {
         crate::prose::Prose::from_segments(segments)
-            .text(closing)
+            .text(&tail)
             .into_segments()
     });
 }
@@ -1697,6 +1702,33 @@ mod tests {
 
     fn state_of(ops: &Operations, id: &str, now: Instant) -> OperationState {
         ops.view(id, now).expect("record present").state
+    }
+
+    /// A record's end and its closing clause are separated by exactly one full
+    /// stop, whether or not the end already has one.
+    #[test]
+    fn closing_a_record_end_puts_one_full_stop_between_the_sentences() {
+        let closing = " Already saved before that: the provider.";
+        for (end, expected) in [
+            (
+                "Saved the startup command.",
+                "Saved the startup command. Already saved before that: the provider.",
+            ),
+            (
+                "Saved the startup command",
+                "Saved the startup command. Already saved before that: the provider.",
+            ),
+        ] {
+            let mut closed = End {
+                state: OperationState::Succeeded,
+                message: end.to_string(),
+                segments: None,
+                reason: None,
+                at: Instant::now(),
+            };
+            close_end(&mut closed, None, closing);
+            assert_eq!(closed.message, expected, "{end:?}");
+        }
     }
 
     /// A reload that set a listener change going is not over until the change

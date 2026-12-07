@@ -819,7 +819,7 @@ async fn a_rename_with_the_branch_box_renames_the_git_branch() {
         &connection,
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     let frame = next_frame(&mut ws, |v| {
         v["event"] == "status"
             && v["message"]
@@ -836,6 +836,54 @@ async fn a_rename_with_the_branch_box_renames_the_git_branch() {
     assert!(listed.contains(&"dux/renamed".to_string()), "{listed:?}");
     assert!(!listed.contains(&"dux/made-this".to_string()), "{listed:?}");
     assert_eq!(session_title(f.addr, "duxs").await, serde_json::Value::Null);
+}
+
+/// A rename that also changes the provider still answers the rename's record,
+/// which ends when git does, and the provider change is applied too.
+#[tokio::test]
+async fn a_branch_rename_with_another_field_answers_the_rename_record() {
+    let f = boot().await;
+    let (_ws, connection) = events_socket(f.addr).await;
+    let resp = reqwest::Client::new()
+        .patch(format!("http://{}/api/v1/sessions/duxs", f.addr))
+        .header("x-connection-id", &connection)
+        .json(&serde_json::json!({
+            "title": "dux/renamed",
+            "rename_branch": true,
+            "provider": "codex"
+        }))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(
+        resp.status().as_u16(),
+        202,
+        "{}",
+        resp.text().await.unwrap_or_default()
+    );
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    assert_eq!(record["kind"], "agent.rename", "{record}");
+    let id = record["id"].as_str().expect("the record has an id");
+    let final_record: serde_json::Value = reqwest::get(format!(
+        "http://{}/api/v1/operations/{id}?wait_seconds=10",
+        f.addr
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON");
+    assert_eq!(final_record["state"], "succeeded", "{final_record}");
+    assert!(branches(&f.repo).contains(&"dux/renamed".to_string()));
+    assert_eq!(session_title(f.addr, "duxs").await, serde_json::Value::Null);
+    let session: serde_json::Value =
+        reqwest::get(format!("http://{}/api/v1/sessions/duxs", f.addr))
+            .await
+            .expect("send the request")
+            .json()
+            .await
+            .expect("the response body is JSON");
+    assert_eq!(session["provider"], "codex", "{session}");
 }
 
 /// An empty name cannot be a branch: the route refuses with the terminal UI's
@@ -894,5 +942,6 @@ async fn a_rename_without_the_box_leaves_the_branch_alone() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body, "{}", "a 200 carries the route's JSON body");
     assert_eq!(session_title(f.addr, "folder").await, "My-Notes-2026");
 }

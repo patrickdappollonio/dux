@@ -23,10 +23,11 @@ use dux_core::wire::WireCommand;
 use crate::answer::Answer;
 use crate::engine_actor::{ProjectSaveFailure, WireFailure};
 use crate::rest_common::{
-    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, delete_answer,
-    dispatch_guarded, error_outcome, followed_change, id_within_bound, idempotency_key,
-    key_outcome_unknown, key_still_taken, operation_accepted, refusal, require_configured_provider,
-    scope_from_headers, settled_or_accepted, unknown_project,
+    Claimed, DuxJson, DuxQuery, ForceConnectedQuery, KeyClaim, OperationQuery, blockers_with_keys,
+    delete_answer, dispatch_guarded, error_outcome, followed_change, id_within_bound,
+    idempotency_key, key_outcome_unknown, key_still_taken, operation_accepted, refusal,
+    require_configured_provider, scope_from_headers, settled_or_accepted, the_settings,
+    unknown_project,
 };
 use crate::server::AppState;
 
@@ -481,7 +482,7 @@ async fn patch_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<PatchProjectBody>,
+    DuxJson(body): DuxJson<PatchProjectBody>,
 ) -> Response {
     if !id_within_bound(&id) {
         return unknown_project();
@@ -491,13 +492,10 @@ async fn patch_project(
     }
     let scope = scope_from_headers(&headers, &state.connections);
 
-    // Validate a provider before the independently applied fields, so an invalid
-    // value cannot leave earlier fields partially committed.
-    if let Patch::Set(provider) = &body.provider
-        && let Err(rejection) = require_configured_provider(&state.engine, provider).await
-    {
-        return rejection.into_response();
-    }
+    let checked_provider = match &body.provider {
+        Patch::Set(provider) => Some(provider.clone()),
+        Patch::Untouched | Patch::Clear => None,
+    };
 
     // Each field is its own save on the project-persistence worker and is written
     // before the next is sent; a failure stops the rest and names what was saved.
@@ -549,6 +547,11 @@ async fn patch_project(
         .iter()
         .map(|(_, field, _)| (*field).to_string())
         .collect();
+    if let Some(refusal) =
+        unconfigured_provider_refusal(&state, checked_provider.as_deref(), &settings, &fields).await
+    {
+        return refusal;
+    }
     // The environment is checked before any field is saved, so a variable the
     // save would refuse leaves every field of this PATCH unwritten.
     if let Some(refused) = refused_env_step(&steps, &settings, &fields) {
@@ -571,6 +574,43 @@ async fn patch_project(
     }
 
     StatusCode::OK.into_response()
+}
+
+/// The refusal of a PATCH whose provider is not configured, naming the other
+/// fields as never tried; `None` when it sent none or it is configured.
+async fn unconfigured_provider_refusal(
+    state: &AppState,
+    checked_provider: Option<&str>,
+    settings: &[&'static str],
+    fields: &[String],
+) -> Option<Response> {
+    let provider = checked_provider?;
+    let index = fields
+        .iter()
+        .position(|field| field == "provider")
+        .expect("a sent provider is a step");
+    let others: Vec<&str> = settings
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, setting)| *setting)
+        .collect();
+    let not_tried: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != index)
+        .map(|(_, field)| field.clone())
+        .collect();
+    require_configured_provider(
+        &state.engine,
+        provider,
+        Reason::Refused,
+        not_tried,
+        the_settings(&others).as_deref(),
+    )
+    .await
+    .err()
+    .map(|rejection| rejection.into_response())
 }
 
 /// The refusal of a PATCH whose environment step sets a variable the save
@@ -622,24 +662,49 @@ struct SaveStopped {
     message: String,
     /// The parts `message` was built from, when it names things.
     segments: Option<Vec<dux_core::prose::ProseSegment>>,
-    /// The operation record that ends with the write still running.
+    /// What kind of thing the reason is about, when it names one.
+    subject: Option<dux_core::answer::Subject>,
+    /// The operation record that ends with the write still running, or the one
+    /// in the way of a refused change.
     operation: Option<String>,
+    /// Who is attached to what a refused change would end.
+    attached: Option<Vec<dux_core::attachments::Blocker>>,
+}
+
+/// Whether a request had applied an earlier field before the one that stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartsSaved {
+    None,
+    Earlier,
 }
 
 /// What a project setting's failed save answers with: the reason and its
 /// sentence, or, for a save accepted while its config.toml write still runs,
 /// no reason, its sentence and the operation record that ends with the write.
-fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
+fn save_failure(
+    failure: ProjectSaveFailure,
+    setting: &str,
+    parts_saved: PartsSaved,
+) -> SaveStopped {
     let failed = |reason: Reason, message: String| SaveStopped {
         reason: Some(reason),
         message,
         segments: None,
+        subject: None,
         operation: None,
+        attached: None,
+    };
+    let refused = |error: crate::engine_actor::WireError| SaveStopped {
+        reason: Some(error.reason),
+        message: error.message,
+        segments: error.segments.map(Vec::from),
+        subject: error.subject,
+        operation: error.operation,
+        attached: error.attached,
     };
     match failure {
-        ProjectSaveFailure::NotSaved(error) => failed(Reason::Refused, error),
+        ProjectSaveFailure::NotSaved(error) | ProjectSaveFailure::InTheWay(error) => refused(error),
         ProjectSaveFailure::NotWritten(error) => failed(Reason::Failed, error),
-        ProjectSaveFailure::InTheWay(error) => failed(Reason::InTheWay, error),
         ProjectSaveFailure::HalfSaved(error) => failed(Reason::HalfSaved, error),
         // Accepted, not failed: the busy toast it raised gets the outcome, and the
         // record it names ends with it.
@@ -651,12 +716,21 @@ fn save_failure(failure: ProjectSaveFailure, setting: &str) -> SaveStopped {
             reason: None,
             message: sentence,
             segments,
+            subject: None,
             operation,
+            attached: None,
         },
         ProjectSaveFailure::NoAnswer => {
             failed(Reason::NoAnswer, project_no_answer_sentence(setting))
         }
-        ProjectSaveFailure::NotSent => failed(Reason::NotSent, crate::answer::not_sent_sentence()),
+        ProjectSaveFailure::NotSent => failed(
+            Reason::NotSent,
+            if parts_saved == PartsSaved::Earlier {
+                crate::answer::not_sent_after_saved_sentence()
+            } else {
+                crate::answer::not_sent_sentence()
+            },
+        ),
     }
 }
 
@@ -678,24 +752,48 @@ fn save_answer(
         reason,
         mut message,
         segments,
+        subject,
         operation,
+        attached,
     } = stopped;
+    let full_stop = !closing.is_empty() && !message.ends_with(['.', '!', '?']);
+    if full_stop {
+        message.push('.');
+    }
     message.push_str(closing);
+    let initial_closing = if full_stop {
+        format!(".{closing}")
+    } else {
+        closing.to_string()
+    };
+    let segments = segments.map(|segments| {
+        if initial_closing.is_empty() {
+            return segments;
+        }
+        dux_core::prose::Prose::from_segments(segments)
+            .text(&initial_closing)
+            .into_segments()
+    });
     if let Some(reason) = reason {
-        return Answer::new(reason, message)
+        let mut answer = Answer::new(reason, message);
+        if let Some(segments) = segments {
+            answer = answer.segments(segments);
+        }
+        if let Some(subject) = subject {
+            answer = answer.subject(subject);
+        }
+        if let Some(operation) = operation {
+            answer = answer.operation(operation);
+        }
+        if let Some(attached) = attached {
+            answer = answer.data("blockers", blockers_with_keys(&attached));
+        }
+        return answer
             .field(field)
             .done(done)
             .not_tried(not_tried)
             .into_response();
     }
-    let segments = segments.map(|segments| {
-        if closing.is_empty() {
-            return segments;
-        }
-        dux_core::prose::Prose::from_segments(segments)
-            .text(closing)
-            .into_segments()
-    });
     let record = operation.and_then(|key| {
         operations.say_with_closing(&key, &message, segments.as_deref(), closing);
         operations.peek(&key, std::time::Instant::now())
@@ -730,7 +828,15 @@ fn stopped_at(
     settings: &[&str],
     fields: &[String],
 ) -> Response {
-    let stopped = save_failure(failure, settings[index]);
+    let stopped = save_failure(
+        failure,
+        settings[index],
+        if index > 0 {
+            PartsSaved::Earlier
+        } else {
+            PartsSaved::None
+        },
+    );
     let others = the_other_fields(&settings[..index], &settings[index + 1..]);
     save_answer(
         operations,
@@ -799,7 +905,7 @@ async fn change_project_env_var(
         Ok(()) => StatusCode::OK.into_response(),
         Err(failure) => save_answer(
             state.engine.operations(),
-            save_failure(failure, "environment"),
+            save_failure(failure, "environment", PartsSaved::None),
             "",
             "env".to_string(),
             Vec::new(),
@@ -810,7 +916,10 @@ async fn change_project_env_var(
 
 /// A field's failure, followed by the fields the same PATCH saved before it
 /// and the ones after it that it never tried.
-fn with_the_other_fields(error: String, saved: &[&str], not_attempted: &[&str]) -> String {
+fn with_the_other_fields(mut error: String, saved: &[&str], not_attempted: &[&str]) -> String {
+    if !error.is_empty() && !error.ends_with(['.', '!', '?']) {
+        error.push('.');
+    }
     error + &the_other_fields(saved, not_attempted)
 }
 
@@ -821,15 +930,6 @@ fn the_other_fields(saved: &[&str], not_attempted: &[&str]) -> String {
     let not_attempted = the_settings(not_attempted)
         .map(|not_attempted| format!(" Not attempted: {not_attempted}."));
     saved.into_iter().chain(not_attempted).collect()
-}
-
-/// `the a`, `the a and b`, `the a, b and c`; `None` for no settings.
-fn the_settings(settings: &[&str]) -> Option<String> {
-    match settings {
-        [] => None,
-        [one] => Some(format!("the {one}")),
-        [init @ .., last] => Some(format!("the {} and {last}", init.join(", "))),
-    }
 }
 
 // ── Reorder ──────────────────────────────────────────────────────────────────
@@ -1052,6 +1152,106 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::test_support::router_no_auth;
+
+    /// A project save the engine refused answers with everything the refusal
+    /// carried: its reason and status, its subject, the record in the way, the
+    /// field it stopped at, and the names in its sentence.
+    #[tokio::test]
+    async fn a_refused_project_save_keeps_what_the_refusal_carried() {
+        use dux_core::answer::{Reason, Subject};
+        use dux_core::prose::Prose;
+
+        let sentence = "The project p1 is not there; it may have been removed.";
+        let prose = Prose::new()
+            .text("The project ")
+            .name("p1")
+            .text(" is not there; it may have been removed.");
+        let failure =
+            crate::engine_actor::ProjectSaveFailure::NotSaved(crate::engine_actor::WireError {
+                message: sentence.to_string(),
+                segments: Some(prose.into_segments().into_boxed_slice()),
+                reason: Reason::Unknown,
+                subject: Some(Subject::Project),
+                field: None,
+                operation: Some("op-7".to_string()),
+                attached: None,
+            });
+
+        let response = super::stopped_at(
+            &dux_core::operations::Operations::default(),
+            failure,
+            1,
+            &["default provider", "startup command"],
+            &["provider".to_string(), "startup_command".to_string()],
+        );
+
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "unknown"
+        );
+        assert_eq!(
+            response.headers()[dux_core::answer::SUBJECT_HEADER],
+            "project"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::OPERATION_HEADER],
+            "op-7"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::FIELD_HEADER],
+            "startup_command"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::DONE_HEADER],
+            "provider"
+        );
+        let body = json_body(response).await;
+        assert_eq!(body["error"], "unknown");
+        assert_eq!(
+            body["message"],
+            "The project p1 is not there; it may have been removed. Already saved before that: \
+             the default provider."
+        );
+        assert_eq!(body["segments"][1]["name"], "p1", "{body}");
+    }
+
+    /// A project save that never reached the engine after a field was saved
+    /// says what happened to the rest, never that nothing was changed.
+    #[tokio::test]
+    async fn a_stop_after_a_saved_field_says_the_rest_was_not_changed() {
+        let response = super::stopped_at(
+            &dux_core::operations::Operations::default(),
+            crate::engine_actor::ProjectSaveFailure::NotSent,
+            1,
+            &["default provider", "startup command"],
+            &["provider".to_string(), "startup_command".to_string()],
+        );
+
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            response.headers()[dux_core::answer::REASON_HEADER],
+            "not-sent"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::FIELD_HEADER],
+            "startup_command"
+        );
+        assert_eq!(
+            response.headers()[dux_core::client::stated::DONE_HEADER],
+            "provider"
+        );
+        let body = json_body(response).await;
+        assert_eq!(
+            body["message"],
+            "dux could not hand the rest of the request to its engine, so the rest was not \
+             changed. Restart it, then try again. Already saved before that: the default \
+             provider."
+        );
+    }
 
     /// The JSON body of `resp`.
     async fn json_body(resp: axum::response::Response) -> serde_json::Value {
@@ -2415,6 +2615,38 @@ mod tests {
         }
     }
 
+    /// A body a project PATCH cannot read answers `400 invalid` in the envelope,
+    /// never a 422 that means a change dux dispatched and did not make.
+    #[tokio::test]
+    async fn a_malformed_project_patch_body_is_a_400_not_a_422() {
+        let (_tmp, app) = router_no_auth();
+        for sent in [r#"{"provider":42}"#, "{not json"] {
+            let request = Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/projects/p1")
+                .header("content-type", "application/json")
+                .body(Body::from(sent))
+                .unwrap();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            let status = resp.status();
+            let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into());
+            assert_eq!(
+                (status, reason),
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Some(axum::http::HeaderValue::from_static("invalid"))
+                ),
+                "{sent}: {body}"
+            );
+            assert_eq!(body["error"], "invalid", "{sent}: {body}");
+        }
+    }
+
     /// A query the create, add and project routes cannot read is answered
     /// invalid by the scheme, before anything else is looked at.
     #[tokio::test]
@@ -2713,6 +2945,57 @@ mod tests {
             commit_count(repo.path()),
             before,
             "a born repo must not gain a second commit"
+        );
+    }
+
+    /// A provider no configured provider matches is refused, naming the field
+    /// that stopped the save, before anything else is applied.
+    #[tokio::test]
+    async fn a_project_provider_that_is_not_configured_is_refused_naming_the_field() {
+        let (_tmp, app) = router_with_project_engine(|_| {});
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/projects/p1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "provider": "nope", "auto_reopen_agents": true })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let reason = resp.headers().get(dux_core::answer::REASON_HEADER).cloned();
+        let field = resp
+            .headers()
+            .get(dux_core::client::stated::FIELD_HEADER)
+            .cloned();
+        let body = json_body(resp).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+        assert_eq!(
+            reason,
+            Some(axum::http::HeaderValue::from_static("refused")),
+            "{body}"
+        );
+        assert_eq!(
+            field,
+            Some(axum::http::HeaderValue::from_static("provider")),
+            "{body}"
+        );
+        assert_eq!(body["error"], "refused", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("is not configured")),
+            "{body}"
         );
     }
 

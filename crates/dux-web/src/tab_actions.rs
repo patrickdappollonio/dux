@@ -390,7 +390,7 @@ async fn retarget_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<RetargetBody>,
+    DuxJson(body): DuxJson<RetargetBody>,
 ) -> Response {
     if let Err(resp) = resolve_tab_of_session(&state, &id, &tab).await {
         return *resp;
@@ -409,12 +409,22 @@ async fn retarget_tab(
     else {
         return StatusCode::OK.into_response();
     };
-    // Only a refusal of what was asked blames the provider; a tab that is not
-    // there, a dux that could not be reached, something in the way and dux's
-    // own failure do not.
+    // A refusal or an invalid value, and an engine that never answered the
+    // request it took or never received it, blame the provider; a tab that is
+    // not there, something in the way and dux's own failure do not.
+    provider_change_answer(failure)
+}
+
+/// The answer to a tab provider change that failed: the provider is named for a
+/// refusal or an invalid value, and for an engine that never answered the
+/// request it took or never received it at all.
+fn provider_change_answer(failure: crate::engine_actor::WireFailure) -> Response {
     let blames_provider = matches!(
         failure.reason(),
-        dux_core::answer::Reason::Refused | dux_core::answer::Reason::Invalid
+        dux_core::answer::Reason::Refused
+            | dux_core::answer::Reason::Invalid
+            | dux_core::answer::Reason::NoAnswer
+            | dux_core::answer::Reason::NotSent
     );
     let answer = crate::answer::Answer::from(failure);
     if blames_provider {
@@ -455,4 +465,50 @@ async fn set_focused_tab_route(
 
 fn unknown_tab() -> Response {
     crate::answer::unknown(dux_core::answer::Subject::Tab).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine_actor::{WireError, WireFailure};
+    use dux_core::answer::REASON_HEADER;
+
+    fn answer(failure: WireFailure) -> (StatusCode, Option<String>, Option<String>) {
+        let response = provider_change_answer(failure);
+        let status = response.status();
+        let reason = response
+            .headers()
+            .get(REASON_HEADER)
+            .map(|value| value.to_str().unwrap().to_string());
+        let field = response
+            .headers()
+            .get(dux_core::client::stated::FIELD_HEADER)
+            .map(|value| value.to_str().unwrap().to_string());
+        (status, reason, field)
+    }
+
+    /// An engine that never answered the request it took, or never received it,
+    /// answers `503` naming the provider the change was about.
+    #[tokio::test]
+    async fn an_engine_that_did_not_answer_blames_the_provider() {
+        for (failure, reason) in [
+            (WireFailure::NoAnswer, "no-answer"),
+            (WireFailure::NotSent, "not-sent"),
+        ] {
+            let (status, got, field) = answer(failure);
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(got.as_deref(), Some(reason));
+            assert_eq!(field.as_deref(), Some("provider"));
+        }
+    }
+
+    /// dux's own failure names no field: the request was about the provider, but
+    /// the provider is not what failed.
+    #[tokio::test]
+    async fn dux_own_failure_blames_no_field() {
+        let (status, reason, field) = answer(WireFailure::Refused(WireError::failed("disk full")));
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(reason.as_deref(), Some("failed"));
+        assert_eq!(field, None);
+    }
 }

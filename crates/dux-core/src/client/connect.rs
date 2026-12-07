@@ -429,16 +429,7 @@ impl Client {
     /// The error a reply whose reason header names `answered.reason` means.
     fn answered_refusal(&self, reply: &Response, answered: &super::stated::Answered) -> CliError {
         use crate::answer::Reason;
-        // A half-saved change that names no field is itself what `done` names,
-        // applied and not saved, which the dux's sentence already says.
-        let held_unsaved = answered.reason == Reason::HalfSaved && answered.field.is_none();
-        let sentence = || {
-            if held_unsaved {
-                reply_sentence(reply)
-            } else {
-                reply_sentence(reply) + &answered.others_sentence()
-            }
-        };
+        let sentence = || reply_sentence(reply);
         let exit = match answered.reason {
             Reason::AuthRequired => {
                 return match &self.remote {
@@ -1149,12 +1140,14 @@ mod tests {
         String,
     );
 
-    /// The exit code and sentence of every reason, and of every answer without
-    /// one that a dux gives today.
+    /// The exit code and sentence of every reason, of this dux's answers
+    /// without one, and of an older dux's answers without one.
     #[test]
     fn a_refusal_is_read_by_its_reason_and_an_older_answer_as_before() {
         use crate::answer::REASON_HEADER as REASON;
-        use crate::client::stated::{DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER};
+        use crate::client::stated::{
+            DONE_HEADER, FAILURE_HEADER as FAILURE, FIELD_HEADER, NOT_TRIED_HEADER,
+        };
         let blocker = serde_json::json!({
             "surface": "browser",
             "device": null,
@@ -1189,7 +1182,7 @@ mod tests {
             (remote, 403, vec![(REASON, "blocked")], envelope("banned", "Banned."), Exit::Failed, "Banned.".into()),
             (remote, 403, vec![(REASON, "forbidden")], envelope("forbidden", "Not here."), Exit::Failed, "Not here.".into()),
             (remote, 404, vec![(REASON, "unknown"), ("x-dux-subject", "tab")], envelope("unknown", "No tab."), Exit::Failed, "No tab.".into()),
-            (remote, 409, vec![(REASON, "in-the-way"), (DONE_HEADER, "title")], envelope("in-the-way", "Busy."), Exit::Refused, "Busy. Already saved before that: the name.".into()),
+            (remote, 409, vec![(REASON, "in-the-way"), (DONE_HEADER, "title")], envelope("in-the-way", "Only part of this request was applied. dux changed the name and that stays changed; it did not change the provider. What stopped it: Busy."), Exit::Refused, "Only part of this request was applied. dux changed the name and that stays changed; it did not change the provider. What stopped it: Busy.".into()),
             (remote, 409, vec![(REASON, "create-in-flight")], envelope("create-in-flight", "Creating."), Exit::Refused, "Creating.".into()),
             (remote, 409, vec![(REASON, "changed"), ("x-dux-subject", "list")], envelope("changed", "Moved."), Exit::Refused, "Moved.".into()),
             (remote, 409, vec![(REASON, "attached")], attached_body("attached"), Exit::Refused, attached_message.clone()),
@@ -1203,14 +1196,16 @@ mod tests {
             (remote, 409, vec![(REASON, "existing-branch")], envelope("existing-branch", "Exists."), Exit::Refused, "Exists.".into()),
             (remote, 413, vec![(REASON, "too-large")], envelope("too-large", "Too big."), Exit::Failed, "Too big.".into()),
             (remote, 422, vec![(REASON, "refused")], envelope("refused", "No."), Exit::Failed, "No.".into()),
+            (remote, 422, vec![(REASON, "refused"), (DONE_HEADER, "provider"), (NOT_TRIED_HEADER, "startup_command")], envelope("refused", "No. Already saved before that: the default provider. Not attempted: the startup command."), Exit::Failed, "No. Already saved before that: the default provider. Not attempted: the startup command.".into()),
+            (remote, 422, vec![(REASON, "refused"), (DONE_HEADER, "title"), (FIELD_HEADER, "auto_reopen"), (NOT_TRIED_HEADER, "provider")], envelope("refused", "Only part of this request was applied. dux changed the name and that stays changed; it did not change whether it reopens when dux starts or the provider. What stopped it: No."), Exit::Failed, "Only part of this request was applied. dux changed the name and that stays changed; it did not change whether it reopens when dux starts or the provider. What stopped it: No.".into()),
             (remote, 422, vec![(REASON, "unmappable")], envelope("unmappable", "No ✓."), Exit::Failed, "No ✓.".into()),
             (remote, 423, vec![(REASON, "driven")], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
-            (remote, 423, vec![(REASON, "driven"), (DONE_HEADER, "title")], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone. Already saved before that: the name.{take_over}")),
+            (remote, 423, vec![(REASON, "driven"), (DONE_HEADER, "title"), (FIELD_HEADER, "provider")], "Only part of this request was applied. dux changed the name and that stays changed; it did not change the provider. What stopped it: Driven from a phone.".into(), Exit::Refused, format!("Only part of this request was applied. dux changed the name and that stays changed; it did not change the provider. What stopped it: Driven from a phone.{take_over}")),
             (remote, 429, vec![(REASON, "rate-limited"), ("retry-after", "4")], envelope("rate_limited", "Wait 4 seconds."), Exit::Refused, "Wait 4 seconds.".into()),
             (remote, 500, vec![(REASON, "failed")], envelope("failed", "Disk full."), Exit::Failed, "Disk full.".into()),
             (remote, 500, vec![(REASON, "half-saved")], envelope("half-saved", "Half."), Exit::Failed, "Half.".into()),
             (remote, 500, vec![(REASON, "half-saved"), (DONE_HEADER, "hide")], envelope("half-saved", "Held until dux restarts."), Exit::Failed, "Held until dux restarts.".into()),
-            (remote, 500, vec![(REASON, "half-saved"), (FIELD_HEADER, "provider"), (DONE_HEADER, "title")], envelope("half-saved", "Half."), Exit::Failed, "Half. Already saved before that: the name.".into()),
+            (remote, 500, vec![(REASON, "half-saved"), (FIELD_HEADER, "startup_command"), (DONE_HEADER, "provider")], envelope("half-saved", "Half. Already saved before that: the default provider."), Exit::Failed, "Half. Already saved before that: the default provider.".into()),
             (remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider")], envelope("not-sent", "Gone."), Exit::NotRunning, not_sent.into()),
             (
                 remote, 503, vec![(REASON, "not-sent"), (FIELD_HEADER, "provider"), (DONE_HEADER, "title")], envelope("not-sent", "Gone."), Exit::Failed,
@@ -1220,11 +1215,12 @@ mod tests {
             (remote, 503, vec![(REASON, "at-capacity")], envelope("at-capacity", "Full."), Exit::Refused, "Full.".into()),
             (remote, 503, vec![(REASON, "unavailable")], envelope("unavailable", "Git is slow."), Exit::Failed, "Git is slow.".into()),
             (remote, 503, vec![(REASON, "auth-config-invalid")], envelope("auth_config_invalid", "Broken."), Exit::Failed, "Broken.".into()),
-            // Answers a dux gives today, without a reason.
+            // Answers this dux gives, without a reason.
             (remote, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::PasswordNeeded, login.into()),
             (None, 401, vec![], r#"{"error":"auth_required"}"#.into(), Exit::Failed, "auth_required".into()),
             (remote, 409, vec![], attached_body("attached"), Exit::Refused, attached_message.clone()),
             (remote, 423, vec![], "Driven from a phone.".into(), Exit::Refused, format!("Driven from a phone.{take_over}")),
+            // Answers an older dux gives, which carry x-dux-failure.
             (remote, 400, vec![(FAILURE, "refused")], "No.".into(), Exit::Failed, "No.".into()),
             (remote, 500, vec![(FAILURE, "half-saved")], "Half.".into(), Exit::Failed, "Half.".into()),
             (remote, 503, vec![(FAILURE, "not-sent"), (FIELD_HEADER, "provider")], "Gone.".into(), Exit::Failed, not_sent.into()),

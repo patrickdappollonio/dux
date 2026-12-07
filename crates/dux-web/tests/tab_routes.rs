@@ -945,6 +945,30 @@ async fn patch_tab_rejects_an_unconfigured_provider() {
     assert_eq!(resp.headers()["x-dux-field"], "provider");
 }
 
+/// A provider change whose body cannot be read is a malformed request, answered
+/// with its reason rather than as a refusal of the provider.
+#[tokio::test]
+async fn patch_tab_answers_a_malformed_body_as_invalid() {
+    let (addr, _tmp) = boot().await;
+    let client = reqwest::Client::new();
+    let tab = create_extra_tab(&client, addr, "s1").await;
+    for body in [r#"{"provider": "#, r#"{"provider": 7}"#] {
+        let resp = client
+            .patch(format!("http://{addr}/api/v1/sessions/s1/tabs/{tab}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{body}");
+        assert_eq!(
+            resp.headers()[dux_core::answer::REASON_HEADER],
+            "invalid",
+            "{body}"
+        );
+    }
+}
+
 /// A refusal is answered by what the engine says it is, never by its words: a
 /// provider whose name reads "unknown tab" is a refused provider, not a missing tab.
 #[tokio::test]

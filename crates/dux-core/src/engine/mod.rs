@@ -1567,6 +1567,13 @@ pub enum PrAttachOutcome {
         /// The confirmation.
         message: StatusText,
     },
+    /// The lookup resolved and the pin holds in memory, but its save failed;
+    /// `message` is the save failure, said the way every pull-request change
+    /// that holds unsaved is.
+    Held {
+        /// The failure.
+        message: StatusText,
+    },
     /// The lookup failed or applying the pin failed; `message` is the
     /// already-formatted error line.
     Failed {
@@ -1578,12 +1585,27 @@ pub enum PrAttachOutcome {
     AgentGone,
 }
 
+/// What applying a manual pull-request attach produced.
+#[derive(Debug)]
+pub(crate) enum PrAttachMade {
+    /// The attach was saved.
+    Saved(StatusText),
+    /// The attach holds in memory and its save failed; `message` is the save
+    /// failure.
+    Held(StatusText),
+    /// The attach could not be saved and does not hold; `message` is the save
+    /// failure.
+    NotSaved(StatusText),
+}
+
 /// The one mapping from a manual PR-attach outcome to the status the surfaces show,
 /// shared so an outcome cannot end differently in two places.
 pub(crate) fn pr_attach_final(outcome: &PrAttachOutcome) -> Final {
     match outcome {
         PrAttachOutcome::Attached { message } => Final::info(message.clone()),
-        PrAttachOutcome::Failed { message } => Final::error(message.clone()),
+        PrAttachOutcome::Held { message } | PrAttachOutcome::Failed { message } => {
+            Final::error(message.clone())
+        }
         PrAttachOutcome::AgentGone => Final::Clear,
     }
 }
@@ -5339,7 +5361,7 @@ impl Engine {
         title: &str,
         state: &str,
         url: &str,
-    ) -> anyhow::Result<StatusText> {
+    ) -> anyhow::Result<PrAttachMade> {
         let Some(session) = self.session_by_id(session_id) else {
             return Err(unknown_session(session_id));
         };
@@ -5401,9 +5423,14 @@ impl Engine {
             prefs.sort_mode,
             self.finished_prs(),
         );
-        self.commit_pr_change(session_id, &agent_name, rows, prefs)
-            .map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
-        Ok(message)
+        match self.commit_pr_change(session_id, &agent_name, rows, prefs) {
+            Ok(()) => Ok(PrAttachMade::Saved(message)),
+            Err(failure) => Ok(if self.pr_unsaved.contains(session_id) {
+                PrAttachMade::Held(failure)
+            } else {
+                PrAttachMade::NotSaved(failure)
+            }),
+        }
     }
 }
 
@@ -12195,6 +12222,14 @@ mod tests {
         row
     }
 
+    /// The message a saved attach carries.
+    fn saved_attach_message(made: crate::engine::PrAttachMade) -> StatusText {
+        match made {
+            crate::engine::PrAttachMade::Saved(message) => message,
+            other => panic!("expected a saved attach, got {other:?}"),
+        }
+    }
+
     /// An engine with the integration on and agent `s1` (branch `feat`, in
     /// repository `o/r`) holding `rows`, stored and loaded as a start would.
     fn engine_with_prs(
@@ -12333,6 +12368,43 @@ mod tests {
 
         assert!(engine.agent_prs.values().flatten().all(|row| !row.attached));
         assert_eq!(engine.session_store.attached_prs_for_tests(), Vec::new());
+    }
+
+    /// An attach the session database cannot take still holds in memory, and
+    /// its failure says the pull request is held until dux restarts.
+    #[test]
+    fn an_attach_that_cannot_be_saved_holds_in_memory_and_says_so() {
+        let (mut engine, _tmp) = engine_with_prs(&[]);
+        engine.session_store.run_sql_for_tests(
+            "create trigger refuse_pr_writes before insert on session_pull_requests \
+             begin select raise(fail, 'disk full'); end; \
+             create trigger refuse_pr_deletes before delete on session_pull_requests \
+             begin select raise(fail, 'disk full'); end;",
+        );
+
+        let made = engine
+            .apply_pr_attach("s1", "github.com", "o/r", 12, "Pinned", "OPEN", "")
+            .expect("the store refusal is answered, not raised");
+
+        let crate::engine::PrAttachMade::Held(error) = made else {
+            panic!("with the integration on the attach holds in memory");
+        };
+        assert!(
+            error.message().contains("It holds until dux restarts."),
+            "{}",
+            error.message()
+        );
+        assert!(
+            engine.agent_prs["s1"]
+                .iter()
+                .any(|row| row.number == 12 && row.attached),
+            "the attach holds in memory: {:?}",
+            engine.agent_prs["s1"]
+        );
+        assert!(
+            engine.session_store.attached_prs_for_tests().is_empty(),
+            "nothing reached the store"
+        );
     }
 
     /// A change whose save fails holds in memory and says so, and the next
@@ -12901,9 +12973,11 @@ mod tests {
             .unwrap();
         engine.seed_pull_requests_from_store();
 
-        let message = engine
-            .apply_pr_attach("s1", "github.com", "o/r", 12, "Mine", "OPEN", "")
-            .expect("attach");
+        let message = saved_attach_message(
+            engine
+                .apply_pr_attach("s1", "github.com", "o/r", 12, "Mine", "OPEN", "")
+                .expect("attach"),
+        );
 
         assert_eq!(shown_numbers(&engine), vec![50, 12]);
         assert!(stored_row(&engine, 12).is_some_and(|row| row.attached && !row.found));
@@ -12921,13 +12995,17 @@ mod tests {
             "{message}"
         );
 
-        let again = engine
-            .apply_pr_attach("s1", "github.com", "o/r", 12, "Mine", "OPEN", "")
-            .expect("attach again");
+        let again = saved_attach_message(
+            engine
+                .apply_pr_attach("s1", "github.com", "o/r", 12, "Mine", "OPEN", "")
+                .expect("attach again"),
+        );
         assert!(again.to_string().contains("is already attached"), "{again}");
-        let found = engine
-            .apply_pr_attach("s1", "github.com", "o/r", 50, "Found", "OPEN", "")
-            .expect("attach the found one");
+        let found = saved_attach_message(
+            engine
+                .apply_pr_attach("s1", "github.com", "o/r", 50, "Found", "OPEN", "")
+                .expect("attach the found one"),
+        );
         assert!(
             found.to_string().contains("was already found on"),
             "{found}"

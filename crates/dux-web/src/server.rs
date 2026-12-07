@@ -3879,9 +3879,9 @@ mod tests {
     }
 
     /// A project PATCH that sets an UNCONFIGURED provider is rejected up front with
-    /// 400, before any sub-command dispatches, so a bad provider cannot partially
-    /// apply after the other fields. A CONFIGURED provider is accepted (200),
-    /// proving the guard rejects only the invalid case.
+    /// 422 refused, before any sub-command dispatches, so a bad provider cannot
+    /// partially apply after the other fields. A CONFIGURED provider is accepted
+    /// (200), proving the guard rejects only the invalid case.
     #[tokio::test]
     async fn project_patch_rejects_unconfigured_provider_up_front() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3891,7 +3891,7 @@ mod tests {
         let bad = patch_project_provider(&app, "frobnicate").await;
         assert_eq!(
             bad.status(),
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "an unconfigured provider must be rejected up front"
         );
         let body = axum::body::to_bytes(bad.into_body(), 64 * 1024)
@@ -3900,7 +3900,7 @@ mod tests {
         let msg = String::from_utf8_lossy(&body);
         assert!(
             msg.contains("frobnicate") && msg.contains("not configured"),
-            "the 400 body should name the bad provider: {msg}"
+            "the 422 body should name the bad provider: {msg}"
         );
 
         let ok = patch_project_provider(&app, "claude").await;
@@ -3908,6 +3908,39 @@ mod tests {
             ok.status(),
             StatusCode::OK,
             "a configured provider must be accepted"
+        );
+    }
+
+    /// A project PATCH whose provider is not configured is refused before any
+    /// field is saved, and names the other fields it never tried.
+    #[tokio::test]
+    async fn project_patch_unconfigured_provider_names_the_other_fields_not_tried() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/projects/p1",
+            r#"{"provider":"frobnicate","startup_command":"make","env":{"A":"1"}}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 422);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::Refused);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, Vec::<String>::new());
+        assert_eq!(
+            answered.not_tried,
+            vec!["startup_command".to_string(), "env".to_string()]
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("not configured")
+                && message.ends_with("Not attempted: the startup command and environment."),
+            "{message}"
         );
     }
 
@@ -3980,6 +4013,7 @@ mod tests {
         assert!(
             message.starts_with("The startup command for project \"p1\" was not saved")
                 && message.contains("disk full")
+                && message.contains(". Already saved before that")
                 && message.ends_with(
                     "Already saved before that: the default provider. \
                      Not attempted: the environment."
@@ -4181,6 +4215,11 @@ mod tests {
             .header(dux_core::client::stated::OPERATION_HEADER)
             .expect("the record to wait on")
             .to_string();
+        assert_eq!(
+            second.header(dux_core::client::stated::OPERATION_HEADER),
+            Some(operation.as_str()),
+            "the refusal names the record in the way"
+        );
         let record = app
             .oneshot(
                 axum::http::Request::get(format!("/api/v1/operations/{operation}?wait_seconds=20"))
@@ -4577,6 +4616,42 @@ mod tests {
         );
     }
 
+    /// A request that never reached the engine after a field was changed says
+    /// what happened to the rest, never that nothing was changed.
+    #[tokio::test]
+    async fn session_patch_not_sent_after_a_field_changed_names_what_was_done() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
+                Pass::ForwardThenClose
+            }
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1",
+            r#"{"title":"renamed","provider":"claude"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 503);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::NotSent);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, vec!["title".to_string()]);
+        assert_eq!(
+            body["message"],
+            "Only part of this request was applied. dux changed the name and that stays \
+             changed; it did not change the provider. What stopped it: dux could not hand the \
+             rest of the request to its engine, so the rest was not changed. Restart it, then \
+             try again."
+        );
+    }
+
     /// Another device taking the agent over after a PATCH changed its first
     /// field has the engine refuse the next one: 423 with one plain sentence
     /// saying what was changed, and the headers naming the field it stopped at
@@ -4705,6 +4780,80 @@ mod tests {
         );
     }
 
+    /// A title-only rename asked with `?operation=1` answers `202` with its
+    /// `agent.rename` record even when `rename_branch` is false, as
+    /// `dux agents rename` asks for it.
+    #[tokio::test]
+    async fn followed_title_only_rename_answers_202_with_its_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed","rename_branch":false}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply.status,
+            202,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(reply.header(dux_core::answer::REASON_HEADER), None);
+        let id = reply
+            .header(dux_core::client::stated::OPERATION_HEADER)
+            .expect("x-dux-operation")
+            .to_string();
+        assert_eq!(
+            reply.header("location"),
+            Some(format!("/api/v1/operations/{id}").as_str())
+        );
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["id"], id, "{body}");
+        assert_eq!(body["kind"], "agent.rename", "{body}");
+        assert_eq!(body["state"], "succeeded", "{body}");
+    }
+
+    /// A followed multi-field branch rename that stops at `title` after applying
+    /// an earlier field carries `x-dux-done`, `x-dux-field`, and the partial
+    /// sentence, as the unfollowed request does.
+    #[tokio::test]
+    async fn followed_multi_field_branch_rename_stopping_at_title_says_what_was_applied() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"provider":"claude","title":"  ","rename_branch":true}"#,
+        )
+        .await;
+
+        assert_eq!(
+            reply.status,
+            422,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::Refused);
+        assert_eq!(answered.field.as_deref(), Some("title"));
+        assert_eq!(answered.done, vec!["provider".to_string()]);
+        assert_eq!(answered.not_tried, Vec::<String>::new());
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with(
+                "Only part of this request was applied. dux changed the provider and that stays \
+                 changed; it did not change the name. What stopped it: "
+            ),
+            "{message}"
+        );
+    }
+
     /// An unguarded action the engine never answered is 503 no-answer.
     #[tokio::test]
     async fn project_pull_the_engine_never_answers_is_unknown_to_a_program() {
@@ -4752,7 +4901,8 @@ mod tests {
         assert_eq!(body["error"], "not-sent");
     }
 
-    /// A tab change the engine never answered is 503 no-answer, blaming no field.
+    /// A tab change the engine never answered is 503 no-answer, naming the
+    /// provider it stopped at.
     #[tokio::test]
     async fn tab_patch_the_engine_never_answers_is_unknown_to_a_program() {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
@@ -4777,7 +4927,7 @@ mod tests {
         let (answered, body) = answered(&reply);
         let answered = answered.expect("a reason");
         assert_eq!(answered.reason, dux_core::answer::Reason::NoAnswer);
-        assert_eq!(answered.field.as_deref(), None);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
         assert_eq!(body["error"], "no-answer");
     }
 
@@ -4935,6 +5085,88 @@ mod tests {
             StatusCode::NOT_FOUND,
             "an unknown session must 404, never apply a partial change"
         );
+    }
+
+    /// A session PATCH whose provider is not configured is refused before any
+    /// field is saved, and names the other fields it never tried.
+    #[tokio::test]
+    async fn session_patch_unconfigured_provider_names_the_other_fields_not_tried() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let reply = patch_as_a_program(
+            app,
+            "/api/v1/sessions/s1",
+            r#"{"title":"renamed","auto_reopen":true,"provider":"frobnicate"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        let (answered, body) = answered(&reply);
+        let answered = answered.expect("a reason");
+        assert_eq!(answered.reason, Reason::Invalid);
+        assert_eq!(answered.field.as_deref(), Some("provider"));
+        assert_eq!(answered.done, Vec::<String>::new());
+        assert_eq!(
+            answered.not_tried,
+            vec!["title".to_string(), "auto_reopen".to_string()]
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("not configured")
+                && message
+                    .ends_with("Not attempted: the name and whether it reopens when dux starts."),
+            "{message}"
+        );
+    }
+
+    /// Every combination of other fields beside an unconfigured provider reads
+    /// as plain English with no spurious "the" before `auto_reopen`.
+    #[tokio::test]
+    async fn session_patch_unconfigured_provider_phrases_every_combination_of_other_fields() {
+        use dux_core::answer::Reason;
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(seeded_engine_handle(tmp.path()));
+
+        let cases = [
+            (
+                r#"{"auto_reopen":true,"provider":"frobnicate"}"#,
+                vec!["auto_reopen"],
+                "Not attempted: whether it reopens when dux starts.",
+            ),
+            (
+                r#"{"auto_reopen":true,"provider":"frobnicate","title":"x","rename_branch":true}"#,
+                vec!["auto_reopen", "title"],
+                "Not attempted: whether it reopens when dux starts and the name.",
+            ),
+            (
+                r#"{"title":"x","provider":"frobnicate"}"#,
+                vec!["title"],
+                "Not attempted: the name.",
+            ),
+            (
+                r#"{"title":"x","auto_reopen":true,"provider":"frobnicate"}"#,
+                vec!["title", "auto_reopen"],
+                "Not attempted: the name and whether it reopens when dux starts.",
+            ),
+        ];
+
+        for (payload, expected_not_tried, expected_tail) in cases {
+            let reply = patch_as_a_program(app.clone(), "/api/v1/sessions/s1", payload).await;
+            assert_eq!(reply.status, 400, "{payload}");
+            let (answered, body) = answered(&reply);
+            let answered = answered.expect("a reason");
+            assert_eq!(answered.reason, Reason::Invalid, "{payload}");
+            assert_eq!(answered.field.as_deref(), Some("provider"), "{payload}");
+            assert_eq!(answered.not_tried, expected_not_tried, "{payload}");
+            let message = body["message"].as_str().unwrap_or_default();
+            assert!(!message.contains("the whether"), "{payload}: {message}");
+            assert!(
+                message.ends_with(expected_tail),
+                "{payload}: got {message:?}, expected tail {expected_tail:?}"
+            );
+        }
     }
 
     /// With auth off the gate passes; an unknown session resolves to 404 (the

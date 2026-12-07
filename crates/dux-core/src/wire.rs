@@ -2800,7 +2800,7 @@ impl Engine {
                 state,
                 url,
             } => {
-                let message = self.apply_pr_attach(
+                let made = self.apply_pr_attach(
                     &session_id,
                     &host,
                     &owner_repo,
@@ -2809,9 +2809,21 @@ impl Engine {
                     &state,
                     &url,
                 )?;
-                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
-                    WireStatus::new("info", message),
-                )))
+                match made {
+                    crate::engine::PrAttachMade::Saved(message) => Ok(WireDispatch::handled(
+                        WireCommandOutcome::with_status(WireStatus::new("info", message)),
+                    )),
+                    crate::engine::PrAttachMade::Held(message) => {
+                        self.declined = Some(NotMade::HalfSaved);
+                        let update = StatusUpdate::error(message);
+                        Ok(pull_request_change_answer(&update, self.declined.take()))
+                    }
+                    crate::engine::PrAttachMade::NotSaved(message) => {
+                        self.declined = Some(NotMade::Failed);
+                        let update = StatusUpdate::error(message);
+                        Ok(pull_request_change_answer(&update, self.declined.take()))
+                    }
+                }
             }
             other => {
                 self.declined = None;
@@ -10086,6 +10098,64 @@ mod tests {
             engine.pr_sort_mode("s1"),
             crate::pr_list::PrSortMode::Automatic
         );
+    }
+
+    /// An attach the session database cannot take answers by whether the change
+    /// holds in memory: half saved with the integration on, failed with it off,
+    /// and never as the attach having failed when it is still there.
+    #[test]
+    fn an_attach_the_store_cannot_take_answers_by_whether_it_holds() {
+        for (integration, not_made, holds) in [
+            (true, crate::wire::NotMade::HalfSaved, true),
+            (false, crate::wire::NotMade::Failed, false),
+        ] {
+            let (mut engine, _tmp) = test_engine();
+            engine.github_integration_enabled = integration;
+            let session = sample_session("s1", "p1", "feat");
+            engine.session_store.upsert_session(&session).unwrap();
+            engine.sessions.push(session);
+            engine.session_store.run_sql_for_tests(
+                "create trigger refuse_pr_writes before insert on session_pull_requests \
+                 begin select raise(fail, 'disk full'); end; \
+                 create trigger refuse_pr_deletes before delete on session_pull_requests \
+                 begin select raise(fail, 'disk full'); end;",
+            );
+
+            let outcome = engine
+                .apply_wire(WireCommand::AttachPullRequest {
+                    session_id: "s1".to_string(),
+                    host: "github.com".to_string(),
+                    owner_repo: "o/r".to_string(),
+                    number: 12,
+                    title: "Pinned".to_string(),
+                    state: "OPEN".to_string(),
+                    url: String::new(),
+                })
+                .expect("the dispatch answers rather than refusing");
+
+            assert_eq!(
+                outcome.not_made,
+                Some(not_made),
+                "integration {integration}"
+            );
+            let status = outcome.status.expect("the failure sentence");
+            assert_eq!(status.tone, "error", "integration {integration}");
+            assert!(
+                status.message.starts_with("Could not save the change"),
+                "integration {integration}: {}",
+                status.message
+            );
+            assert!(
+                status.message.contains("It holds until dux restarts.") == holds,
+                "integration {integration}: {}",
+                status.message
+            );
+            let attached = engine
+                .agent_prs
+                .get("s1")
+                .is_some_and(|rows| rows.iter().any(|row| row.number == 12 && row.attached));
+            assert_eq!(attached, holds, "integration {integration}");
+        }
     }
 
     /// Every pull-request change refuses a session that is not there, so the

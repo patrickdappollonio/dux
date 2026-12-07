@@ -2171,7 +2171,7 @@ impl Engine {
         pin: &crate::worker::PullRequestPin,
     ) -> Result<StatusText, StatusText> {
         let pr = format!("#{}", pin.number);
-        match self.apply_pr_attach(
+        let reason = match self.apply_pr_attach(
             session_id,
             &pin.host,
             &pin.owner_repo,
@@ -2180,23 +2180,26 @@ impl Engine {
             &pin.state,
             "",
         ) {
-            Ok(_) => Ok(crate::status_text!["It is linked to PR ", n(pr), "."]),
-            Err(err) => {
-                logger::error(&format!(
-                    "could not pin agent {} to PR #{} of {}: {err:#}",
-                    session_id, pin.number, pin.owner_repo
-                ));
-                let reason = format!("{err:#}");
-                Err(crate::status_text![
-                    "dux could not link it to PR ",
-                    n(pr),
-                    format!(
-                        ": {}. Attach the pull request to the agent by hand.",
-                        reason.trim_end_matches('.')
-                    )
-                ])
+            Ok(crate::engine::PrAttachMade::Saved(_)) => {
+                return Ok(crate::status_text!["It is linked to PR ", n(pr), "."]);
             }
-        }
+            Ok(
+                crate::engine::PrAttachMade::Held(err) | crate::engine::PrAttachMade::NotSaved(err),
+            ) => format!("{err:#}"),
+            Err(err) => format!("{err:#}"),
+        };
+        logger::error(&format!(
+            "could not pin agent {} to PR #{} of {}: {reason}",
+            session_id, pin.number, pin.owner_repo
+        ));
+        Err(crate::status_text![
+            "dux could not link it to PR ",
+            n(pr),
+            format!(
+                ": {}. Attach the pull request to the agent by hand.",
+                reason.trim_end_matches('.')
+            )
+        ])
     }
 
     /// A create whose session rows could not be written: the op fails with the
@@ -4937,45 +4940,23 @@ impl Engine {
             },
             crate::worker::PrLookupPurpose::Attach { session_id } => {
                 self.clear_in_flight(&InFlightKey::PrAttach(session_id.clone()));
-                // An answer about an agent that no longer exists is nobody's news:
-                // there is nothing to attach it to, so drop it for both purposes
-                // and both results. The log line is where it goes instead.
-                let session_gone = !self.sessions.iter().any(|session| session.id == session_id);
-                let outcome = if session_gone {
-                    crate::logger::debug(&format!(
-                        "[gh-integration] discarding a pull-request lookup answer for \
-                         session {session_id}, which no longer exists",
-                    ));
-                    crate::engine::PrAttachOutcome::AgentGone
-                } else {
-                    match result {
-                        Ok(pr) => {
-                            if let Some(remote) = pr.project_remote.clone() {
-                                self.record_own_pr_repository(&session_id, remote);
-                            }
-                            match self.apply_pr_attach(
-                                &session_id,
-                                &pr.host,
-                                &pr.owner_repo,
-                                pr.number,
-                                &pr.title,
-                                &pr.state,
-                                "",
-                            ) {
-                                Ok(message) => crate::engine::PrAttachOutcome::Attached { message },
-                                Err(error) => crate::engine::PrAttachOutcome::Failed {
-                                    message: crate::status_text![
-                                        "Failed to attach PR ",
-                                        n(format!("#{}", pr.number)),
-                                        format!(": {:#}", error)
-                                    ],
-                                },
-                            }
-                        }
-                        Err(message) => crate::engine::PrAttachOutcome::Failed { message },
-                    }
-                };
-                let attached = matches!(outcome, crate::engine::PrAttachOutcome::Attached { .. });
+                let outcome = self.apply_resolved_pr_attach(&session_id, result);
+                let attached = matches!(
+                    outcome,
+                    crate::engine::PrAttachOutcome::Attached { .. }
+                        | crate::engine::PrAttachOutcome::Held { .. }
+                );
+                if let (Some(id), crate::engine::PrAttachOutcome::Held { message }) =
+                    (&status_op_id, &outcome)
+                {
+                    self.operations.finish_awaiting_as(
+                        id,
+                        crate::operations::OperationState::Partial,
+                        message.message(),
+                        message.segments(),
+                        std::time::Instant::now(),
+                    );
+                }
                 let final_reaction = if let Some(id) = status_op_id
                     && let Some(op) = self.pending_pr_attach_ops.remove(&id)
                 {
@@ -4985,7 +4966,8 @@ impl Engine {
                         crate::engine::PrAttachOutcome::Attached { message } => {
                             EventReaction::Status(StatusUpdate::info(message))
                         }
-                        crate::engine::PrAttachOutcome::Failed { message } => {
+                        crate::engine::PrAttachOutcome::Held { message }
+                        | crate::engine::PrAttachOutcome::Failed { message } => {
                             EventReaction::Status(StatusUpdate::error(message))
                         }
                         // No op to resolve and nothing to say: the answer is
@@ -4999,6 +4981,55 @@ impl Engine {
                     final_reaction
                 }
             }
+        }
+    }
+
+    /// Apply a resolved pull-request lookup to `session_id`, discarding answers
+    /// for agents that no longer exist.
+    fn apply_resolved_pr_attach(
+        &mut self,
+        session_id: &str,
+        result: Result<ResolvedPullRequest, StatusText>,
+    ) -> crate::engine::PrAttachOutcome {
+        if !self.sessions.iter().any(|session| session.id == session_id) {
+            crate::logger::debug(&format!(
+                "[gh-integration] discarding a pull-request lookup answer for \
+                 session {session_id}, which no longer exists",
+            ));
+            return crate::engine::PrAttachOutcome::AgentGone;
+        }
+        let pr = match result {
+            Ok(pr) => pr,
+            Err(message) => return crate::engine::PrAttachOutcome::Failed { message },
+        };
+        if let Some(remote) = pr.project_remote.clone() {
+            self.record_own_pr_repository(session_id, remote);
+        }
+        match self.apply_pr_attach(
+            session_id,
+            &pr.host,
+            &pr.owner_repo,
+            pr.number,
+            &pr.title,
+            &pr.state,
+            "",
+        ) {
+            Ok(crate::engine::PrAttachMade::Saved(message)) => {
+                crate::engine::PrAttachOutcome::Attached { message }
+            }
+            Ok(crate::engine::PrAttachMade::Held(message)) => {
+                crate::engine::PrAttachOutcome::Held { message }
+            }
+            Ok(crate::engine::PrAttachMade::NotSaved(message)) => {
+                crate::engine::PrAttachOutcome::Failed { message }
+            }
+            Err(error) => crate::engine::PrAttachOutcome::Failed {
+                message: crate::status_text![
+                    "Failed to attach PR ",
+                    n(format!("#{}", pr.number)),
+                    format!(": {:#}", error)
+                ],
+            },
         }
     }
 
@@ -8450,6 +8481,159 @@ mod tests {
         assert_eq!(
             status_message(&reaction),
             "Project \"p1-name\" is already on the leading branch \"main\". New worktrees branch from \"main\" now."
+        );
+    }
+
+    /// An attach whose save fails with the integration on ends with the save
+    /// failure, not "Failed to attach", and still asks for the list that shows it.
+    #[test]
+    fn an_attach_the_store_cannot_take_says_its_save_failed_and_still_shows_it() {
+        let (mut engine, _tmp) = test_engine();
+        engine.github_integration_enabled = true;
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let session = sample_session("s1", "p1", "feat/x");
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.session_store.run_sql_for_tests(
+            "create trigger refuse_pr_writes before insert on session_pull_requests \
+             begin select raise(fail, 'disk full'); end; \
+             create trigger refuse_pr_deletes before delete on session_pull_requests \
+             begin select raise(fail, 'disk full'); end;",
+        );
+        engine.mark_in_flight(InFlightKey::PrAttach("s1".into()));
+        let op = crate::engine::status_op("Resolving PR to attach...".to_string())
+            .resolve_in_handler(crate::engine::pr_attach_final);
+        let op_id = op.id().to_string();
+        engine.pending_pr_attach_ops.insert(op_id.clone(), op);
+        engine.open_operation(&op_id, crate::operations::OperationKind::PrAttach);
+
+        let reaction = engine.process_worker_event(WorkerEvent::PullRequestResolved {
+            result: Ok(ResolvedPullRequest {
+                project: sample_project("p1", "/tmp/p1"),
+                host: "github.com".into(),
+                owner_repo: "o/r".into(),
+                number: 12,
+                title: "Pinned".into(),
+                state: "OPEN".into(),
+                head_ref_name: "feat".into(),
+                custom_name: None,
+                review_copy: crate::worker::ReviewCopyConsent::default(),
+                ask_id: None,
+                project_remote: None,
+            }),
+            purpose: crate::worker::PrLookupPurpose::Attach {
+                session_id: "s1".into(),
+            },
+            status_op_id: Some(op_id.clone()),
+        });
+
+        let update = match &reaction {
+            EventReaction::Multi(parts) => parts
+                .iter()
+                .find_map(|part| match part {
+                    EventReaction::Status(update) => Some(update),
+                    _ => None,
+                })
+                .expect("the attach's final status"),
+            EventReaction::Status(update) => update,
+            other => panic!("expected a status reaction, got {}", reaction_kind(other)),
+        };
+        assert!(
+            update.message.contains("Could not save the change")
+                && update.message.contains("It holds until dux restarts."),
+            "{}",
+            update.message
+        );
+        assert!(
+            !update.message.starts_with("Failed to attach"),
+            "{}",
+            update.message
+        );
+        assert_eq!(update.tone, crate::statusline::StatusTone::Error);
+        assert!(
+            engine.agent_prs["s1"]
+                .iter()
+                .any(|row| row.number == 12 && row.attached),
+            "the attach holds in memory"
+        );
+        assert!(
+            matches!(
+                &reaction,
+                EventReaction::Multi(parts)
+                    if parts
+                        .iter()
+                        .any(|part| matches!(part, EventReaction::RebuildLeftItems))
+            ),
+            "the agent's list is rebuilt, got {}",
+            reaction_kind(&reaction)
+        );
+        // Simulate the status emitter's `finish_by_key` landing right after the
+        // reaction: the record must already be settled as `Partial`, not
+        // overwritten as `Failed`.
+        engine.operations.finish_by_key(
+            &op_id,
+            update.tone,
+            &update.message,
+            update.segments.as_deref(),
+            std::time::Instant::now(),
+        );
+        let record = engine
+            .operations
+            .view(&op_id, std::time::Instant::now())
+            .expect("the attach's operation record");
+        assert_eq!(
+            record.state,
+            crate::operations::OperationState::Partial,
+            "{record:?}"
+        );
+        assert!(
+            record.message.contains("Could not save the change")
+                && record.message.contains("It holds until dux restarts."),
+            "{record:?}"
+        );
+    }
+
+    /// Creating an agent from a pull request whose pin fails to save with the
+    /// integration on still reports the save failure as a warning instead of
+    /// claiming the agent is linked.
+    #[test]
+    fn link_created_pull_request_whose_save_fails_with_integration_on_warns() {
+        let (mut engine, _tmp) = test_engine();
+        engine.github_integration_enabled = true;
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let session = sample_session("s1", "p1", "feat/x");
+        engine.session_store.upsert_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine.session_store.run_sql_for_tests(
+            "create trigger refuse_pr_writes before insert on session_pull_requests \
+             begin select raise(fail, 'disk full'); end; \
+             create trigger refuse_pr_deletes before delete on session_pull_requests \
+             begin select raise(fail, 'disk full'); end;",
+        );
+        let pin = crate::worker::PullRequestPin {
+            host: "github.com".into(),
+            owner_repo: "o/r".into(),
+            number: 42,
+            title: "Fix".into(),
+            state: "OPEN".into(),
+            busy_branch: "feat".into(),
+            new_branch: "feat/x".into(),
+        };
+
+        let warned = engine
+            .link_created_pull_request("s1", &pin)
+            .expect_err("a link that could not be saved must warn, not claim linked");
+        assert!(
+            warned
+                .message()
+                .starts_with("dux could not link it to PR #42: ")
+                && warned.message().contains("Could not save the change")
+                && warned.message().contains("It holds until dux restarts.")
+                && warned
+                    .message()
+                    .ends_with(". Attach the pull request to the agent by hand."),
+            "{}",
+            warned.message()
         );
     }
 
